@@ -1,0 +1,256 @@
+{
+  "format": 1,
+  "name": "rubinite",
+  "game": {
+    "scripting": "mono",
+    "install": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Rubinite",
+    "binary": "Rubinite.exe",
+    "managed_dir": "Rubinite_Data/Managed",
+    "builds": [
+      {
+        "name": "Steam build 26734516",
+        "binary": "de38d30eed704ee54da12a52d8c59cee2b056bceedade1c1f51d4bcce357fe2f",
+        "files": {
+          "UnityPlayer.dll": "6aaaa964ebb34fb3d72f14288729e64002e3b917062e313a3452f73a2a9c4cba",
+          "Rubinite_Data/globalgamemanagers": "1179ba1a49c69141fe07011e89cc8656001de7e020443e77aaf2f98143ce2596",
+          "Rubinite_Data/Managed/AllIn1SpriteShaderAssembly.dll": "bc3600cf8569e3d8ee82c1843e812608c1be595296b7c53de9795576c3d860c6",
+          "Rubinite_Data/Managed/Assembly-CSharp.dll": "5eae3b4bd0ea703c8978a1e63d9f65fdefb7fd4c1036b92e847f526813893f23",
+          "Rubinite_Data/Managed/Assembly-CSharp-firstpass.dll": "0d4fb0ec38cd265b259c5b6b950efc78d9cb7b466d3e83c5912e0589dcb86a0a",
+          "Rubinite_Data/Managed/Cinemachine.dll": "9a1b9f3c45b660e838ec0c53f78be097a950d073e80f592a2bf6ebb33b35ea93",
+          "Rubinite_Data/Managed/Coffee.UIParticle.dll": "9dc01236126a1b7c64a3141e7eba5efedfc85d804c1228839090b6e9d2556f8e",
+          "Rubinite_Data/Managed/com.rlabrecque.steamworks.net.dll": "0b71487fd9d9ba7e45e84bd8959164102e647eb1c4c3c92c8af8ec67e8c1b9fd",
+          "Rubinite_Data/Managed/DiscordWebhook.dll": "033a3fac29138010f823273958034fc3150315844f9b35c6cd2c14eabe72919e",
+          "Rubinite_Data/Managed/DOTween.dll": "48ea88b9fc7d95fc04ae333e7df4fdeed865ec39629382e5524f5cdc32e7dd4e",
+          "Rubinite_Data/Managed/Febucci.TextAnimator.Runtime.dll": "3411a9b274e7698b49e17b378bedd2152221f956129e8a23caacd843a92cc164",
+          "Rubinite_Data/Managed/FMODUnity.dll": "b4039363cde55b5e7067ddaaf164b89f98ada37c3e62e4efd28a372878a1d413",
+          "Rubinite_Data/Managed/InControl.dll": "18bec09a91df60ffd5d875ac2a286988db00810e29f45065e7e1b73c0327247e",
+          "Rubinite_Data/Managed/Mixpanel.dll": "149509695a3ed280b29f010aef42a1dccd6c7cc84b9ff8d91474492029b50a6a",
+          "Rubinite_Data/Managed/mscorlib.dll": "194417662b72e9fdc29df44aa07fb693a9cf2194d84e327231f3eeff1104ae0f",
+          "Rubinite_Data/Managed/netstandard.dll": "6ae62e082dc494a2433984177f60ca4db5fae69b1f360a8b33754172b310b8c5",
+          "Rubinite_Data/Managed/Newtonsoft.Json.dll": "a56146202232958f46bd6a28b5a7da166aea123ee0d646735a46e5c341dfbf1f",
+          "Rubinite_Data/Managed/PugTool.dll": "16bf978fc6f69bf51ebe094808805056df63b1e92a4590f7001fcae5da1ade48",
+          "Rubinite_Data/Managed/RubyTextMeshPro.dll": "f4cf26e2538a02ee586dcd59114bf18b3c5cfe305ad368a9c8297f12217a4191",
+          "Rubinite_Data/Managed/Sirenix.OdinInspector.Attributes.dll": "3f49842cc4fac835812de711a72be82e34dda94326b7e4a9adc20967ee5108b3",
+          "Rubinite_Data/Managed/System.dll": "9e8a5190797e35428b1ae9bce6d47d39a1dbc3e974f14239e44678913dc6194a",
+          "Rubinite_Data/Managed/System.Core.dll": "ebf140bf5f8d49ccac20c14935625b0ae0a46c30aa4f90b2808f3b9678822470",
+          "Rubinite_Data/Managed/UniTask.dll": "e8d2ac5916ab5bb51a9b3924280f067e46e43eccd6afc519ec26f02a342ac548",
+          "Rubinite_Data/Managed/Unity.2D.PixelPerfect.dll": "b2eacff543857182a461c3de66d7b231e40a1a3254958aa2b2ec2ba7b13065d6",
+          "Rubinite_Data/Managed/Unity.2D.Tilemap.Extras.dll": "42f4f4ba5de793b9fd34524d2f238c9af3fc38650eb5b90746d9fab4df4c0c44",
+          "Rubinite_Data/Managed/Unity.InternalAPIEngineBridge.004.dll": "1fcf82271ae9a9ee0db129414ea7f783964ababdc8a49b26fda2254c7bdae430",
+          "Rubinite_Data/Managed/Unity.Postprocessing.Runtime.dll": "974883f128bc0d5f48458b749f97d0a62b7ce5a448da80358555ee149a338720",
+          "Rubinite_Data/Managed/Unity.TextMeshPro.dll": "6bf56e205b8bb9f598b8509dbf255f2867ca23d86c3e3dd5433930c0d19eefc2",
+          "Rubinite_Data/Managed/Unity.Timeline.dll": "9d9594abf17cc4d9ee72102065493ce0782432cef4cce9c5a6dfbf9ef6dceac2",
+          "Rubinite_Data/Managed/UnityEngine.dll": "8f5656476f57134b88f230538fff8abb66eac6bf3ac087daa86d64d88d9d39eb",
+          "Rubinite_Data/Managed/UnityEngine.AccessibilityModule.dll": "c8249b9ca23640f7959c529d61f2eed1c86b715d364ed17e494cfaa324001e4a",
+          "Rubinite_Data/Managed/UnityEngine.AdaptivePerformanceModule.dll": "385cc1158fb02325535a6df613811204afeb7e3f240737a1fc2add0bd976b49e",
+          "Rubinite_Data/Managed/UnityEngine.AIModule.dll": "71f41d664d48128f5135884413f21ea9fa86b6ce9a4f053b5081bf286d7ccb99",
+          "Rubinite_Data/Managed/UnityEngine.AMDModule.dll": "aa68b148f2e74c334ae8bd38ddeaff055730aeada6f809697521ebd8920ce988",
+          "Rubinite_Data/Managed/UnityEngine.AndroidJNIModule.dll": "8e008a125f9cd1417f84780eeb7de840e0f2c749ef92a9d87910637f9b5f9b58",
+          "Rubinite_Data/Managed/UnityEngine.AnimationModule.dll": "e2952b9c0d9405a52f9b0e5cc72fcc14b63f23a20562e354c42ce2697c74836b",
+          "Rubinite_Data/Managed/UnityEngine.ARModule.dll": "b36cde8f19c92faef74723bc362e69de210181323bd55f1c4acefe47f2cda4a4",
+          "Rubinite_Data/Managed/UnityEngine.AssetBundleModule.dll": "8d542e27040bdd47d416a5d9d388059642a18da0dfbf18eb350e17597ca21bad",
+          "Rubinite_Data/Managed/UnityEngine.AudioModule.dll": "e340de4e194c183136a86f45fb17df334435775ed0680679b4c5d8370def04d9",
+          "Rubinite_Data/Managed/UnityEngine.ClothModule.dll": "1b33dd16fe1022981108455221d5d608df9c42f9875a673c1edb39b0a232c3df",
+          "Rubinite_Data/Managed/UnityEngine.ClusterInputModule.dll": "a7fba2eab6ee716d637ecb0f377cefb16979c7c1d26592d48eaa0665d3640fb0",
+          "Rubinite_Data/Managed/UnityEngine.ClusterRendererModule.dll": "d9dbf5f9ab23959510d457a7a263dce628aa6f85490717e322bbed4dacd39c74",
+          "Rubinite_Data/Managed/UnityEngine.ContentLoadModule.dll": "b7292cd077c601278bac76b65efe15df43efc52c13ed4913f8fd9dcaac908016",
+          "Rubinite_Data/Managed/UnityEngine.CoreModule.dll": "6e113749845967506284bc65e85d28b527a4c4c99af73f0433af9b4ed5abfbc8",
+          "Rubinite_Data/Managed/UnityEngine.CrashReportingModule.dll": "8b3141bdc0c6bbef38dc74fa71021c9e54af76b2b1a37b63e49b39cfc9271bd6",
+          "Rubinite_Data/Managed/UnityEngine.DirectorModule.dll": "ad25a8f620e97ec1962a5cb2d5369485108673922b47b2cadf0b4239c94ce647",
+          "Rubinite_Data/Managed/UnityEngine.DSPGraphModule.dll": "688f7cbed6213df3bd5ce6a5c6dac92b0f3d0530841b88e82c69bce5a2c1827e",
+          "Rubinite_Data/Managed/UnityEngine.GameCenterModule.dll": "5bb7513b5b76e44f118323fdd27302df224db134bd9c6818f008a3dd6bf95534",
+          "Rubinite_Data/Managed/UnityEngine.GridModule.dll": "aac2d49a3b8f3d853cd318f0d67cbd8cffbe0f5f8f9ce288aaec85f25f46c5db",
+          "Rubinite_Data/Managed/UnityEngine.HierarchyCoreModule.dll": "bf800cc45f5c0354f9ad2ea22e0c1463bbfcc111c18247fea92c24baf4f45938",
+          "Rubinite_Data/Managed/UnityEngine.HierarchyModule.dll": "6a5d008a26eaed4289ffee5deaf6628cd708211674b9fbd2c243c465b022f748",
+          "Rubinite_Data/Managed/UnityEngine.IdentifiersModule.dll": "9e32c80cb919fa932d33200fc1b840f028d9badd6bafdf540305ee51354d98d1",
+          "Rubinite_Data/Managed/UnityEngine.ImageConversionModule.dll": "48deef77c0900f884d3a62530914188d6916519d415cd5196505a0dd2ba11b2d",
+          "Rubinite_Data/Managed/UnityEngine.IMGUIModule.dll": "59079367d288ee1afc510ae174e6bd3373d44dffdcf39cd6a3d81f4ae72cc6a8",
+          "Rubinite_Data/Managed/UnityEngine.InputForUIModule.dll": "6b80e1f8e768de2769fe874111c1cb63ab21b8eb662fc0f208f9f45e7aa47625",
+          "Rubinite_Data/Managed/UnityEngine.InputLegacyModule.dll": "3fe0a3b1c2dcbf8430d053be5523c9db768601624069c593d981fe5d89262c41",
+          "Rubinite_Data/Managed/UnityEngine.InputModule.dll": "c7555f9e890b65d52806d11be2a18e79ad9e20dd3d9b7950c344b0e98269146b",
+          "Rubinite_Data/Managed/UnityEngine.JSONSerializeModule.dll": "7d596dab3f41e563d3cadacff3f9259b662d764a1efcbfeae7ce680f7bb503bd",
+          "Rubinite_Data/Managed/UnityEngine.LocalizationModule.dll": "d37f7fc4d38c8ea2462194e69b4ea33f88be334a1e7ed222f200f2e707564bad",
+          "Rubinite_Data/Managed/UnityEngine.MarshallingModule.dll": "2424626f708e2abf2cc58f1fe5e5093805aace99cd4e9f90b52c84ddaec993b3",
+          "Rubinite_Data/Managed/UnityEngine.MultiplayerModule.dll": "b0e7ca214c64d51d2fd6703aebdad36b2426e6f090ef93038b3bcf08ac7ecd58",
+          "Rubinite_Data/Managed/UnityEngine.NVIDIAModule.dll": "9401ce6e59d01797ddffc4db283dbd7cc8ed5e9d9516cf536e0ad9a4650d3bed",
+          "Rubinite_Data/Managed/UnityEngine.ParticleSystemModule.dll": "ca47a718f791e2104377e7cfe218210314a957dc1bcfb70102417adb73b4a430",
+          "Rubinite_Data/Managed/UnityEngine.PerformanceReportingModule.dll": "35e66ed8f5d0fbd8b25479ae75625b4a17cd41519dbf605970db154757c254e2",
+          "Rubinite_Data/Managed/UnityEngine.Physics2DModule.dll": "a13a44e7344ba20d6fcd5abde493d2a159dcd4010be1a016f6a0eb877f007766",
+          "Rubinite_Data/Managed/UnityEngine.PhysicsModule.dll": "6112016fb7df440b4af9ff6d1e05cdb1d7f5dae652cf19e3cbdc6a2ca4699d0a",
+          "Rubinite_Data/Managed/UnityEngine.PropertiesModule.dll": "8063760df50b181d9f9c90db6fad2a34c06ef5fb02f26467384b3aec5d14dc76",
+          "Rubinite_Data/Managed/UnityEngine.RenderAs2DModule.dll": "52c9a1536d88fedc62df201840d435a745c16b6448b86f6e22f91902e4d92c8b",
+          "Rubinite_Data/Managed/UnityEngine.ScreenCaptureModule.dll": "f04cdf78234bf6387aabad5aacb327542f5a8bdcca533eff7401c6eee3206e36",
+          "Rubinite_Data/Managed/UnityEngine.ShaderRuntimeModule.dll": "1396cb6600b39b593d0a58221c978d513dd289e1dff71a2eb2c6b2b60d1356e1",
+          "Rubinite_Data/Managed/UnityEngine.SharedInternalsModule.dll": "8db34acfc413aeb640d9a618cc65964e3c6be6c2dbe3f5f9eb3fa3156fbf34f3",
+          "Rubinite_Data/Managed/UnityEngine.SpriteMaskModule.dll": "c77d26f5ae1ee1cfd733d51fa9b3e44687f47ab49cb8a1e5f951fb326cfe498d",
+          "Rubinite_Data/Managed/UnityEngine.SpriteShapeModule.dll": "ad172378591dee76cc2d08d5a004a92ac4ce469fa1cc3a962854e29f04448cca",
+          "Rubinite_Data/Managed/UnityEngine.StreamingModule.dll": "56877ff28757655ffefa1daf4a4255b668616277c3c84df8f51f0daeecbf4b92",
+          "Rubinite_Data/Managed/UnityEngine.SubsystemsModule.dll": "1372e9608f65909baf934b33fb04a8eb55bb386ed9d88e56840fffe9bc7d8b19",
+          "Rubinite_Data/Managed/UnityEngine.TerrainModule.dll": "407e8d6c30c7fefbcc7d888e0086f5ef8743531bfcbbc04bb11762b12558a759",
+          "Rubinite_Data/Managed/UnityEngine.TerrainPhysicsModule.dll": "e8c19bd79f9d840b6ae34ad78adac43581c03dcb9cc375bfdbc682e8a349f4b2",
+          "Rubinite_Data/Managed/UnityEngine.TextCoreFontEngineModule.dll": "1e9ec852583e53600d166d6688c62aa0e29d8ec26ceabfd9aab5319fd098203a",
+          "Rubinite_Data/Managed/UnityEngine.TextCoreTextEngineModule.dll": "4345d56bea3d26f7aba127754d95d6a1a9b754491ff5cd01d707e90219eede5b",
+          "Rubinite_Data/Managed/UnityEngine.TextRenderingModule.dll": "41d9b82516a161f4e33b33ec54ccbf4ff520a546dfc0278d9d89342cf48e187f",
+          "Rubinite_Data/Managed/UnityEngine.TilemapModule.dll": "742b401342db4188a1d438cf42cff503d927f87182615e52d463ce13bb8d5aef",
+          "Rubinite_Data/Managed/UnityEngine.TLSModule.dll": "e824d1cf3bdf44ae67b05d795e3a64ca351b4e71f283e37ff55c8312f59692b7",
+          "Rubinite_Data/Managed/UnityEngine.UI.dll": "dae632c6975f9318b2d1f06acec75d0bb6ee74b3f79ee55255a5cb55d0c5d901",
+          "Rubinite_Data/Managed/UnityEngine.UIElementsModule.dll": "f791cdee383a20ef998be28112bb4c0600528945289f9138ff4a6d5352946e16",
+          "Rubinite_Data/Managed/UnityEngine.UIModule.dll": "8490946ba29a169115bf4d3e549d42a0a5e9b1c4fb49b28d0dea97b19c21af99",
+          "Rubinite_Data/Managed/UnityEngine.UnityAnalyticsCommonModule.dll": "903a192bf5d0cb1b7c99826ccfd67401161949ecc0eb6c07ee350216526e53c3",
+          "Rubinite_Data/Managed/UnityEngine.UnityAnalyticsModule.dll": "37c8de9c5b3b5014c491eb70db235bed73cb717c25d2c0a4438f3c9faddf009e",
+          "Rubinite_Data/Managed/UnityEngine.UnityConnectModule.dll": "d795553835cb0a6bbd2d13ba36799323bfbfbdf6dbe3ed709f490b80d8e8af5a",
+          "Rubinite_Data/Managed/UnityEngine.UnityConsentModule.dll": "8252eeef40749b9b8d1015569a3dd0148ee5b8c2445821781476165a82713af3",
+          "Rubinite_Data/Managed/UnityEngine.UnityCurlModule.dll": "4119615947f88d586ca33cc9b217fe2f81ada01e49214d2b9b73b186cd233e41",
+          "Rubinite_Data/Managed/UnityEngine.UnityWebRequestAssetBundleModule.dll": "f1498767358fa09c93691d7907f67300ee3bee396413b978e948c83b1e2cf48c",
+          "Rubinite_Data/Managed/UnityEngine.UnityWebRequestAudioModule.dll": "fd8d815a45915f17ec9f63fda402769746ea28251a408a5f439c62f4a8af2729",
+          "Rubinite_Data/Managed/UnityEngine.UnityWebRequestModule.dll": "9d777e08bfe9b9c12ff69c5bba91a0ec67b6712c03aa62896eb892fa8fbb4009",
+          "Rubinite_Data/Managed/UnityEngine.UnityWebRequestTextureModule.dll": "c983a36f4ecf311a8ac2f067a943612bdfdb04dd1d4b0902fe23b8c22b800caa",
+          "Rubinite_Data/Managed/UnityEngine.UnityWebRequestWWWModule.dll": "71a0dfa0aecd73f7935d58f90b24ea56adc8c7866495ef3528e1a128f1f36a14",
+          "Rubinite_Data/Managed/UnityEngine.VectorGraphicsModule.dll": "8d8aabf185a7238ac0e205c708305a9d1da2ba6160d497aaac70f439ee1671f6",
+          "Rubinite_Data/Managed/UnityEngine.VehiclesModule.dll": "2946f811e0b6e3ee9748d39b916e78f418a70c4157177efa946b8aeca90ca86d",
+          "Rubinite_Data/Managed/UnityEngine.VFXModule.dll": "5c62f2e10b2559ae6333487dfb94c82c2e128a074f4777d9e69a74c8e522ae6e",
+          "Rubinite_Data/Managed/UnityEngine.VideoModule.dll": "33e1f716564b7fc9169c7ad9b4b433b2e7ab3eaf760e83cc658c49bf216dbf51",
+          "Rubinite_Data/Managed/UnityEngine.VirtualTexturingModule.dll": "8a0e54d097692eb82c8863b1d3f2319e1794e43f57b9e4d77a0ea728711173f8",
+          "Rubinite_Data/Managed/UnityEngine.VRModule.dll": "881678fd43267960701bffe14b698fc40fbab28247b675c2e18c5578dcd6c0d2",
+          "Rubinite_Data/Managed/UnityEngine.WindModule.dll": "3db21bbc42641b0dbfe8cc802045c623bb45ec725e84734114330ac59889c18f",
+          "Rubinite_Data/Managed/UnityEngine.XRModule.dll": "b3f56678282a17a731c9328f1c32d1203f4388fba7188060d9f5cb9b44c198d7"
+        }
+      }
+    ]
+  },
+  "toolchain": {
+    "engine": "engine",
+    "cecil": "${RUBINITE_PORT}/tools/external/mono.cecil-0.10.0-beta6/Mono.Cecil.dll"
+  },
+  "pass_sources": [
+    "passes/*.cs"
+  ],
+  "vita": {
+    "title_id": "RUBI00001",
+    "title": "Rubinite",
+    "short_title": "Rubinite",
+    "data": "ux0:radical-data/rubinite/Data",
+    "platform": "WindowsPlayer",
+    "gc_time_slice_ms": 3
+  },
+  "assemblies": [
+    {
+      "name": "RubCompat",
+      "replacement": {
+        "sources": [
+          "compat/*.cs"
+        ],
+        "references": [
+          "mscorlib.dll",
+          "netstandard.dll",
+          "System.dll",
+          "System.Core.dll",
+          "UnityEngine.CoreModule.dll",
+          "UnityEngine.AudioModule.dll",
+          "UnityEngine.Physics2DModule.dll",
+          "Assembly-CSharp.dll"
+        ],
+        "unsafe": true,
+        "new_assembly": true
+      }
+    },
+    {
+      "name": "Assembly-CSharp",
+      "passes": [
+        "Platform",
+        "RubiniteFixes"
+      ],
+      "forbid": [
+        "Newtonsoft.Json",
+        "com.rlabrecque.steamworks.net",
+        "Mixpanel",
+        "DiscordWebhook",
+        "Unity.Postprocessing.Runtime",
+        "Coffee.UIParticle",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics",
+        "Unity.2D.SpriteShape.Runtime",
+        "Unity.2D.Animation.Runtime"
+      ],
+      "forbid_native": [
+        "steam_api64",
+        "fmodstudio",
+        "kernel32",
+        "InControlNative",
+        "XInputInterface",
+        "lib_burst_generated"
+      ]
+    },
+    {
+      "name": "Assembly-CSharp-firstpass",
+      "forbid_native": [
+        "steam_api64",
+        "fmodstudio",
+        "kernel32",
+        "lib_burst_generated"
+      ]
+    },
+    {
+      "name": "PugTool",
+      "passes": [
+        "RubiniteFixes"
+      ]
+    },
+    {
+      "name": "RubyTextMeshPro"
+    },
+    {
+      "name": "AllIn1SpriteShaderAssembly"
+    },
+    {
+      "name": "UnityEngine.UI"
+    },
+    {
+      "name": "Unity.InternalAPIEngineBridge.004"
+    },
+    {
+      "name": "Unity.TextMeshPro"
+    },
+    {
+      "name": "UniTask",
+      "passes": [
+        "RubiniteFixes"
+      ]
+    },
+    {
+      "name": "Cinemachine",
+      "passes": [
+        "RubiniteFixes"
+      ],
+      "forbid": [
+        "Unity.Postprocessing.Runtime",
+        "Unity.2D.PixelPerfect"
+      ]
+    },
+    {
+      "name": "FMODUnity",
+      "passes": [
+        "FmodRedirect"
+      ],
+      "forbid_native": [
+        "fmodstudio"
+      ]
+    },
+    {
+      "name": "DOTween"
+    },
+    {
+      "name": "Unity.Timeline"
+    },
+    {
+      "name": "Febucci.TextAnimator.Runtime"
+    },
+    {
+      "name": "Unity.2D.Tilemap.Extras"
+    },
+    {
+      "name": "Sirenix.OdinInspector.Attributes"
+    }
+  ]
+}

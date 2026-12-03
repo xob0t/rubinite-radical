@@ -13,20 +13,29 @@ STRICT LICENSE BOUNDARY — NEVER COPY INTO THIS REPO OR RADICAL:
 
 ==============================================================================
 Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
-  Planned / credited standalone MIT reuse:
-  - FMOD Studio 2.3.8 bank parser & pure-C# runtime shim (`fmod_bank.py`,
-    `fmod_rules.py`, `FmodNative.cs`, `FmodRuntime.cs`, `FmodInstance.cs`);
+  Adapted standalone MIT components:
+  - FMOD Studio 2.3.8 bank parser & pure-C# runtime shim:
+      tools/fmod/fmod_bank.py, tools/fmod/fmod_rules.py,
+      recovered/compat/FmodNative.cs, recovered/compat/FmodRuntime.cs,
+      recovered/compat/FmodInstance.cs;
+  - Game-specific bug fixes & code-size/lock passes:
+      recovered/passes/RubiniteFixes.cs (TrimUniTaskRecursion, TrimUniTaskWhenAll,
+      ElideMainThreadLocks, TalkNodeListenerFirst, RouteForceFriction,
+      PlotWalkArrives) and recovered/compat/RubFixes.cs;
+  Planned MIT reuse in later milestones:
   - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
   - SpriteShape and 2D Animation (`SpriteSkin`) managed stand-ins;
-  - Game-specific bug fixes & code-size/lock passes (`TalkNodeListenerFirst`,
-    `RouteForceFriction`, `PlotWalkArrives`, `ProtonQuitCrashFix`,
-    `TrimUniTask*`, `TrimJsonConverters`, `rewriter/Locks.cs`, `compat/Locks.cs`),
-    Vita menu & perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,
+  - Vita menu & perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,
     `Perf3`/`Perf4`/`Perf9`, `compat/Render.cs`, `scene_rules.py`, `font_rules.py`),
     and LiveArea recipe;
   - Fight autoplay & measurement harness (`Autoplay.cs` with `Diag` stripped,
     `MultiRun.cs`, `GameSpeed.cs`, `SpeedRef.cs`, `Phases.cs`, `FrameCosts.cs`,
     `docs/performance.md` measurement protocol).
+
+==============================================================================
+Terminator 2D: NO FATE on Radical (https://github.com/xob0t/t2d-radical, MIT, (c) 2026 xob0t)
+  Adapted standalone MIT components:
+  - scripts/locate.py, recovered/build.py, and recovered/passes/Platform.cs structure.
 ==============================================================================
 
 MIT License

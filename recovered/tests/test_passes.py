@@ -1,0 +1,285 @@
+"""End-to-end Cecil pass tests for recovered/passes/{Platform,RubiniteFixes,FmodRedirect}.cs.
+
+Compiles all three passes with C# 5 (-langversion:5 -warnaserror+) against Mono.Cecil 0.10.0-beta6 and, when the
+Steam install and Mono.Cecil are present, executes them on copies of the real Rubinite build 26734516 assemblies:
+  - Platform + RubiniteFixes on Assembly-CSharp.dll
+  - RubiniteFixes on UniTask.dll and PugTool.dll
+  - FmodRedirect on FMODUnity.dll
+Verifies zero errors, expected site counts, clean round-trip PE write/read, and zero forbidden references/ImplMaps.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+PASSES = REPO / "recovered" / "passes"
+sys.path.insert(0, str(REPO / "scripts"))
+import locate  # noqa: E402
+
+CSC_PATHS = [
+    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
+]
+
+DRIVER_CS = r"""
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Mono.Cecil;
+
+static class PassTestDriver
+{
+    static ModuleDefinition ReadMod(string path, string searchDir)
+    {
+        var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(searchDir);
+        return ModuleDefinition.ReadModule(path, new ReaderParameters {
+            AssemblyResolver = resolver,
+            ReadingMode = ReadingMode.Immediate,
+            InMemory = true,
+        });
+    }
+
+    static int RunPass(string name, ModuleDefinition mod, Func<ModuleDefinition, List<string>, List<string>, int> fn)
+    {
+        var log = new List<string>();
+        var errors = new List<string>();
+        int sites = fn(mod, log, errors);
+        Console.WriteLine("PASS " + name + ": " + sites + " sites, " + errors.Count + " errors");
+        foreach (string e in errors) Console.WriteLine("  ERROR: " + e);
+        if (errors.Count > 0) throw new Exception(name + " failed with " + errors.Count + " errors");
+        return sites;
+    }
+
+    static int Main(string[] args)
+    {
+        string managed = args[0];
+        string outDir = args[1];
+
+        // 1. Assembly-CSharp: Platform + RubiniteFixes
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "Assembly-CSharp.dll"), managed);
+            int pSites = RunPass("Platform", mod, Platform.Run);
+            int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
+            if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
+            if (fSites != 3) throw new Exception("Expected 3 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
+            string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
+            mod.Write(outPath);
+
+            // Re-read written PE and verify forbidden refs & P/Invokes are completely gone.
+            ModuleDefinition check = ReadMod(outPath, managed);
+            string[] forbidden = {
+                "Newtonsoft.Json", "com.rlabrecque.steamworks.net", "Mixpanel",
+                "DiscordWebhook", "Unity.Postprocessing.Runtime", "Coffee.UIParticle"
+            };
+            foreach (string asm in forbidden)
+            {
+                if (check.AssemblyReferences.Any(a => string.Equals(a.Name, asm, StringComparison.OrdinalIgnoreCase)))
+                    throw new Exception("Written Assembly-CSharp still has AssemblyReference " + asm);
+            }
+            var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
+            if (pinvokes.Count > 0)
+                throw new Exception("Written Assembly-CSharp still has P/Invokes: " + string.Join(", ", pinvokes.Select(m => m.FullName)));
+        }
+
+        // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "UniTask.dll"), managed);
+            int sites = RunPass("RubiniteFixes(UniTask)", mod, RubiniteFixes.Run);
+            if (sites != 88) throw new Exception("Expected 88 sites on UniTask, got " + sites);
+            mod.Write(Path.Combine(outDir, "UniTask.dll"));
+        }
+
+        // 3. PugTool: RubiniteFixes (ElideMainThreadLocks)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "PugTool.dll"), managed);
+            int sites = RunPass("RubiniteFixes(PugTool)", mod, RubiniteFixes.Run);
+            if (sites < 6) throw new Exception("Expected >= 6 lock elisions on PugTool, got " + sites);
+            mod.Write(Path.Combine(outDir, "PugTool.dll"));
+        }
+
+        // 4. Cinemachine: RubiniteFixes (StripCinemachineOptional: remove Unity.Postprocessing.Runtime + Unity.2D.PixelPerfect)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "Cinemachine.dll"), managed);
+            int sites = RunPass("RubiniteFixes(Cinemachine)", mod, RubiniteFixes.Run);
+            if (sites < 2) throw new Exception("Expected >= 2 optional-package strip sites on Cinemachine, got " + sites);
+            string outPath = Path.Combine(outDir, "Cinemachine.dll");
+            mod.Write(outPath);
+
+            ModuleDefinition check = ReadMod(outPath, managed);
+            foreach (string asm in new[] { "Unity.Postprocessing.Runtime", "Unity.2D.PixelPerfect" })
+            {
+                if (check.AssemblyReferences.Any(a => string.Equals(a.Name, asm, StringComparison.OrdinalIgnoreCase)))
+                    throw new Exception("Written Cinemachine still has AssemblyReference " + asm);
+            }
+        }
+
+        // 5. FMODUnity: FmodRedirect (124 active + 459 stubbed = 583, 0 remaining fmodstudio P/Invokes)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "FMODUnity.dll"), managed);
+            int sites = RunPass("FmodRedirect(FMODUnity)", mod, FmodRedirect.Run);
+            if (sites != 583) throw new Exception("Expected 583 sites on FMODUnity, got " + sites);
+            string outPath = Path.Combine(outDir, "FMODUnity.dll");
+            mod.Write(outPath);
+
+            ModuleDefinition check = ReadMod(outPath, managed);
+            var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
+            if (pinvokes.Count > 0)
+                throw new Exception("Written FMODUnity still has P/Invokes: " + pinvokes.Count);
+        }
+
+        // 6. Verify every RubCompat / RubFmod call emitted into Assembly-CSharp, PugTool, and FMODUnity binds cleanly
+        // against the compiled RubCompat.dll (exact method name + return type + parameter types).
+        if (args.Length >= 3 && File.Exists(args[2]))
+        {
+            string compatDir = Path.GetDirectoryName(args[2]);
+            var bindResolver = new DefaultAssemblyResolver();
+            bindResolver.AddSearchDirectory(outDir);
+            bindResolver.AddSearchDirectory(compatDir);
+            bindResolver.AddSearchDirectory(managed);
+            var rp = new ReaderParameters { AssemblyResolver = bindResolver, ReadingMode = ReadingMode.Immediate, InMemory = true };
+
+            int checkedCalls = 0;
+            foreach (string dllName in new[] { "Assembly-CSharp.dll", "PugTool.dll", "FMODUnity.dll" })
+            {
+                ModuleDefinition m = ModuleDefinition.ReadModule(Path.Combine(outDir, dllName), rp);
+                foreach (TypeDefinition t in m.GetTypes())
+                    foreach (MethodDefinition meth in t.Methods.Where(x => x.HasBody))
+                        foreach (Mono.Cecil.Cil.Instruction ins in meth.Body.Instructions)
+                        {
+                            var mr = ins.Operand as MethodReference;
+                            if (mr == null || mr.DeclaringType == null) continue;
+                            var scope = mr.DeclaringType.Scope as AssemblyNameReference;
+                            if (scope == null || !string.Equals(scope.Name, "RubCompat", StringComparison.OrdinalIgnoreCase)) continue;
+                            MethodDefinition resolved = mr.Resolve();
+                            if (resolved == null)
+                                throw new Exception("Unresolved RubCompat call in " + dllName + " " + meth.FullName + " -> " + mr.FullName);
+                            checkedCalls++;
+                        }
+            }
+            Console.WriteLine("BIND_CHECK_OK: " + checkedCalls + " calls resolved against RubCompat.dll");
+            if (checkedCalls < 140)
+                throw new Exception("Expected >= 140 RubCompat/RubFmod call sites resolved, got " + checkedCalls);
+        }
+
+        Console.WriteLine("PASSES_ALL_OK");
+        return 0;
+    }
+}
+"""
+
+
+def find_csc():
+    for p in CSC_PATHS:
+        if p.is_file():
+            return p
+    found = shutil.which("csc")
+    return Path(found) if found else None
+
+
+def find_cecil():
+    env = os.environ.get("MONO_CECIL")
+    if env and Path(env).is_file():
+        return Path(env)
+    port = locate.port(required=False)
+    if port is not None:
+        cand = port / "tools" / "external" / "mono.cecil-0.10.0-beta6" / "Mono.Cecil.dll"
+        if cand.is_file():
+            return cand
+    return None
+
+
+class CecilPassesTest(unittest.TestCase):
+    def test_compile_and_run_on_rubinite_assemblies(self):
+        csc = find_csc()
+        cecil = find_cecil()
+        if csc is None or cecil is None:
+            self.skipTest("csc.exe or Mono.Cecil.dll not available")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            driver = tmp_path / "PassTestDriver.cs"
+            exe = tmp_path / "PassTestDriver.exe"
+            driver.write_text(DRIVER_CS, encoding="utf-8")
+            shutil.copy2(cecil, tmp_path / "Mono.Cecil.dll")
+
+            compile_cmd = [
+                str(csc),
+                "/nologo",
+                "/langversion:5",
+                "/optimize+",
+                "/warnaserror+",
+                f"/r:{cecil}",
+                f"/out:{exe}",
+                str(PASSES / "Platform.cs"),
+                str(PASSES / "RubiniteFixes.cs"),
+                str(PASSES / "FmodRedirect.cs"),
+                str(driver),
+            ]
+            res = subprocess.run(compile_cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"csc failed:\n{res.stdout}\n{res.stderr}")
+
+            managed_src = locate.default_game() / "Rubinite_Data" / "Managed"
+            if not (managed_src / "Assembly-CSharp.dll").is_file():
+                return  # compiled cleanly; Steam install absent so skip runtime pass check
+
+            # Stage ONLY the Managed DLLs pinned in recovered/game-pack.json so missing pre-strip refs fail here
+            # just as they would in Radical's recover -> repair stage.
+            import json
+            manifest = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
+            managed_prefix = manifest["game"]["managed_dir"].rstrip("/") + "/"
+            managed = tmp_path / "staged_managed"
+            managed.mkdir()
+            for rel in manifest["game"]["builds"][0]["files"]:
+                if rel.startswith(managed_prefix):
+                    name = rel[len(managed_prefix):]
+                    shutil.copy2(managed_src / name, managed / name)
+
+            compat_dir = REPO / "recovered" / "compat"
+            compat_dll = tmp_path / "RubCompat.dll"
+            compat_cmd = [
+                str(csc),
+                "/nologo",
+                "/nostdlib+",
+                "/noconfig",
+                "/target:library",
+                "/langversion:5",
+                "/unsafe+",
+                "/optimize+",
+                "/warnaserror+",
+                f"/r:{managed / 'mscorlib.dll'}",
+                f"/r:{managed / 'netstandard.dll'}",
+                f"/r:{managed / 'System.dll'}",
+                f"/r:{managed / 'System.Core.dll'}",
+                f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
+                f"/r:{managed / 'UnityEngine.AudioModule.dll'}",
+                f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
+                f"/r:{managed / 'Assembly-CSharp.dll'}",
+                f"/out:{compat_dll}",
+                str(compat_dir / "RubJson.cs"),
+                str(compat_dir / "RubSaveCrypto.cs"),
+                str(compat_dir / "RubFixes.cs"),
+                str(compat_dir / "FmodJson.cs"),
+                str(compat_dir / "FmodNative.cs"),
+                str(compat_dir / "FmodRuntime.cs"),
+                str(compat_dir / "FmodInstance.cs"),
+            ]
+            cres = subprocess.run(compat_cmd, capture_output=True, text=True)
+            self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")
+
+            out_dir = tmp_path / "out"
+            out_dir.mkdir()
+            run = subprocess.run([str(exe), str(managed), str(out_dir), str(compat_dll)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, f"PassTestDriver failed:\n{run.stdout}\n{run.stderr}")
+            self.assertIn("BIND_CHECK_OK", run.stdout)
+            self.assertIn("PASSES_ALL_OK", run.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
