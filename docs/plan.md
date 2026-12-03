@@ -31,10 +31,17 @@ Synthesized from three independent read-only audits of the Steam install, `rubin
 
 ### True Active Assembly Closure (From Scene `MonoScript`s + References)
 Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. Seed reachability from serialized `MonoScript`s, `RuntimeInitializeOnLoads.json` (**62 entries** across all 5 load types `4→2→3→1→0`), persistent `UnityEvent`s, and reflection targets:
-- **Core game & active plugins:** `Assembly-CSharp`, `Assembly-CSharp-firstpass` (includes `I2.Loc`, `AmplifyColorEffect`, `BlendModes`, `2DxFX`), `PugTool`, `RubyTextMeshPro`, `AllIn1SpriteShaderAssembly`, **`UnityEngine.UI`** (35,310 serialized instances!), **`Unity.InternalAPIEngineBridge.004`** (referenced by TMP), `Unity.TextMeshPro`, `InControl`, `Newtonsoft.Json`, `UniTask` (~71 reachable `async` methods across game + UniTask), `Cinemachine`, `FMODUnity`, `DOTween`, `Unity.Postprocessing.Runtime` (PC only; stub/off on Vita), `Unity.Timeline`, `Febucci.TextAnimator.Runtime`, `Coffee.UIParticle`, `Unity.2D.Tilemap.Extras`, `Sirenix.OdinInspector.Attributes`.
-- **Empty / unreferenced DLLs to exclude:** `UniTask.Linq` (287 async state machines, 0 incoming refs), `UniTask.DOTween` (0 methods), `UniTask.TextMeshPro` (0 incoming refs), `AmplifyColor` (0 methods), `Coffee.UIParticle.R` (0 methods), `FMODUnityResonance` (0 refs/instances), `Unity.2D.PixelPerfect` (0 instances), `Unity.RenderPipelines.Core.Runtime` (only unused Rendering Debugger prefab).
-- **Eliminated via managed stand-ins:** `Unity.2D.SpriteShape.Runtime`, `Unity.2D.Animation.Runtime`, `Unity.Burst`, `Unity.Collections`, `Unity.Mathematics`, `Unity.2D.Common.Runtime` (`lib_burst_generated.dll` not needed).
-- **Stubbed store/telemetry/Windows hacks:** `com.rlabrecque.steamworks.net`, `Mixpanel`, `DiscordWebhook`, and **`ProtonQuitCrashFix.Apply`** (`kernel32.dll` live-code patcher — stub from day 1 on both PC and Vita!).
+- **Core game & active plugins kept:** `Assembly-CSharp`, `Assembly-CSharp-firstpass` (includes `I2.Loc`, `AmplifyColorEffect`, `BlendModes`, `2DxFX`), `PugTool`, `RubyTextMeshPro`, `AllIn1SpriteShaderAssembly`, **`UnityEngine.UI`** (35,310 serialized instances!), **`Unity.InternalAPIEngineBridge.004`** (referenced by TMP), `Unity.TextMeshPro`, `UniTask` (~71 reachable `async` methods across game + UniTask), `Cinemachine`, `FMODUnity` (thin C# shell only; P/Invokes redirected to MIT shim), `DOTween`, `Unity.Timeline`, `Febucci.TextAnimator.Runtime`, `Unity.2D.Tilemap.Extras`, `Sirenix.OdinInspector.Attributes`.
+- **Empty / unreferenced DLLs excluded:** `UniTask.Linq` (287 async state machines, 0 incoming refs), `UniTask.DOTween` (0 methods), `UniTask.TextMeshPro` (0 incoming refs), `AmplifyColor` (0 methods), `Coffee.UIParticle.R` (0 methods), `FMODUnityResonance` (0 refs/instances), `Unity.2D.PixelPerfect` (0 instances), `Unity.RenderPipelines.Core.Runtime` (only unused Rendering Debugger prefab).
+- **Replaced / stubbed at the port level (eliminates massive engine & `dn2cpp` complexity!):**
+  - **`Newtonsoft.Json.dll` (676 KiB, ~100+ MB generated C++):** **Dropped completely.** Audited across the entire game: only 16 call sites in `DataSaver.cs` and `ChallengeSave.cs` (plus 1 in stubbed `BugReporter.cs`) for **7 concrete DTOs** (`GameData`, `SettingData`, `DataSaver.FlagsBundle`, `GameFlagBase<bool/int/float/string>.Data`). Replaced by a ~150-line clean-room typed JSON serializer — zero reflection, zero DLR/`DynamicProxy`, zero `MakeGenericType`, 100% PC JSON save compatible.
+  - **`SaveCrypto` (`Aes.Create`):** `SaveCrypto.Decrypt` already accepts plaintext JSON directly. Write plaintext on Vita (or add a ~100-line pure-C# AES-256-CBC helper if importing encrypted `ENC1:` PC saves) — zero `System.Security.Cryptography` needed.
+  - **`Unity.Postprocessing.Runtime` (PPv2, 156 KiB):** **Stubbed/no-op at port level** (already off on Vita) — eliminates implementing Unity's entire `CommandBuffer` engine subsystem!
+  - **`Unity.2D.SpriteShape.Runtime`, `Unity.2D.Animation.Runtime`, `Unity.Burst`, `Unity.Collections`, `Unity.Mathematics`, `Unity.2D.Common.Runtime` (~1.6 MiB + `lib_burst_generated.dll`):** **Dropped completely** via lightweight pure-C# managed stand-ins for the 109 static shapes and 12 Queen `WhiteLine` sprites (no native `SpriteShapeUtility`/`SpriteRendererDataAccessExtensions` required in Radical).
+  - **`InControl.dll` (577 KiB + 16 native P/Invokes):** Replaced with a lean managed `InControl` shim over `UnityEngine.Input` (matching `t2d-radical`'s pattern) + MIT `RubVitaInputDevice` mapping.
+  - **`Coffee.UIParticle` (319 instances):** Stub/no-op during M1–M2 (removes `ParticleSystemRenderer.BakeMesh` from the critical path; optional M4 polish).
+  - **`VideoPlayer` (8 tutorial clips):** Port-level still-frame/sprite shim — zero native H.264 `VideoPlayer` needed in Radical.
+  - **Store / telemetry / Windows hacks:** Stub/drop `com.rlabrecque.steamworks.net`, `Mixpanel`, `DiscordWebhook`, `BugReporter`, and **`ProtonQuitCrashFix.Apply`** (`kernel32.dll` live-code patcher — stub from day 1 on both PC and Vita!).
 
 ### Native P/Invokes (`ImplMap` Audit)
 | Managed DLL | Native Module | Imports | Port Action |
@@ -74,7 +81,7 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
 2. **Input & Menus:** `compat/Input.cs` & `rewriter/Input.cs` (`RubVitaInputDevice`), `compat/Menus.cs` & `rewriter/Menus.cs` (`VitaSettingsMenu`, `PlotWalkArrives`).
 3. **Game Bugs & IL/Lock Optimizations:**
    - `TalkNodeListenerFirst` (Witch/cutscene dialogue deadlock), `RouteForceFriction` (knockback friction >62.5 ms), `PlotWalkArrives` (MirrorRoom snag), `ProtonQuitCrashFix` stub.
-   - `TrimUniTaskRecursion`, `TrimUniTaskWhenAll`, `TrimJsonConverters` (~134 MB less generated C++!), plus new **`TrimJsonDynamic`** (cuts `JObject` `IDynamicMetaObjectProvider`/DLR path that `dn2cpp` refuses).
+   - `TrimUniTaskRecursion`, `TrimUniTaskWhenAll` (note: `TrimJsonConverters` / `TrimJsonDynamic` are no longer even needed once `Newtonsoft.Json.dll` is replaced by the 7-DTO typed JSON serializer!).
    - `rewriter/Locks.cs` & `compat/Locks.cs` (`ElideMainThreadLocks` — Rubinite takes 150–220 locks/frame, mostly `SingletonPrefab<T>.Instance`, and `dn2cpp`'s `Monitor` takes a striped mutex + `unordered_map` + monitor mutex!).
 4. **Performance & Memory Blueprint:** `compat/BlendModesVita.cs` (Switch no-grab shaders), `Fire_BakedNoise`, `WaterCaustic` off, `Perf3`/`Perf4` (`RestoreSwitchCuts`), `Perf9.cs` (physics pair/layer culling), `compat/Render.cs` (static sprite batching), `scene_rules.py` (prunes 199k inactive objects), `font_rules.py` (`Cubic_11_1` 8192² & Korean atlas trimming), `FrameCosts.cs` (`-rub-bench`), `perf_survey.py` / `render_survey.py` / `memory_budget.py`, `docs/performance.md` measurement protocol.
 5. **Managed Stand-ins (note native gap):** `standins/SpriteShape.cs` & `standins/SpriteSkin.cs` eliminate Burst/Collections/Mathematics — since Radical lacks Unity 2018.2's native `SpriteShapeUtility.Generate` and `SpriteRendererDataAccessExtensions`, add managed geometry generation or thin native helpers.
@@ -99,8 +106,8 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
    - Port-side Vita swaps for GPU killers (`Fire_BakedNoise`, `WaterCaustic` off, Switch no-grab `BlendModes`).
 4. **Whole-Texture Serialized `Texture2D` Substitution:**
    - Intercept `Texture2D::load_source` before `.resS` reads using a versioned source keyed by `(build, asset_file_id, path_id)` — keeping logical dimensions, tight `Sprite.m_RD` UVs, tiled UI, mip/wrap, and TMP `Alpha8`/`R8` swizzling intact. Gate GXM `R8` render targets (`LightingMap`) and stencil (`SpriteMask` / uGUI `Mask`) explicitly.
-5. **Radical Engine Scope (~12 generic subsystems, ordered by leverage):**
-   `Object/Lifecycle/Serialization` → `uGUI/RectTransform/Text+TMP` → `Sprites/Masks/Materials/RTs` → `Animator (incl. managed fields, colliders, MPB, root motion)` → `Box2D Physics2D` → `PlayableDirector/Timeline` → `Particles/BakeMesh/Trail/Line` → `Audio scheduling/FSB5` → `Hybrid DXBC→Cg + Serialized Texture2D Pack`.
+5. **Radical Engine Scope (trimmed to core reusable 2D Unity pillars, ordered by leverage):**
+   `Object/Lifecycle/Serialization` → `uGUI/RectTransform/Text+TMP` → `Sprites/Masks/Materials/RTs` → `Animator (incl. managed fields, colliders, MPB, root motion)` → `Box2D Physics2D` → `PlayableDirector/Timeline` → `Particles/Trail/Line` → `Audio scheduling/FSB5` → `Hybrid DXBC→Cg + Serialized Texture2D Pack`. *(No `CommandBuffer`, no `VideoPlayer`, no `BakeMesh` on the critical path, no `SpriteShape`/`SpriteSkin` native C++, no `Newtonsoft`/DLR/crypto in `dn2cpp`.)*
 
 ---
 
@@ -115,8 +122,8 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
 
 ### Parallel De-Risk Tracks (Run Alongside M0!)
 - **Track D0 (`dn2cpp` x64 + ARMv7 Vita Gate):**
-  - Update `RadicalBackend.cs` for multi-assembly rooting, `UnityEngine.UI` + all missing MonoBehaviour/Physics2D/UI/Animation/Playable messages, scene/IL name scanner for `UnityEvent`/`SendMessage`/`Invoke`/`DOTween`/`PugTool` reflection roots, save DTO roots (`GameData`, `SettingData`, `FlagsBundle`, `GameFlagBase<T>`), and `TrimJsonDynamic` + `TrimUniTask*` + `TrimJsonConverters`.
-  - **Executable gates:** (1) 0 `dn2cpp` refusals + triaged `reflection-unrecognized.tsv`; (2) `UniTask` PlayerLoop + `Newtonsoft.Json` + **`SaveCrypto` (`Aes.Create()`)** decrypt/encrypt round-trip on an existing save + `I2.Loc` culture switch + `UnityEvent` (0-arg & object-arg); (3) ARMv7 `eboot.bin` `.text` size measured + `-rub-bench` microbenchmark VPK run on `.139` (lock, `GetComponent`, interface/generic calls, GC pause) to verify `ElideMainThreadLocks`.
+  - Update `RadicalBackend.cs` for multi-assembly rooting, `UnityEngine.UI` + all missing MonoBehaviour/Physics2D/UI/Animation/Playable messages, scene/IL name scanner for `UnityEvent`/`SendMessage`/`Invoke`/`DOTween`/`PugTool` reflection roots, plus `TrimUniTask*` and the port's typed 7-DTO JSON save serializer (dropping `Newtonsoft.Json.dll` completely!).
+  - **Executable gates:** (1) 0 `dn2cpp` refusals + triaged `reflection-unrecognized.tsv`; (2) `UniTask` PlayerLoop + typed JSON save round-trip (plaintext & optional pure-C# AES-256-CBC `ENC1:` PC save import) + `I2.Loc` culture switch + `UnityEvent` (0-arg & object-arg); (3) ARMv7 `eboot.bin` `.text` size measured + `-rub-bench` microbenchmark VPK run on `.139` (lock, `GetComponent`, interface/generic calls, GC pause) to verify `ElideMainThreadLocks`.
 - **Track A0 (Audio Gate):**
   - Multi-subsound RIFF/FSB5 offset reader in `fsb5.cpp` + `AudioSource.pitch` / `SetScheduledEndTime` + `Radical.Audio.CreateFsb5Clip`.
   - **Gate:** All 1,638 subsounds decode with sample-accurate length clamp; seek & loop-region test passes; concurrent Vorbis CPU benchmark run on `.139`.
@@ -131,7 +138,7 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
   - **Box2D v2.4 (`runtime/physics2d/`):** `Physics2DSettings` (`autoSyncTransforms=false`, 8/3 iters, layer matrix), `Rigidbody2D`, `Box`/`Polygon` (validating concave/self-crossing paths)/`Circle`/`CapsuleCollider2D`, `PlatformEffector2D`, queries (`Raycast`/`Overlap*`/`Cast`), `OnTrigger*2D`/`OnCollision*2D`.
   - **`AnimationModule`:** `6000.3` `AnimationClip` (incl. baked `pptrCurveMapping` sprite swaps, **2,384 MonoBehaviour field curves**, **collider shape curves**, **material property curves**, **root-motion `Animator.velocity`/`OnAnimatorMove`**), `AnimatorController`/`OverrideController`, blend trees.
   - **`DirectorModule`:** Full `PlayableGraph` (`AnimationTrack`s, `CinemachineShot`, `FMODEventTrack`, `SignalTrack`, `m_ExposedReferences`).
-  - **VFX:** `ParticleSystem` + `Renderer` + `BakeMesh` (`Coffee.UIParticle`), `TrailRenderer`, `LineRenderer`.
+  - **VFX:** `ParticleSystem` + `Renderer`, `TrailRenderer`, `LineRenderer` (`Coffee.UIParticle` stubbed until optional M4 polish).
 - **Port Repo (`xob0t/rubinite-radical`):**
   - Port MIT FMOD shim (`FmodNative`/`FmodRuntime`/`FmodInstance` + `events.json`), MIT bug fixes (`TalkNodeListenerFirst`, `RouteForceFriction`, `PlotWalkArrives`), `VideoPlayer` stills, and **MIT `Autoplay.cs` (stripped of `Diag`)** right here in M2.
 - **PC Gate:** **`GhostLevel` first** (only 197 active objects, 2 light masks) via `ApplicationCore.LoadLevel` — bot drops boss HP, `speed=` within 3% of real time, non-silent WAV mix, 0 exceptions; then `BeastLevel` + Timeline `AnimationTrack`s + particles.
@@ -140,7 +147,7 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
 ### M3 — Full Game Coverage on PC
 - Complete `Tilemap` edge cases, `SpriteShape`/`SpriteSkin` stand-in generators (Queen's `WhiteLine`), `SliceScreenCore` RT capture, scene-unload memory hygiene across all 51 scenes.
 - Port MIT `MultiRun.cs` + `GameSpeed.cs` + `SpeedRef.cs` into `coverage/`.
-- **Gate:** Automated PC coverage passes **all 9 bosses** (`BeastLevel`, `GuardianLevel`, `GhostLevel`, `EyesTreeLevel`, `MasterLevel`, `NestlingLevel`, `PlagueRootLevel`, `QueenLevel`, `WitchLevel`), `TutorialLevel` (lessons 1–5 → hub), `NamelessChurch` hub, `MirrorRoom` memory cutscene, `KingdomDoor`, and encrypted `Newtonsoft.Json` save/reload roundtrip with 0 managed exceptions.
+- **Gate:** Automated PC coverage passes **all 9 bosses** (`BeastLevel`, `GuardianLevel`, `GhostLevel`, `EyesTreeLevel`, `MasterLevel`, `NestlingLevel`, `PlagueRootLevel`, `QueenLevel`, `WitchLevel`), `TutorialLevel` (lessons 1–5 → hub), `NamelessChurch` hub, `MirrorRoom` memory cutscene, `KingdomDoor`, and typed JSON save/reload roundtrip with 0 managed exceptions.
 
 ### M4 — Full PS Vita Hardware Polish, LiveArea & Trophies
 - Complete hybrid DXBC→Cg shader pack + serialized `Texture2D` pack + MIT Vita perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic` off, half-res RTs, `LightMaskCamera` throttle, `Perf9` physics culling, static sprite batching, 199k inactive object pruning, `Cubic_11`/`fusion-pixel` font atlas trimming).
