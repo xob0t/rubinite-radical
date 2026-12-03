@@ -37,7 +37,7 @@ static class Platform
         "Coffee.UIParticle",
     };
 
-    static readonly string[] ForbiddenNative = { "kernel32", "steam_api" };
+    static readonly string[] ForbiddenNative = { "kernel32", "steam_api", "InControlNative", "XInputInterface" };
 
     static readonly string[] Pp2StubWholeTypes =
     {
@@ -56,6 +56,11 @@ static class Platform
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
+        if (string.Equals(module.Assembly.Name.Name, "InControl", StringComparison.OrdinalIgnoreCase))
+            return StripInControlNative(module, log, errors);
+        if (string.Equals(module.Assembly.Name.Name, "Assembly-CSharp-firstpass", StringComparison.OrdinalIgnoreCase))
+            return StripFirstpassOnlineServices(module, log, errors);
+
         int sites = 0;
         sites += StubProtonQuitCrashFix(module, log, errors);
         sites += StubMixpanel(module, log, errors);
@@ -109,6 +114,240 @@ static class Platform
     }
 
     // ---------------------------------------------------------------- 1. ProtonQuitCrashFix (P0 safety)
+
+    static int StripFirstpassOnlineServices(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        // I2.Loc's online Google Translate jobs pull UnityWebRequest.Post -> WWWForm ->
+        // WWWTranscoder.SevenBitClean -> RuntimeHelpers.OffsetToStringData, which dn2cpp strings
+        // can't serve. The HTTP jobs are born Failed (with an error message) and report Failed;
+        // TranslationJob_Main keeps its real logic, so it falls through POST -> GET, reports
+        // Failed, and invokes the caller's callback with the error. Local I2.Loc tables and
+        // GoogleTranslation.TitleCase / UppercaseFirst are untouched.
+        string[] stubTypes =
+        {
+            "I2.Loc.TranslationJob_POST",
+            "I2.Loc.TranslationJob_GET",
+            "I2.Loc.TranslationJob_WEB",
+            "I2.Loc.TranslationJob_WWW",
+        };
+        TypeDefinition jobBase = AllTypes(module.Types).FirstOrDefault(t => t.FullName == "I2.Loc.TranslationJob");
+        FieldDefinition jobState = jobBase == null ? null : jobBase.Fields.FirstOrDefault(f => f.Name == "mJobState");
+        int failed;
+        if (jobState == null || !TryEnumValue(jobState.FieldType, "Failed", out failed))
+        {
+            errors.Add("platform: I2.Loc.TranslationJob.mJobState / eJobState.Failed not found");
+            return 0;
+        }
+        int sites = 0;
+        foreach (string fullName in stubTypes)
+        {
+            TypeDefinition type = AllTypes(module.Types).FirstOrDefault(t => t.FullName == fullName);
+            if (type == null)
+            {
+                errors.Add("platform: missing " + fullName);
+                continue;
+            }
+            FieldDefinition errorField = type.Fields.FirstOrDefault(f => f.Name == "mErrorMessage" && f.FieldType.MetadataType == MetadataType.String);
+            foreach (MethodDefinition m in type.Methods)
+            {
+                if (!m.HasBody) continue;
+                if (m.IsConstructor && !m.IsStatic)
+                {
+                    MethodReference baseCtor = FindBaseDefaultCtor(module, type);
+                    ILProcessor il = ResetBody(m);
+                    if (baseCtor != null)
+                    {
+                        il.Emit(OpCodes.Ldarg_0);
+                        il.Emit(OpCodes.Call, baseCtor);
+                    }
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldc_I4, failed);
+                    il.Emit(OpCodes.Stfld, module.ImportReference(jobState));
+                    if (errorField != null)
+                    {
+                        il.Emit(OpCodes.Ldarg_0);
+                        il.Emit(OpCodes.Ldstr, "Online translation is not available");
+                        il.Emit(OpCodes.Stfld, errorField);
+                    }
+                    il.Emit(OpCodes.Ret);
+                }
+                else if (m.Name == "GetState" && m.Parameters.Count == 0)
+                {
+                    ILProcessor il = ResetBody(m);
+                    il.Emit(OpCodes.Ldc_I4, failed);
+                    il.Emit(OpCodes.Ret);
+                }
+                else
+                {
+                    StubDefaultBody(m, module);
+                }
+                log.Add("PLATFORM firstpass stub " + m.FullName);
+                sites++;
+            }
+        }
+        sites += FinishFailedTranslationMain(module, jobState, failed, errors);
+        // Also stub I2.Loc Google Sheets online sync methods (never used offline; pulls WWWForm -> OffsetToStringData).
+        var stubMethods = new[]
+        {
+            new[] { "I2.Loc.LanguageSourceData", "Export_Google_CreateWWWcall" },
+            new[] { "I2.Loc.LanguageSourceData", "Import_Google_CreateWWWcall" },
+            new[] { "I2.Loc.I2Utils", "SendWebRequest" },
+        };
+        foreach (string[] pair in stubMethods)
+        {
+            TypeDefinition type = AllTypes(module.Types).FirstOrDefault(t => t.FullName == pair[0]);
+            if (type == null) continue;
+            foreach (MethodDefinition m in type.Methods)
+            {
+                if (m.Name != pair[1] || !m.HasBody) continue;
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM firstpass stub " + m.FullName);
+                sites++;
+            }
+        }
+        foreach (TypeDefinition type in AllTypes(module.Types))
+        {
+            if (type.FullName.Contains("I2.Loc.LanguageSourceData/<Import_Google_Coroutine>"))
+            {
+                foreach (MethodDefinition m in type.Methods)
+                {
+                    if (m.Name == "MoveNext" && m.HasBody)
+                    {
+                        StubDefaultBody(m, module);
+                        log.Add("PLATFORM firstpass stub " + m.FullName);
+                        sites++;
+                    }
+                }
+            }
+        }
+        return sites;
+    }
+
+    // I2's TranslationJob_Main.GetState invokes the callback when its last HTTP job fails, but
+    // leaves its own state Running, so GoogleTranslation.ForceTranslate would spin forever (the
+    // shipped game does the same offline). Once every sub-job is gone, report Failed instead.
+    static int FinishFailedTranslationMain(ModuleDefinition module, FieldDefinition jobState, int failed, List<string> errors)
+    {
+        TypeDefinition main = AllTypes(module.Types).FirstOrDefault(t => t.FullName == "I2.Loc.TranslationJob_Main");
+        MethodDefinition getState = main == null ? null : main.Methods.FirstOrDefault(m => m.Name == "GetState" && m.HasBody);
+        string[] subJobs = { "mWeb", "mPost", "mGet" };
+        FieldDefinition[] fields = main == null ? new FieldDefinition[0]
+            : subJobs.Select(n => main.Fields.FirstOrDefault(f => f.Name == n)).ToArray();
+        if (getState == null || fields.Any(f => f == null))
+        {
+            errors.Add("platform: I2.Loc.TranslationJob_Main.GetState or its sub-job fields not found");
+            return 0;
+        }
+        ILProcessor il = getState.Body.GetILProcessor();
+        int patched = 0;
+        foreach (Instruction ret in getState.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList())
+        {
+            Instruction prev = ret.Previous;
+            if (prev == null || prev.OpCode != OpCodes.Ldfld || ((FieldReference)prev.Operand).Name != jobState.Name)
+                continue;
+            // stack: state. Running (0) with no sub-job left -> Failed; anything else unchanged.
+            var done = Instruction.Create(OpCodes.Ret);
+            var running = Instruction.Create(OpCodes.Ldc_I4_0);
+            var seq = new List<Instruction>
+            {
+                Instruction.Create(OpCodes.Dup),
+                Instruction.Create(OpCodes.Brtrue, done),
+                Instruction.Create(OpCodes.Pop),
+            };
+            foreach (FieldDefinition f in fields)
+            {
+                seq.Add(Instruction.Create(OpCodes.Ldarg_0));
+                seq.Add(Instruction.Create(OpCodes.Ldfld, f));
+                seq.Add(Instruction.Create(OpCodes.Brtrue, running));
+            }
+            seq.Add(Instruction.Create(OpCodes.Ldc_I4, failed));
+            seq.Add(Instruction.Create(OpCodes.Ret));
+            seq.Add(running);
+            seq.Add(Instruction.Create(OpCodes.Ret));
+            foreach (Instruction i in seq)
+            {
+                il.InsertBefore(ret, i);
+            }
+            il.Replace(ret, done);
+            patched++;
+        }
+        if (patched != 1)
+            errors.Add("platform: expected one `return mJobState` in TranslationJob_Main.GetState, patched " + patched);
+        getState.Body.MaxStackSize = Math.Max(getState.Body.MaxStackSize, 2);
+        return patched;
+    }
+
+    static bool TryEnumValue(TypeReference enumType, string name, out int value)
+    {
+        value = 0;
+        TypeDefinition td = enumType.Resolve();
+        FieldDefinition f = td != null && td.IsEnum ? td.Fields.FirstOrDefault(x => x.IsStatic && x.Name == name) : null;
+        if (f == null || f.Constant == null) return false;
+        value = Convert.ToInt32(f.Constant);
+        return true;
+    }
+
+    static MethodReference FindBaseDefaultCtor(ModuleDefinition module, TypeDefinition type)
+    {
+        TypeReference bt = type.BaseType;
+        if (bt == null) return null;
+        TypeDefinition btd = bt.Resolve();
+        if (btd != null)
+        {
+            MethodDefinition ctor = btd.Methods.FirstOrDefault(x => x.IsConstructor && !x.IsStatic && x.Parameters.Count == 0);
+            if (ctor != null) return module.ImportReference(ctor);
+        }
+        return null;
+    }
+
+    static int StripInControlNative(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        int sites = 0;
+        foreach (TypeDefinition type in AllTypes(module.Types))
+        {
+            foreach (MethodDefinition m in type.Methods)
+            {
+                bool isForbiddenPInvoke = m.HasPInvokeInfo && m.PInvokeInfo.Module != null &&
+                    (m.PInvokeInfo.Module.Name.StartsWith("InControlNative", StringComparison.OrdinalIgnoreCase) ||
+                     m.PInvokeInfo.Module.Name.StartsWith("XInputInterface", StringComparison.OrdinalIgnoreCase));
+                bool isNativeManagerMethod = !m.IsConstructor &&
+                    (type.FullName == "InControl.NativeInputDeviceManager" ||
+                     type.FullName == "InControl.XInputDeviceManager");
+                if (!isForbiddenPInvoke && !isNativeManagerMethod) continue;
+
+                if (m.HasPInvokeInfo)
+                {
+                    m.PInvokeInfo = null;
+                    m.Attributes &= ~MethodAttributes.PInvokeImpl;
+                    m.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+                }
+                if (m.MethodReturnType.HasMarshalInfo) m.MethodReturnType.MarshalInfo = null;
+                foreach (ParameterDefinition p in m.Parameters)
+                    if (p.HasMarshalInfo) p.MarshalInfo = null;
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM incontrol stub " + m.FullName);
+                sites++;
+            }
+        }
+        for (int i = module.ModuleReferences.Count - 1; i >= 0; i--)
+        {
+            string modName = module.ModuleReferences[i].Name;
+            if (modName.StartsWith("InControlNative", StringComparison.OrdinalIgnoreCase) ||
+                modName.StartsWith("XInputInterface", StringComparison.OrdinalIgnoreCase))
+            {
+                log.Add("PLATFORM removed module reference " + modName);
+                module.ModuleReferences.RemoveAt(i);
+            }
+        }
+        foreach (TypeDefinition type in AllTypes(module.Types))
+            foreach (MethodDefinition m in type.Methods)
+                if (m.HasPInvokeInfo && m.PInvokeInfo.Module != null &&
+                    ForbiddenNative.Any(p => m.PInvokeInfo.Module.Name.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+                    errors.Add("platform: forbidden P/Invoke remains: " + m.FullName + " -> " + m.PInvokeInfo.Module.Name);
+        if (sites < 16)
+            errors.Add("platform: expected >= 16 InControl native stubs, got " + sites);
+        return sites;
+    }
 
     static int StubProtonQuitCrashFix(ModuleDefinition module, List<string> log, List<string> errors)
     {

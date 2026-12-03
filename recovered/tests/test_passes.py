@@ -32,6 +32,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 static class PassTestDriver
 {
@@ -132,6 +133,46 @@ static class PassTestDriver
             var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
             if (pinvokes.Count > 0)
                 throw new Exception("Written FMODUnity still has P/Invokes: " + pinvokes.Count);
+        }
+
+        // 5b. InControl: Platform (strip 16 InControlNative + XInputInterface P/Invokes + CheckPlatformSupport)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "InControl.dll"), managed);
+            int sites = RunPass("Platform(InControl)", mod, Platform.Run);
+            if (sites < 16) throw new Exception("Expected >= 16 InControl stub sites, got " + sites);
+            string outPath = Path.Combine(outDir, "InControl.dll");
+            mod.Write(outPath);
+
+            ModuleDefinition check = ReadMod(outPath, managed);
+            var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
+            if (pinvokes.Count > 0)
+                throw new Exception("Written InControl still has P/Invokes: " + pinvokes.Count);
+        }
+
+        // 5c. Assembly-CSharp-firstpass: Platform. I2.Loc's HTTP translation jobs are born Failed and
+        // report Failed, and TranslationJob_Main reports Failed once its sub-jobs are gone, so neither
+        // ForceTranslate's busy-wait nor WaitForTranslations spins on Running forever.
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "Assembly-CSharp-firstpass.dll"), managed);
+            RunPass("Platform(firstpass)", mod, Platform.Run);
+            FieldDefinition state = mod.GetType("I2.Loc.TranslationJob").Fields.First(f => f.Name == "mJobState");
+            int failed = Convert.ToInt32(state.FieldType.Resolve().Fields.First(f => f.Name == "Failed").Constant);
+            Func<Instruction, bool> isFailed = i => i.OpCode == OpCodes.Ldc_I4 && (int)i.Operand == failed;
+            foreach (string job in new[] { "POST", "GET", "WEB", "WWW" })
+            {
+                TypeDefinition t = mod.GetType("I2.Loc.TranslationJob_" + job);
+                foreach (MethodDefinition ctor in t.Methods.Where(m => m.IsConstructor && !m.IsStatic))
+                    if (!ctor.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && ((FieldReference)i.Operand).Name == "mJobState" && isFailed(i.Previous)))
+                        throw new Exception(t.Name + " ctor must set mJobState = Failed");
+                MethodDefinition gs = t.Methods.FirstOrDefault(m => m.Name == "GetState");
+                if (gs != null && !(gs.Body.Instructions.Count == 2 && isFailed(gs.Body.Instructions[0])))
+                    throw new Exception(t.Name + ".GetState must return Failed");
+            }
+            MethodDefinition mainGs = mod.GetType("I2.Loc.TranslationJob_Main").Methods.First(m => m.Name == "GetState");
+            if (!mainGs.Body.Instructions.Any(i => isFailed(i) && i.Next != null && i.Next.OpCode == OpCodes.Ret))
+                throw new Exception("TranslationJob_Main.GetState must report Failed once its sub-jobs are gone");
+            if (!mainGs.Body.Instructions.Any(i => i.OpCode == OpCodes.Newobj))
+                throw new Exception("TranslationJob_Main.GetState must keep its real POST -> GET fallback");
         }
 
         // 6. Verify every RubCompat / RubFmod call emitted into Assembly-CSharp, PugTool, and FMODUnity binds cleanly
