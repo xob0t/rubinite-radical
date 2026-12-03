@@ -134,6 +134,20 @@ static class PassTestDriver
                 throw new Exception("Written FMODUnity still has P/Invokes: " + pinvokes.Count);
         }
 
+        // 5b. InControl: Platform (strip 16 InControlNative + XInputInterface P/Invokes + CheckPlatformSupport)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "InControl.dll"), managed);
+            int sites = RunPass("Platform(InControl)", mod, Platform.Run);
+            if (sites < 16) throw new Exception("Expected >= 16 InControl stub sites, got " + sites);
+            string outPath = Path.Combine(outDir, "InControl.dll");
+            mod.Write(outPath);
+
+            ModuleDefinition check = ReadMod(outPath, managed);
+            var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
+            if (pinvokes.Count > 0)
+                throw new Exception("Written InControl still has P/Invokes: " + pinvokes.Count);
+        }
+
         // 6. Verify every RubCompat / RubFmod call emitted into Assembly-CSharp, PugTool, and FMODUnity binds cleanly
         // against the compiled RubCompat.dll (exact method name + return type + parameter types).
         if (args.Length >= 3 && File.Exists(args[2]))

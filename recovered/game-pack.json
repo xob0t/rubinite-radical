@@ -184,6 +184,9 @@
     },
     {
       "name": "Assembly-CSharp-firstpass",
+      "passes": [
+        "Platform"
+      ],
       "forbid_native": [
         "steam_api64",
         "fmodstudio",
@@ -235,6 +238,16 @@
       ],
       "forbid_native": [
         "fmodstudio"
+      ]
+    },
+    {
+      "name": "InControl",
+      "passes": [
+        "Platform"
+      ],
+      "forbid_native": [
+        "InControlNative",
+        "XInputInterface"
       ]
     },
     {

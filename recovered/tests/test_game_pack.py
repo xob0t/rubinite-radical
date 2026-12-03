@@ -36,6 +36,7 @@ REQUIRED_ACTIVE_ASSEMBLIES = {
     "UniTask",
     "Cinemachine",
     "FMODUnity",
+    "InControl",
     "DOTween",
     "Unity.Timeline",
     "Febucci.TextAnimator.Runtime",
