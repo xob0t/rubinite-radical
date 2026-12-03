@@ -4,23 +4,29 @@ This repo's own code is MIT (LICENSE). Game-specific knowledge and MIT-licensed 
 may be adapted from the earlier Rubinite Vita port (`rubinite-vita`, MIT) and `t2d-radical` /
 `katana-zero-vita` (MIT), with credit in each file and listed below.
 
-Nothing from the game, nor from Unity's or Sony's installers, nor from GPL-3.0 `vita-port-kit`
-(`vitakit`) or `uscsandbox` patches is permitted in this repository.
+STRICT LICENSE BOUNDARY — NEVER COPY INTO THIS REPO OR RADICAL:
+- Anything from `vita-port-kit` (`vitakit` / `kit:*` files, GPL-3.0);
+- `rubinite-vita`'s `compat/Diag.cs`, `Saves.cs`, `Gc.cs`, `ApiShims.cs`, `ProbeFiles.cs`
+  (they are `partial` halves of GPL `kit:` files);
+- `kit:compat/Video.cs`, `tools/downgrade/patches/uscsandbox-*.patch`, or `assetripper-*.patch` (GPL-3.0);
+- Anything from the game install, Unity's installers, or Sony's SDK.
 
 ==============================================================================
 Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
-  Planned / credited MIT reuse (excluding all `kit:*` / `vita-port-kit` and
-  `uscsandbox` GPL-3.0 files):
+  Planned / credited standalone MIT reuse:
   - FMOD Studio 2.3.8 bank parser & pure-C# runtime shim (`fmod_bank.py`,
     `fmod_rules.py`, `FmodNative.cs`, `FmodRuntime.cs`, `FmodInstance.cs`);
-  - InControl Vita pad device (`RubVitaInputDevice`);
+  - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
   - SpriteShape and 2D Animation (`SpriteSkin`) managed stand-ins;
-  - Game-specific bug fixes (`TalkNodeListenerFirst`, `RouteForceFriction`,
-    `PlotWalkArrives`, `ProtonQuitCrashFix`, `TrimUniTask*`, `TrimJsonConverters`),
-    Vita menu/perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,
-    font atlas trimming), and LiveArea recipe;
-  - Fight autoplay & multi-run verification harness (`Autoplay.cs`, `MultiRun.cs`,
-    `GameSpeed.cs`, `SpeedRef.cs`).
+  - Game-specific bug fixes & code-size/lock passes (`TalkNodeListenerFirst`,
+    `RouteForceFriction`, `PlotWalkArrives`, `ProtonQuitCrashFix`,
+    `TrimUniTask*`, `TrimJsonConverters`, `rewriter/Locks.cs`, `compat/Locks.cs`),
+    Vita menu & perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,
+    `Perf3`/`Perf4`/`Perf9`, `compat/Render.cs`, `scene_rules.py`, `font_rules.py`),
+    and LiveArea recipe;
+  - Fight autoplay & measurement harness (`Autoplay.cs` with `Diag` stripped,
+    `MultiRun.cs`, `GameSpeed.cs`, `SpeedRef.cs`, `Phases.cs`, `FrameCosts.cs`,
+    `docs/performance.md` measurement protocol).
 ==============================================================================
 
 MIT License

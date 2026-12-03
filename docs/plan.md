@@ -2,18 +2,23 @@
 
 Architecture and milestone plan for bringing **Rubinite** (Steam build `26734516`, Unity `6000.3.23f1`, Mono, Built-in Render Pipeline) to PC and PS Vita on [Radical](https://github.com/xob0t/radical), reusing game knowledge and MIT-licensed components from `xob0t/rubinite-vita`.
 
-> **Goal:** 60 fps playable Rubinite on real PS Vita hardware (`192.168.1.139`) with zero Unity runtime/IL2CPP (`dn2cpp` clean-room AOT + open `vitasdk`), plus a self-contained browser VPK builder — while landing the generic 2D Unity engine subsystems in `xob0t/radical` needed for modern Unity 2D games (including Hollow Knight afterward).
+Synthesized from three independent read-only audits of the Steam install, `rubinite-vita`, and `radical` (`main`).
+
+> **Goal:** Playable Rubinite on real PS Vita hardware (`192.168.1.139`) with zero Unity runtime/IL2CPP (`dn2cpp` clean-room AOT + open `vitasdk`), hitting a **locked 30 fps (`p95 < 33 ms`) exit gate** across all fights and hub with **60 fps stretch targets per fight** — while landing the generic 2D Unity engine subsystems in `xob0t/radical` needed for modern Unity 2D games (including Hollow Knight afterward).
 
 ---
 
-## 1. Game Profile (Measured from Steam Build `26734516`)
+## 1. Verified Game Profile (Steam Build `26734516`)
 
 ### Engine, Scripting & Render Pipeline
-- **Unity version:** `6000.3.23f1` (serialized file format `v22`, `m_EnableTypeTree = False`, target `StandaloneWindows64`, D3D11/D3D12).
-- **Scripting backend:** **Mono** (`MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll`). Real .NET IL ships in `Rubinite_Data/Managed/` — **no Rewind IL decompilation is needed**.
-- **Render pipeline:** **Built-in Render Pipeline (BiRP)** — *not* URP (`GraphicsSettings.m_CustomRenderPipeline` is null; `Unity.RenderPipelines.Universal.Runtime.dll` is absent).
-  - Lighting uses BiRP multi-camera composition: `LightMaskCamera` renders light-mask sprites into an `R8` `LightingMap` `RenderTexture`, composited by `AmplifyColorEffect` LUT post-pass, plus PPv2 (`Unity.Postprocessing.Runtime`), `BlendModes` (`GrabPass`), `2DxFX`, and 22 BiRP-targeted `Shader Graphs/*`.
-- **App metadata:** `Cup Dog Games` / `Rubinite`, `gc-max-time-slice=3`, `build-guid=da028e0a7f9c4c06bbfea077a93a8eb3`.
+- **Unity version:** `6000.3.23f1` (stripped serialized format `v22`, `m_EnableTypeTree = False`, target `StandaloneWindows64`, D3D11/D3D12).
+  - **Real `6000.0 → 6000.3` deltas:** introduces `UnityEngine.EntityId`; `Physics2DSettings.m_PhysicsLowLevelSettings`; `SpriteRenderer`/`SpriteMask` `m_ForceMeshLod` & `m_MeshLodSelectionBias`; `Shader.m_AssetLocalIdentifierInFile`; `AnimatorController` `m_EntityIdValues`; `PlayerSettings` hits EOF under UnityPy's `6000.3.20f1` TPK (fallback to `app.info`).
+  - **Already handled / non-risks:** `TimeManager` rational timestep (`2,822,399 / 141,120,000` s) is already implemented in Radical (`runtime/serialize/classes.cpp:216-232`; the game also overwrites `fixedDeltaTime = 0.016` per frame). `AnimationClip` TPK layout is identical between `6000.0` and `6000.3` (`curveCount + discreteCurveCount + dense + const` verified exact across all 2,114 clips), and there are **0 `AnimationEvent`s** across all 2,114 clips.
+  - **Icall drift:** 264 of Radical's 278 icall names remain in `6000.3`, while 5 Unity icalls were removed (`AudioSource.set_resource_Injected`, `Material.CreateWithString`, `Matrix4x4.TRS_Injected`, `Quaternion.AngleAxis_Injected`, `Application.get_isEditor`). All parameter signatures must be re-checked against `6000.3`.
+- **Scripting backend:** **Mono** (`MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll`). Real .NET IL ships in `Rubinite_Data/Managed/` — **no Rewind IL decompilation needed**.
+- **Render pipeline:** **Built-in Render Pipeline (BiRP)** — *not* URP (`m_CustomRenderPipeline` is null; `Unity.RenderPipelines.Universal.Runtime` is absent; 127 `Unity.RenderPipelines.Core.Runtime` objects are only from an unused Rendering Debugger prefab and can be dropped).
+  - Lighting uses BiRP multi-camera composition: `LightMaskCamera` renders light-mask sprites into an `R8` `LightingMap` `RenderTexture`, composited by `AmplifyColorEffect` (`Assembly-CSharp-firstpass`), plus PPv2 (`Unity.Postprocessing.Runtime`, off on Vita), `BlendModes` (`GrabPass`), `2DxFX`, `AllIn1SpriteShader`, and 22 BiRP `Shader Graphs/*`.
+- **Steam install note:** The local Steam folder contains a Doorstop mod (`winhttp.dll`, `doorstop_config.ini`, `RubiniteUltrawideHook.dll`). Pinned game hashes still match, but any reference capture via `Rubinite.exe` will run that mod unless disabled.
 
 ### Build Identity Pins (Steam Build `26734516`)
 | File | Size (bytes) | SHA-256 |
@@ -24,130 +29,122 @@ Architecture and milestone plan for bringing **Rubinite** (Steam build `26734516
 | `Rubinite_Data/Managed/Assembly-CSharp.dll` | 1,359,360 | `5eae3b4bd0ea703c8978a1e63d9f65fdefb7fd4c1036b92e847f526813893f23` |
 | `Rubinite_Data/Managed/Assembly-CSharp-firstpass.dll` | 652,800 | `0d4fb0ec38cd265b259c5b6b950efc78d9cb7b466d3e83c5912e0589dcb86a0a` |
 
-### Managed Assemblies (`Rubinite_Data/Managed/`: 179 DLLs)
-- **83** `UnityEngine.*` modules, **22** BCL (`mscorlib`, `netstandard`, `System.*`, `Mono.*`), **74** game/package DLLs.
-- **51** of the 74 non-engine DLLs are unstripped editor/unused Mono packages (`Unity.VisualScripting.*`, `Unity.Services.*`, `Unity.RenderPipelines.*`, `MCPForUnity.Runtime`, `Sirenix.Serialization.*`, etc.) and are excluded from the build closure.
-- **~23 active game & middleware DLLs:**
-  - Game: `Assembly-CSharp`, `Assembly-CSharp-firstpass` (I2.Loc, BlendModes, 2DxFX), `PugTool`, `RubyTextMeshPro`, `AllIn1SpriteShaderAssembly`, `AmplifyColor`.
-  - Middleware: `InControl`, `Newtonsoft.Json`, `UniTask` (+ `.DOTween`, `.Linq`, `.TextMeshPro`), `Unity.TextMeshPro`, `Cinemachine`, `FMODUnity` (+ `FMODUnityResonance`), `DOTween`, `Unity.Postprocessing.Runtime`, `Unity.Timeline`, `Febucci.TextAnimator.Runtime`, `Coffee.UIParticle` (+ `.R`), `Unity.2D.Tilemap.Extras`, `Unity.2D.PixelPerfect`, `Sirenix.OdinInspector.Attributes`.
-  - Eliminated via MIT stand-ins: `Unity.2D.SpriteShape.Runtime`, `Unity.2D.Animation.Runtime`, `Unity.Burst`, `Unity.Collections`, `Unity.Mathematics`, `Unity.2D.Common.Runtime` (`lib_burst_generated.dll` not needed).
-  - Stubbed store/telemetry: `com.rlabrecque.steamworks.net` (40 MemberRefs in `Assembly-CSharp`), `Mixpanel`, `DiscordWebhook`.
+### True Active Assembly Closure (From Scene `MonoScript`s + References)
+Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. Seed reachability from serialized `MonoScript`s, `RuntimeInitializeOnLoads.json` (**62 entries** across all 5 load types `4→2→3→1→0`), persistent `UnityEvent`s, and reflection targets:
+- **Core game & active plugins:** `Assembly-CSharp`, `Assembly-CSharp-firstpass` (includes `I2.Loc`, `AmplifyColorEffect`, `BlendModes`, `2DxFX`), `PugTool`, `RubyTextMeshPro`, `AllIn1SpriteShaderAssembly`, **`UnityEngine.UI`** (35,310 serialized instances!), **`Unity.InternalAPIEngineBridge.004`** (referenced by TMP), `Unity.TextMeshPro`, `InControl`, `Newtonsoft.Json`, `UniTask` (~71 reachable `async` methods across game + UniTask), `Cinemachine`, `FMODUnity`, `DOTween`, `Unity.Postprocessing.Runtime` (PC only; stub/off on Vita), `Unity.Timeline`, `Febucci.TextAnimator.Runtime`, `Coffee.UIParticle`, `Unity.2D.Tilemap.Extras`, `Sirenix.OdinInspector.Attributes`.
+- **Empty / unreferenced DLLs to exclude:** `UniTask.Linq` (287 async state machines, 0 incoming refs), `UniTask.DOTween` (0 methods), `UniTask.TextMeshPro` (0 incoming refs), `AmplifyColor` (0 methods), `Coffee.UIParticle.R` (0 methods), `FMODUnityResonance` (0 refs/instances), `Unity.2D.PixelPerfect` (0 instances), `Unity.RenderPipelines.Core.Runtime` (only unused Rendering Debugger prefab).
+- **Eliminated via managed stand-ins:** `Unity.2D.SpriteShape.Runtime`, `Unity.2D.Animation.Runtime`, `Unity.Burst`, `Unity.Collections`, `Unity.Mathematics`, `Unity.2D.Common.Runtime` (`lib_burst_generated.dll` not needed).
+- **Stubbed store/telemetry/Windows hacks:** `com.rlabrecque.steamworks.net`, `Mixpanel`, `DiscordWebhook`, and **`ProtonQuitCrashFix.Apply`** (`kernel32.dll` live-code patcher — stub from day 1 on both PC and Vita!).
 
-### Native P/Invokes (`ImplMap` Audit Across All 74 Non-Engine DLLs)
+### Native P/Invokes (`ImplMap` Audit)
 | Managed DLL | Native Module | Imports | Port Action |
 |---|---|---:|---|
-| `Assembly-CSharp.dll` | `kernel32.dll` | 6 | **Stub/no-op `ProtonQuitCrashFix.Apply`** (patches `UnityPlayer.dll` in memory on Proton/Windows!). |
+| `Assembly-CSharp.dll` | `kernel32.dll` | 6 | **Stub `ProtonQuitCrashFix.Apply`** (type 3 `RuntimeInitializeOnLoad`). |
 | `FMODUnity.dll` | `fmodstudio` | 583 | Redirect 124 active calls to MIT `FmodNative.cs`; stub rest returning `RESULT.OK`. |
 | `InControl.dll` | `InControlNative`, `XInputInterface*` | 16 | Replace native backend with MIT `RubVitaInputDevice` over `UnityEngine.Input`. |
 | `com.rlabrecque.steamworks.net.dll` | `steam_api64`, `sdkencryptedappticket64` | 955 | Stub in platform pass; route `SteamUserStats.SetAchievement` to `Radical.Trophy.Unlock` on Vita. |
 
-### Data, Audio, Texture & Shader Footprint
-- **`Rubinite_Data/`:** `4,001.49 MiB` total (`51` scenes `level0..level50` = `140.5 MiB`, `51` `sharedassets*` = `263.4 MiB`, `46` `.resS` streaming blobs = `3,097.2 MiB`, `17` FMOD `.bank` files in `StreamingAssets/` = `211.3 MiB`).
-- **Audio (FMOD Studio 2.3.8):** All **1,638 subsounds** across the 16 sample banks are **FSB5 Codec 15 (FMOD Vorbis) at 48 kHz** (1,596 stereo, 42 mono) using **only 4 distinct Vorbis setup CRCs**: `0xc4c30a29` (2ch, 832x), `0x20591e7a` (2ch, 764x), `0xd6e0bbd4` (1ch, 30x), `0x355295ca` (1ch, 12x). Only 7 serialized Unity `AudioClip`s exist.
-- **Textures (`1,892` `Texture2D`):** `RGBA32` (1,284), `BC7` (193), `DXT5` (173), `RGB24` (88), `Alpha8` (84 — incl. 8192×8192 `Cubic_11_1` CJK font atlas), `DXT1` (44), `DXT5Crunched` (25), `DXT1Crunched` (1).
-- **Shaders (`290` `Shader`, D3D11 DXBC):** `2DxFX*` (156), `BlendModes/*` (29), `Hidden/PostProcessing/*` (24), `Shader Graphs/*` (22), `Hidden/*` (21), `Game/*` (6), `TextMeshPro/*` (4), `AllIn1SpriteShader/*` (3), etc. Only ~40–60 are active in gameplay once PPv2 is off and `BlendModes` use no-grab variants.
-- **Objects (`728,028` across 105 files, 75 ClassIDs):**
-  - Core: `GameObject` (201,979), `MonoBehaviour` (162,803), `Transform` (152,208), `Camera` (604), `Material` (726), `Shader` (290).
-  - 2D rendering: `SpriteRenderer` (64,291), `Sprite` (14,334), `SpriteMask` (1,551), `MeshRenderer` (2,091), `MeshFilter` (185), `SpriteShapeRenderer` (109), `Tilemap`/`TilemapRenderer` (82/82), `Grid` (31).
-  - UI: `RectTransform` (49,771), `CanvasRenderer` (34,470), `Canvas` (2,456), `CanvasGroup` (70), `Font` (5).
-  - Animation & Timeline: `Animator` (9,569), `AnimationClip` (2,114), `PlayableDirector` (274), `AnimatorController` (233), `AnimatorOverrideController` (34).
-  - 2D Physics: `BoxCollider2D` (2,315), `PolygonCollider2D` (1,749), `Rigidbody2D` (1,541), `CircleCollider2D` (801), `CapsuleCollider2D` (257), `PlatformEffector2D` (13), `PhysicsMaterial2D` (1). (3D physics unused.)
-  - VFX: `ParticleSystem` / `Renderer` (6,789 each), `TrailRenderer` (739), `LineRenderer` (73).
-- **Unity API surface:** `2,516` distinct `UnityEngine.*` MemberRefs across 410 types / 27 modules (Radical currently implements ~278 icalls) and `34` `[RuntimeInitializeOnLoadMethod]` hooks (`CultureBootstrap`, `Combustion_Debuff`, `GrabPassSharer`, `RandomOffsetScheduler`, 14 `I2.Loc` targets, `UniTask.PlayerLoopHelper`, 5 `Cinemachine` modules, 2 `Coffee.UIParticle`).
+### Data, Audio, Scene & Shader Census
+- **`Rubinite_Data/`:** `4,001.49 MiB` total (`51` scenes = `140.5 MiB`, `51` `sharedassets*` = `263.4 MiB`, `46` `.resS` streaming blobs = `3,097.2 MiB`, `17` FMOD `.bank` files = `211.3 MiB`). Of 319 `Resources` entries, **315 live in `resources.assets`** (including `ApplicationCore`, `I2Languages`, `GameSetting`).
+- **Audio (FMOD Studio 2.3.8 — verified decodable!):** All **1,638 subsounds** across 16 `.bank` `SND ` chunks (`align_up(SND+8, 32)`) are **FSB5 Codec 15 (FMOD Vorbis) at 48 kHz** using **4 Vorbis setup CRCs**, ALL four of which were verified to reconstruct and decode error-free with `libvorbis 1.3.7`:
+  - `Q=0.30` → stereo `0xc4c30a29` (832x) and mono `0x355295ca` (12x)
+  - `Q=0.52` → stereo `0x20591e7a` (764x) and mono `0xd6e0bbd4` (30x)
+  - Raw decode overshoots declared length by 144–656 frames (keep Radical's sample-count clamp). Only 14 loop chunks exist (FMOD loops via timeline regions); many subsounds have `tbl=0` (no seek table).
+- **Textures (`1,892` `Texture2D`, ZERO `SpriteAtlas` objects!):** `RGBA32` (1,284), `BC7` (193), `DXT5` (173), `RGB24` (88), `Alpha8` (84 — incl. 8192² `Cubic_11_1` font atlas), `DXT1` (44), `DXT5Crunched` (25), `DXT1Crunched` (1). Every `Sprite` references its texture directly via `Sprite.m_RD`.
+- **Shaders (`290` `Shader`, D3D11 DXBC):** Static materials use **63 shaders across 197 `(shader, keyword)` combinations** (`AllIn1SpriteShader` alone has 130 keyword sets across 216 materials; `2DxFX/GrassFX` 184; `Sprites/SpriteHDR` 76), plus runtime `BlendModes` (1,688 effects) and `2DxFX` materials.
+- **Actual component & animation targets across all 51 scenes (`728,028` objects, 75 ClassIDs):**
+  - **UGUI:** 23,423 `Image`, 1,697 `Mask`, 1,949 layout groups, 1,372 `ContentSizeFitter`, 1,084 `Button`, 1,064 `EventTrigger`, **153 legacy `UI.Text`** (requires `TextGenerator` + dynamic `Font` rasterization — not just pre-baked TMP!), 3 `TMP_InputField`.
+  - **2D Rendering & VFX:** 64,291 `SpriteRenderer`, 14,334 `Sprite`, 1,551 `SpriteMask`, 2,091 `MeshRenderer`, 185 `MeshFilter`, 109 `SpriteShapeRenderer`, 82 `Tilemap`/`Renderer`, 6,789 `ParticleSystem`/`Renderer` (+ 319 `Coffee.UIParticle` needing `ParticleSystemRenderer.BakeMesh`), 739 `TrailRenderer`, 73 `LineRenderer`.
+  - **Animation & Timeline:** 9,569 `Animator`, 2,114 `AnimationClip`, 233 `AnimatorController`, 34 `OverrideController`, 274 `PlayableDirector`, 2,154 activation clips, **926 `AnimationTrack`s**, 223 `FMODEventTrack`s, 7 `SignalReceiver`s.
+    - **Animation binding targets:** `SpriteRenderer` (7,576), `Transform` (4,716), `GameObject.m_IsActive` (4,523), **`MonoBehaviour` fields by path hash (2,384)**, **`BoxCollider2D` (663) & `CapsuleCollider2D` (172)** (must rebuild collider shapes when animated!), `RectTransform` (400), **material properties (728)**, 1,191 baked sprite swaps (using `pptrCurveMapping`, empty outer `m_PPtrCurves`), 432 root-motion curves.
+  - **Physics2D (3D physics unused):** `Physics2DSettings` (simulation mode `0`, 8/3 solver iterations, layer matrix, `autoSyncTransforms=false`), 1,541 `Rigidbody2D` (only the player is dynamic; hits are masked `Overlap`/`Raycast`/`Cast`), 2,315 `BoxCollider2D`, 1,749 `PolygonCollider2D`, 801 `CircleCollider2D`, 257 `CapsuleCollider2D`, 571 `CinemachineConfiner2D` (reads collider paths), 13 `PlatformEffector2D`.
+  - **Audio:** 16,278 `StudioEventEmitter`, 223 `FMODEventTrack`, 236 `FMODEventPlayable`.
 
 ---
 
 ## 2. Reused Knowledge & MIT Components from `rubinite-vita`
 
-> **License rule:** Copy/adapt **only** MIT-licensed files authored in `rubinite-vita`. **Never** copy GPL-3.0 `vita-port-kit` (`kit:*`) files, `uscsandbox` patches, or `assetripper` patches.
+> **CRITICAL LICENSE BOUNDARY:** Copy/adapt **only** standalone MIT files authored in `rubinite-vita`. **NEVER** copy:
+> - Anything from `vita-port-kit` (`kit:*`, GPL-3.0);
+> - `compat/Diag.cs`, `Saves.cs`, `Gc.cs`, `ApiShims.cs`, `ProbeFiles.cs` (they are `partial` halves of GPL `kit:` files — strip `Diag` deps when porting `Autoplay.cs`!);
+> - `kit:compat/Video.cs`, `tools/downgrade/patches/uscsandbox-*.patch`, or `assetripper-*.patch` (GPL-3.0).
 
-1. **Managed FMOD Studio 2.3.8 Replacement (MIT):**
-   - `fmod_bank.py` & `fmod_rules.py` — full RIFF `FEV` format `0x92` parser for all 16 banks + `Master.strings.bank` (966 events, 11 snapshots, 57 buses, 3 VCAs, 37 parameters, 1,931 instruments, 1,331 active clips, corner-split automation curves, opcode `0x03` stopping transitions, silent-track pruning).
-   - `FmodNative.cs` (124 redirected `fmodstudio` P/Invokes), `FmodRuntime.cs`, `FmodInstance.cs` — sample-accurate 48 kHz timeline runner over Unity `AudioSource` (`PlayScheduled` / `SetScheduledEndTime`).
-   - **Radical improvement:** Instead of decoding 1,331 clips to WAV/HEVAG, feed the `.bank` FSB5 Vorbis subsounds straight into Radical's native FSB5 mixer (`Radical.Audio.CreateFsb5Clip`) once the 4 Vorbis setup CRCs are verified!
-2. **Managed Stand-ins Eliminating Burst/Jobs (MIT):**
-   - `standins/SpriteShape.cs` (109 static shapes) and `standins/SpriteSkin.cs` (12 QueenLevel `WhiteLine` CPU-deformed sprites) drop `Unity.Burst`, `Unity.Collections`, `Unity.Mathematics`, and `lib_burst_generated.dll`.
-3. **InControl Vita Pad & Input (MIT):**
-   - `RubVitaInputDevice` over `UnityEngine.Input` (14 Vita buttons, L/R dual bumper+trigger bindings for Aiming/CriticalStrike, PS prompts, both sticks `0.2..0.9`, front-touch keyboard-switch suppression).
-4. **Proven Game-Bug & Code-Size Passes (MIT):**
-   - `TalkNodeListenerFirst` (fixes Witch/cutscene dialogue soft-lock when `ShowText` completes in 1 frame before `onTextShowed.AddListener`).
-   - `RouteForceFriction` (framerate-invariant knockback decay in `RigidbodyTopdown.Process` preventing friction explosion >62.5 ms).
-   - `PlotWalkArrives` (fixes MirrorRoom `DummyPlayer` snag 0.37 units short of target).
-   - `ProtonQuitCrashFix` stub (prevents `kernel32` live-code patching).
-   - `TrimUniTaskRecursion`, `TrimUniTaskWhenAll`, `TrimJsonConverters` (cuts generic depth-7 recursion and unused XML/DataSet/F# JSON converters — critical for `dn2cpp` compile time & `eboot.bin` size).
-   - `VitaSettingsMenu` (hides Fullscreen/Resolution/FPS Limit/KB+Mouse rows on Vita; locks VSync).
-   - Note: Unity 2018.2 downgrade workarounds (`RootMotion` without Avatar, `ParticleSortMode.Depth`, `SetPropertyBlock(null)` dropping `_MainTex`, Timeline `m_ExposedReferences`, generic field serialization) disappear automatically because Radical implements Unity 6 semantics natively.
-5. **Vita Performance & Memory Blueprint (MIT):**
-   - Switch no-grab `BlendModes` (`Overlay2xMultiply`, `LinearDodgeAdditive`, `HardLightNoGrab` — eliminates 1,554 `GrabPass` flushes).
-   - GPU killers: `Shader Graphs/Fire` (`CombustionScreenFX`) -> `Fire_BakedNoise`; disable `Shader Graphs/WaterCaustic` on Vita; PPv2 & HDR off.
-   - Half-res RTs (`960×544` main, `480×272` masks), `LightMaskCamera` throttling, `Cubic_11_1` (8192²) & `fusion-pixel` font atlas trimming (~90 MB VRAM saved), 35 non-zero `MonoScript.m_ExecutionOrder` values respected globally, inactive subtree pruning (199k dead objects).
-6. **Verification Harness, LiveArea & Trophies (MIT):**
-   - `Autoplay.cs`, `MultiRun.cs`, `GameSpeed.cs`, `SpeedRef.cs` — automated boss-fight bot across all 7+ bosses + hub with `in reach`, boss HP drop, `speed=`, and frame-time histograms.
-   - LiveArea recipe (`title_id = RUBI00001`, `short_title = Rubinite`) and Steam `AchievementManager` -> `Radical.Trophy.Unlock` + `TROPHY.TRP`.
+### MIT Components & Rules to Reuse (with attribution)
+1. **FMOD Studio 2.3.8 Replacement:** `fmod_bank.py`, `fmod_rules.py` (exporting `events.json` only — no WAV transcoding), `FmodNative.cs`, `FmodRuntime.cs`, `FmodInstance.cs`.
+2. **Input & Menus:** `compat/Input.cs` & `rewriter/Input.cs` (`RubVitaInputDevice`), `compat/Menus.cs` & `rewriter/Menus.cs` (`VitaSettingsMenu`, `PlotWalkArrives`).
+3. **Game Bugs & IL/Lock Optimizations:**
+   - `TalkNodeListenerFirst` (Witch/cutscene dialogue deadlock), `RouteForceFriction` (knockback friction >62.5 ms), `PlotWalkArrives` (MirrorRoom snag), `ProtonQuitCrashFix` stub.
+   - `TrimUniTaskRecursion`, `TrimUniTaskWhenAll`, `TrimJsonConverters` (~134 MB less generated C++!), plus new **`TrimJsonDynamic`** (cuts `JObject` `IDynamicMetaObjectProvider`/DLR path that `dn2cpp` refuses).
+   - `rewriter/Locks.cs` & `compat/Locks.cs` (`ElideMainThreadLocks` — Rubinite takes 150–220 locks/frame, mostly `SingletonPrefab<T>.Instance`, and `dn2cpp`'s `Monitor` takes a striped mutex + `unordered_map` + monitor mutex!).
+4. **Performance & Memory Blueprint:** `compat/BlendModesVita.cs` (Switch no-grab shaders), `Fire_BakedNoise`, `WaterCaustic` off, `Perf3`/`Perf4` (`RestoreSwitchCuts`), `Perf9.cs` (physics pair/layer culling), `compat/Render.cs` (static sprite batching), `scene_rules.py` (prunes 199k inactive objects), `font_rules.py` (`Cubic_11_1` 8192² & Korean atlas trimming), `FrameCosts.cs` (`-rub-bench`), `perf_survey.py` / `render_survey.py` / `memory_budget.py`, `docs/performance.md` measurement protocol.
+5. **Managed Stand-ins (note native gap):** `standins/SpriteShape.cs` & `standins/SpriteSkin.cs` eliminate Burst/Collections/Mathematics — since Radical lacks Unity 2018.2's native `SpriteShapeUtility.Generate` and `SpriteRendererDataAccessExtensions`, add managed geometry generation or thin native helpers.
+6. **Verification Harness:** `Autoplay.cs` (with `Diag` calls stripped), `MultiRun.cs`, `GameSpeed.cs` (`speed=`), `SpeedRef.cs`, `Phases.cs`.
+7. **LiveArea & Trophies:** `port.toml` LiveArea recipe (`title_id = RUBI00001`, `short_title = Rubinite`), `AchievementManager` → `Radical.Trophy.Unlock` + `TROPHY.TRP`.
+
+*(Unity 2018.2 downgrade fixes NOT needed in Radical: `GenericFields`, `ParticleDefault`, RT format fix, `SpriteBlockNull` — though Radical's `SpriteRenderer` must natively keep `_MainTex` on `SetPropertyBlock(null)`.)*
 
 ---
 
-## 3. Milestone Roadmap (`xob0t/radical` vs `xob0t/rubinite-radical`)
+## 3. Engine Architecture Decisions
 
-### M0 — Repo Bootstrap, Direct-Mono `dn2cpp`, Unity `6000.3` Schema & Boot to `GameStartup` (PC)
-- **De-risk gates (test FIRST before building larger subsystems!):**
-  1. Verify `dn2cpp` transpiles & compiles Rubinite's 23 active Mono DLLs (including 159 `async` methods in `UniTask`/`Newtonsoft.Json`/`Assembly-CSharp` and `Newtonsoft.Json` AOT reflection for `GameData`/`Flags`) for both `x64` PC and `armv7` Vita, and measure `eboot.bin` size.
-  2. Verify Radical's `libvorbis` VBR header search matches all 4 FMOD Vorbis setup CRCs (`0xc4c30a29`, `0x20591e7a`, `0xd6e0bbd4`, `0x355295ca`) at 48 kHz.
-  3. Verify `6000.3.23f1` serialized files load cleanly (`PlayerSettings` fallback to `app.info`, `TimeManager` rational timestep, `AnimationClip` `6000.3` PPtr-curve count).
-- **Generic Engine (`xob0t/radical`):**
-  - Add `"scripting": "mono"` mode to `tools/recovered/pack.py` & `build.py` (verifies SHA-256 of Mono game files, copies Managed DLLs straight to `repair` skipping Rewind, enables `--backend dn2cpp --arch x64` for PC `GameAssembly.dll`).
-  - `RadicalBackend.cs`: multi-assembly rooting, preserve `[RuntimeInitializeOnLoadMethod]` + save DTO reflection roots.
-  - `settings.cpp`: `6000.3.23f1` `PlayerSettings` safe read / `app.info` fallback.
-  - Core Unity lifecycle: `[RuntimeInitializeOnLoadMethod]` dispatch, `UnityEngine.LowLevel.PlayerLoop` (for `UniTask`), Coroutines (`StartCoroutine`/`WaitForSeconds*`/`WaitForEndOfFrame`/`AsyncOperation`), `SceneManager` multi-scene load/unload + `DontDestroyOnLoad`, `Object.Instantiate` deep clone with internal `PPtr` remap, `ISerializationCallbackReceiver`, `AnimationCurve`/`Gradient`/`RectOffset`/`ExposedReference<T>`, `JsonUtility`, global `execution_order` across all message loops.
-- **Port Repo (`xob0t/rubinite-radical`):**
-  - `scripts/locate.py`, `recovered/game-pack.json` (Mono mode, Steam build `26734516`), Cecil passes (`Platform` Steam/Mixpanel/Discord/`ProtonQuitCrashFix` stubs, `TrimUniTask*`, `TrimJsonConverters`, MIT `SpriteShape`/`SpriteSkin` stand-ins).
-- **Exit gate:** Headless PC run boots `level0` (`GameStartup`, 115 objects), initializes `ApplicationCore` + `UniTask` + `I2.Loc` + `FMODUnity` stub, transitions to `level1` (`TitleMenu`) with 0 fatal exceptions.
-
-### M1 — 2D Scene Graph, `SpriteRenderer`, uGUI/TMP & `InControl` → Navigable Title Menu (PC)
-- **Generic Engine (`xob0t/radical`):**
-  - `Sprite` (213), `SpriteRenderer` (212 — sliced/tiled/flip/sortingLayer/sortingOrder/maskInteraction/`_MainTex` MPB), `SpriteMask` (331 — stencil), `MeshRenderer` (23) & `MeshFilter` (33), `Tilemap`/`TilemapRenderer`/`Grid`.
-  - Sorting layer order from `TagManager` integrated into `render_frame`; Crunch (`DXT1Crunched`/`DXT5Crunched`) decode and native `R8`/`A8` GPU textures; PC D3D11 `GrabPass` support; `Shader.Find` across all loaded/built-in shaders.
-  - `RectTransform` (224), `Canvas` (223 — Overlay/Camera/World + `willRenderCanvases`), `CanvasRenderer` (222), `CanvasGroup` (225), `Font` (128) & pre-baked TMP (`TextCoreFontEngineModule`/`TextRenderingModule`), safe `UIElementsModule` stubs.
-- **Port Repo (`xob0t/rubinite-radical`):**
-  - Port MIT `RubVitaInputDevice` (`InControl` pass), `Menus.cs`, `Fonts.cs`, and TitleMenu navigation input script.
-- **Exit gate:** `level1` (`TitleMenu`, 18,242 objects) renders cleanly on PC (`RADICAL_RENDER_SHOT`), navigates Start/Settings/Quit via input script with zero magenta shaders and zero fatal exceptions.
-
-### M2 — Box2D `Physics2D`, `Animator`, `PlayableDirector`, Particles & MIT FMOD → First Playable Boss Fight (PC)
-- **Generic Engine (`xob0t/radical`):**
-  - **`runtime/physics2d/` (upstream MIT Box2D v2.4.x):** `Physics2DSettings`, `Rigidbody2D`, `Box`/`Polygon` (concave ear-clipping)/`Circle`/`CapsuleCollider2D`, `PhysicsMaterial2D`, `PlatformEffector2D`, queries (`Raycast`/`Overlap*`/`Cast`), `OnTrigger*2D`/`OnCollision*2D`.
-  - **`AnimationModule`:** `6000.3` `AnimationClip` (dense/streamed/constant + `PPtrCurve` sprite swaps + `AnimationEvent`s + generic root motion `Animator.velocity` / `OnAnimatorMove`), `AnimatorController`/`OverrideController` state machines, blend trees, `updateMode`.
-  - **`DirectorModule`:** `PlayableDirector` (`m_SceneBindings` + `m_ExposedReferences` native!), `PlayableGraph` (`Animation*Playable`, `ScriptPlayable<T>` for `Unity.Timeline`, `CinemachineShot`, `FMODEventTrack`).
-  - **VFX:** `ParticleSystem` + `ParticleSystemRenderer` + `Coffee.UIParticle` mesh hook, `TrailRenderer`, `LineRenderer`.
-  - **Audio:** Multi-subsound FSB5 parsing in `fsb5.cpp`, `AudioSource.SetScheduledEndTime` + `pitch` resampling, `Radical.Audio.CreateFsb5Clip(bankPath, subsoundIndex, stream)`.
-- **Port Repo (`xob0t/rubinite-radical`):**
-  - Port MIT `fmod_bank.py` / `fmod_rules.py` (generating `events.json` only — no WAV transcoding!) + `FmodNative.cs`/`FmodRuntime.cs`/`FmodInstance.cs` + Cecil `FMODUnity` redirect pass.
-  - Port MIT bug fixes (`TalkNodeListenerFirst`, `RouteForceFriction`, `PlotWalkArrives`) and `VideoPlayer` still-frame shim.
-- **Exit gate:** `GhostLevel` and `BeastLevel` boot from `TitleMenu`, play combat end-to-end on PC with synchronized FMOD music/SFX (`RADICAL_AUDIO=wav:...`), working hitboxes, root motion, and cutscenes.
-
-### M3 — Full Game Coverage & Autoplay Suite (PC)
-- **Generic Engine (`xob0t/radical`):**
-  - Finish `Tilemap` edge cases, `SpriteRendererDataAccessExtensions` (Queen's `WhiteLine`), `SliceScreenCore` `RenderTexture` capture, scene-unload memory hygiene across 51 scenes.
-- **Port Repo (`xob0t/rubinite-radical`):**
-  - Port MIT `Autoplay.cs`, `MultiRun.cs`, `GameSpeed.cs`, `SpeedRef.cs` into `coverage/`.
-  - Verify all 8 boss fights (`Beast`, `Guardian`, `Ghost`, `EyesTree`, `Master`, `Nestling`, `PlagueRoot`, `Queen`, `Witch`), `TutorialLevel`, `NamelessChurch` hub, `MirrorRoom` cutscene, and `Newtonsoft.Json` save/reload roundtrip on PC.
-- **Exit gate:** 100% of boss fights + hub + tutorial + save roundtrip pass headless PC coverage with 0 managed exceptions and 0 missing icalls.
-
-### M4 — PS Vita `dn2cpp` VPK, TexturePack, 60 fps Hardware Tuning & Browser Builder
-- **Generic Engine (`xob0t/radical`):**
-  - Extensible Vita Cg shader registry / clean-room DXBC→Cg translator feeding `SceShaccCg` + disk cache for the ~40–60 active Rubinite shaders (incorporating `rubinite-vita`'s known `psp2cgc` fixes).
-  - Serialized `Texture2D` substitution in Format 8 TexturePack (downscaled/DXT1/DXT5/R8 pages keeping `Sprite` UVs intact, eliminating the 3.1 GiB `.resS` footprint).
-  - Vita `dn2cpp` code-size (`-mthumb`/`-Os`) and Boehm GC pause tuning.
-- **Port Repo (`xob0t/rubinite-radical`):**
-  - Port MIT Vita perf presets (`BlendModesVita` no-grab, `Fire_BakedNoise`, `WaterCaustic` off, half-res RTs, `LightMaskCamera` throttle, `Cubic_11`/`fusion-pixel` font atlas trimming, inactive object culling).
-  - TexturePack builder, LiveArea art (`RUBI00001`), native `TROPHY.TRP` (mapping `AchievementManager` -> `Radical.Trophy.Unlock`), and Pyodide Browser VPK Builder (`web/`).
-- **Exit gate:** All boss fights and hub verified on physical PS Vita (`192.168.1.139`) targeting **60 fps** (beating Unity 2018.2's 18.8–39.3 fps), clean LiveArea + Trophies, zero-Unity `web-base` bundle published.
+1. **PC Development Backend (`dn2cpp --arch x64` primary, optional Mono census driver):**
+   - Promote `tests/dn2cpp/test_dn2cpp_bridge.py`'s MinGW `GameAssembly.dll` build into `tools/recovered/build.py` + `hosts/pc/main.cpp` (backend-aware manifest, no IL2CPP `global-metadata.dat` required) so PC and Vita share **one** scripting ABI (`dn2cpp`).
+   - Optionally keep a thin 1-file PC `mono-2.0-bdwgc.dll` loader shim during M0.1–M0.2 *only* for instant first-call icall census and reference WAV capture (via shipped `fmodstudio.dll`), while running `dn2cpp` parity weekly and switching fully to `dn2cpp --arch x64` once TitleMenu boots.
+2. **Zero-Transcode Multi-Subsound FSB5 Audio (with Vita CPU gate in A0):**
+   - Extend `runtime/audio/fsb5.cpp` for bounded RIFF/FSB5 slice reads + cached subsound index (never load 114 MiB `Master.bank` whole!), bake/verify the 4 reconstructed Vorbis setup headers, wire `AudioSource.pitch` and `SetScheduledEndTime` to `mixer.cpp` (already implemented in the mixer!), and expose `Radical.Audio.CreateFsb5Clip(bankPath, subsoundIndex, stream)`.
+   - Benchmark concurrent 48 kHz Vorbis decode CPU and `tbl=0` seek latency on `.139` in A0; add a small decoded-SFX cache or ADPCM fallback if concurrent Vorbis CPU spikes.
+3. **Hybrid Vita Shader Pipeline (for 197+ `(shader, keyword)` combinations):**
+   - Hand-written Cg in Radical for Unity built-ins (`Sprites/Default`, `UI/Default`, TMP SDF, Particles, `BlitCopy`, `Internal-Colored`).
+   - Clean-room MIT **HLSLcc → Cg** emitter for the long tail (`AllIn1SpriteShader`, `2DxFX`, `Shader Graphs`, `AmplifyColor`), verified by compiling its output on PC with `D3DCompile` and pixel-diffing against shipped DXBC, incorporating `rubinite-vita`'s known `psp2cgc` rules (`INTERP`→`TEXCOORDn`, named-cbuffer uniforms, `asint`/`uint` noise hashes, `SV_POSITION`→`WPOS`, loop counters). Never touch GPL `USCSandbox`.
+   - Port-side Vita swaps for GPU killers (`Fire_BakedNoise`, `WaterCaustic` off, Switch no-grab `BlendModes`).
+4. **Whole-Texture Serialized `Texture2D` Substitution:**
+   - Intercept `Texture2D::load_source` before `.resS` reads using a versioned source keyed by `(build, asset_file_id, path_id)` — keeping logical dimensions, tight `Sprite.m_RD` UVs, tiled UI, mip/wrap, and TMP `Alpha8`/`R8` swizzling intact. Gate GXM `R8` render targets (`LightingMap`) and stencil (`SpriteMask` / uGUI `Mask`) explicitly.
+5. **Radical Engine Scope (~12 generic subsystems, ordered by leverage):**
+   `Object/Lifecycle/Serialization` → `uGUI/RectTransform/Text+TMP` → `Sprites/Masks/Materials/RTs` → `Animator (incl. managed fields, colliders, MPB, root motion)` → `Box2D Physics2D` → `PlayableDirector/Timeline` → `Particles/BakeMesh/Trail/Line` → `Audio scheduling/FSB5` → `Hybrid DXBC→Cg + Serialized Texture2D Pack`.
 
 ---
 
-## 4. Key Technical Risks (De-risked First in M0)
+## 4. Milestone Roadmap (Fast Gates + Early Vita Hardware Check)
 
-1. **`dn2cpp` on ARMv7 with `UniTask` (159 `async` methods) + `Newtonsoft.Json` AOT reflection:** Preserve save DTOs as reflection roots, force non-IL-emit AOT path in `Newtonsoft.Json`, apply MIT `TrimUniTask*`/`TrimJsonConverters`, and measure `eboot.bin` `.text` size early.
-2. **Unity `6000.3.23f1` serialization deltas:** `PlayerSettings` EOF under `6000.3.20f1` TPK, `AnimationClip` extra streamed PPtr-curve count field, `Physics2DSettings.m_SimulationMode`, and `TimeManager` rational fixed timestep.
-3. **290 DXBC shaders on Vita:** Prune to the ~40–60 active gameplay shaders (PPv2 off, BlendModes swapped to 4 no-grab shaders) and route through a generic DXBC→Cg / external Cg shader pack for `SceShaccCg`.
-4. **Box2D parity:** Concave/self-crossing `PolygonCollider2D` ear-clipping (1,749 instances), `CapsuleCollider2D` player movement, kinematic trigger callbacks, and `Time.timeScale = 0.02` hitstop.
-5. **Zero-transcode FSB5 audio:** Verify Radical's `libvorbis` header reconstruction reproduces all 4 Rubinite FMOD Vorbis setup CRCs (`0xc4c30a29`, `0x20591e7a`, `0xd6e0bbd4`, `0x355295ca`) before locking in Option A.
+### Track M0 — Runtime Proof, Direct-Mono Pipeline & Boot to `TitleMenu` (PC)
+- **M0.1 (PC icall census + `6000.3` loader):** `"scripting": "mono"` in `tools/recovered/pack.py` & `build.py` (skip Rewind; build `dn2cpp --arch x64` `GameAssembly.dll`); `6000.3` `PlayerSettings` `app.info` fallback + `TagManager` sorting layers; icall signature audit against `6000.3`; stub `ProtonQuitCrashFix.Apply` + Steamworks/Mixpanel/Discord.
+- **M0.2 (Core Unity lifecycle + minimal `level0` boot):**
+  - `RuntimeInitializeOnLoads.json` filtered dispatch (`4→2→3→1→0`), full `PlayerLoop` tree (`UniTask` + `Combustion_Debuff` pre-particle hook), Coroutines, `Object.Instantiate` (deep clone + internal `PPtr` remap), `ScriptableObject` lifecycle + `ISerializationCallbackReceiver`, real `DontDestroyOnLoad` + multi-scene load/unload + scene-scoped queries, `managed_fields.cpp` additions (`AnimationCurve`, `Gradient`, `RectOffset`, `Matrix4x4`, `PropertyName`, `ExposedReference<T>`, `[SerializeReference]`, write path for `JsonUtility.ToJson`), `SendMessage`/`Invoke(string)`, global `execution_order`.
+  - Minimal `PlayableDirector` (time + `ActivationTrack`) + persistent `UnityEvent` listener binding (`CutSceneController` — `level0` runs 3 `PlayableDirector`s before `TitleMenu`!).
+  - **Gate:** Genuine boot of `level0` (`GameStartup`) issues `LoadScene(1)` (`TitleMenu`) with 0 exceptions, `ApplicationCore` survives transition, and unloaded objects disappear from queries.
+
+### Parallel De-Risk Tracks (Run Alongside M0!)
+- **Track D0 (`dn2cpp` x64 + ARMv7 Vita Gate):**
+  - Update `RadicalBackend.cs` for multi-assembly rooting, `UnityEngine.UI` + all missing MonoBehaviour/Physics2D/UI/Animation/Playable messages, scene/IL name scanner for `UnityEvent`/`SendMessage`/`Invoke`/`DOTween`/`PugTool` reflection roots, save DTO roots (`GameData`, `SettingData`, `FlagsBundle`, `GameFlagBase<T>`), and `TrimJsonDynamic` + `TrimUniTask*` + `TrimJsonConverters`.
+  - **Executable gates:** (1) 0 `dn2cpp` refusals + triaged `reflection-unrecognized.tsv`; (2) `UniTask` PlayerLoop + `Newtonsoft.Json` + **`SaveCrypto` (`Aes.Create()`)** decrypt/encrypt round-trip on an existing save + `I2.Loc` culture switch + `UnityEvent` (0-arg & object-arg); (3) ARMv7 `eboot.bin` `.text` size measured + `-rub-bench` microbenchmark VPK run on `.139` (lock, `GetComponent`, interface/generic calls, GC pause) to verify `ElideMainThreadLocks`.
+- **Track A0 (Audio Gate):**
+  - Multi-subsound RIFF/FSB5 offset reader in `fsb5.cpp` + `AudioSource.pitch` / `SetScheduledEndTime` + `Radical.Audio.CreateFsb5Clip`.
+  - **Gate:** All 1,638 subsounds decode with sample-accurate length clamp; seek & loop-region test passes; concurrent Vorbis CPU benchmark run on `.139`.
+
+### M1 — `TitleMenu` Logic & Rendering (PC)
+- **M1.1 (Headless logic first):** Port MIT `RubVitaInputDevice` (`InControl`), `Menus.cs`, `Fonts.cs`; input script navigates `TitleMenu` → New Game → Intro/Prologue with 0 exceptions.
+- **M1.2 (2D & UI rendering):** `Sprite`, `SpriteRenderer` (keeping `_MainTex` on `SetPropertyBlock(null)`), `SpriteMask`, `MeshRenderer`/`MeshFilter`, `Tilemap`/`Renderer`/`Grid`, Crunch texture decode + native `R8`/`A8`, `RectTransform`, `Canvas` (`willRenderCanvases`), `CanvasRenderer`, `CanvasGroup`, TMP SDF + **legacy `UI.Text` (`TextGenerator` + dynamic `Font`)**, multi-camera `R8` `LightingMap` + `AmplifyColorEffect` LUT (PPv2 & particles off initially).
+- **Gate:** `TitleMenu` (18,242 objects) renders cleanly on PC (`RADICAL_RENDER_SHOT`), zero magenta shaders, navigates Start/Settings/Quit cleanly.
+
+### M2 — First Playable Boss Fight (`GhostLevel` → `BeastLevel`) + First Vita Hardware Fight Gate
+- **Generic Engine (`xob0t/radical`):**
+  - **Box2D v2.4 (`runtime/physics2d/`):** `Physics2DSettings` (`autoSyncTransforms=false`, 8/3 iters, layer matrix), `Rigidbody2D`, `Box`/`Polygon` (validating concave/self-crossing paths)/`Circle`/`CapsuleCollider2D`, `PlatformEffector2D`, queries (`Raycast`/`Overlap*`/`Cast`), `OnTrigger*2D`/`OnCollision*2D`.
+  - **`AnimationModule`:** `6000.3` `AnimationClip` (incl. baked `pptrCurveMapping` sprite swaps, **2,384 MonoBehaviour field curves**, **collider shape curves**, **material property curves**, **root-motion `Animator.velocity`/`OnAnimatorMove`**), `AnimatorController`/`OverrideController`, blend trees.
+  - **`DirectorModule`:** Full `PlayableGraph` (`AnimationTrack`s, `CinemachineShot`, `FMODEventTrack`, `SignalTrack`, `m_ExposedReferences`).
+  - **VFX:** `ParticleSystem` + `Renderer` + `BakeMesh` (`Coffee.UIParticle`), `TrailRenderer`, `LineRenderer`.
+- **Port Repo (`xob0t/rubinite-radical`):**
+  - Port MIT FMOD shim (`FmodNative`/`FmodRuntime`/`FmodInstance` + `events.json`), MIT bug fixes (`TalkNodeListenerFirst`, `RouteForceFriction`, `PlotWalkArrives`), `VideoPlayer` stills, and **MIT `Autoplay.cs` (stripped of `Diag`)** right here in M2.
+- **PC Gate:** **`GhostLevel` first** (only 197 active objects, 2 light masks) via `ApplicationCore.LoadLevel` — bot drops boss HP, `speed=` within 3% of real time, non-silent WAV mix, 0 exceptions; then `BeastLevel` + Timeline `AnimationTrack`s + particles.
+- **Early Vita Hardware Gate (end of M2, NOT deferred to M4!):** Run textured `GhostLevel` on physical PS Vita `.139` with early hybrid Cg shaders + whole-texture replacement; log `p50`/`p95`/`p99`, `speed=`, GC pauses, peak main/CDRAM, and audio underruns.
+
+### M3 — Full Game Coverage on PC
+- Complete `Tilemap` edge cases, `SpriteShape`/`SpriteSkin` stand-in generators (Queen's `WhiteLine`), `SliceScreenCore` RT capture, scene-unload memory hygiene across all 51 scenes.
+- Port MIT `MultiRun.cs` + `GameSpeed.cs` + `SpeedRef.cs` into `coverage/`.
+- **Gate:** Automated PC coverage passes **all 9 bosses** (`BeastLevel`, `GuardianLevel`, `GhostLevel`, `EyesTreeLevel`, `MasterLevel`, `NestlingLevel`, `PlagueRootLevel`, `QueenLevel`, `WitchLevel`), `TutorialLevel` (lessons 1–5 → hub), `NamelessChurch` hub, `MirrorRoom` memory cutscene, `KingdomDoor`, and encrypted `Newtonsoft.Json` save/reload roundtrip with 0 managed exceptions.
+
+### M4 — Full PS Vita Hardware Polish, LiveArea & Trophies
+- Complete hybrid DXBC→Cg shader pack + serialized `Texture2D` pack + MIT Vita perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic` off, half-res RTs, `LightMaskCamera` throttle, `Perf9` physics culling, static sprite batching, 199k inactive object pruning, `Cubic_11`/`fusion-pixel` font atlas trimming).
+- Boehm GC discipline: hold collector during fights, collect at scene loads (plus evaluate worker jobs for particles/animators/culling if needed to beat 30 fps → 60 fps).
+- LiveArea (`RUBI00001`, `short_title = Rubinite`) and native `TROPHY.TRP` (`AchievementManager` → `Radical.Trophy.Unlock`).
+- **Exit Gate on `.139`:** All 9 boss fights + hub + tutorial pass the `rubinite-vita` measurement protocol at **locked 30 fps (`p95 < 33 ms`)** minimum (with **60 fps stretch goal per fight**), beating the 2018.2 port's 18.8–39.3 fps baseline, 0 exceptions, 0 audio underruns, clean LiveArea promotion + trophies.
+- *(Post-M4 distribution, tracked separately: browser VPK builder once the VPK build is verified.)*
