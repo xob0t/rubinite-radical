@@ -46,6 +46,7 @@ static class RubiniteFixes
         sites += TalkNodeListenerFirst(module, log, errors);
         sites += RouteForceFriction(module, log, errors);
         sites += PlotWalkArrives(module, log, errors);
+        sites += StripCinemachineOptional(module, log, errors);
         return sites;
     }
 
@@ -322,6 +323,166 @@ static class RubiniteFixes
 
         log.Add("FIXES PlotWalkArrives: prepended RubFixes.PlotWalkStep(this) to PlotMoveAction.Process");
         return 1;
+    }
+
+    // Strips Cinemachine's optional PostProcessing (Unity.Postprocessing.Runtime) and PixelPerfect
+    // (Unity.2D.PixelPerfect) integrations while preserving the MonoBehaviour types and m_Profile PPtr slot.
+    public static int StripCinemachineOptional(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition cmPp = module.GetType("Cinemachine.PostFX.CinemachinePostProcessing");
+        TypeDefinition cmPx = module.GetType("Cinemachine.CinemachinePixelPerfect");
+        if (cmPp == null && cmPx == null) return 0;
+
+        int sites = 0;
+        AssemblyNameReference coreRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.CoreModule", StringComparison.OrdinalIgnoreCase));
+        TypeReference unityObject = coreRef != null
+            ? new TypeReference("UnityEngine", "Object", module, coreRef)
+            : module.TypeSystem.Object;
+
+        if (cmPp != null)
+        {
+            foreach (FieldDefinition f in cmPp.Fields.ToList())
+            {
+                if (f.Name == "m_Profile")
+                {
+                    f.FieldType = unityObject;
+                    sites++;
+                }
+                else if (TypeMentions(f.FieldType, "Unity.Postprocessing.Runtime"))
+                {
+                    cmPp.Fields.Remove(f);
+                    sites++;
+                }
+            }
+            foreach (TypeDefinition nt in cmPp.NestedTypes.ToList())
+            {
+                if (nt.Name == "VcamExtraState")
+                {
+                    cmPp.NestedTypes.Remove(nt);
+                    sites++;
+                }
+            }
+            foreach (MethodDefinition m in cmPp.Methods.ToList())
+            {
+                if (m.IsConstructor && !m.IsStatic) continue;
+                if (m.IsStatic && m.Name == ".cctor")
+                {
+                    m.Body.Variables.Clear();
+                    m.Body.ExceptionHandlers.Clear();
+                    m.Body.Instructions.Clear();
+                    ILProcessor il = m.Body.GetILProcessor();
+                    FieldDefinition prio = cmPp.Fields.FirstOrDefault(f => f.Name == "s_VolumePriority");
+                    if (prio != null)
+                    {
+                        il.Append(il.Create(OpCodes.Ldc_R4, 1000f));
+                        il.Append(il.Create(OpCodes.Stsfld, prio));
+                    }
+                    FieldDefinition owner = cmPp.Fields.FirstOrDefault(f => f.Name == "sVolumeOwnerName");
+                    if (owner != null)
+                    {
+                        il.Append(il.Create(OpCodes.Ldstr, "__CMVolumes"));
+                        il.Append(il.Create(OpCodes.Stsfld, owner));
+                    }
+                    il.Append(il.Create(OpCodes.Ret));
+                    sites++;
+                    continue;
+                }
+                if (TypeMentions(m.ReturnType, "Unity.Postprocessing.Runtime") ||
+                    m.Parameters.Any(p => TypeMentions(p.ParameterType, "Unity.Postprocessing.Runtime")))
+                {
+                    cmPp.Methods.Remove(m);
+                    sites++;
+                    continue;
+                }
+                if (m.HasBody)
+                {
+                    StubDefault(m, module);
+                    sites++;
+                }
+            }
+            log.Add("FIXES StripCinemachineOptional: stubbed CinemachinePostProcessing (" + sites + " edits)");
+        }
+
+        if (cmPx != null)
+        {
+            foreach (MethodDefinition m in cmPx.Methods)
+            {
+                if (m.IsConstructor || !m.HasBody) continue;
+                StubDefault(m, module);
+                sites++;
+            }
+            log.Add("FIXES StripCinemachineOptional: stubbed CinemachinePixelPerfect");
+        }
+
+        foreach (string drop in new[] { "Unity.Postprocessing.Runtime", "Unity.2D.PixelPerfect" })
+        {
+            AssemblyNameReference aref = module.AssemblyReferences.FirstOrDefault(
+                a => string.Equals(a.Name, drop, StringComparison.OrdinalIgnoreCase));
+            if (aref != null)
+            {
+                module.AssemblyReferences.Remove(aref);
+                log.Add("FIXES StripCinemachineOptional: removed reference " + drop);
+            }
+        }
+        return sites;
+    }
+
+    static bool TypeMentions(TypeReference tr, string asmName)
+    {
+        if (tr == null) return false;
+        var gi = tr as GenericInstanceType;
+        if (gi != null)
+            return TypeMentions(gi.ElementType, asmName) || gi.GenericArguments.Any(a => TypeMentions(a, asmName));
+        var ts = tr as TypeSpecification;
+        if (ts != null) return TypeMentions(ts.ElementType, asmName);
+        var scope = tr.Scope as AssemblyNameReference;
+        return scope != null && string.Equals(scope.Name, asmName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static void StubDefault(MethodDefinition m, ModuleDefinition module)
+    {
+        m.Body.Variables.Clear();
+        m.Body.ExceptionHandlers.Clear();
+        m.Body.Instructions.Clear();
+        ILProcessor il = m.Body.GetILProcessor();
+        TypeReference ret = m.ReturnType;
+        if (ret.FullName == module.TypeSystem.Void.FullName)
+        {
+            il.Append(il.Create(OpCodes.Ret));
+        }
+        else if (ret.FullName == module.TypeSystem.Boolean.FullName ||
+                 ret.FullName == module.TypeSystem.Int32.FullName ||
+                 ret.FullName == module.TypeSystem.Byte.FullName ||
+                 ret.FullName == module.TypeSystem.SByte.FullName ||
+                 ret.FullName == module.TypeSystem.Int16.FullName ||
+                 ret.FullName == module.TypeSystem.UInt16.FullName ||
+                 ret.FullName == module.TypeSystem.UInt32.FullName ||
+                 ret.FullName == module.TypeSystem.Char.FullName)
+        {
+            il.Append(il.Create(OpCodes.Ldc_I4_0));
+            il.Append(il.Create(OpCodes.Ret));
+        }
+        else if (ret.FullName == module.TypeSystem.Single.FullName)
+        {
+            il.Append(il.Create(OpCodes.Ldc_R4, 0f));
+            il.Append(il.Create(OpCodes.Ret));
+        }
+        else if (!ret.IsValueType)
+        {
+            il.Append(il.Create(OpCodes.Ldnull));
+            il.Append(il.Create(OpCodes.Ret));
+        }
+        else
+        {
+            var v = new VariableDefinition(ret);
+            m.Body.Variables.Add(v);
+            m.Body.InitLocals = true;
+            il.Append(il.Create(OpCodes.Ldloca, v));
+            il.Append(il.Create(OpCodes.Initobj, ret));
+            il.Append(il.Create(OpCodes.Ldloc, v));
+            il.Append(il.Create(OpCodes.Ret));
+        }
     }
 
     static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)

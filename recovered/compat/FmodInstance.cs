@@ -866,13 +866,14 @@ namespace RubFmod
             if (clip == null) return;
             FmodClipData clipData = data.clips[leaf.clip];
             float ratio = Mathf.Pow(2f, (semitones + randomPitch + Event.Data.pitch) / 12f) * Pitch;
-            long frames = clip.samples;
-            long sample = (long)((offset * ratio + trim) * clip.frequency / Rate);
+            long frames = clipData.samples > 0 ? clipData.samples : clip.samples;
+            int freq = clipData.rate > 0 ? clipData.rate : clip.frequency;
+            long sample = (long)((offset * ratio + trim) * freq / Rate);
             if (startOffset > 0f) sample += (long)(frames * Mathf.Clamp(startOffset, 0f, 100f) / 100f);
             bool loop = leaf.loopCount != 0 || instrument.loopCount != 0;
             if (sync && where.length - offset < MinVoice) return;
             if (loop && frames > 0) sample %= frames;
-            else if (sample >= frames - MinVoice * clip.frequency / Rate) return;
+            else if (sample >= frames - MinVoice * freq / Rate) return;
             bool stream = clipData.stream;
             FmodVoice voice = FmodRuntime.Allocate(stream, gain * Mathf.Pow(10f, db / 20f));
             if (voice == null) return;

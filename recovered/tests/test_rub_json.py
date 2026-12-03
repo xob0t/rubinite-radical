@@ -246,6 +246,32 @@ static class Harness
         var s2 = RubJson.DeserializeStringFlagData(s1);
         Assert(s2.currentValue == "Unlock" && s2.lastUseTime == "t4", "StringFlagData");
 
+        // 7b. Edge cases: trailing garbage must throw FormatException on all 7 deserializers
+        Action<Action, string> expectFormatErr = (act, label) =>
+        {
+            bool threw = false;
+            try { act(); }
+            catch (FormatException) { threw = true; }
+            Assert(threw, "Expected FormatException for " + label);
+        };
+        expectFormatErr(() => RubJson.DeserializeGameData("{\"saveNumber\":1} trailing"), "GameData trailing");
+        expectFormatErr(() => RubJson.DeserializeSettingData("{} 123"), "SettingData trailing");
+        expectFormatErr(() => RubJson.DeserializeFlagsBundle("{} ,"), "FlagsBundle trailing");
+        expectFormatErr(() => RubJson.DeserializeBoolFlagData("{} x"), "BoolFlagData trailing");
+        expectFormatErr(() => RubJson.DeserializeIntFlagData("{} ]"), "IntFlagData trailing");
+        expectFormatErr(() => RubJson.DeserializeFloatFlagData("{} }"), "FloatFlagData trailing");
+        expectFormatErr(() => RubJson.DeserializeStringFlagData("{} true"), "StringFlagData trailing");
+
+        // 7c. Surrogate pairs preserved; isolated surrogates replaced with U+FFFD; U+0085/U+2028/U+2029 escaped
+        var surr = RubJson.DeserializeStringFlagData("{\"currentValue\":\"ok:\\uD83D\\uDE00 loneHi:\\uD800x loneLo:\\uDC00y endHi:\\uD83D\",\"lastUseTime\":\"\"}");
+        Assert(surr.currentValue == "ok:\uD83D\uDE00 loneHi:\uFFFDx loneLo:\uFFFDy endHi:\uFFFD", "Surrogate handling: " + surr.currentValue);
+
+        var sepFlag = new GameFlagBase<string>.Data { currentValue = "a\u0085b\u2028c\u2029d", lastUseTime = "t" };
+        string sepJson = RubJson.SerializeObject(sepFlag, RubJson.FormattingIndented);
+        Assert(sepJson.Contains("\\u0085") && sepJson.Contains("\\u2028") && sepJson.Contains("\\u2029"), "Line separator escapes missing: " + sepJson);
+        var sepRt = RubJson.DeserializeStringFlagData(sepJson);
+        Assert(sepRt.currentValue == sepFlag.currentValue, "Line separator round-trip");
+
         // 8. FIPS-197 Appendix C.3 AES-256 single-block test vector
         byte[] fipsKey = FromHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
         byte[] fipsPlain = FromHex("00112233445566778899aabbccddeeff");

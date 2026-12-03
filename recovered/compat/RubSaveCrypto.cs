@@ -54,7 +54,15 @@ namespace RubCompat
         public static string Encrypt(string plainText)
         {
             if (string.IsNullOrEmpty(plainText)) return plainText;
-            return EncryptWithIv(plainText, Guid.NewGuid().ToByteArray());
+            try
+            {
+                return EncryptWithIv(plainText, Guid.NewGuid().ToByteArray());
+            }
+            catch
+            {
+                // Match shipped SaveCrypto.Encrypt: fall back to plaintext if encryption fails.
+                return plainText;
+            }
         }
 
         public static string EncryptWithIv(string plainText, byte[] iv)

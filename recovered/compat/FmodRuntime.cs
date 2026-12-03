@@ -29,155 +29,6 @@ namespace Radical
 
 namespace RubFmod
 {
-    [Serializable] public class FmodData
-    {
-        public string[] banks;
-        public FmodEventData[] events;
-        public FmodSnapshotData[] snapshots;
-        public FmodBusData[] buses;
-        public FmodVcaData[] vcas;
-        public FmodParameterData[] parameters;
-        public FmodInstrumentData[] instruments;
-        public FmodClipData[] clips;
-    }
-
-    [Serializable] public class FmodClipData
-    {
-        public string path;
-        public string bank;
-        public string bankFile;
-        public int subsound;
-        public string name;
-        public int samples;
-        public int rate;
-        public int channels;
-        public bool stream;
-    }
-
-    [Serializable] public class FmodBusData { public string path; public int[] guid; public int parent; public float volume; }
-
-    [Serializable] public class FmodVcaData { public string path; public int[] guid; public float volume; public int[] buses; }
-
-    [Serializable] public class FmodParameterData
-    {
-        public string name;
-        public int[] guid;
-        public float minimum;
-        public float maximum;
-        public float defaultValue;
-        public bool global;
-        public bool discrete;
-        public bool labeled;
-        public bool distance;
-        public string[] labels;
-    }
-
-    [Serializable] public class FmodSnapshotData
-    {
-        public string path;
-        public int priority;
-        public float intensity;
-        public int[] buses;
-        public int[] properties;
-        public float[] values;
-    }
-
-    [Serializable] public class FmodInstrumentData
-    {
-        public int kind; // 0 single, 1 multi, 2 scatterer, 3 event, 4 snapshot, 5 command
-        public int clip;
-        public int[] children;
-        public float[] weights;
-        public bool shuffle;
-        public int loopCount;
-        public float volume;
-        public float pitch;
-        public float volumeRandom;
-        public float pitchRandom;
-        public float startOffset;
-        public float startOffsetRandom;
-        public int trim;
-        public float attack;
-        public float release;
-        public float probability;
-        public float delayMin;
-        public float delayMax;
-        public int maxVoices;
-        public int @event;
-        public int snapshot;
-        public float intensity;
-        public float intervalMin;
-        public float intervalMax;
-        public float spawnRate;
-        public int spawnCount;
-    }
-
-    [Serializable] public class FmodPlacementData
-    {
-        public int instrument;
-        public int start;
-        public int length;
-        public bool async;
-        public bool sheet;
-        public float volume;
-        public int[] automation;
-        public int[] parameters;
-        public float[] minimum;
-        public float[] maximum;
-    }
-
-    [Serializable] public class FmodMarkerData { public string name; public int position; }
-
-    [Serializable] public class FmodTransitionData
-    {
-        public int start;
-        public int end;
-        public int destination;
-        public int[] parameters;
-        public float[] minimum;
-        public float[] maximum;
-        public bool stopping;
-        public int quantization;
-        public int quantizationCount;
-        public float chance;
-        public int fadeOut;
-        public int fadeIn;
-    }
-
-    [Serializable] public class FmodTempoData { public int position; public float bpm; public int upper; public int lower; }
-
-    [Serializable] public class FmodAutomationData { public int property; public int parameter; public float[] x; public float[] y; public bool[] step; }
-
-    [Serializable] public class FmodEventData
-    {
-        public string path;
-        public int[] guid;
-        public int[] banks;
-        public int bus;
-        public float volume;
-        public float pitch;
-        public float volumeRandom;
-        public float pitchRandom;
-        public float attack;
-        public float release;
-        public bool is3D;
-        public int rolloff;
-        public float minDistance;
-        public float maxDistance;
-        public int maxInstances;
-        public float cooldown;
-        public int priority;
-        public bool oneshot;
-        public int length;
-        public int snapshot;
-        public int[] parameters;
-        public FmodPlacementData[] placements;
-        public FmodMarkerData[] markers;
-        public FmodTransitionData[] transitions;
-        public FmodTempoData[] tempos;
-        public FmodAutomationData[] automation;
-    }
-
     sealed class FmodBus
     {
         internal FmodBusData Data;
@@ -266,12 +117,18 @@ namespace RubFmod
 
         static string LoadEventsJsonText()
         {
+            string envPath = Environment.GetEnvironmentVariable("RUBINITE_FMOD_EVENTS");
+            if (!string.IsNullOrEmpty(envPath) && File.Exists(envPath))
+                return File.ReadAllText(envPath);
             string streamingPath = System.IO.Path.Combine(Application.streamingAssetsPath, "FmodData/events.json");
             if (File.Exists(streamingPath))
                 return File.ReadAllText(streamingPath);
             string altPath = System.IO.Path.Combine(Application.streamingAssetsPath, "events.json");
             if (File.Exists(altPath))
                 return File.ReadAllText(altPath);
+            string dataPath = System.IO.Path.Combine(Application.dataPath, "FmodData/events.json");
+            if (File.Exists(dataPath))
+                return File.ReadAllText(dataPath);
             TextAsset asset = Resources.Load<TextAsset>("FmodData/events");
             if (asset != null)
             {
@@ -287,29 +144,34 @@ namespace RubFmod
             if (Data != null) return Data.events.Length > 0;
             isVita = DetectVita();
             string json = LoadEventsJsonText();
-            Data = !string.IsNullOrEmpty(json) ? JsonUtility.FromJson<FmodData>(json) : new FmodData();
-            if (Data == null || Data.events == null)
+            FmodData parsed;
+            if (!string.IsNullOrEmpty(json))
+            {
+                parsed = FmodJson.Deserialize(json);
+            }
+            else
             {
                 Debug.Log("RUB_FMOD no event data (FmodData/events.json): playing silently");
-                Data = new FmodData
-                {
-                    banks = new string[0], events = new FmodEventData[0], snapshots = new FmodSnapshotData[0],
-                    buses = new FmodBusData[0], vcas = new FmodVcaData[0], parameters = new FmodParameterData[0],
-                    instruments = new FmodInstrumentData[0], clips = new FmodClipData[0],
-                };
+                parsed = FmodJson.EmptyData();
             }
-            clips = new AudioClip[Data.clips.Length];
-            Buses = new FmodBus[Data.buses.Length];
-            for (int i = 0; i < Buses.Length; i++)
+            parsed = FmodJson.Normalize(parsed);
+            AudioClip[] newClips = new AudioClip[parsed.clips.Length];
+            FmodBus[] newBuses = new FmodBus[parsed.buses.Length];
+            for (int i = 0; i < newBuses.Length; i++)
             {
-                var bus = new FmodBus { Data = Data.buses[i], Index = i };
-                if (bus.Data.parent >= 0 && bus.Data.parent < i) bus.Parent = Buses[bus.Data.parent];
-                Buses[i] = bus;
+                var bus = new FmodBus { Data = parsed.buses[i], Index = i };
+                if (bus.Data.parent >= 0 && bus.Data.parent < i) bus.Parent = newBuses[bus.Data.parent];
+                newBuses[i] = bus;
             }
-            VcaVolumes = new float[Data.vcas.Length];
-            for (int i = 0; i < VcaVolumes.Length; i++) VcaVolumes[i] = 1f;
-            Globals = new float[Data.parameters.Length];
-            for (int i = 0; i < Globals.Length; i++) Globals[i] = Data.parameters[i].defaultValue;
+            float[] newVcaVolumes = new float[parsed.vcas.Length];
+            for (int i = 0; i < newVcaVolumes.Length; i++) newVcaVolumes[i] = 1f;
+            float[] newGlobals = new float[parsed.parameters.Length];
+            for (int i = 0; i < newGlobals.Length; i++) newGlobals[i] = parsed.parameters[i].defaultValue;
+            Data = parsed;
+            clips = newClips;
+            Buses = newBuses;
+            VcaVolumes = newVcaVolumes;
+            Globals = newGlobals;
             Events = new FmodEvent[Data.events.Length];
             for (int i = 0; i < Events.Length; i++) Events[i] = MakeEvent(Data.events[i], i);
             Application.quitting += () => Quitting = true;

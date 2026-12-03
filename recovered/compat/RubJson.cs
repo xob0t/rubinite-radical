@@ -101,9 +101,10 @@ namespace RubCompat
             if (string.IsNullOrEmpty(json)) return null;
             var r = new Reader(json);
             r.SkipWs();
-            if (r.AtEnd || r.TryNull()) return null;
+            if (r.AtEnd) return null;
+            if (r.TryNull()) { r.ExpectEnd(); return null; }
             GameData result = ReadGameData(ref r);
-            r.SkipWs();
+            r.ExpectEnd();
             return result;
         }
 
@@ -112,9 +113,10 @@ namespace RubCompat
             if (string.IsNullOrEmpty(json)) return null;
             var r = new Reader(json);
             r.SkipWs();
-            if (r.AtEnd || r.TryNull()) return null;
+            if (r.AtEnd) return null;
+            if (r.TryNull()) { r.ExpectEnd(); return null; }
             SettingData result = ReadSettingData(ref r);
-            r.SkipWs();
+            r.ExpectEnd();
             return result;
         }
 
@@ -123,9 +125,10 @@ namespace RubCompat
             if (string.IsNullOrEmpty(json)) return null;
             var r = new Reader(json);
             r.SkipWs();
-            if (r.AtEnd || r.TryNull()) return null;
+            if (r.AtEnd) return null;
+            if (r.TryNull()) { r.ExpectEnd(); return null; }
             DataSaver.FlagsBundle result = ReadFlagsBundle(ref r);
-            r.SkipWs();
+            r.ExpectEnd();
             return result;
         }
 
@@ -134,8 +137,11 @@ namespace RubCompat
             if (string.IsNullOrEmpty(json)) return default(GameFlagBase<bool>.Data);
             var r = new Reader(json);
             r.SkipWs();
-            if (r.AtEnd || r.TryNull()) return default(GameFlagBase<bool>.Data);
-            return ReadBoolFlagData(ref r);
+            if (r.AtEnd) return default(GameFlagBase<bool>.Data);
+            if (r.TryNull()) { r.ExpectEnd(); return default(GameFlagBase<bool>.Data); }
+            GameFlagBase<bool>.Data result = ReadBoolFlagData(ref r);
+            r.ExpectEnd();
+            return result;
         }
 
         public static GameFlagBase<int>.Data DeserializeIntFlagData(string json)
@@ -143,8 +149,11 @@ namespace RubCompat
             if (string.IsNullOrEmpty(json)) return default(GameFlagBase<int>.Data);
             var r = new Reader(json);
             r.SkipWs();
-            if (r.AtEnd || r.TryNull()) return default(GameFlagBase<int>.Data);
-            return ReadIntFlagData(ref r);
+            if (r.AtEnd) return default(GameFlagBase<int>.Data);
+            if (r.TryNull()) { r.ExpectEnd(); return default(GameFlagBase<int>.Data); }
+            GameFlagBase<int>.Data result = ReadIntFlagData(ref r);
+            r.ExpectEnd();
+            return result;
         }
 
         public static GameFlagBase<float>.Data DeserializeFloatFlagData(string json)
@@ -152,8 +161,11 @@ namespace RubCompat
             if (string.IsNullOrEmpty(json)) return default(GameFlagBase<float>.Data);
             var r = new Reader(json);
             r.SkipWs();
-            if (r.AtEnd || r.TryNull()) return default(GameFlagBase<float>.Data);
-            return ReadFloatFlagData(ref r);
+            if (r.AtEnd) return default(GameFlagBase<float>.Data);
+            if (r.TryNull()) { r.ExpectEnd(); return default(GameFlagBase<float>.Data); }
+            GameFlagBase<float>.Data result = ReadFloatFlagData(ref r);
+            r.ExpectEnd();
+            return result;
         }
 
         public static GameFlagBase<string>.Data DeserializeStringFlagData(string json)
@@ -161,8 +173,11 @@ namespace RubCompat
             if (string.IsNullOrEmpty(json)) return default(GameFlagBase<string>.Data);
             var r = new Reader(json);
             r.SkipWs();
-            if (r.AtEnd || r.TryNull()) return default(GameFlagBase<string>.Data);
-            return ReadStringFlagData(ref r);
+            if (r.AtEnd) return default(GameFlagBase<string>.Data);
+            if (r.TryNull()) { r.ExpectEnd(); return default(GameFlagBase<string>.Data); }
+            GameFlagBase<string>.Data result = ReadStringFlagData(ref r);
+            r.ExpectEnd();
+            return result;
         }
 
         // ---------------------------------------------------------------- DTO writers
@@ -719,6 +734,9 @@ namespace RubCompat
                         case '\n': sb.Append("\\n"); break;
                         case '\r': sb.Append("\\r"); break;
                         case '\t': sb.Append("\\t"); break;
+                        case '\u0085': sb.Append("\\u0085"); break;
+                        case '\u2028': sb.Append("\\u2028"); break;
+                        case '\u2029': sb.Append("\\u2029"); break;
                         default:
                             if (c < 0x20)
                             {
@@ -750,6 +768,12 @@ namespace RubCompat
             }
 
             public bool AtEnd { get { return pos >= s.Length; } }
+
+            public void ExpectEnd()
+            {
+                SkipWs();
+                if (!AtEnd) throw new FormatException("Additional text encountered after finished reading JSON content at position " + pos);
+            }
 
             public char Peek()
             {
@@ -910,7 +934,30 @@ namespace RubCompat
                             if (pos + 4 > s.Length) throw new FormatException("Truncated \\u escape");
                             int code = (Hex(s[pos]) << 12) | (Hex(s[pos + 1]) << 8) | (Hex(s[pos + 2]) << 4) | Hex(s[pos + 3]);
                             pos += 4;
-                            sb.Append((char)code);
+                            if (code >= 0xD800 && code <= 0xDBFF)
+                            {
+                                // Match Json.NET JsonTextReader: pair valid high+low surrogate escapes, replace isolated surrogates with U+FFFD.
+                                if (pos + 6 <= s.Length && s[pos] == '\\' && s[pos + 1] == 'u')
+                                {
+                                    int low = (Hex(s[pos + 2]) << 12) | (Hex(s[pos + 3]) << 8) | (Hex(s[pos + 4]) << 4) | Hex(s[pos + 5]);
+                                    if (low >= 0xDC00 && low <= 0xDFFF)
+                                    {
+                                        pos += 6;
+                                        sb.Append((char)code);
+                                        sb.Append((char)low);
+                                        break;
+                                    }
+                                }
+                                sb.Append('\uFFFD');
+                            }
+                            else if (code >= 0xDC00 && code <= 0xDFFF)
+                            {
+                                sb.Append('\uFFFD');
+                            }
+                            else
+                            {
+                                sb.Append((char)code);
+                            }
                             break;
                         default:
                             throw new FormatException("Invalid escape \\" + esc + " at position " + (pos - 1));

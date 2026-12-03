@@ -93,7 +93,8 @@ class FmodBankExporterTest(unittest.TestCase):
 
         compat = REPO / "recovered" / "compat"
         with tempfile.TemporaryDirectory() as tmp:
-            out_dll = Path(tmp) / "RubFmodTest.dll"
+            tmp_path = Path(tmp)
+            out_dll = tmp_path / "RubFmodTest.dll"
             cmd = [
                 str(csc),
                 "/nologo",
@@ -110,9 +111,9 @@ class FmodBankExporterTest(unittest.TestCase):
                 f"/r:{managed / 'System.Core.dll'}",
                 f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
                 f"/r:{managed / 'UnityEngine.AudioModule.dll'}",
-                f"/r:{managed / 'UnityEngine.JSONSerializeModule.dll'}",
                 f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
                 f"/out:{out_dll}",
+                str(compat / "FmodJson.cs"),
                 str(compat / "FmodNative.cs"),
                 str(compat / "FmodRuntime.cs"),
                 str(compat / "FmodInstance.cs"),
@@ -121,6 +122,75 @@ class FmodBankExporterTest(unittest.TestCase):
             res = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"csc failed:\n{res.stdout}\n{res.stderr}")
             self.assertTrue(out_dll.is_file())
+
+            # Exercise FmodJson.Deserialize against partial JSON, trailing garbage, and real exported events.json.
+            out_json = tmp_path / "events.json"
+            fr.write_events_json(self.banks_dir, out_json)
+            driver_cs = tmp_path / "FmodJsonTest.cs"
+            driver_exe = tmp_path / "FmodJsonTest.exe"
+            driver_cs.write_text(
+                r"""
+using System;
+using System.IO;
+using RubFmod;
+
+static class FmodJsonTest
+{
+    static void Assert(bool cond, string msg) { if (!cond) throw new Exception("ASSERT: " + msg); }
+    static int Main(string[] args)
+    {
+        // Partial JSON normalizes every omitted array to non-null empty arrays
+        FmodData partial = FmodJson.Deserialize("{\"events\":[]}");
+        Assert(partial.banks != null && partial.banks.Length == 0, "banks non-null");
+        Assert(partial.events != null && partial.events.Length == 0, "events non-null");
+        Assert(partial.snapshots != null && partial.snapshots.Length == 0, "snapshots non-null");
+        Assert(partial.buses != null && partial.buses.Length == 0, "buses non-null");
+        Assert(partial.vcas != null && partial.vcas.Length == 0, "vcas non-null");
+        Assert(partial.parameters != null && partial.parameters.Length == 0, "parameters non-null");
+        Assert(partial.instruments != null && partial.instruments.Length == 0, "instruments non-null");
+        Assert(partial.clips != null && partial.clips.Length == 0, "clips non-null");
+
+        // Trailing garbage rejected
+        bool threw = false;
+        try { FmodJson.Deserialize("{\"events\":[]} junk"); }
+        catch (FormatException) { threw = true; }
+        Assert(threw, "trailing garbage must throw");
+
+        // Real Rubinite events.json round-trip
+        FmodData full = FmodJson.Deserialize(File.ReadAllText(args[0]));
+        Assert(full.banks.Length == 16, "banks=" + full.banks.Length);
+        int named = 0;
+        for (int i = 0; i < full.events.Length; i++)
+            if (full.events[i].path.StartsWith("event:/", StringComparison.Ordinal)) named++;
+        Assert(named == 966, "named events=" + named);
+        Assert(full.snapshots.Length == 11, "snapshots=" + full.snapshots.Length);
+        Assert(full.parameters.Length == 37, "parameters=" + full.parameters.Length);
+        Assert(full.vcas.Length == 3, "vcas=" + full.vcas.Length);
+        Assert(full.clips.Length == 1331, "clips=" + full.clips.Length);
+        Assert(full.clips[0].samples > 0 && full.clips[0].rate == 48000, "clip metadata");
+        Console.WriteLine("FMOD_JSON_OK");
+        return 0;
+    }
+}
+""",
+                encoding="utf-8",
+            )
+            # Compile FmodJson.cs (self-contained pure C# 5) directly into a .NET Framework exe (zero Unity dependency).
+            driver_cmd = [
+                str(csc),
+                "/nologo",
+                "/langversion:5",
+                "/optimize+",
+                "/warnaserror+",
+                f"/out:{driver_exe}",
+                str(compat / "FmodJson.cs"),
+                str(driver_cs),
+            ]
+            dres = subprocess.run(driver_cmd, capture_output=True, text=True)
+            self.assertEqual(dres.returncode, 0, f"FmodJsonTest csc failed:\n{dres.stdout}\n{dres.stderr}")
+            drun = subprocess.run([str(driver_exe), str(out_json)], capture_output=True, text=True)
+            self.assertEqual(drun.returncode, 0, f"FmodJsonTest failed:\n{drun.stdout}\n{drun.stderr}")
+            self.assertIn("FMOD_JSON_OK", drun.stdout)
 
 
 if __name__ == "__main__":

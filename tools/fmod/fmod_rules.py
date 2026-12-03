@@ -567,7 +567,8 @@ def main():
     parser = argparse.ArgumentParser(description="Export Rubinite FMOD Studio banks to events.json (zero-transcode FSB5).")
     parser.add_argument("--banks", type=Path, help="StreamingAssets folder containing .bank files")
     parser.add_argument("--game", type=Path, help="Rubinite install folder (uses Rubinite_Data/StreamingAssets)")
-    parser.add_argument("--out", "--json", dest="out", type=Path, help="Write events.json to this path")
+    parser.add_argument("--out", "--json", dest="out", type=Path, help="Write events.json to this path (default: <repo>/work/fmod/events.json)")
+    parser.add_argument("--no-write", action="store_true", help="Inspect banks and print stats without writing events.json")
     parser.add_argument("--indent", type=int, default=None, help="Pretty-print JSON with this indent (default compact)")
     parser.add_argument("--stream-min", type=float, default=None, help="Stream threshold in seconds (default 30)")
     args = parser.parse_args()
@@ -581,8 +582,9 @@ def main():
             import locate  # noqa: E402
             banks_dir = locate.default_game() / "Rubinite_Data" / "StreamingAssets"
 
-    if args.out is not None:
-        data, notes, project = write_events_json(banks_dir, args.out, indent=args.indent, stream_min=args.stream_min)
+    out_path = None if args.no_write else (args.out or (HERE.parents[1] / "work" / "fmod" / "events.json"))
+    if out_path is not None:
+        data, notes, project = write_events_json(banks_dir, out_path, indent=args.indent, stream_min=args.stream_min)
     else:
         data, notes, project = export_events(banks_dir, stream_min=args.stream_min)
 
@@ -595,8 +597,8 @@ def main():
         f"{len(data['vcas'])} VCAs, {len(data['parameters'])} parameters, {len(data['instruments'])} instruments, "
         f"{len(data['clips'])} clips ({streamed} streamed)"
     )
-    if args.out is not None:
-        print(f"wrote {args.out} ({args.out.stat().st_size // 1024} KB)")
+    if out_path is not None:
+        print(f"wrote {out_path} ({out_path.stat().st_size // 1024} KB)")
 
 
 if __name__ == "__main__":

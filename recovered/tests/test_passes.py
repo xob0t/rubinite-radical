@@ -104,7 +104,23 @@ static class PassTestDriver
             mod.Write(Path.Combine(outDir, "PugTool.dll"));
         }
 
-        // 4. FMODUnity: FmodRedirect (124 active + 459 stubbed = 583, 0 remaining fmodstudio P/Invokes)
+        // 4. Cinemachine: RubiniteFixes (StripCinemachineOptional: remove Unity.Postprocessing.Runtime + Unity.2D.PixelPerfect)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "Cinemachine.dll"), managed);
+            int sites = RunPass("RubiniteFixes(Cinemachine)", mod, RubiniteFixes.Run);
+            if (sites < 2) throw new Exception("Expected >= 2 optional-package strip sites on Cinemachine, got " + sites);
+            string outPath = Path.Combine(outDir, "Cinemachine.dll");
+            mod.Write(outPath);
+
+            ModuleDefinition check = ReadMod(outPath, managed);
+            foreach (string asm in new[] { "Unity.Postprocessing.Runtime", "Unity.2D.PixelPerfect" })
+            {
+                if (check.AssemblyReferences.Any(a => string.Equals(a.Name, asm, StringComparison.OrdinalIgnoreCase)))
+                    throw new Exception("Written Cinemachine still has AssemblyReference " + asm);
+            }
+        }
+
+        // 5. FMODUnity: FmodRedirect (124 active + 459 stubbed = 583, 0 remaining fmodstudio P/Invokes)
         {
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "FMODUnity.dll"), managed);
             int sites = RunPass("FmodRedirect(FMODUnity)", mod, FmodRedirect.Run);
@@ -118,7 +134,7 @@ static class PassTestDriver
                 throw new Exception("Written FMODUnity still has P/Invokes: " + pinvokes.Count);
         }
 
-        // 5. Verify every RubCompat / RubFmod call emitted into Assembly-CSharp, PugTool, and FMODUnity binds cleanly
+        // 6. Verify every RubCompat / RubFmod call emitted into Assembly-CSharp, PugTool, and FMODUnity binds cleanly
         // against the compiled RubCompat.dll (exact method name + return type + parameter types).
         if (args.Length >= 3 && File.Exists(args[2]))
         {
@@ -231,13 +247,13 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'System.Core.dll'}",
                 f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
                 f"/r:{managed / 'UnityEngine.AudioModule.dll'}",
-                f"/r:{managed / 'UnityEngine.JSONSerializeModule.dll'}",
                 f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/out:{compat_dll}",
                 str(compat_dir / "RubJson.cs"),
                 str(compat_dir / "RubSaveCrypto.cs"),
                 str(compat_dir / "RubFixes.cs"),
+                str(compat_dir / "FmodJson.cs"),
                 str(compat_dir / "FmodNative.cs"),
                 str(compat_dir / "FmodRuntime.cs"),
                 str(compat_dir / "FmodInstance.cs"),

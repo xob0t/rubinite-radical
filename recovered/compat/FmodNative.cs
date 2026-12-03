@@ -282,7 +282,12 @@ namespace RubFmod
         static void Initialize()
         {
             if (initialized) return;
-            initialized = true;
+            byGuid.Clear();
+            eventByPath.Clear();
+            busByPath.Clear();
+            vcaByPath.Clear();
+            guidByPath.Clear();
+            parameterByName.Clear();
             FmodRuntime.Initialize();
             FmodData data = FmodRuntime.Data;
             for (int i = 0; i < data.events.Length; i++)
@@ -316,6 +321,7 @@ namespace RubFmod
             }
             parameterNames = new IntPtr[data.parameters.Length];
             bankLoaded = new bool[data.banks.Length + 1];
+            initialized = true;
         }
 
         static int BankIndex(string file)

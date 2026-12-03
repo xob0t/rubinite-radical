@@ -29,7 +29,7 @@ WORK = REPO / "work"
 DEFAULT_STEAM_INSTALL = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Rubinite")
 
 # The Radical API versions this repo is written for (Radical's tools/api.json; docs/game-pack.md, "Versions").
-API = {"pipeline": 4, "run_harness": 2, "vita_target": 7, "texture_pack": 8, "web_builder": 2}
+API = {"pipeline": 4, "run_harness": 2, "vita_target": 7, "texture_pack": 8, "web_builder": 3}
 _reported = set()
 
 
