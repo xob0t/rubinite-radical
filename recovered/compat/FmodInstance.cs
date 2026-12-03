@@ -904,11 +904,12 @@ namespace RubFmod
             {
                 double regionLeft = (where.length - offset) / Rate;
                 voice.EndDsp = Math.Max(now, dsp) + regionLeft;
-                if (!loop) voice.EndDsp = Math.Min(voice.EndDsp, Math.Max(now, dsp) + (frames - sample) / (double)clip.frequency / ratio + 0.05);
+                if (!loop && freq > 0 && ratio > 0f)
+                    voice.EndDsp = Math.Min(voice.EndDsp, Math.Max(now, dsp) + (frames - sample) / (double)freq / ratio + 0.05);
             }
-            if (loop && leaf.loopCount > 0)
+            if (loop && leaf.loopCount > 0 && freq > 0 && ratio > 0f)
             {
-                double turns = (frames * (double)leaf.loopCount + (frames - sample)) / clip.frequency / ratio;
+                double turns = (frames * (double)leaf.loopCount + (frames - sample)) / (double)freq / ratio;
                 voice.EndDsp = Math.Min(voice.EndDsp, Math.Max(now, dsp) + turns);
             }
             if (voice.EndDsp < double.MaxValue && sync) source.SetScheduledEndTime(voice.EndDsp);

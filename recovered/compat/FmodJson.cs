@@ -167,7 +167,13 @@ namespace RubFmod
             if (string.IsNullOrEmpty(json)) return EmptyData();
             var r = new Reader(json);
             r.SkipWs();
-            if (r.AtEnd || r.TryNull()) return EmptyData();
+            if (r.AtEnd) return EmptyData();
+            if (r.TryNull())
+            {
+                r.SkipWs();
+                if (!r.AtEnd) throw new FormatException("Trailing content after null in FMOD events.json");
+                return EmptyData();
+            }
             FmodData data = ReadFmodData(ref r);
             r.SkipWs();
             if (!r.AtEnd) throw new FormatException("Trailing content after FMOD events.json");
@@ -209,10 +215,47 @@ namespace RubFmod
                 if (e.banks == null) e.banks = new int[0];
                 if (e.parameters == null) e.parameters = new int[0];
                 if (e.placements == null) e.placements = new FmodPlacementData[0];
+                for (int j = 0; j < e.placements.Length; j++)
+                {
+                    FmodPlacementData pl = e.placements[j] ?? (e.placements[j] = new FmodPlacementData());
+                    if (pl.automation == null) pl.automation = new int[0];
+                    if (pl.parameters == null) pl.parameters = new int[0];
+                    if (pl.minimum == null) pl.minimum = new float[0];
+                    if (pl.maximum == null) pl.maximum = new float[0];
+                }
                 if (e.markers == null) e.markers = new FmodMarkerData[0];
+                for (int j = 0; j < e.markers.Length; j++)
+                {
+                    FmodMarkerData mk = e.markers[j] ?? (e.markers[j] = new FmodMarkerData());
+                    if (mk.name == null) mk.name = "";
+                }
                 if (e.transitions == null) e.transitions = new FmodTransitionData[0];
+                for (int j = 0; j < e.transitions.Length; j++)
+                {
+                    FmodTransitionData tr = e.transitions[j] ?? (e.transitions[j] = new FmodTransitionData());
+                    if (tr.parameters == null) tr.parameters = new int[0];
+                    if (tr.minimum == null) tr.minimum = new float[0];
+                    if (tr.maximum == null) tr.maximum = new float[0];
+                }
                 if (e.tempos == null) e.tempos = new FmodTempoData[0];
+                for (int j = 0; j < e.tempos.Length; j++)
+                {
+                    if (e.tempos[j] == null) e.tempos[j] = new FmodTempoData();
+                }
                 if (e.automation == null) e.automation = new FmodAutomationData[0];
+                for (int j = 0; j < e.automation.Length; j++)
+                {
+                    FmodAutomationData au = e.automation[j] ?? (e.automation[j] = new FmodAutomationData());
+                    if (au.x == null) au.x = new float[0];
+                    if (au.y == null) au.y = new float[0];
+                    if (au.step == null) au.step = new bool[0];
+                }
+            }
+            for (int i = 0; i < d.instruments.Length; i++)
+            {
+                FmodInstrumentData inst = d.instruments[i] ?? (d.instruments[i] = new FmodInstrumentData());
+                if (inst.children == null) inst.children = new int[0];
+                if (inst.weights == null) inst.weights = new float[0];
             }
             for (int i = 0; i < d.buses.Length; i++)
             {

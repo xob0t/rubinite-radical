@@ -225,9 +225,21 @@ class CecilPassesTest(unittest.TestCase):
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"csc failed:\n{res.stdout}\n{res.stderr}")
 
-            managed = locate.default_game() / "Rubinite_Data" / "Managed"
-            if not (managed / "Assembly-CSharp.dll").is_file():
+            managed_src = locate.default_game() / "Rubinite_Data" / "Managed"
+            if not (managed_src / "Assembly-CSharp.dll").is_file():
                 return  # compiled cleanly; Steam install absent so skip runtime pass check
+
+            # Stage ONLY the Managed DLLs pinned in recovered/game-pack.json so missing pre-strip refs fail here
+            # just as they would in Radical's recover -> repair stage.
+            import json
+            manifest = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
+            managed_prefix = manifest["game"]["managed_dir"].rstrip("/") + "/"
+            managed = tmp_path / "staged_managed"
+            managed.mkdir()
+            for rel in manifest["game"]["builds"][0]["files"]:
+                if rel.startswith(managed_prefix):
+                    name = rel[len(managed_prefix):]
+                    shutil.copy2(managed_src / name, managed / name)
 
             compat_dir = REPO / "recovered" / "compat"
             compat_dll = tmp_path / "RubCompat.dll"

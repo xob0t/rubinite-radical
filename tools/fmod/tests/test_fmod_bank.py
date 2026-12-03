@@ -150,11 +150,25 @@ static class FmodJsonTest
         Assert(partial.instruments != null && partial.instruments.Length == 0, "instruments non-null");
         Assert(partial.clips != null && partial.clips.Length == 0, "clips non-null");
 
-        // Trailing garbage rejected
+        // Trailing garbage rejected (including after null)
         bool threw = false;
         try { FmodJson.Deserialize("{\"events\":[]} junk"); }
         catch (FormatException) { threw = true; }
         Assert(threw, "trailing garbage must throw");
+        threw = false;
+        try { FmodJson.Deserialize("null junk"); }
+        catch (FormatException) { threw = true; }
+        Assert(threw, "trailing garbage after null must throw");
+
+        // Partial nested event placement and instrument normalize nested arrays non-null
+        FmodData nested = FmodJson.Deserialize("{\"events\":[{\"placements\":[{}],\"transitions\":[{}],\"automation\":[{}],\"markers\":[{}],\"tempos\":[{}]}],\"instruments\":[{}]}");
+        Assert(nested.events[0].placements[0].parameters != null && nested.events[0].placements[0].parameters.Length == 0, "placement.parameters non-null");
+        Assert(nested.events[0].placements[0].automation != null && nested.events[0].placements[0].minimum != null && nested.events[0].placements[0].maximum != null, "placement arrays non-null");
+        Assert(nested.events[0].transitions[0].parameters != null && nested.events[0].transitions[0].minimum != null && nested.events[0].transitions[0].maximum != null, "transition arrays non-null");
+        Assert(nested.events[0].automation[0].x != null && nested.events[0].automation[0].y != null && nested.events[0].automation[0].step != null, "automation arrays non-null");
+        Assert(nested.events[0].markers[0].name != null, "marker.name non-null");
+        Assert(nested.instruments[0].children != null && nested.instruments[0].children.Length == 0, "instrument.children non-null");
+        Assert(nested.instruments[0].weights != null && nested.instruments[0].weights.Length == 0, "instrument.weights non-null");
 
         // Real Rubinite events.json round-trip
         FmodData full = FmodJson.Deserialize(File.ReadAllText(args[0]));

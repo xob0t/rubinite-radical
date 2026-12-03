@@ -113,10 +113,26 @@ def command(radical_root, args):
 
 
 def _game_dir_from_args(args):
-    if "--game" in args:
-        gi = args.index("--game")
-        if gi + 1 < len(args):
-            return Path(args[gi + 1])
+    found = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        if a == "--game":
+            if i + 1 >= len(args):
+                raise ValueError("--game needs a path")
+            found = Path(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("--game="):
+            val = a[len("--game="):]
+            if not val:
+                raise ValueError("--game needs a path")
+            found = Path(val)
+        i += 1
+    if found is not None:
+        return found
     manifest = load_manifest()
     return Path(manifest["game"].get("install") or locate.default_game())
 
@@ -130,10 +146,8 @@ def main(argv=None):
     if "--check-pins" in args:
         idx = args.index("--check-pins")
         rest = args[:idx] + args[idx + 1:]
-        if "--game" in rest and rest.index("--game") + 1 >= len(rest):
-            sys.exit("--game needs a path")
-        game_dir = _game_dir_from_args(rest)
         try:
+            game_dir = _game_dir_from_args(rest)
             name, hashes = verify_build_pins(game_dir)
         except ValueError as e:
             sys.exit(str(e))
@@ -143,7 +157,11 @@ def main(argv=None):
     want_fmod = "--export-fmod" in args
     if want_fmod:
         args = [a for a in args if a != "--export-fmod"]
-        out_json = export_fmod_events(_game_dir_from_args(args))
+        try:
+            game_dir = _game_dir_from_args(args)
+        except ValueError as e:
+            sys.exit(str(e))
+        out_json = export_fmod_events(game_dir)
         if out_json is None:
             sys.exit("FMOD export failed: Master.bank not found under Rubinite_Data/StreamingAssets")
         print(f"exported FMOD events table: {out_json}")

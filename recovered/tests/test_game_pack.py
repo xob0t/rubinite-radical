@@ -174,6 +174,12 @@ class GamePackTest(unittest.TestCase):
         self.assertEqual(build.reserved(["--work", "w"]), ["--work"])
         self.assertEqual(build.reserved(["--", "--pack", "x"]), [])
         self.assertEqual(build.reserved(["--arch", "armv7"]), [])
+        self.assertEqual(build._game_dir_from_args(["--game", "C:/custom"]), Path("C:/custom"))
+        self.assertEqual(build._game_dir_from_args(["--game=C:/custom"]), Path("C:/custom"))
+        with self.assertRaises(ValueError):
+            build._game_dir_from_args(["--game"])
+        with self.assertRaises(ValueError):
+            build._game_dir_from_args(["--game="])
 
     def test_verify_build_pins_on_steam_install(self):
         install = locate.default_game()
