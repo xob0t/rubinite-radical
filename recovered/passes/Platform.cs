@@ -129,6 +129,7 @@ static class Platform
             "I2.Loc.TranslationJob_Main",
         };
         int sites = 0;
+        int failed;
         foreach (string fullName in stubTypes)
         {
             TypeDefinition type = AllTypes(module.Types).FirstOrDefault(t => t.FullName == fullName);
@@ -145,6 +146,14 @@ static class Platform
                         il.Emit(OpCodes.Ldarg_0);
                         il.Emit(OpCodes.Call, baseCtor);
                     }
+                    il.Emit(OpCodes.Ret);
+                }
+                else if (m.Name == "GetState" && m.Parameters.Count == 0 && TryEnumValue(m.ReturnType, "Failed", out failed))
+                {
+                    // ForceTranslate busy-waits while the job is Running (enum 0); a stubbed
+                    // job must report Failed so blocking callers return.
+                    ILProcessor il = ResetBody(m);
+                    il.Emit(OpCodes.Ldc_I4, failed);
                     il.Emit(OpCodes.Ret);
                 }
                 else
@@ -190,6 +199,16 @@ static class Platform
             }
         }
         return sites;
+    }
+
+    static bool TryEnumValue(TypeReference enumType, string name, out int value)
+    {
+        value = 0;
+        TypeDefinition td = enumType.Resolve();
+        FieldDefinition f = td != null && td.IsEnum ? td.Fields.FirstOrDefault(x => x.IsStatic && x.Name == name) : null;
+        if (f == null || f.Constant == null) return false;
+        value = Convert.ToInt32(f.Constant);
+        return true;
     }
 
     static MethodReference FindBaseDefaultCtor(ModuleDefinition module, TypeDefinition type)

@@ -32,6 +32,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 static class PassTestDriver
 {
@@ -146,6 +147,18 @@ static class PassTestDriver
             var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
             if (pinvokes.Count > 0)
                 throw new Exception("Written InControl still has P/Invokes: " + pinvokes.Count);
+        }
+
+        // 5c. Assembly-CSharp-firstpass: Platform (I2.Loc web jobs stubbed; a stubbed job reports Failed,
+        // or GoogleTranslation.ForceTranslate busy-waits on Running forever)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "Assembly-CSharp-firstpass.dll"), managed);
+            RunPass("Platform(firstpass)", mod, Platform.Run);
+            MethodDefinition getState = mod.GetType("I2.Loc.TranslationJob_Main").Methods.First(m => m.Name == "GetState");
+            FieldDefinition failed = getState.ReturnType.Resolve().Fields.First(f => f.Name == "Failed");
+            var ins = getState.Body.Instructions;
+            if (ins.Count != 2 || ins[0].OpCode != OpCodes.Ldc_I4 || (int)ins[0].Operand != Convert.ToInt32(failed.Constant))
+                throw new Exception("TranslationJob_Main.GetState must return Failed");
         }
 
         // 6. Verify every RubCompat / RubFmod call emitted into Assembly-CSharp, PugTool, and FMODUnity binds cleanly
