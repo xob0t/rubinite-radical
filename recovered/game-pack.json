@@ -1,0 +1,165 @@
+{
+  "format": 1,
+  "name": "rubinite",
+  "scripting": "mono",
+  "unity_version": "6000.3.23f1",
+  "game": {
+    "install": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Rubinite",
+    "data": "Rubinite_Data",
+    "managed": "Rubinite_Data/Managed",
+    "builds": [
+      {
+        "name": "Steam build 26734516",
+        "files": {
+          "Rubinite.exe": {
+            "size": 667136,
+            "sha256": "de38d30eed704ee54da12a52d8c59cee2b056bceedade1c1f51d4bcce357fe2f"
+          },
+          "UnityPlayer.dll": {
+            "size": 36730288,
+            "sha256": "6aaaa964ebb34fb3d72f14288729e64002e3b917062e313a3452f73a2a9c4cba"
+          },
+          "Rubinite_Data/globalgamemanagers": {
+            "size": 3808004,
+            "sha256": "1179ba1a49c69141fe07011e89cc8656001de7e020443e77aaf2f98143ce2596"
+          },
+          "Rubinite_Data/Managed/Assembly-CSharp.dll": {
+            "size": 1359360,
+            "sha256": "5eae3b4bd0ea703c8978a1e63d9f65fdefb7fd4c1036b92e847f526813893f23"
+          },
+          "Rubinite_Data/Managed/Assembly-CSharp-firstpass.dll": {
+            "size": 652800,
+            "sha256": "0d4fb0ec38cd265b259c5b6b950efc78d9cb7b466d3e83c5912e0589dcb86a0a"
+          }
+        }
+      }
+    ]
+  },
+  "toolchain": {
+    "cecil": "${RUBINITE_PORT}/tools/external/mono.cecil-0.10.0-beta6/Mono.Cecil.dll"
+  },
+  "pass_sources": [
+    "passes/*.cs"
+  ],
+  "compat_sources": [
+    "compat/*.cs"
+  ],
+  "forbid_native": [
+    "steam_api64",
+    "fmodstudio",
+    "kernel32",
+    "InControlNative",
+    "XInputInterface",
+    "lib_burst_generated"
+  ],
+  "exclude_assemblies": [
+    "UniTask.Linq",
+    "UniTask.DOTween",
+    "UniTask.TextMeshPro",
+    "AmplifyColor",
+    "Coffee.UIParticle",
+    "Coffee.UIParticle.R",
+    "FMODUnityResonance",
+    "Unity.2D.PixelPerfect",
+    "Unity.RenderPipelines.Core.Runtime",
+    "Newtonsoft.Json",
+    "Unity.Postprocessing.Runtime",
+    "Unity.Burst",
+    "Unity.Burst.Unsafe",
+    "Unity.Collections",
+    "Unity.Collections.LowLevel.ILSupport",
+    "Unity.Mathematics",
+    "Unity.2D.SpriteShape.Runtime",
+    "Unity.2D.Animation.Runtime",
+    "Unity.2D.Common.Runtime",
+    "com.rlabrecque.steamworks.net",
+    "Mixpanel",
+    "DiscordWebhook"
+  ],
+  "vita": {
+    "title_id": "RUBI00001",
+    "title": "Rubinite",
+    "short_title": "Rubinite",
+    "data": "ux0:radical-data/rubinite/Data",
+    "platform": "WindowsPlayer",
+    "gc_time_slice_ms": 3
+  },
+  "assemblies": [
+    {
+      "name": "Assembly-CSharp",
+      "passes": ["Platform", "RubiniteFixes"],
+      "forbid": [
+        "Newtonsoft.Json",
+        "com.rlabrecque.steamworks.net",
+        "Mixpanel",
+        "DiscordWebhook",
+        "Unity.Postprocessing.Runtime",
+        "Coffee.UIParticle",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics",
+        "Unity.2D.SpriteShape.Runtime",
+        "Unity.2D.Animation.Runtime"
+      ],
+      "forbid_native": [
+        "steam_api64",
+        "fmodstudio",
+        "kernel32",
+        "InControlNative",
+        "XInputInterface",
+        "lib_burst_generated"
+      ]
+    },
+    {
+      "name": "Assembly-CSharp-firstpass",
+      "forbid_native": ["steam_api64", "fmodstudio", "kernel32", "lib_burst_generated"]
+    },
+    {
+      "name": "PugTool",
+      "passes": ["RubiniteFixes"]
+    },
+    {
+      "name": "RubyTextMeshPro"
+    },
+    {
+      "name": "AllIn1SpriteShaderAssembly"
+    },
+    {
+      "name": "UnityEngine.UI"
+    },
+    {
+      "name": "Unity.InternalAPIEngineBridge.004"
+    },
+    {
+      "name": "Unity.TextMeshPro"
+    },
+    {
+      "name": "UniTask",
+      "passes": ["RubiniteFixes"]
+    },
+    {
+      "name": "Cinemachine",
+      "forbid": ["Unity.Postprocessing.Runtime", "Unity.2D.PixelPerfect"]
+    },
+    {
+      "name": "FMODUnity",
+      "passes": ["FmodRedirect"],
+      "forbid_native": ["fmodstudio"]
+    },
+    {
+      "name": "DOTween"
+    },
+    {
+      "name": "Unity.Timeline"
+    },
+    {
+      "name": "Febucci.TextAnimator.Runtime"
+    },
+    {
+      "name": "Unity.2D.Tilemap.Extras"
+    },
+    {
+      "name": "Sirenix.OdinInspector.Attributes"
+    }
+  ]
+}

@@ -1,0 +1,605 @@
+"""Exports Rubinite's FMOD Studio 2.3.8 banks into events.json ONLY (zero-transcode FSB5 path).
+
+Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t) tools/downgrade/fmod_rules.py.
+Unlike rubinite-vita (which extracted WAVs via vgmstream and resampled with numpy), Radical decodes
+FSB5 Vorbis subsounds directly from the shipped .bank files via Radical.Audio.CreateFsb5Clip(bankPath,
+subsoundIndex, stream). This tool reads all 16 .bank files + Master.strings.bank using pure Python stdlib
+and emits only events.json.
+"""
+
+import json
+import os
+import re
+import struct
+import sys
+from collections import Counter
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import fmod_bank as fb  # noqa: E402
+
+SILENT_DB = -60.0
+DEFAULT_STREAM_MIN_SECONDS = 30.0
+# Steam build 26734516 counts: fail fast if a bank update changes structure unexpectedly.
+EXPECTED = {
+    "banks": 16,
+    "events": 966,
+    "snapshots": 11,
+    "parameters": 37,
+    "clips": 1331,
+    "vcas": 3,
+    "subsounds": 1638,
+    "setup_crcs": 4,
+}
+KIND = {"single": 0, "multi": 1, "scatterer": 2, "event": 3, "snapshot": 4, "command": 5}
+PROP_USED = (fb.PROP_VOLUME, fb.PROP_PITCH, fb.PROP_INTENSITY, fb.PROP_FADE)
+PAN_PARAMS = {fb.DSP_PAN: (11, 12, 13, 23), fb.DSP_OBJECTPAN: (1, 2, 3, 10)}
+
+
+def fmod_guid(raw: bytes):
+    """FMOD.GUID's four ints (Data1..Data4) from a bank GUID (.NET byte order)."""
+    return list(struct.unpack("<4i", raw))
+
+
+def clip_path(bank: str, subsound: fb.Subsound):
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", subsound.name).strip("_.")[:48] or "clip"
+    return f'{re.sub(r"[^A-Za-z0-9]+", "", bank)}/{subsound.index:04d}_{safe}'
+
+
+class Builder:
+    """Converts a parsed FMOD Project into the flat indexed JSON structure read by RubFmod.FmodRuntime."""
+
+    def __init__(self, project: fb.Project, stream_min: float = DEFAULT_STREAM_MIN_SECONDS):
+        self.p = project
+        self.stream_min = stream_min
+        self.clips, self.clip_index = [], {}
+        self.instruments, self.instrument_index = [], {}
+        self.buses, self.bus_index = [], {}
+        self.params, self.param_index = [], {}
+        self.events, self.event_index = [], {}
+        self.snapshots, self.snapshot_index = [], {}
+        self.banks = [b.name for b in project.banks]
+        self.notes = Counter()
+
+    def path(self, guid):
+        return self.p.path(guid)
+
+    def clip(self, waveform_guid):
+        w = self.p.waveforms[waveform_guid]
+        key = (w.bank, w.subsound)
+        if key not in self.clip_index:
+            s = self.p.subsound(w)
+            seconds = s.samples / s.rate if s.rate > 0 else 0.0
+            stream = seconds >= self.stream_min
+            self.clip_index[key] = len(self.clips)
+            self.clips.append({
+                "path": clip_path(w.bank, s),
+                "bank": w.bank,
+                "bankFile": f"{w.bank}.bank",
+                "subsound": s.index,
+                "name": s.name,
+                "samples": s.samples,
+                "rate": s.rate,
+                "channels": s.channels,
+                "stream": stream,
+                "fmodStream": w.stream,
+                "vorbisCrc": s.vorbis_crc,
+            })
+        return self.clip_index[key]
+
+    def parameter(self, guid):
+        if guid not in self.param_index:
+            prm = self.p.parameters[guid]
+            self.param_index[guid] = len(self.params)
+            self.params.append({
+                "name": prm.name,
+                "guid": fmod_guid(guid),
+                "minimum": prm.minimum,
+                "maximum": prm.maximum,
+                "defaultValue": prm.default,
+                "global": prm.is_global,
+                "discrete": bool(prm.flags & fb.PARAM_DISCRETE),
+                "labeled": bool(prm.flags & fb.PARAM_LABELED),
+                "distance": prm.kind == 1,
+                "labels": prm.labels,
+            })
+        return self.param_index[guid]
+
+    def mixer_bus(self, guid):
+        if guid in self.bus_index:
+            return self.bus_index[guid]
+        bus = self.p.buses[guid]
+        parent = self.mixer_bus(bus.parent) if bus.parent != fb.ZERO and bus.parent in self.p.buses else -1
+        for effect_guid in bus.effects:
+            effect = self.p.effects.get(effect_guid)
+            if effect and effect.kind == "dsp" and effect.dsp not in (fb.DSP_PAN, fb.DSP_OBJECTPAN, 7):
+                self.notes[f"mixer effect left out: {fb.DSP_NAMES.get(effect.dsp, effect.dsp)}"] += 1
+            elif effect and effect.kind == "send":
+                self.notes["mixer send left out (reverb returns)"] += 1
+        self.bus_index[guid] = len(self.buses)
+        self.buses.append({"path": self.path(guid), "guid": fmod_guid(guid), "parent": parent, "volume": bus.volume})
+        return self.bus_index[guid]
+
+    def prop(self, owner, index):
+        return self.p.props.get(owner, {}).get(index)
+
+    def value_map(self, owner, index):
+        prop = self.prop(owner, index)
+        return self.p.maps.get(prop.map) if prop else None
+
+    def modulators(self, owner, index):
+        prop = self.prop(owner, index)
+        return [self.p.modulators[g] for g in (prop.modulators if prop else []) if g in self.p.modulators]
+
+    def randomness(self, owner, index):
+        return sum(m.values.get("amount", 0.0) for m in self.modulators(owner, index) if m.kind == fb.MOD_RANDOM)
+
+    def envelope(self, owner):
+        for m in self.modulators(owner, fb.PROP_VOLUME):
+            if m.kind == fb.MOD_AHDSR and m.values:
+                return m.values["attack"] / 1000.0, m.values["release"] / 1000.0
+        return 0.0, 0.0
+
+    def has_volume_automation(self, owner):
+        prop = self.prop(owner, fb.PROP_VOLUME)
+        return bool(prop and prop.controllers)
+
+    def note_unread_modulators(self, owner):
+        for prop in self.p.props.get(owner, {}).values():
+            for g in prop.modulators:
+                m = self.p.modulators.get(g)
+                if m and m.kind not in (fb.MOD_AHDSR, fb.MOD_RANDOM):
+                    self.notes[f"modulator kind {m.kind} left out"] += 1
+
+    def instrument(self, guid):
+        if guid in self.instrument_index:
+            return self.instrument_index[guid]
+        inst = self.p.instruments[guid]
+        kind = inst.kind
+        target = self.p.events.get(inst.event) if kind == "event" else None
+        if target is not None and target.snapshot != fb.ZERO:
+            kind = "snapshot"
+        attack, release = self.envelope(guid)
+        self.note_unread_modulators(guid)
+        entry = {
+            "kind": KIND[kind],
+            "clip": -1,
+            "children": [],
+            "weights": [],
+            "shuffle": inst.playlist_mode != 1,
+            "loopCount": inst.loop_count,
+            "volume": inst.volume,
+            "pitch": inst.pitch,
+            "volumeRandom": self.randomness(guid, fb.PROP_VOLUME),
+            "pitchRandom": self.randomness(guid, fb.PROP_PITCH),
+            "startOffset": inst.start_offset,
+            "startOffsetRandom": self.randomness(guid, fb.PROP_START_OFFSET),
+            "trim": inst.trim,
+            "attack": attack,
+            "release": release,
+            "probability": inst.probability,
+            "delayMin": inst.delay[0] / 1000.0,
+            "delayMax": inst.delay[1] / 1000.0,
+            "maxVoices": inst.max_voices if 0 < inst.max_voices < 0x7FFFFFFF else 0,
+            "event": -1,
+            "snapshot": -1,
+            "intensity": inst.intensity,
+            "intervalMin": 0.0,
+            "intervalMax": 0.0,
+            "spawnRate": 100.0,
+            "spawnCount": 0,
+        }
+        index = len(self.instruments)
+        self.instrument_index[guid] = index
+        self.instruments.append(entry)
+        if kind == "single":
+            entry["clip"] = self.clip(inst.waveform)
+        elif kind in ("multi", "scatterer"):
+            entry["children"] = [self.instrument(child) for child, _ in inst.playlist]
+            entry["weights"] = [weight for _, weight in inst.playlist]
+            if kind == "scatterer":
+                entry["intervalMin"] = inst.scatter["interval_min"]
+                entry["intervalMax"] = inst.scatter["interval_max"]
+                entry["spawnRate"] = inst.scatter["spawn_rate"]
+                entry["spawnCount"] = inst.scatter["count"]
+        elif kind == "event":
+            entry["event"] = self.event(inst.event)
+        elif kind == "snapshot":
+            entry["snapshot"] = self.snapshot(target)
+        elif kind == "command":
+            self.notes["command instrument left out"] += 1
+        return index
+
+    def silent(self, guid):
+        inst = self.p.instruments[guid]
+        return inst.kind in ("single", "multi") and inst.volume <= SILENT_DB and not self.has_volume_automation(guid)
+
+    def chain(self, guid, stop):
+        found = []
+        while guid not in (stop, fb.ZERO) and len(found) < 16:
+            bus = self.p.buses.get(guid)
+            if bus is None or bus.kind != "GBSB":
+                break
+            found.append(guid)
+            guid = bus.parent
+        return found
+
+    def conditions(self, condition: fb.Condition, slots):
+        params, lows, highs, stopping = [], [], [], False
+        for op in condition.ops:
+            if op[0] == "parameter":
+                if op[1] not in slots:
+                    self.notes["condition on a parameter the event lacks"] += 1
+                    continue
+                params.append(slots[op[1]])
+                lows.append(op[3])
+                highs.append(op[4])
+            elif op[0] == "unknown" and op[1] & 0xFF == fb.OP_UNKNOWN_3:
+                stopping = True
+        return params, lows, highs, stopping
+
+    def event(self, guid):
+        if guid in self.event_index:
+            return self.event_index[guid]
+        e = self.p.events[guid]
+        index = len(self.events)
+        self.event_index[guid] = index
+        entry = {"path": self.path(guid), "guid": fmod_guid(guid)}
+        self.events.append(entry)
+        entry.update(self.event_body(e))
+        return index
+
+    def event_body(self, e: fb.Event):
+        p = self.p
+        timeline = p.timelines.get(e.timeline)
+        master, input_bus = p.buses.get(e.master_bus), p.buses.get(e.input_bus)
+        layouts = [p.layouts[g] for g in e.layouts if g in p.layouts]
+        slots = {}
+        for layout in layouts:
+            if layout.parameter in p.parameters:
+                slots.setdefault(layout.parameter, len(slots))
+        param_guids = list(slots)
+        params = [self.parameter(g) for g in param_guids]
+
+        pan = next(
+            (p.effects[g] for g in (master.effects if master else []) if g in p.effects and p.effects[g].dsp in PAN_PARAMS),
+            None,
+        )
+        rolloff, min_distance, max_distance = 0, e.min_distance, e.max_distance
+        if pan is not None and len(pan.params) > max(PAN_PARAMS[pan.dsp]):
+            r, lo, hi, override = PAN_PARAMS[pan.dsp]
+            rolloff = int(pan.params[r] or 0)
+            if pan.params[override]:
+                min_distance, max_distance = pan.params[lo], pan.params[hi]
+
+        for bus_guid in [e.master_bus, *e.tracks]:
+            bus = p.buses.get(bus_guid)
+            for effect_guid in bus.effects if bus else []:
+                effect = p.effects.get(effect_guid)
+                if effect and effect.kind == "dsp" and effect.dsp not in (*PAN_PARAMS, 7):
+                    self.notes[f"event effect left out: {fb.DSP_NAMES.get(effect.dsp, effect.dsp)}"] += 1
+            self.note_unread_modulators(bus_guid)
+
+        attack, release = self.envelope(e.master_bus)
+        placements, controllers_for = [], {}
+        sources = [
+            (pl.instrument, pl.start, pl.length, pl.asynchronous, False)
+            for pl in (timeline.placements if timeline else [])
+        ]
+        sources.extend((g, 0, 0, True, True) for layout in layouts for g in layout.instruments)
+
+        for inst_guid, start, length, asynchronous, sheet in sources:
+            inst = p.instruments.get(inst_guid)
+            if inst is None:
+                continue
+            if inst.kind == "command":
+                self.notes["command instrument left out"] += 1
+                continue
+            if self.silent(inst_guid):
+                self.notes["silent instrument left out"] += 1
+                continue
+            tracks = self.chain(inst.bus, e.master_bus)
+            track_db = sum(p.buses[t].volume for t in tracks)
+            if (
+                inst.kind in ("single", "multi")
+                and track_db + inst.volume <= SILENT_DB
+                and not any(self.has_volume_automation(g) for g in [inst_guid, *tracks])
+            ):
+                self.notes["instrument on a muted track left out"] += 1
+                continue
+            cparams, lows, highs, _ = self.conditions(inst.trigger, slots)
+            placements.append({
+                "instrument": self.instrument(inst_guid),
+                "start": start,
+                "length": length,
+                "async": asynchronous or sheet,
+                "sheet": sheet,
+                "volume": track_db,
+                "automation": [],
+                "parameters": cparams,
+                "minimum": lows,
+                "maximum": highs,
+            })
+            controllers_for[len(placements) - 1] = {inst_guid, *tracks, e.master_bus, e.input_bus}
+
+        markers, marker_at = [], {}
+        for m in timeline.markers if timeline else []:
+            marker_at[m.guid] = m.position
+            if m.name:
+                markers.append({"name": m.name, "position": m.position})
+
+        transitions = []
+        for t in timeline.transitions if timeline else []:
+            if t.destination not in marker_at:
+                self.notes["transition to no marker left out"] += 1
+                continue
+            cparams, lows, highs, stopping = self.conditions(t.condition, slots)
+            unit, count = t.quantization
+            transitions.append({
+                "start": t.start,
+                "end": t.end,
+                "destination": marker_at[t.destination],
+                "parameters": cparams,
+                "minimum": lows,
+                "maximum": highs,
+                "stopping": stopping,
+                "quantization": unit,
+                "quantizationCount": count,
+                "chance": t.chance,
+                "fadeOut": t.timeline.fade_out if t.timeline else 0,
+                "fadeIn": t.timeline.fade_in if t.timeline else 0,
+            })
+            if t.timeline and t.timeline.placements:
+                self.notes["transition timeline instruments left out"] += 1
+
+        automation = []
+        ctrl_sources = [(c, -1) for c in (timeline.controllers if timeline else [])]
+        ctrl_sources += [
+            (c, slots[layout.parameter])
+            for layout in layouts
+            if layout.parameter in slots
+            for c in layout.controllers
+        ]
+        for controller_guid, slot in ctrl_sources:
+            controller = p.controllers.get(controller_guid)
+            curve = p.curves.get(controller.curve) if controller else None
+            if controller is None or curve is None:
+                continue
+            if controller.prop not in PROP_USED:
+                self.notes[f"automation of property {controller.prop} left out"] += 1
+                continue
+            points = fb.curve_points(curve, slot < 0)
+            value_map = self.value_map(controller.target, controller.prop)
+            xs, ys, steps = mapped_curve(points, value_map)
+            if len(xs) > len(points):
+                self.notes["automation segments split at their property map's corners"] += 1
+            if controller.prop == fb.PROP_INTENSITY:
+                ys = [y / 100.0 if value_map and max(abs(v) for v in ys) > 1.5 else y for y in ys]
+            a = len(automation)
+            automation.append({"property": controller.prop, "parameter": slot, "x": xs, "y": ys, "step": steps})
+            hit = False
+            for i, targets in controllers_for.items():
+                if controller.target in targets:
+                    placements[i]["automation"].append(a)
+                    hit = True
+            if not hit:
+                self.notes["automation of an object no instrument plays through"] += 1
+
+        tempos = [
+            {"position": t.position, "bpm": t.bpm, "upper": t.upper, "lower": t.lower}
+            for t in (timeline.tempos if timeline else [])
+        ]
+        length = max(
+            [pl["start"] + pl["length"] for pl in placements]
+            + [m.position + m.length for m in (timeline.markers if timeline else [])]
+            + [t["end"] for t in transitions]
+            + [0]
+        )
+        loops = any(t["destination"] <= t["start"] and not t["parameters"] and not t["stopping"] for t in transitions)
+        loops |= any(self.instruments[pl["instrument"]]["loopCount"] != 0 for pl in placements)
+        loops |= any(self.instruments[pl["instrument"]]["kind"] in (2, 4) for pl in placements)
+        loops |= any(
+            self.instruments[pl["instrument"]]["kind"] == 3
+            and not self.events[self.instruments[pl["instrument"]]["event"]].get("oneshot", True)
+            for pl in placements
+        )
+
+        return {
+            "banks": [self.banks.index(b) for b in e.banks],
+            "bus": self.mixer_bus(p.buses[e.input_bus].parent) if input_bus and input_bus.parent in p.buses else -1,
+            "volume": (master.volume if master else 0.0) + (input_bus.volume if input_bus else 0.0),
+            "pitch": master.pitch if master else 0.0,
+            "volumeRandom": self.randomness(e.master_bus, fb.PROP_VOLUME),
+            "pitchRandom": self.randomness(e.master_bus, fb.PROP_PITCH),
+            "attack": attack,
+            "release": release,
+            "is3D": pan is not None,
+            "rolloff": rolloff,
+            "minDistance": min_distance,
+            "maxDistance": max_distance,
+            "maxInstances": e.max_instances if 0 < e.max_instances < 0x7FFFFFFF else 0,
+            "cooldown": e.cooldown,
+            "priority": e.priority,
+            "oneshot": not loops,
+            "length": length,
+            "snapshot": -1,
+            "parameters": params,
+            "placements": placements,
+            "markers": markers,
+            "transitions": transitions,
+            "tempos": tempos,
+            "automation": automation,
+        }
+
+    def snapshot(self, event: fb.Event):
+        if event.snapshot in self.snapshot_index:
+            return self.snapshot_index[event.snapshot]
+        snap = self.p.snapshots[event.snapshot]
+        buses, props, values = [], [], []
+        for target, prop, value, _ in snap.entries:
+            if target in self.p.buses and prop in (fb.PROP_VOLUME, fb.PROP_PITCH):
+                buses.append(self.mixer_bus(target))
+                props.append(prop)
+                values.append(value)
+            else:
+                self.notes["snapshot entry on an effect or send left out"] += 1
+        index = len(self.snapshots)
+        self.snapshot_index[event.snapshot] = index
+        self.snapshots.append({
+            "path": self.path(event.guid),
+            "priority": snap.priority,
+            "intensity": snap.intensity / 100.0,
+            "buses": buses,
+            "properties": props,
+            "values": values,
+        })
+        return index
+
+    def build(self):
+        p = self.p
+        for guid, path in sorted(p.strings.items(), key=lambda kv: kv[1]):
+            if path.startswith("bus:/") and guid in p.buses:
+                self.mixer_bus(guid)
+        for guid, path in sorted(p.strings.items(), key=lambda kv: kv[1]):
+            if guid in p.events and path.startswith(("event:/", "snapshot:/")):
+                index = self.event(guid)
+                if p.events[guid].snapshot != fb.ZERO:
+                    self.events[index]["snapshot"] = self.snapshot(p.events[guid])
+        for guid in p.parameters:
+            self.parameter(guid)
+        vcas = [
+            {
+                "path": self.path(v.guid),
+                "guid": fmod_guid(v.guid),
+                "volume": v.volume,
+                "buses": [self.mixer_bus(b) for b in v.buses if b in p.buses],
+            }
+            for v in p.vcas.values()
+        ]
+        return {
+            "banks": self.banks,
+            "events": self.events,
+            "snapshots": self.snapshots,
+            "buses": self.buses,
+            "vcas": vcas,
+            "parameters": self.params,
+            "instruments": self.instruments,
+            "clips": self.clips,
+        }
+
+
+def mapped_curve(points, value_map):
+    if not value_map:
+        return [p[0] for p in points], [p[1] for p in points], [p[3] == 3 for p in points]
+    corners = [x for x, _ in value_map]
+    xs, ys, steps = [], [], []
+    for i, (x, raw, _, kind) in enumerate(points):
+        xs.append(x)
+        ys.append(fb.map_value(value_map, raw))
+        steps.append(kind == 3)
+        if kind == 3 or i + 1 == len(points):
+            continue
+        x1, raw1 = points[i + 1][0], points[i + 1][1]
+        if x1 <= x or raw1 == raw:
+            continue
+        lo, hi = min(raw, raw1), max(raw, raw1)
+        inner = sorted((c for c in corners if lo < c < hi), reverse=raw1 < raw)
+        for c in inner:
+            xs.append(x + (x1 - x) * (c - raw) / (raw1 - raw))
+            ys.append(fb.map_value(value_map, c))
+            steps.append(False)
+    return xs, ys, steps
+
+
+def _expect(actual, expected, what):
+    if actual != expected:
+        raise ValueError(f"{what}: got {actual}, expected {expected}")
+
+
+def export_events(banks_dir: Path, stream_min: float | None = None, verify_counts: bool = True):
+    """Parse all .bank files in banks_dir and return (data_dict, notes_counter, project)."""
+    if stream_min is None:
+        stream_min = float(os.environ.get("RUB_FMOD_STREAM_MIN") or DEFAULT_STREAM_MIN_SECONDS)
+    project = fb.Project.from_folder(Path(banks_dir))
+    for name, expected_map in (("pitch", fb.PITCH_MAP), ("volume", fb.VOLUME_MAP)):
+        if not any(
+            len(m) == len(expected_map)
+            and all(abs(a - c) + abs(b - d) < 1e-3 for (a, b), (c, d) in zip(m, expected_map, strict=True))
+            for m in project.maps.values()
+        ):
+            raise ValueError(f"No {name} map matching fmod_bank.{name.upper()}_MAP in banks")
+
+    builder = Builder(project, stream_min=stream_min)
+    data = builder.build()
+
+    if verify_counts:
+        named = [e for e in data["events"] if e["path"].startswith("event:/")]
+        _expect(len(project.banks), EXPECTED["banks"], "FMOD banks read")
+        _expect(project.total_subsounds(), EXPECTED["subsounds"], "FSB5 subsounds read")
+        _expect(len(project.vorbis_setup_crcs()), EXPECTED["setup_crcs"], "FSB5 Vorbis setup CRCs")
+        _expect(len(named), EXPECTED["events"], "FMOD events read")
+        _expect(len(data["snapshots"]), EXPECTED["snapshots"], "FMOD snapshots read")
+        _expect(len(data["parameters"]), EXPECTED["parameters"], "FMOD parameters read")
+        _expect(len(data["clips"]), EXPECTED["clips"], "FMOD clips played by events")
+        _expect(len(data["vcas"]), EXPECTED["vcas"], "FMOD VCAs read")
+
+    return data, builder.notes, project
+
+
+def write_events_json(banks_dir: Path, out_path: Path, indent: int | None = None, stream_min: float | None = None):
+    """Export events.json only (no WAV decoding) to out_path and return (data, notes, project)."""
+    data, notes, project = export_events(banks_dir, stream_min=stream_min)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if indent is None:
+        text = json.dumps(data, separators=(",", ":"), sort_keys=True)
+    else:
+        text = json.dumps(data, indent=indent, sort_keys=True) + "\n"
+    out_path.write_text(text, encoding="utf-8")
+    return data, notes, project
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Export Rubinite FMOD Studio banks to events.json (zero-transcode FSB5).")
+    parser.add_argument("--banks", type=Path, help="StreamingAssets folder containing .bank files")
+    parser.add_argument("--game", type=Path, help="Rubinite install folder (uses Rubinite_Data/StreamingAssets)")
+    parser.add_argument("--out", "--json", dest="out", type=Path, help="Write events.json to this path")
+    parser.add_argument("--indent", type=int, default=None, help="Pretty-print JSON with this indent (default compact)")
+    parser.add_argument("--stream-min", type=float, default=None, help="Stream threshold in seconds (default 30)")
+    args = parser.parse_args()
+
+    banks_dir = args.banks
+    if banks_dir is None:
+        if args.game is not None:
+            banks_dir = args.game / "Rubinite_Data" / "StreamingAssets"
+        else:
+            sys.path.insert(0, str(HERE.parents[1] / "scripts"))
+            import locate  # noqa: E402
+            banks_dir = locate.default_game() / "Rubinite_Data" / "StreamingAssets"
+
+    if args.out is not None:
+        data, notes, project = write_events_json(banks_dir, args.out, indent=args.indent, stream_min=args.stream_min)
+    else:
+        data, notes, project = export_events(banks_dir, stream_min=args.stream_min)
+
+    events = [e for e in data["events"] if e["path"].startswith("event:/")]
+    streamed = sum(1 for c in data["clips"] if c["stream"])
+    crcs = project.vorbis_setup_crcs()
+    print(
+        f"{len(project.banks)} banks, {project.total_subsounds()} FSB5 subsounds ({len(crcs)} setup CRCs), "
+        f"{len(events)} events, {len(data['snapshots'])} snapshots, {len(data['buses'])} buses, "
+        f"{len(data['vcas'])} VCAs, {len(data['parameters'])} parameters, {len(data['instruments'])} instruments, "
+        f"{len(data['clips'])} clips ({streamed} streamed)"
+    )
+    if args.out is not None:
+        print(f"wrote {args.out} ({args.out.stat().st_size // 1024} KB)")
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    main()

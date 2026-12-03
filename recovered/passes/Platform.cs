@@ -1,0 +1,1308 @@
+// Platform pass for Rubinite on Radical (C# 5 + Mono.Cecil 0.10.0-beta6).
+// Adapted in structure from xob0t/t2d-radical (MIT, (c) 2026 xob0t) recovered/passes/Platform.cs.
+//
+// Runs on Assembly-CSharp.dll via Radical's driver (`static int Run(ModuleDefinition, List<string>, List<string>)`):
+//  1. Stubs ProtonQuitCrashFix (all methods + 6 kernel32.dll P/Invokes -> no-ops, removes kernel32 ImplMap).
+//  2. Stubs com.rlabrecque.steamworks.net (SteamManager, SteamInputChecker, SteamBranch, DataSaver.IsRunningOnSteamDeck,
+//     LeaderboardManager, AchievementManager — routing SteamUserStats.SetAchievement to Radical.Trophy.Unlock via a
+//     guarded helper), and removes the Steamworks assembly reference.
+//  3. Stubs Mixpanel (MixpanelManager) and removes the Mixpanel assembly reference.
+//  4. Stubs DiscordWebhook & BugReporter and removes the DiscordWebhook assembly reference.
+//  5. Stubs Unity.Postprocessing.Runtime (PPv2) while keeping UnityEngine.Component PPtr fields intact and removes
+//     the Unity.Postprocessing.Runtime assembly reference.
+//  6. Stubs Coffee.UIParticle calls while keeping UnityEngine.Component PPtr fields intact and removes
+//     the Coffee.UIParticle assembly reference.
+//  7. Rewires all 15 active Newtonsoft.Json.JsonConvert call sites in DataSaver and ChallengeSave (plus stubbed
+//     BugReporter) to RubCompat.RubJson and removes the Newtonsoft.Json assembly reference.
+//  8. Rewires SaveCrypto.Encrypt / SaveCrypto.Decrypt to RubCompat.RubSaveCrypto (removing Aes dependency).
+//  9. Verifies zero remaining references to any forbidden assembly or kernel32.dll.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+static class Platform
+{
+    public const string CompatAssembly = "RubCompat";
+
+    static readonly string[] ForbiddenAssemblies =
+    {
+        "com.rlabrecque.steamworks.net",
+        "Mixpanel",
+        "DiscordWebhook",
+        "Newtonsoft.Json",
+        "Unity.Postprocessing.Runtime",
+        "Coffee.UIParticle",
+    };
+
+    static readonly string[] ForbiddenNative = { "kernel32", "steam_api" };
+
+    static readonly string[] Pp2StubWholeTypes =
+    {
+        "PlagueRootPostProcessSwitch",
+        "PostProcessingValue_LensDistortion",
+        "PostProcessingValueOnInspector",
+        "PostProcessingXPLValueController",
+        "PugPostProcessingEdgeValueChange",
+        "SwitchBloomDisable",
+        "SwitchBloomDualKawase",
+        "SwitchDofCheapBlur",
+        "SwitchPostProcessTempRtKeepAlive",
+        "SwitchVolumeDofOff",
+        "SwitchAmplifyLutInUber",
+    };
+
+    public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        int sites = 0;
+        sites += StubProtonQuitCrashFix(module, log, errors);
+        sites += StubMixpanel(module, log, errors);
+        sites += StubBugReporterAndDiscord(module, log, errors);
+        sites += StubSteamworks(module, log, errors);
+        sites += StubPostProcessing(module, log, errors);
+        sites += StubUiParticle(module, log, errors);
+        sites += RewireNewtonsoftJson(module, log, errors);
+        sites += RewireSaveCrypto(module, log, errors);
+
+        if (errors.Count > 0) return sites;
+
+        foreach (string asm in ForbiddenAssemblies)
+        {
+            PruneDeadMetadataFor(module, asm, log);
+            List<string> left = FindRemainingRefs(module, asm);
+            foreach (string item in left)
+                errors.Add("platform: still names " + asm + ": " + item);
+        }
+
+        foreach (TypeDefinition type in AllTypes(module.Types))
+            foreach (MethodDefinition m in type.Methods)
+                if (m.HasPInvokeInfo && m.PInvokeInfo.Module != null &&
+                    ForbiddenNative.Any(p => m.PInvokeInfo.Module.Name.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+                    errors.Add("platform: forbidden P/Invoke remains: " + m.FullName + " -> " + m.PInvokeInfo.Module.Name);
+
+        if (errors.Count > 0) return sites;
+
+        foreach (string asm in ForbiddenAssemblies)
+        {
+            AssemblyNameReference aref = module.AssemblyReferences.FirstOrDefault(
+                a => string.Equals(a.Name, asm, StringComparison.OrdinalIgnoreCase));
+            if (aref != null)
+            {
+                module.AssemblyReferences.Remove(aref);
+                log.Add("PLATFORM removed assembly reference " + aref.FullName);
+            }
+        }
+
+        // Remove kernel32.dll module reference if unused.
+        foreach (ModuleReference mref in module.ModuleReferences.ToList())
+        {
+            if (ForbiddenNative.Any(p => mref.Name.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+            {
+                module.ModuleReferences.Remove(mref);
+                log.Add("PLATFORM removed module reference " + mref.Name);
+            }
+        }
+
+        return sites;
+    }
+
+    // ---------------------------------------------------------------- 1. ProtonQuitCrashFix (P0 safety)
+
+    static int StubProtonQuitCrashFix(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition type = module.GetType("ProtonQuitCrashFix");
+        if (type == null)
+        {
+            errors.Add("platform: ProtonQuitCrashFix not found");
+            return 0;
+        }
+        int count = 0;
+        foreach (MethodDefinition m in AllTypes(new[] { type }).SelectMany(t => t.Methods))
+        {
+            if (m.HasPInvokeInfo)
+            {
+                m.PInvokeInfo = null;
+                m.Attributes &= ~MethodAttributes.PInvokeImpl;
+                m.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+            }
+            if (!m.IsConstructor)
+            {
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM stub " + m.FullName);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // ---------------------------------------------------------------- 2. Mixpanel
+
+    static int StubMixpanel(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition type = module.GetType("MixpanelManager");
+        if (type == null)
+        {
+            errors.Add("platform: MixpanelManager not found");
+            return 0;
+        }
+        int count = 0;
+        foreach (MethodDefinition m in type.Methods.ToList())
+        {
+            if (m.IsConstructor && !m.IsStatic)
+            {
+                EmitEmptyObjectCtor(m, module);
+                log.Add("PLATFORM stub " + m.FullName);
+                count++;
+            }
+            else if (NamesAssembly(m.ReturnType, "Mixpanel") || m.Parameters.Any(p => NamesAssembly(p.ParameterType, "Mixpanel")))
+            {
+                type.Methods.Remove(m);
+                log.Add("PLATFORM remove " + m.FullName);
+                count++;
+            }
+            else if (m.HasBody)
+            {
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM stub " + m.FullName);
+                count++;
+            }
+        }
+        foreach (FieldDefinition f in type.Fields.Where(f => NamesAssembly(f.FieldType, "Mixpanel")).ToList())
+        {
+            type.Fields.Remove(f);
+            log.Add("PLATFORM remove field " + f.FullName);
+            count++;
+        }
+        foreach (TypeDefinition nested in type.NestedTypes.ToList())
+        {
+            if (TypeNamesAssembly(nested, "Mixpanel"))
+            {
+                type.NestedTypes.Remove(nested);
+                log.Add("PLATFORM remove nested " + nested.FullName);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // ---------------------------------------------------------------- 3. DiscordWebhook & BugReporter
+
+    static int StubBugReporterAndDiscord(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition type = module.GetType("BugReporter");
+        if (type == null)
+        {
+            errors.Add("platform: BugReporter not found");
+            return 0;
+        }
+        int count = 0;
+        foreach (MethodDefinition m in type.Methods.ToList())
+        {
+            if (m.Name == "SendReport" || m.Name == "BuildFlagSnapshot")
+            {
+                // Remove AsyncStateMachineAttribute referencing the DiscordWebhook state machine.
+                for (int i = m.CustomAttributes.Count - 1; i >= 0; i--)
+                    if (m.CustomAttributes[i].AttributeType.Name == "AsyncStateMachineAttribute")
+                        m.CustomAttributes.RemoveAt(i);
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM stub " + m.FullName);
+                count++;
+            }
+            else if (NamesAssembly(m.ReturnType, "DiscordWebhook") || m.Parameters.Any(p => NamesAssembly(p.ParameterType, "DiscordWebhook")))
+            {
+                type.Methods.Remove(m);
+                log.Add("PLATFORM remove " + m.FullName);
+                count++;
+            }
+        }
+        foreach (TypeDefinition nested in type.NestedTypes.ToList())
+        {
+            if (TypeNamesAssembly(nested, "DiscordWebhook") || nested.Name.Contains("SendReport"))
+            {
+                type.NestedTypes.Remove(nested);
+                log.Add("PLATFORM remove nested " + nested.FullName);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // ---------------------------------------------------------------- 4. Steamworks + Radical.Trophy hook
+
+    static int StubSteamworks(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        const string Steam = "com.rlabrecque.steamworks.net";
+        int count = 0;
+
+        // 4a. SteamManager: stub every non-constructor method, remove SteamAPIWarningMessageHook_t field & attribute.
+        TypeDefinition sm = module.GetType("SteamManager");
+        if (sm == null) { errors.Add("platform: SteamManager not found"); return 0; }
+        foreach (MethodDefinition m in AllTypes(new[] { sm }).SelectMany(t => t.Methods))
+        {
+            RemoveCustomAttributesNaming(m, Steam);
+            if (m.HasBody && !m.IsConstructor)
+            {
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM stub " + m.FullName);
+                count++;
+            }
+        }
+        foreach (FieldDefinition f in sm.Fields.Where(f => NamesAssembly(f.FieldType, Steam)).ToList())
+        {
+            sm.Fields.Remove(f);
+            log.Add("PLATFORM remove field " + f.FullName);
+            count++;
+        }
+
+        // 4b. SteamInputChecker: stub Start and CheckType.
+        TypeDefinition sic = module.GetType("SteamInputChecker");
+        if (sic != null)
+        {
+            foreach (MethodDefinition m in sic.Methods.Where(m => m.HasBody && !m.IsConstructor))
+            {
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM stub " + m.FullName);
+                count++;
+            }
+        }
+
+        // 4c. SteamBranch.GetCurrentBranchName: replace SteamApps.GetCurrentBetaName(out string, int) -> false.
+        TypeDefinition sb = module.GetType("SteamBranch");
+        if (sb != null)
+        {
+            MethodDefinition getBranch = sb.Methods.FirstOrDefault(m => m.Name == "GetCurrentBranchName" && m.HasBody);
+            if (getBranch != null)
+            {
+                int replaced = ReplaceCallsInMethod(getBranch, Steam, module, log, false);
+                count += replaced;
+            }
+        }
+
+        // 4d. DataSaver.IsRunningOnSteamDeck: replace SteamUtils.IsSteamRunningOnSteamDeck() -> false.
+        TypeDefinition ds = module.GetType("DataSaver");
+        if (ds != null)
+        {
+            MethodDefinition isDeck = ds.Methods.FirstOrDefault(m => m.Name == "IsRunningOnSteamDeck" && m.HasBody);
+            if (isDeck != null)
+                count += ReplaceCallsInMethod(isDeck, Steam, module, log, false);
+        }
+
+        // 4e. AchievementManager: declare Radical.Trophy::Unlock(int) + guarded helper, route SetAchievement to it.
+        TypeDefinition am = module.GetType("AchievementManager");
+        if (am == null) { errors.Add("platform: AchievementManager not found"); return count; }
+        MethodDefinition trophyHelper = EnsureTrophyBridge(module, am, log);
+        foreach (MethodDefinition m in am.Methods.Where(m => m.HasBody))
+        {
+            if (m.Name == "TestSteamAchievement" || m.Name == "TestReset")
+            {
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM stub " + m.FullName);
+                count++;
+            }
+            else if (m.Name == "UnlockAchievement")
+            {
+                ExpandShortBranches(m.Body);
+                foreach (Instruction ins in m.Body.Instructions.ToArray())
+                {
+                    var callee = ins.Operand as MethodReference;
+                    if (callee == null || !NamesAssembly(callee, Steam)) continue;
+                    if (callee.Name == "SetAchievement")
+                    {
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = trophyHelper;
+                        log.Add("PLATFORM trophy route " + m.FullName + ": SteamUserStats.SetAchievement -> " + trophyHelper.Name);
+                        count++;
+                    }
+                    else
+                    {
+                        ReplaceCallWithDefault(m.Body, ins, callee, module);
+                        log.Add("PLATFORM default " + m.FullName + ": " + callee.FullName);
+                        count++;
+                    }
+                }
+            }
+            else
+            {
+                count += ReplaceCallsInMethod(m, Steam, module, log, false);
+            }
+        }
+
+        // 4f. LeaderboardManager: stub Steam methods, strip CallResult<T> ctor stores, remove Steam fields/methods.
+        TypeDefinition lb = module.GetType("LeaderboardManager");
+        if (lb != null)
+        {
+            foreach (MethodDefinition m in lb.Methods.ToList())
+            {
+                if (m.IsConstructor && !m.IsStatic)
+                {
+                    // Remove only CallResult<T> field initializations; keep rankDatas/localRankDatas/selfIndex init.
+                    StripCtorStoresNaming(m, Steam, log);
+                    count++;
+                }
+                else if (NamesAssembly(m.ReturnType, Steam) || m.Parameters.Any(p => NamesAssembly(p.ParameterType, Steam)))
+                {
+                    lb.Methods.Remove(m);
+                    log.Add("PLATFORM remove " + m.FullName);
+                    count++;
+                }
+                else if (m.Name == "GetUserName")
+                {
+                    ILProcessor il = ResetBody(m);
+                    il.Emit(OpCodes.Ldstr, "Player");
+                    il.Emit(OpCodes.Ret);
+                    log.Add("PLATFORM stub " + m.FullName + " -> \"Player\"");
+                    count++;
+                }
+                else if (m.HasBody && MethodBodyNamesAssembly(m, Steam))
+                {
+                    StubDefaultBody(m, module);
+                    log.Add("PLATFORM stub " + m.FullName);
+                    count++;
+                }
+            }
+            foreach (FieldDefinition f in lb.Fields.Where(f => NamesAssembly(f.FieldType, Steam)).ToList())
+            {
+                lb.Fields.Remove(f);
+                log.Add("PLATFORM remove field " + f.FullName);
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    // Declares Radical.Trophy.Unlock(int) (InternalCall) and a guarded AchievementManager.UnlockVitaTrophy(string)
+    // hook (returns false when unmapped or on PC hosts without SceNpTrophy).
+    static MethodDefinition EnsureTrophyBridge(ModuleDefinition module, TypeDefinition achievementManager, List<string> log)
+    {
+        TypeReference intT = module.TypeSystem.Int32;
+        TypeReference boolT = module.TypeSystem.Boolean;
+        TypeReference strT = module.TypeSystem.String;
+
+        TypeDefinition trophyType = module.GetType("Radical.Trophy");
+        MethodDefinition trophyUnlock = null;
+        if (trophyType == null)
+        {
+            trophyType = new TypeDefinition("Radical", "Trophy",
+                TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+                module.TypeSystem.Object);
+            trophyUnlock = new MethodDefinition("Unlock",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, boolT);
+            trophyUnlock.Parameters.Add(new ParameterDefinition("trophyId", ParameterAttributes.None, intT));
+            trophyUnlock.ImplAttributes = MethodImplAttributes.InternalCall | MethodImplAttributes.Managed;
+            trophyType.Methods.Add(trophyUnlock);
+            module.Types.Add(trophyType);
+            log.Add("PLATFORM added Radical.Trophy::Unlock(int32) icall");
+        }
+        else
+        {
+            trophyUnlock = trophyType.Methods.First(m => m.Name == "Unlock");
+        }
+
+        // static bool AchievementManager.UnlockVitaTrophy(string steamId)
+        // Currently resolves numeric trophy IDs if provided and safely catches MissingMethodException on PC;
+        // M4 will populate the 33-entry SteamID -> Vita trophyId table alongside TROPHY.TRP.
+        var helper = new MethodDefinition("UnlockVitaTrophy",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig, boolT);
+        helper.Parameters.Add(new ParameterDefinition("steamId", ParameterAttributes.None, strT));
+        helper.Body.InitLocals = true;
+        var vId = new VariableDefinition(intT);
+        var vResult = new VariableDefinition(boolT);
+        helper.Body.Variables.Add(vId);
+        helper.Body.Variables.Add(vResult);
+
+        var tryParse = new MethodReference("TryParse", boolT, intT) { HasThis = false };
+        tryParse.Parameters.Add(new ParameterDefinition(strT));
+        tryParse.Parameters.Add(new ParameterDefinition(new ByReferenceType(intT)));
+
+        ILProcessor il = helper.Body.GetILProcessor();
+        Instruction done = il.Create(OpCodes.Ldloc, vResult);
+        Instruction exit = il.Create(OpCodes.Leave, done);
+        Instruction handler = il.Create(OpCodes.Pop);
+        Instruction tryStart = il.Create(OpCodes.Ldarg_0);
+
+        il.Append(tryStart);
+        il.Emit(OpCodes.Ldloca, vId);
+        il.Emit(OpCodes.Call, tryParse);
+        il.Emit(OpCodes.Brfalse, exit);
+        il.Emit(OpCodes.Ldloc, vId);
+        il.Emit(OpCodes.Call, trophyUnlock);
+        il.Emit(OpCodes.Stloc, vResult);
+        il.Append(exit);
+        il.Append(handler);
+        il.Emit(OpCodes.Leave, done);
+        il.Append(done);
+        il.Emit(OpCodes.Ret);
+
+        helper.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            TryStart = tryStart,
+            TryEnd = handler,
+            HandlerStart = handler,
+            HandlerEnd = done,
+            CatchType = module.TypeSystem.Object,
+        });
+
+        achievementManager.Methods.Add(helper);
+        return helper;
+    }
+
+    // ---------------------------------------------------------------- 5. Unity.Postprocessing.Runtime (PPv2)
+
+    static int StubPostProcessing(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        const string Pp2 = "Unity.Postprocessing.Runtime";
+        int count = 0;
+
+        TypeReference unityComponent = FindUnityComponentRef(module);
+
+        // 5a. Stub dedicated PPv2 controller MonoBehaviours completely (preserving their class & serialized PPtr fields).
+        foreach (string typeName in Pp2StubWholeTypes)
+        {
+            TypeDefinition t = module.GetType(typeName);
+            if (t == null) continue;
+            foreach (MethodDefinition m in AllTypes(new[] { t }).SelectMany(x => x.Methods).ToList())
+            {
+                if (m.IsConstructor && !m.IsStatic)
+                {
+                    StripCtorStoresNaming(m, Pp2, log);
+                    count++;
+                }
+                else if (NamesAssembly(m.ReturnType, Pp2) || m.Parameters.Any(p => NamesAssembly(p.ParameterType, Pp2)))
+                {
+                    m.DeclaringType.Methods.Remove(m);
+                    count++;
+                }
+                else if (m.HasBody && MethodBodyNamesAssembly(m, Pp2))
+                {
+                    StubDefaultBody(m, module);
+                    log.Add("PLATFORM stub PPv2 " + m.FullName);
+                    count++;
+                }
+            }
+            RewriteOrDropFields(t, Pp2, unityComponent, log);
+        }
+
+        // 5b. AimingEffectGate: keep amplifyColorCamera & maskCamera logic; strip postVolume.weight & CheckMergeSupported.
+        TypeDefinition aeg = module.GetType("AimingEffectGate");
+        if (aeg != null)
+        {
+            MethodDefinition check = aeg.Methods.FirstOrDefault(m => m.Name == "CheckMergeSupported" && m.HasBody);
+            if (check != null)
+            {
+                StubDefaultBody(check, module);
+                log.Add("PLATFORM stub PPv2 " + check.FullName);
+                count++;
+            }
+            foreach (MethodDefinition m in aeg.Methods.Where(m => m.HasBody && MethodBodyNamesAssembly(m, Pp2)))
+            {
+                count += StripFieldWritesNaming(m, Pp2, log);
+            }
+            RewriteOrDropFields(aeg, Pp2, unityComponent, log);
+        }
+
+        // 5c. DistanceVignetteControler: stub Start and setPostVolumeVignette, strip m_vig check in Update.
+        TypeDefinition dvc = module.GetType("DistanceVignetteControler");
+        if (dvc != null)
+        {
+            foreach (MethodDefinition m in dvc.Methods.Where(m => m.HasBody && (m.Name == "Start" || m.Name == "setPostVolumeVignette")))
+            {
+                StubDefaultBody(m, module);
+                log.Add("PLATFORM stub PPv2 " + m.FullName);
+                count++;
+            }
+            MethodDefinition upd = dvc.Methods.FirstOrDefault(m => m.Name == "Update" && m.HasBody);
+            if (upd != null && MethodBodyNamesAssembly(upd, Pp2))
+            {
+                // Replace `ldarg.0; ldfld m_vig` with `ldnull` so `if ((bool)m_vig)` stays false cleanly.
+                ReplaceFieldLoadsWithNull(upd, Pp2, log);
+                count++;
+            }
+            RewriteOrDropFields(dvc, Pp2, unityComponent, log);
+        }
+
+        // 5d. ScreenFX: stub Start, keep InPostVolume.gameObject.SetActive (Component), stub PPv2 writes in AdjustValueToEffect.
+        TypeDefinition sfx = module.GetType("ScreenFX");
+        if (sfx != null)
+        {
+            MethodDefinition start = sfx.Methods.FirstOrDefault(m => m.Name == "Start" && m.HasBody);
+            if (start != null)
+            {
+                StubDefaultBody(start, module);
+                log.Add("PLATFORM stub PPv2 " + start.FullName);
+                count++;
+            }
+            MethodDefinition adjust = sfx.Methods.FirstOrDefault(m => m.Name == "AdjustValueToEffect" && m.HasBody);
+            if (adjust != null && MethodBodyNamesAssembly(adjust, Pp2))
+            {
+                // Keep the UI Image `frame` fade (before the first m_vig load) and return right before m_vig.
+                TruncateBeforeFirstAssemblyRef(adjust, Pp2, log);
+                count++;
+            }
+            RewriteOrDropFields(sfx, Pp2, unityComponent, log);
+        }
+
+        // 5e. Rebase custom PPv2 effect/renderer/parameter types whose base type is in Unity.Postprocessing.Runtime
+        // onto System.Object, stub their methods/ctors, and remove their PPv2 fields/attributes so any MonoBehaviour
+        // field pointing at e.g. XPostProcessing.GlitchTileJitter stays type-valid with zero PPv2 dependency.
+        foreach (TypeDefinition t in AllTypes(module.Types).ToList())
+        {
+            if (t.BaseType == null || !NamesAssembly(t.BaseType, Pp2)) continue;
+            t.BaseType = module.TypeSystem.Object;
+            RemoveCustomAttributesNaming(t, Pp2);
+            foreach (MethodDefinition m in t.Methods.ToList())
+            {
+                RemoveCustomAttributesNaming(m, Pp2);
+                if (m.IsConstructor && !m.IsStatic)
+                {
+                    EmitEmptyObjectCtor(m, module);
+                }
+                else if (NamesAssembly(m.ReturnType, Pp2) || m.Parameters.Any(p => NamesAssembly(p.ParameterType, Pp2)))
+                {
+                    t.Methods.Remove(m);
+                }
+                else if (m.HasBody)
+                {
+                    StubDefaultBody(m, module);
+                }
+            }
+            foreach (FieldDefinition f in t.Fields.Where(f => NamesAssembly(f.FieldType, Pp2)).ToList())
+                t.Fields.Remove(f);
+            log.Add("PLATFORM rebase PPv2 type " + t.FullName + " -> System.Object");
+            count++;
+        }
+
+        // 5f. Catch any remaining PPv2 utility methods (e.g. XPostProcessingUtility).
+        foreach (TypeDefinition t in AllTypes(module.Types).ToList())
+        {
+            foreach (MethodDefinition m in t.Methods.ToList())
+            {
+                if (NamesAssembly(m.ReturnType, Pp2) || m.Parameters.Any(p => NamesAssembly(p.ParameterType, Pp2)))
+                {
+                    t.Methods.Remove(m);
+                    log.Add("PLATFORM remove PPv2 method " + m.FullName);
+                    count++;
+                }
+                else if (m.HasBody && MethodBodyNamesAssembly(m, Pp2))
+                {
+                    StubDefaultBody(m, module);
+                    log.Add("PLATFORM stub PPv2 " + m.FullName);
+                    count++;
+                }
+            }
+            RewriteOrDropFields(t, Pp2, unityComponent, log);
+        }
+
+        return count;
+    }
+
+    // ---------------------------------------------------------------- 6. Coffee.UIParticle
+
+    static int StubUiParticle(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        const string UiP = "Coffee.UIParticle";
+        int count = 0;
+        TypeReference unityComponent = FindUnityComponentRef(module);
+
+        // ItemCollectMenu::Enter calls particleAttractor.AddParticleSystem(ParticleSystem) twice -> pop args.
+        // SkillTreeFrame::OnDisable only accesses particleFX.gameObject (on UnityEngine.Component!) so retyping
+        // the serialized fields to UnityEngine.Component preserves both PPtr deserialization and SetActive(false).
+        foreach (TypeDefinition t in AllTypes(module.Types))
+        {
+            foreach (MethodDefinition m in t.Methods.Where(m => m.HasBody))
+            {
+                if (MethodBodyNamesAssembly(m, UiP))
+                {
+                    count += ReplaceCallsInMethod(m, UiP, module, log, true);
+                }
+            }
+            count += RewriteOrDropFields(t, UiP, unityComponent, log);
+        }
+        return count;
+    }
+
+    // ---------------------------------------------------------------- 7. Newtonsoft.Json -> RubCompat.RubJson
+
+    static int RewireNewtonsoftJson(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        const string JsonAsm = "Newtonsoft.Json";
+        int sites = 0;
+
+        TypeReference rubJson = FindOrMakeCompatType(module, "RubJson");
+        TypeReference strT = module.TypeSystem.String;
+        TypeReference objT = module.TypeSystem.Object;
+        TypeReference intT = module.TypeSystem.Int32;
+
+        var serializeObj2 = new MethodReference("SerializeObject", strT, rubJson) { HasThis = false };
+        serializeObj2.Parameters.Add(new ParameterDefinition(objT));
+        serializeObj2.Parameters.Add(new ParameterDefinition(intT));
+
+        var serializeObj1 = new MethodReference("SerializeObject", strT, rubJson) { HasThis = false };
+        serializeObj1.Parameters.Add(new ParameterDefinition(objT));
+
+        var deserMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            { "GameData", "DeserializeGameData" },
+            { "SettingData", "DeserializeSettingData" },
+            { "DataSaver/FlagsBundle", "DeserializeFlagsBundle" },
+            { "GameFlagBase`1/Data<System.Boolean>", "DeserializeBoolFlagData" },
+            { "GameFlagBase`1/Data<System.Int32>", "DeserializeIntFlagData" },
+            { "GameFlagBase`1/Data<System.Single>", "DeserializeFloatFlagData" },
+            { "GameFlagBase`1/Data<System.String>", "DeserializeStringFlagData" },
+        };
+
+        foreach (TypeDefinition type in AllTypes(module.Types))
+        {
+            foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody))
+            {
+                foreach (Instruction ins in method.Body.Instructions)
+                {
+                    var callee = ins.Operand as MethodReference;
+                    if (callee == null || !NamesAssembly(callee, JsonAsm)) continue;
+
+                    if (callee.DeclaringType.FullName == "Newtonsoft.Json.JsonConvert" && callee.Name == "SerializeObject")
+                    {
+                        if (callee.Parameters.Count == 2)
+                        {
+                            ins.Operand = serializeObj2;
+                            log.Add("PLATFORM json " + method.FullName + " -> RubJson.SerializeObject(object, int)");
+                            sites++;
+                        }
+                        else if (callee.Parameters.Count == 1)
+                        {
+                            ins.Operand = serializeObj1;
+                            log.Add("PLATFORM json " + method.FullName + " -> RubJson.SerializeObject(object)");
+                            sites++;
+                        }
+                        else
+                        {
+                            errors.Add("platform json: unsupported SerializeObject overload in " + method.FullName + ": " + callee.FullName);
+                        }
+                    }
+                    else if (callee.DeclaringType.FullName == "Newtonsoft.Json.JsonConvert" && callee.Name == "DeserializeObject")
+                    {
+                        var gim = callee as GenericInstanceMethod;
+                        if (gim == null || gim.GenericArguments.Count != 1 || callee.Parameters.Count != 1)
+                        {
+                            errors.Add("platform json: unsupported DeserializeObject in " + method.FullName + ": " + callee.FullName);
+                            continue;
+                        }
+                        TypeReference targetType = gim.GenericArguments[0];
+                        string helperName;
+                        if (!deserMap.TryGetValue(targetType.FullName, out helperName))
+                        {
+                            errors.Add("platform json: unmapped DTO " + targetType.FullName + " in " + method.FullName);
+                            continue;
+                        }
+                        var deserRef = new MethodReference(helperName, targetType, rubJson) { HasThis = false };
+                        deserRef.Parameters.Add(new ParameterDefinition(strT));
+                        ins.Operand = deserRef;
+                        log.Add("PLATFORM json " + method.FullName + " -> RubJson." + helperName + "(string)");
+                        sites++;
+                    }
+                    else
+                    {
+                        errors.Add("platform json: unexpected Newtonsoft.Json call in " + method.FullName + ": " + callee.FullName);
+                    }
+                }
+            }
+        }
+
+        if (sites < 15)
+            errors.Add("platform json: expected at least 15 Newtonsoft.Json sites in DataSaver/ChallengeSave, found " + sites);
+
+        return sites;
+    }
+
+    // ---------------------------------------------------------------- 8. SaveCrypto -> RubCompat.RubSaveCrypto
+
+    static int RewireSaveCrypto(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition sc = module.GetType("SaveCrypto");
+        if (sc == null)
+        {
+            errors.Add("platform: SaveCrypto not found");
+            return 0;
+        }
+        TypeReference rubCrypto = FindOrMakeCompatType(module, "RubSaveCrypto");
+        TypeReference strT = module.TypeSystem.String;
+        int sites = 0;
+
+        foreach (string name in new[] { "Encrypt", "Decrypt" })
+        {
+            MethodDefinition m = sc.Methods.FirstOrDefault(x => x.Name == name && x.Parameters.Count == 1 && x.HasBody);
+            if (m == null)
+            {
+                errors.Add("platform crypto: SaveCrypto::" + name + "(string) not found");
+                continue;
+            }
+            var target = new MethodReference(name, strT, rubCrypto) { HasThis = false };
+            target.Parameters.Add(new ParameterDefinition(strT));
+            ILProcessor il = ResetBody(m);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, target);
+            il.Emit(OpCodes.Ret);
+            log.Add("PLATFORM crypto " + m.FullName + " -> RubSaveCrypto." + name);
+            sites++;
+        }
+        return sites;
+    }
+
+    // ---------------------------------------------------------------- IL helpers
+
+    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
+    {
+        TypeDefinition local = module.GetType(CompatAssembly + "." + typeName);
+        if (local != null) return local;
+        AssemblyNameReference scope = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
+        if (scope == null)
+        {
+            scope = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
+            module.AssemblyReferences.Add(scope);
+        }
+        return new TypeReference(CompatAssembly, typeName, module, scope);
+    }
+
+    static TypeReference FindUnityComponentRef(ModuleDefinition module)
+    {
+        TypeReference existing = module.GetTypeReferences().FirstOrDefault(t => t.FullName == "UnityEngine.Component");
+        if (existing != null) return existing;
+        AssemblyNameReference core = module.AssemblyReferences.FirstOrDefault(a => a.Name == "UnityEngine.CoreModule")
+            ?? module.AssemblyReferences.First(a => a.Name == "UnityEngine");
+        return new TypeReference("UnityEngine", "Component", module, core);
+    }
+
+    static ILProcessor ResetBody(MethodDefinition m)
+    {
+        m.Body = new MethodBody(m);
+        return m.Body.GetILProcessor();
+    }
+
+    static void EmitEmptyObjectCtor(MethodDefinition ctor, ModuleDefinition module)
+    {
+        ILProcessor il = ResetBody(ctor);
+        var objCtor = new MethodReference(".ctor", module.TypeSystem.Void, module.TypeSystem.Object) { HasThis = true };
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, objCtor);
+        il.Emit(OpCodes.Ret);
+    }
+
+    static void StubDefaultBody(MethodDefinition method, ModuleDefinition module)
+    {
+        ILProcessor il = ResetBody(method);
+        foreach (ParameterDefinition p in method.Parameters)
+        {
+            if (!p.IsOut || !p.ParameterType.IsByReference) continue;
+            TypeReference elem = ((ByReferenceType)p.ParameterType).ElementType;
+            il.Emit(OpCodes.Ldarg, p);
+            if (elem.IsValueType) il.Emit(OpCodes.Initobj, elem);
+            else
+            {
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Stind_Ref);
+            }
+        }
+        TypeReference ret = method.ReturnType;
+        if (ret.MetadataType != MetadataType.Void)
+        {
+            EmitDefaultValue(il, method.Body, ret);
+        }
+        il.Emit(OpCodes.Ret);
+    }
+
+    static void EmitDefaultValue(ILProcessor il, MethodBody body, TypeReference type)
+    {
+        switch (type.MetadataType)
+        {
+            case MetadataType.Boolean:
+            case MetadataType.Char:
+            case MetadataType.SByte:
+            case MetadataType.Byte:
+            case MetadataType.Int16:
+            case MetadataType.UInt16:
+            case MetadataType.Int32:
+            case MetadataType.UInt32:
+                il.Emit(OpCodes.Ldc_I4_0);
+                return;
+            case MetadataType.Int64:
+            case MetadataType.UInt64:
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Conv_I8);
+                return;
+            case MetadataType.Single:
+                il.Emit(OpCodes.Ldc_R4, 0f);
+                return;
+            case MetadataType.Double:
+                il.Emit(OpCodes.Ldc_R8, 0.0);
+                return;
+            case MetadataType.IntPtr:
+            case MetadataType.UIntPtr:
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Conv_I);
+                return;
+        }
+        if (type.IsValueType || type.IsGenericParameter)
+        {
+            body.InitLocals = true;
+            var tmp = new VariableDefinition(type);
+            body.Variables.Add(tmp);
+            il.Emit(OpCodes.Ldloca, tmp);
+            il.Emit(OpCodes.Initobj, type);
+            il.Emit(OpCodes.Ldloc, tmp);
+        }
+        else
+        {
+            il.Emit(OpCodes.Ldnull);
+        }
+    }
+
+    static int ReplaceCallsInMethod(MethodDefinition method, string assembly, ModuleDefinition module, List<string> log, bool allowInstance)
+    {
+        int count = 0;
+        ExpandShortBranches(method.Body);
+        foreach (Instruction ins in method.Body.Instructions.ToArray())
+        {
+            var callee = ins.Operand as MethodReference;
+            if (callee == null || !NamesAssembly(callee, assembly)) continue;
+            if (ins.OpCode != OpCodes.Call && ins.OpCode != OpCodes.Callvirt) continue;
+            if (callee.HasThis && !allowInstance) continue;
+            ReplaceCallWithDefault(method.Body, ins, callee, module);
+            log.Add("PLATFORM default " + method.FullName + ": " + callee.FullName);
+            count++;
+        }
+        return count;
+    }
+
+    static void ReplaceCallWithDefault(MethodBody body, Instruction call, MethodReference callee, ModuleDefinition module)
+    {
+        ILProcessor il = body.GetILProcessor();
+        int pops = callee.Parameters.Count + (callee.HasThis ? 1 : 0);
+        // Zero any out/byref params before popping? For out params, callers typically init or ignore on false return;
+        // simple stack-balanced pop + push default matches Platform.cs pattern.
+        Instruction anchor = call;
+        if (pops == 0)
+        {
+            if (callee.ReturnType.MetadataType == MetadataType.Void)
+            {
+                call.OpCode = OpCodes.Nop;
+                call.Operand = null;
+            }
+            else
+            {
+                // Emit default in place.
+                call.OpCode = OpCodes.Nop;
+                call.Operand = null;
+                InsertDefaultAfter(il, body, call, callee.ReturnType);
+            }
+            return;
+        }
+        call.OpCode = OpCodes.Pop;
+        call.Operand = null;
+        for (int i = 1; i < pops; i++)
+        {
+            Instruction p = il.Create(OpCodes.Pop);
+            il.InsertAfter(anchor, p);
+            anchor = p;
+        }
+        if (callee.ReturnType.MetadataType != MetadataType.Void)
+            InsertDefaultAfter(il, body, anchor, callee.ReturnType);
+    }
+
+    static void InsertDefaultAfter(ILProcessor il, MethodBody body, Instruction anchor, TypeReference type)
+    {
+        var tmp = new List<Instruction>();
+        switch (type.MetadataType)
+        {
+            case MetadataType.Boolean:
+            case MetadataType.Char:
+            case MetadataType.SByte:
+            case MetadataType.Byte:
+            case MetadataType.Int16:
+            case MetadataType.UInt16:
+            case MetadataType.Int32:
+            case MetadataType.UInt32:
+                tmp.Add(il.Create(OpCodes.Ldc_I4_0));
+                break;
+            case MetadataType.Int64:
+            case MetadataType.UInt64:
+                tmp.Add(il.Create(OpCodes.Ldc_I4_0));
+                tmp.Add(il.Create(OpCodes.Conv_I8));
+                break;
+            case MetadataType.Single:
+                tmp.Add(il.Create(OpCodes.Ldc_R4, 0f));
+                break;
+            case MetadataType.Double:
+                tmp.Add(il.Create(OpCodes.Ldc_R8, 0.0));
+                break;
+            default:
+                if (type.IsValueType || type.IsGenericParameter)
+                {
+                    body.InitLocals = true;
+                    var v = new VariableDefinition(type);
+                    body.Variables.Add(v);
+                    tmp.Add(il.Create(OpCodes.Ldloca, v));
+                    tmp.Add(il.Create(OpCodes.Initobj, type));
+                    tmp.Add(il.Create(OpCodes.Ldloc, v));
+                }
+                else tmp.Add(il.Create(OpCodes.Ldnull));
+                break;
+        }
+        Instruction cur = anchor;
+        foreach (Instruction x in tmp) { il.InsertAfter(cur, x); cur = x; }
+    }
+
+    static void StripCtorStoresNaming(MethodDefinition ctor, string assembly, List<string> log)
+    {
+        ExpandShortBranches(ctor.Body);
+        IList<Instruction> all = ctor.Body.Instructions;
+        ILProcessor il = ctor.Body.GetILProcessor();
+        for (int i = all.Count - 1; i >= 0; i--)
+        {
+            if (all[i].OpCode != OpCodes.Stfld && all[i].OpCode != OpCodes.Stsfld) continue;
+            var fref = all[i].Operand as FieldReference;
+            if (fref == null || !NamesAssembly(fref.FieldType, assembly)) continue;
+            // Walk back over newobj (+ args if any, e.g. ldnull for CallResult ctor) + optional ldarg.0
+            int start = i - 1;
+            if (start >= 0 && all[start].OpCode == OpCodes.Newobj)
+            {
+                var c = (MethodReference)all[start].Operand;
+                start -= c.Parameters.Count;
+            }
+            if (all[i].OpCode == OpCodes.Stfld && start > 0 && all[start - 1].OpCode == OpCodes.Ldarg_0) start--;
+            if (start < 0) continue;
+            for (int k = i; k >= start; k--) il.Remove(all[k]);
+            log.Add("PLATFORM strip ctor store " + ctor.FullName + " -> " + fref.Name);
+            i = start;
+        }
+    }
+
+    static int StripFieldWritesNaming(MethodDefinition method, string assembly, List<string> log)
+    {
+        int count = 0;
+        ExpandShortBranches(method.Body);
+        ILProcessor il = method.Body.GetILProcessor();
+        foreach (Instruction ins in method.Body.Instructions.ToArray())
+        {
+            if (ins.OpCode != OpCodes.Stfld) continue;
+            var fref = ins.Operand as FieldReference;
+            if (fref == null || !NamesAssembly(fref.DeclaringType, assembly)) continue;
+            // Stack has [instance, value] -> pop; pop
+            ins.OpCode = OpCodes.Pop;
+            ins.Operand = null;
+            il.InsertAfter(ins, il.Create(OpCodes.Pop));
+            log.Add("PLATFORM strip field write " + method.FullName + ": " + fref.FullName);
+            count++;
+        }
+        return count;
+    }
+
+    static void ReplaceFieldLoadsWithNull(MethodDefinition method, string assembly, List<string> log)
+    {
+        ExpandShortBranches(method.Body);
+        ILProcessor il = method.Body.GetILProcessor();
+        foreach (Instruction ins in method.Body.Instructions.ToArray())
+        {
+            if (ins.OpCode != OpCodes.Ldfld) continue;
+            var fref = ins.Operand as FieldReference;
+            if (fref == null || !NamesAssembly(fref.FieldType, assembly)) continue;
+            // Stack has [instance] -> pop; ldnull
+            ins.OpCode = OpCodes.Pop;
+            ins.Operand = null;
+            il.InsertAfter(ins, il.Create(OpCodes.Ldnull));
+            log.Add("PLATFORM null field load " + method.FullName + ": " + fref.Name);
+        }
+    }
+
+    static void TruncateBeforeFirstAssemblyRef(MethodDefinition method, string assembly, List<string> log)
+    {
+        ExpandShortBranches(method.Body);
+        IList<Instruction> all = method.Body.Instructions;
+        int cut = -1;
+        for (int i = 0; i < all.Count; i++)
+        {
+            var mr = all[i].Operand as MemberReference;
+            if (mr != null && NamesAssembly(mr, assembly))
+            {
+                cut = i;
+                if (cut > 0 && all[cut - 1].OpCode == OpCodes.Ldarg_0) cut--;
+                break;
+            }
+        }
+        if (cut < 0) return;
+        ILProcessor il = method.Body.GetILProcessor();
+        Instruction ret = il.Create(OpCodes.Ret);
+        // Redirect any branches targeting cut..end to ret.
+        var removed = new HashSet<Instruction>();
+        for (int i = cut; i < all.Count; i++) removed.Add(all[i]);
+        for (int i = 0; i < cut; i++)
+        {
+            var t = all[i].Operand as Instruction;
+            if (t != null && removed.Contains(t)) all[i].Operand = ret;
+            var ts = all[i].Operand as Instruction[];
+            if (ts != null) for (int k = 0; k < ts.Length; k++) if (removed.Contains(ts[k])) ts[k] = ret;
+        }
+        while (all.Count > cut) il.Remove(all[all.Count - 1]);
+        il.Append(ret);
+        log.Add("PLATFORM truncate PPv2 tail in " + method.FullName);
+    }
+
+    static int RewriteOrDropFields(TypeDefinition type, string assembly, TypeReference unityComponent, List<string> log)
+    {
+        int count = 0;
+        foreach (FieldDefinition f in type.Fields.ToList())
+        {
+            if (!NamesAssembly(f.FieldType, assembly)) continue;
+            bool isSerialized = f.IsPublic || f.CustomAttributes.Any(a => a.AttributeType.Name == "SerializeField");
+            // Keep serialized component fields as UnityEngine.Component so Unity PPtr deserialization stays valid.
+            if (isSerialized && !f.FieldType.IsGenericInstance && !(f.FieldType is ArrayType))
+            {
+                f.FieldType = unityComponent;
+                log.Add("PLATFORM retype serialized field " + f.FullName + " -> UnityEngine.Component");
+                count++;
+            }
+            else if (!IsFieldUsed(type.Module, f))
+            {
+                type.Fields.Remove(f);
+                log.Add("PLATFORM remove unused field " + f.FullName);
+                count++;
+            }
+            else
+            {
+                f.FieldType = type.Module.TypeSystem.Object;
+                log.Add("PLATFORM retype field " + f.FullName + " -> System.Object");
+                count++;
+            }
+        }
+        return count;
+    }
+
+    static void PruneDeadMetadataFor(ModuleDefinition module, string assembly, List<string> log)
+    {
+        var usedFields = new HashSet<FieldDefinition>();
+        var usedMethods = new HashSet<MethodDefinition>();
+        foreach (TypeDefinition type in AllTypes(module.Types))
+            foreach (MethodDefinition m in type.Methods.Where(x => x.HasBody))
+                foreach (Instruction ins in m.Body.Instructions)
+                {
+                    var fr = ins.Operand as FieldReference;
+                    if (fr != null) { FieldDefinition fd = SafeResolve(fr); if (fd != null) usedFields.Add(fd); }
+                    var mr = ins.Operand as MethodReference;
+                    if (mr != null)
+                    {
+                        MethodReference elem = mr is GenericInstanceMethod ? ((GenericInstanceMethod)mr).ElementMethod : mr;
+                        MethodDefinition md = SafeResolve(elem);
+                        if (md != null) usedMethods.Add(md);
+                    }
+                }
+
+        foreach (TypeDefinition type in AllTypes(module.Types).ToList())
+        {
+            RemoveCustomAttributesNaming(type, assembly);
+            foreach (FieldDefinition f in type.Fields.ToList())
+            {
+                RemoveCustomAttributesNaming(f, assembly);
+                if (NamesAssembly(f.FieldType, assembly) && !usedFields.Contains(f))
+                {
+                    type.Fields.Remove(f);
+                    log.Add("PLATFORM prune field " + f.FullName);
+                }
+            }
+            foreach (PropertyDefinition p in type.Properties.ToList())
+            {
+                RemoveCustomAttributesNaming(p, assembly);
+                if (NamesAssembly(p.PropertyType, assembly))
+                    type.Properties.Remove(p);
+            }
+            foreach (MethodDefinition m in type.Methods.ToList())
+            {
+                RemoveCustomAttributesNaming(m, assembly);
+                if ((NamesAssembly(m.ReturnType, assembly) || m.Parameters.Any(p => NamesAssembly(p.ParameterType, assembly))) && !usedMethods.Contains(m))
+                {
+                    type.Methods.Remove(m);
+                    log.Add("PLATFORM prune method " + m.FullName);
+                    continue;
+                }
+                if (!m.HasBody) continue;
+                var usedLocals = new HashSet<VariableDefinition>();
+                foreach (Instruction ins in m.Body.Instructions)
+                {
+                    var v = ins.Operand as VariableDefinition;
+                    if (v != null) usedLocals.Add(v);
+                }
+                foreach (VariableDefinition v in m.Body.Variables)
+                    if (NamesAssembly(v.VariableType, assembly) && !usedLocals.Contains(v))
+                        v.VariableType = module.TypeSystem.Object;
+            }
+        }
+    }
+
+    static bool IsFieldUsed(ModuleDefinition module, FieldDefinition field)
+    {
+        foreach (TypeDefinition t in AllTypes(module.Types))
+            foreach (MethodDefinition m in t.Methods.Where(x => x.HasBody))
+                foreach (Instruction ins in m.Body.Instructions)
+                {
+                    var fr = ins.Operand as FieldReference;
+                    if (fr != null && fr.Name == field.Name && fr.DeclaringType.FullName == field.DeclaringType.FullName)
+                        return true;
+                }
+        return false;
+    }
+
+    static FieldDefinition SafeResolve(FieldReference f)
+    {
+        try { return f.Resolve(); } catch { return null; }
+    }
+
+    static MethodDefinition SafeResolve(MethodReference m)
+    {
+        try { return m.Resolve(); } catch { return null; }
+    }
+
+    static void RemoveCustomAttributesNaming(ICustomAttributeProvider provider, string assembly)
+    {
+        if (provider == null || !provider.HasCustomAttributes) return;
+        for (int i = provider.CustomAttributes.Count - 1; i >= 0; i--)
+        {
+            if (AttributeNamesAssembly(provider.CustomAttributes[i], assembly))
+                provider.CustomAttributes.RemoveAt(i);
+        }
+    }
+
+    static bool AttributeNamesAssembly(CustomAttribute a, string assembly)
+    {
+        if (NamesAssembly(a.AttributeType, assembly) || NamesAssembly((MemberReference)a.Constructor, assembly)) return true;
+        if (!a.HasConstructorArguments && !a.HasFields && !a.HasProperties) return false;
+        foreach (CustomAttributeArgument arg in a.ConstructorArguments)
+            if (ArgNamesAssembly(arg, assembly, 0)) return true;
+        foreach (CustomAttributeNamedArgument f in a.Fields)
+            if (ArgNamesAssembly(f.Argument, assembly, 0)) return true;
+        foreach (CustomAttributeNamedArgument p in a.Properties)
+            if (ArgNamesAssembly(p.Argument, assembly, 0)) return true;
+        return false;
+    }
+
+    static bool ArgNamesAssembly(CustomAttributeArgument arg, string assembly, int depth)
+    {
+        if (depth > 16) return false;
+        if (NamesAssembly(arg.Type, assembly)) return true;
+        var tr = arg.Value as TypeReference;
+        if (tr != null) return NamesAssembly(tr, assembly);
+        if (arg.Value is CustomAttributeArgument) return ArgNamesAssembly((CustomAttributeArgument)arg.Value, assembly, depth + 1);
+        var arr = arg.Value as CustomAttributeArgument[];
+        if (arr != null) foreach (CustomAttributeArgument e in arr) if (ArgNamesAssembly(e, assembly, depth + 1)) return true;
+        return false;
+    }
+
+    static bool MethodBodyNamesAssembly(MethodDefinition method, string assembly)
+    {
+        if (!method.HasBody) return false;
+        foreach (Instruction ins in method.Body.Instructions)
+        {
+            var mr = ins.Operand as MemberReference;
+            if (mr != null && NamesAssembly(mr, assembly)) return true;
+        }
+        return false;
+    }
+
+    static bool TypeNamesAssembly(TypeDefinition type, string assembly)
+    {
+        if (type.BaseType != null && NamesAssembly(type.BaseType, assembly)) return true;
+        foreach (FieldDefinition f in type.Fields) if (NamesAssembly(f.FieldType, assembly)) return true;
+        foreach (MethodDefinition m in type.Methods)
+        {
+            if (NamesAssembly(m.ReturnType, assembly) || m.Parameters.Any(p => NamesAssembly(p.ParameterType, assembly))) return true;
+            if (MethodBodyNamesAssembly(m, assembly)) return true;
+        }
+        return false;
+    }
+
+    static List<string> FindRemainingRefs(ModuleDefinition module, string assembly)
+    {
+        var found = new List<string>();
+        foreach (TypeDefinition t in AllTypes(module.Types))
+        {
+            if (t.BaseType != null && NamesAssembly(t.BaseType, assembly)) found.Add("base " + t.FullName + " : " + t.BaseType.FullName);
+            foreach (FieldDefinition f in t.Fields)
+                if (NamesAssembly(f.FieldType, assembly)) found.Add("field " + f.FullName + " : " + f.FieldType.FullName);
+            foreach (MethodDefinition m in t.Methods)
+            {
+                if (NamesAssembly(m.ReturnType, assembly) || m.Parameters.Any(p => NamesAssembly(p.ParameterType, assembly)))
+                    found.Add("sig " + m.FullName);
+                if (!m.HasBody) continue;
+                foreach (VariableDefinition v in m.Body.Variables)
+                    if (NamesAssembly(v.VariableType, assembly)) found.Add("local " + m.FullName + " V" + v.Index + " : " + v.VariableType.FullName);
+                foreach (Instruction ins in m.Body.Instructions)
+                {
+                    var mr = ins.Operand as MemberReference;
+                    if (mr != null && NamesAssembly(mr, assembly))
+                        found.Add("il " + m.FullName + " -> " + mr.FullName);
+                }
+            }
+        }
+        return found;
+    }
+
+    static void ExpandShortBranches(MethodBody body)
+    {
+        foreach (Instruction i in body.Instructions)
+        {
+            if (i.OpCode == OpCodes.Br_S) i.OpCode = OpCodes.Br;
+            else if (i.OpCode == OpCodes.Brfalse_S) i.OpCode = OpCodes.Brfalse;
+            else if (i.OpCode == OpCodes.Brtrue_S) i.OpCode = OpCodes.Brtrue;
+            else if (i.OpCode == OpCodes.Beq_S) i.OpCode = OpCodes.Beq;
+            else if (i.OpCode == OpCodes.Bge_S) i.OpCode = OpCodes.Bge;
+            else if (i.OpCode == OpCodes.Bgt_S) i.OpCode = OpCodes.Bgt;
+            else if (i.OpCode == OpCodes.Ble_S) i.OpCode = OpCodes.Ble;
+            else if (i.OpCode == OpCodes.Blt_S) i.OpCode = OpCodes.Blt;
+            else if (i.OpCode == OpCodes.Bne_Un_S) i.OpCode = OpCodes.Bne_Un;
+            else if (i.OpCode == OpCodes.Bge_Un_S) i.OpCode = OpCodes.Bge_Un;
+            else if (i.OpCode == OpCodes.Bgt_Un_S) i.OpCode = OpCodes.Bgt_Un;
+            else if (i.OpCode == OpCodes.Ble_Un_S) i.OpCode = OpCodes.Ble_Un;
+            else if (i.OpCode == OpCodes.Blt_Un_S) i.OpCode = OpCodes.Blt_Un;
+            else if (i.OpCode == OpCodes.Leave_S) i.OpCode = OpCodes.Leave;
+        }
+    }
+
+    static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> types)
+    {
+        foreach (TypeDefinition t in types)
+        {
+            yield return t;
+            foreach (TypeDefinition n in AllTypes(t.NestedTypes)) yield return n;
+        }
+    }
+
+    static bool NamesAssembly(TypeReference type, string assembly, int depth = 0)
+    {
+        if (type == null || depth > 24) return false;
+        var generic = type as GenericInstanceType;
+        if (generic != null && generic.GenericArguments.Any(a => NamesAssembly(a, assembly, depth + 1))) return true;
+        var mod = type as IModifierType;
+        if (mod != null && NamesAssembly(mod.ModifierType, assembly, depth + 1)) return true;
+        var spec = type as TypeSpecification;
+        if (spec != null) return NamesAssembly(spec.ElementType, assembly, depth + 1);
+        if (type.IsGenericParameter) return false;
+        while (type.DeclaringType != null) type = type.DeclaringType;
+        var scope = type.Scope as AssemblyNameReference;
+        return scope != null && string.Equals(scope.Name, assembly, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static bool NamesAssembly(MemberReference member, string assembly)
+    {
+        var type = member as TypeReference;
+        if (type != null) return NamesAssembly(type, assembly);
+        if (NamesAssembly(member.DeclaringType, assembly)) return true;
+        var field = member as FieldReference;
+        if (field != null) return NamesAssembly(field.FieldType, assembly);
+        var method = member as MethodReference;
+        if (method == null) return false;
+        var gim = method as GenericInstanceMethod;
+        if (gim != null && gim.GenericArguments.Any(a => NamesAssembly(a, assembly))) return true;
+        MethodReference elem = gim != null ? gim.ElementMethod : method;
+        return NamesAssembly(elem.ReturnType, assembly) || elem.Parameters.Any(p => NamesAssembly(p.ParameterType, assembly));
+    }
+}
