@@ -148,6 +148,7 @@
           "UnityEngine.CoreModule.dll",
           "UnityEngine.AudioModule.dll",
           "UnityEngine.Physics2DModule.dll",
+          "PugTool.dll",
           "Assembly-CSharp.dll"
         ],
         "unsafe": true,
@@ -243,7 +244,8 @@
     {
       "name": "InControl",
       "passes": [
-        "Platform"
+        "Platform",
+        "RubiniteFixes"
       ],
       "forbid_native": [
         "InControlNative",
