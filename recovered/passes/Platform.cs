@@ -117,23 +117,37 @@ static class Platform
 
     static int StripFirstpassOnlineServices(ModuleDefinition module, List<string> log, List<string> errors)
     {
-        // Stub I2.Loc live Google Translate HTTP web jobs (never used offline; pulls UnityWebRequest.Post ->
-        // WWWForm -> WWWTranscoder.SevenBitClean -> RuntimeHelpers.OffsetToStringData). Local I2.Loc tables
-        // and GoogleTranslation.TitleCase / UppercaseFirst remain completely intact.
+        // I2.Loc's online Google Translate jobs pull UnityWebRequest.Post -> WWWForm ->
+        // WWWTranscoder.SevenBitClean -> RuntimeHelpers.OffsetToStringData, which dn2cpp strings
+        // can't serve. The HTTP jobs are born Failed (with an error message) and report Failed;
+        // TranslationJob_Main keeps its real logic, so it falls through POST -> GET, reports
+        // Failed, and invokes the caller's callback with the error. Local I2.Loc tables and
+        // GoogleTranslation.TitleCase / UppercaseFirst are untouched.
         string[] stubTypes =
         {
             "I2.Loc.TranslationJob_POST",
             "I2.Loc.TranslationJob_GET",
             "I2.Loc.TranslationJob_WEB",
             "I2.Loc.TranslationJob_WWW",
-            "I2.Loc.TranslationJob_Main",
         };
-        int sites = 0;
+        TypeDefinition jobBase = AllTypes(module.Types).FirstOrDefault(t => t.FullName == "I2.Loc.TranslationJob");
+        FieldDefinition jobState = jobBase == null ? null : jobBase.Fields.FirstOrDefault(f => f.Name == "mJobState");
         int failed;
+        if (jobState == null || !TryEnumValue(jobState.FieldType, "Failed", out failed))
+        {
+            errors.Add("platform: I2.Loc.TranslationJob.mJobState / eJobState.Failed not found");
+            return 0;
+        }
+        int sites = 0;
         foreach (string fullName in stubTypes)
         {
             TypeDefinition type = AllTypes(module.Types).FirstOrDefault(t => t.FullName == fullName);
-            if (type == null) continue;
+            if (type == null)
+            {
+                errors.Add("platform: missing " + fullName);
+                continue;
+            }
+            FieldDefinition errorField = type.Fields.FirstOrDefault(f => f.Name == "mErrorMessage" && f.FieldType.MetadataType == MetadataType.String);
             foreach (MethodDefinition m in type.Methods)
             {
                 if (!m.HasBody) continue;
@@ -146,12 +160,19 @@ static class Platform
                         il.Emit(OpCodes.Ldarg_0);
                         il.Emit(OpCodes.Call, baseCtor);
                     }
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldc_I4, failed);
+                    il.Emit(OpCodes.Stfld, module.ImportReference(jobState));
+                    if (errorField != null)
+                    {
+                        il.Emit(OpCodes.Ldarg_0);
+                        il.Emit(OpCodes.Ldstr, "Online translation is not available");
+                        il.Emit(OpCodes.Stfld, errorField);
+                    }
                     il.Emit(OpCodes.Ret);
                 }
-                else if (m.Name == "GetState" && m.Parameters.Count == 0 && TryEnumValue(m.ReturnType, "Failed", out failed))
+                else if (m.Name == "GetState" && m.Parameters.Count == 0)
                 {
-                    // ForceTranslate busy-waits while the job is Running (enum 0); a stubbed
-                    // job must report Failed so blocking callers return.
                     ILProcessor il = ResetBody(m);
                     il.Emit(OpCodes.Ldc_I4, failed);
                     il.Emit(OpCodes.Ret);
@@ -164,6 +185,7 @@ static class Platform
                 sites++;
             }
         }
+        sites += FinishFailedTranslationMain(module, jobState, failed, errors);
         // Also stub I2.Loc Google Sheets online sync methods (never used offline; pulls WWWForm -> OffsetToStringData).
         var stubMethods = new[]
         {
@@ -199,6 +221,60 @@ static class Platform
             }
         }
         return sites;
+    }
+
+    // I2's TranslationJob_Main.GetState invokes the callback when its last HTTP job fails, but
+    // leaves its own state Running, so GoogleTranslation.ForceTranslate would spin forever (the
+    // shipped game does the same offline). Once every sub-job is gone, report Failed instead.
+    static int FinishFailedTranslationMain(ModuleDefinition module, FieldDefinition jobState, int failed, List<string> errors)
+    {
+        TypeDefinition main = AllTypes(module.Types).FirstOrDefault(t => t.FullName == "I2.Loc.TranslationJob_Main");
+        MethodDefinition getState = main == null ? null : main.Methods.FirstOrDefault(m => m.Name == "GetState" && m.HasBody);
+        string[] subJobs = { "mWeb", "mPost", "mGet" };
+        FieldDefinition[] fields = main == null ? new FieldDefinition[0]
+            : subJobs.Select(n => main.Fields.FirstOrDefault(f => f.Name == n)).ToArray();
+        if (getState == null || fields.Any(f => f == null))
+        {
+            errors.Add("platform: I2.Loc.TranslationJob_Main.GetState or its sub-job fields not found");
+            return 0;
+        }
+        ILProcessor il = getState.Body.GetILProcessor();
+        int patched = 0;
+        foreach (Instruction ret in getState.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList())
+        {
+            Instruction prev = ret.Previous;
+            if (prev == null || prev.OpCode != OpCodes.Ldfld || ((FieldReference)prev.Operand).Name != jobState.Name)
+                continue;
+            // stack: state. Running (0) with no sub-job left -> Failed; anything else unchanged.
+            var done = Instruction.Create(OpCodes.Ret);
+            var running = Instruction.Create(OpCodes.Ldc_I4_0);
+            var seq = new List<Instruction>
+            {
+                Instruction.Create(OpCodes.Dup),
+                Instruction.Create(OpCodes.Brtrue, done),
+                Instruction.Create(OpCodes.Pop),
+            };
+            foreach (FieldDefinition f in fields)
+            {
+                seq.Add(Instruction.Create(OpCodes.Ldarg_0));
+                seq.Add(Instruction.Create(OpCodes.Ldfld, f));
+                seq.Add(Instruction.Create(OpCodes.Brtrue, running));
+            }
+            seq.Add(Instruction.Create(OpCodes.Ldc_I4, failed));
+            seq.Add(Instruction.Create(OpCodes.Ret));
+            seq.Add(running);
+            seq.Add(Instruction.Create(OpCodes.Ret));
+            foreach (Instruction i in seq)
+            {
+                il.InsertBefore(ret, i);
+            }
+            il.Replace(ret, done);
+            patched++;
+        }
+        if (patched != 1)
+            errors.Add("platform: expected one `return mJobState` in TranslationJob_Main.GetState, patched " + patched);
+        getState.Body.MaxStackSize = Math.Max(getState.Body.MaxStackSize, 2);
+        return patched;
     }
 
     static bool TryEnumValue(TypeReference enumType, string name, out int value)
