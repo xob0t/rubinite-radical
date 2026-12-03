@@ -1,0 +1,25 @@
+# Working in this repo
+
+This is the Rubinite port on [Radical](https://github.com/xob0t/radical), for PC and the PS Vita. Radical, the generic engine, is `xob0t/radical`, checked out at `C:\Users\admin\.t3\projects\radical`. Read Radical's `AGENTS.md` and `docs/plan.md`, and this repo's [docs/plan.md](docs/plan.md), first. Radical's rules on the user's PC (headless/hidden runs, `--frames N`), content hygiene, shared hardware (`192.168.1.139` under `~/.t3/vita-device.lock`, never touch `192.168.1.151`), and building/running apply here too.
+
+## Where code goes
+
+- This repo holds everything specific to Rubinite:
+  - the Mono game pack (`recovered/game-pack.json`) and Steam/GOG build pins;
+  - Cecil IL passes (`Platform` Steam/Mixpanel/Discord/`ProtonQuitCrashFix` stubs, `FmodRedirect`, `TrimUniTask*`, `TrimJsonConverters`, `TalkNodeListenerFirst`, `RouteForceFriction`, `PlotWalkArrives`, `VitaSettingsMenu`);
+  - Rubinite's managed FMOD Studio 2.3.8 shim (`FmodNative`/`FmodRuntime`/`FmodInstance`) and bank metadata exporter (`fmod_bank.py`);
+  - `InControl` Vita pad adapter (`RubVitaInputDevice`) and `SpriteShape`/`SpriteSkin` stand-ins;
+  - Vita texture/font/shader presets, LiveArea & 33/Steam-achievement Trophy recipes, browser VPK builder (`web/`), and the fight autoplay / coverage harness.
+- Anything generic goes in `xob0t/radical` (direct-Mono pack ingestion, `dn2cpp` x64+armv7 multi-assembly rooting, Unity `6000.3` serialization, `PlayerLoop`/Coroutines/Multi-Scene/`Instantiate`, `SpriteRenderer`/`Tilemap`/`SpriteMask`, uGUI/`RectTransform`/TMP, Box2D `Physics2D`, `Animator`/`PlayableDirector`, `ParticleSystem`, multi-subsound FSB5 audio, DXBC->Cg shader pipeline).
+- When Rubinite needs a new engine feature or hook, open one PR in `xob0t/radical` for the generic side and one PR here for Rubinite's side, naming each other.
+
+## Content & License Boundary
+
+- Output goes under `work/` (gitignored). Game data, DLLs, `.bank`/`.resS` files, screenshots, LiveArea PNGs, and `TROPHY.TRP` stay out of git.
+- The game install (`C:\Program Files (x86)\Steam\steamapps\common\Rubinite`) and `C:\Users\admin\.t3\projects\rubinite-vita` are **read-only**.
+- **MIT vs GPL-3.0:** Code in `rubinite-vita` itself is **MIT** and may be copied/adapted with attribution in the file header and `THIRD_PARTY_NOTICES`. **`vita-port-kit` (`vitakit`, `kit:*` files) and `uscsandbox` / `assetripper` patches are GPL-3.0 — NEVER copy any code from them into `rubinite-radical` or `radical`.**
+
+## How changes land
+
+- Private repo `xob0t/rubinite-radical`, default branch `main`.
+- Work in your own git worktree on a branch named `<area>/<short-topic>`. Push and open a PR against `main` with `gh pr create` describing what changed, how you verified it, and what's left.
