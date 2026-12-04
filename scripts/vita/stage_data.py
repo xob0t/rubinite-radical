@@ -96,7 +96,7 @@ have = set()
 for root, dirs, files in os.walk(d):
     for n in files:
         rel = os.path.relpath(os.path.join(root, n), d).replace(os.sep, "/")
-        if rel != ".radical-stage.json":
+        if rel not in (".radical-stage.json", ".radical-stage"):  # the manifest and a previous check's record
             have.add(rel)
 bad = sorted(have ^ set(want))
 for name, f in want.items():

@@ -60,6 +60,29 @@ class Publish(unittest.TestCase):
         self.assertLess(script.index("python3 -c"), script.index("ln -sfn"))
 
 
+class Verify(unittest.TestCase):
+    """The VERIFY snippet green runs, here on a local folder: a folder it already checked (with its .radical-stage
+    record) checks again, and a changed file doesn't."""
+
+    def verify(self, folder):
+        import subprocess
+        import sys
+        return subprocess.run([sys.executable, "-I", "-c", stage.VERIFY, str(folder)], capture_output=True).returncode
+
+    def test_a_checked_folder_checks_again(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "a.txt").write_bytes(b"alpha\n")
+            m = stage.manifest([(d / "a.txt", "a.txt")])
+            (d / stage.MANIFEST).write_text(json.dumps(m), encoding="utf-8")
+            self.assertEqual(self.verify(d), 0)
+            self.assertTrue((d / stage.RECORD).is_file())
+            self.assertEqual(self.verify(d), 0)
+            (d / "a.txt").write_bytes(b"CORRUPT\n")
+            self.assertEqual(self.verify(d), 1)
+
+
 class Holds(unittest.TestCase):
     def test_vita_path(self):
         self.assertEqual(stage.vita_path(f"{stage.PORT_DEST}/Data.v-0123456789abcdef"),
