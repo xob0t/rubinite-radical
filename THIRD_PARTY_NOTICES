@@ -24,6 +24,10 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
       PlotWalkArrives) and recovered/compat/RubFixes.cs;
   - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
       recovered/compat/RubBench.cs;
+  - The PS Vita texture rules and their measurements (tools/downgrade/asset_rules.py,
+    tools/downgrade/perf_rules.py smooth_factor/binary_alpha/font_atlas_caps, tools/builder/textures.py
+    target_size/resample, as of rubinite-vita commit ab4b882): tools/textures/rules.py. DXT1 with
+    one-bit alpha (tools/builder/bc1a.py at ab4b882) is in Radical's tools/texture-subst/subst.py;
   Planned MIT reuse in later milestones:
   - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
   - SpriteShape and 2D Animation (`SpriteSkin`) managed stand-ins;
