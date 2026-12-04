@@ -6,9 +6,9 @@ the staging tree. Nothing of the game is sent.
 The scenarios (scripts/vita/publish_check_green.py): a first publish names both version folders in one request and
 points the links; a republish of versions already there writes the same request; --keep 2 removes the oldest data
 version; a damaged, requested version that a run holds is repaired under a new name (the request switches, the held
-folder is never moved or removed, and it loses its record) and goes at the next publish once the hold is gone; and a
-publish whose session drops (output closed, SIGHUP) while it checks a 3 GiB version under the lock finishes, keeping
-the lock until it ends.
+folder is never moved or removed, and it loses its record) and goes at the next publish once the hold is gone; a
+requested version whose manifest is {} is replaced by a forced republish; and a publish whose session drops (output
+closed, SIGHUP) while it checks a 3 GiB version under the lock finishes, keeping the lock until it ends.
 """
 
 import importlib.util

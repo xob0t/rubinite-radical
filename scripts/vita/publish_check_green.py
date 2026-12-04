@@ -144,6 +144,16 @@ try:
     check(rc == 0 and not os.path.exists(v3) and request()["data"].endswith(new),
           "after the hold: the damaged folder goes, the request stays on the fresh copy")
 
+    # H: the requested version's manifest is {} (no files): a forced republish treats it as damaged and replaces it,
+    # instead of stopping on the manifest.
+    open(os.path.join(P, new, ".radical-stage.json"), "w").write("{}")
+    td, _ = mk_tmp(DATA, {"globalgamemanagers": b"three"})
+    rc = publish([e("data", DATA, d3, td), e("schemas", SCH, s1)])
+    fresh = request()["data"].rsplit("/", 1)[1]
+    check(rc == 0 and fresh != new and fresh.startswith(f"Data.v-{d3[:16]}") and os.path.isdir(os.path.join(P, fresh))
+          and not os.path.exists(os.path.join(P, new, ".radical-stage")),
+          "malformed manifest: the forced republish replaces it, and it loses its record")
+
     # G: a publish whose session drops (its output pipe closed, SIGHUP) while it checks a large version under the
     # lock: it finishes, and the lock goes when it ends, not before.
     td, d4 = mk_tmp(DATA, {"globalgamemanagers": b"four"}, big=3 << 30)
