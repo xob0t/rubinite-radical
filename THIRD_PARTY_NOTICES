@@ -22,6 +22,8 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
       recovered/passes/RubiniteFixes.cs (TrimUniTaskRecursion, TrimUniTaskWhenAll,
       ElideMainThreadLocks, TalkNodeListenerFirst, RouteForceFriction,
       PlotWalkArrives) and recovered/compat/RubFixes.cs;
+  - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
+      recovered/compat/RubBench.cs;
   Planned MIT reuse in later milestones:
   - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
   - SpriteShape and 2D Animation (`SpriteSkin`) managed stand-ins;

@@ -136,10 +136,13 @@ static class PassTestDriver
         }
 
         // 5b. InControl: Platform (strip 16 InControlNative + XInputInterface P/Invokes + CheckPlatformSupport)
+        //     + RubiniteFixes (ElideMainThreadLocks on InControl.SingletonMonoBehavior`1)
         {
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "InControl.dll"), managed);
             int sites = RunPass("Platform(InControl)", mod, Platform.Run);
             if (sites < 16) throw new Exception("Expected >= 16 InControl stub sites, got " + sites);
+            int fixSites = RunPass("RubiniteFixes(InControl)", mod, RubiniteFixes.Run);
+            if (fixSites < 4) throw new Exception("Expected >= 4 lock elisions on InControl, got " + fixSites);
             string outPath = Path.Combine(outDir, "InControl.dll");
             mod.Write(outPath);
 
@@ -175,8 +178,8 @@ static class PassTestDriver
                 throw new Exception("TranslationJob_Main.GetState must keep its real POST -> GET fallback");
         }
 
-        // 6. Verify every RubCompat / RubFmod call emitted into Assembly-CSharp, PugTool, and FMODUnity binds cleanly
-        // against the compiled RubCompat.dll (exact method name + return type + parameter types).
+        // 6. Verify every RubCompat / RubFmod call emitted into Assembly-CSharp, PugTool, InControl, and FMODUnity
+        // binds cleanly against the compiled RubCompat.dll (exact method name + return type + parameter types).
         if (args.Length >= 3 && File.Exists(args[2]))
         {
             string compatDir = Path.GetDirectoryName(args[2]);
@@ -187,7 +190,7 @@ static class PassTestDriver
             var rp = new ReaderParameters { AssemblyResolver = bindResolver, ReadingMode = ReadingMode.Immediate, InMemory = true };
 
             int checkedCalls = 0;
-            foreach (string dllName in new[] { "Assembly-CSharp.dll", "PugTool.dll", "FMODUnity.dll" })
+            foreach (string dllName in new[] { "Assembly-CSharp.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll" })
             {
                 ModuleDefinition m = ModuleDefinition.ReadModule(Path.Combine(outDir, dllName), rp);
                 foreach (TypeDefinition t in m.GetTypes())
@@ -301,11 +304,13 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
                 f"/r:{managed / 'UnityEngine.AudioModule.dll'}",
                 f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
+                f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/out:{compat_dll}",
                 str(compat_dir / "RubJson.cs"),
                 str(compat_dir / "RubSaveCrypto.cs"),
                 str(compat_dir / "RubFixes.cs"),
+                str(compat_dir / "RubBench.cs"),
                 str(compat_dir / "FmodJson.cs"),
                 str(compat_dir / "FmodNative.cs"),
                 str(compat_dir / "FmodRuntime.cs"),
