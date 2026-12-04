@@ -2,11 +2,12 @@
 build (RUBI00001, Radical's tools/recovered/vita_emu.sh).
 
 Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) scripts/vita/stage_data.py: the same build identity check, the
-same versioned publish and the same verification on the Vita host, without T2D's texture pack and console parts.
+same versioned publish and the same verification on the Vita host, and the same staging to a PS Vita console (--console),
+without T2D's texture pack format.
 
     python -I scripts/vita/stage_data.py [--game "<Rubinite folder>"] [--schemas <radical>/work/typetrees]
                                          [--fmod-events <events.json>] [--texture-pack <dir> | --full]
-                                         [--dry-run] [--force] [--keep N]
+                                         [--console <host> [--probe]] [--dry-run] [--force] [--keep N]
 
 First the build identity check (recovered/build.py verify_build_pins, this repo's game pack): every file the pack pins
 must match a build it lists, by SHA-256. If it fails, nothing is read or sent. Then:
@@ -70,11 +71,34 @@ folder it names for the run (in its remote session and inside the emulator's con
 in RADICAL_DATA and RADICAL_SCHEMAS. A publish while it runs neither changes its data nor deletes it, and the holds
 can't drop while the emulator runs.
 
-Where it writes: only inside radical-data/rubinite/ on the Vita host. Nothing goes into a repository; the game folder is only
-read.
+On a PS Vita console (--console HOST, the console's address, with no default): the same two destinations, as console
+paths (ux0:radical-data/rubinite/Data and .../typetrees), sent over vitacompanion's FTP with Radical's console tools
+(tools/vita-console: device.py and its console agent), as t2d-radical's stager does:
+- The host and its lock: Radical's device.py drives only the consoles it lists, each bound to its own lock file. Each
+  destination is staged by this script again inside that console's lock (Radical's `lock.py run vita-device`, started
+  with device.wrapper_env(host)), so the lock is held one destination at a time. Inside, device.py checks the lock
+  receipt before every connection.
+- Free space: before anything is sent, the console agent says how much of ux0: is free; the upload, a cluster per
+  file and 256 MiB spare must fit, or nothing is sent.
+- Verified on the console: the copy goes into <dest>.v-<digest>.tmp-console (the stager's marker first), then the
+  agent hashes every file there, and the hashes must match the manifest sent with it. Files that differ are sent once
+  more; a second failure removes the copy.
+- Published by renaming, since a console has no links (Radical's device.publish): no app may run, the intent is
+  journalled on the console, the folder in place goes aside as <dest>.v-<its digest> and the new one takes its name.
+  Then all but the newest --keep versions this stager wrote go. A run reads Data and typetrees by those names (the
+  VPK's radical-game.txt and the typetrees folder beside the data), so a console has no stage request.
+- An interrupted upload resumes: the .tmp-console folder stays, and files already there at the right size aren't sent
+  again (every file is hashed on the console anyway).
+--console --dry-run checks and lists locally; with --probe it also asks the console, inside its lock, what is staged
+and how much room there is, and writes nothing.
+
+Where it writes: only inside radical-data/rubinite/ on the Vita host or on the console. Nothing goes into a repository; the
+game folder is only read.
 """
 
 import argparse
+import ftplib
+import functools
 import hashlib
 import io
 import json
@@ -87,6 +111,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -657,8 +682,243 @@ def publish(entries, keep=KEEP):
         sys.exit(f"ssh {vita_host()}: the publish failed (exit {r.returncode}); the stage request is as it was")
 
 
+# ---- A PS Vita console (--console HOST) ----
+# Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) scripts/vita/stage_data.py, its console part.
+CONSOLE_MARGIN = 256 << 20  # free space left on ux0: after the upload, besides a cluster per file
+CONSOLE_CLUSTER = 128 << 10
+CONSOLE_PARTS = ("data", "schemas")
+CONSOLE_OWNER = "rubinite-radical scripts/vita/stage_data.py"  # the stager marker's owner: --keep prunes only its own
+LOCK_RECEIPTS = ("RADICAL_LOCKS", "RUB_LOCKS")  # the locks a process is inside: Radical's lock.py, a kit port's
+
+
+def console_path(remote):
+    """The console's path for a Vita host destination (checked_dest's): ux0:radical-data/..."""
+    return vita_path(remote)
+
+
+@functools.lru_cache(maxsize=None)
+def console_device():
+    """Radical's tools/vita-console/device.py."""
+    f = RADICAL / "tools" / "vita-console" / "device.py"
+    if not f.is_file():
+        sys.exit(f"{RADICAL} has no tools/vita-console/device.py: staging to a console needs Radical's console tools")
+    spec = importlib.util.spec_from_file_location("radical_vita_console_device", f)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not hasattr(module, "publish") or not hasattr(module, "wrapper_env"):
+        sys.exit(f"{f} is from before the console's publish journal and host binding: update Radical")
+    return module
+
+
+def lock_command(holder, wait=3600):
+    """Radical's `lock.py run vita-device <holder> --wait <wait> --`; the command to run inside the lock goes after it.
+    Run it with console_lock_env(host), so it takes that host's own lock file."""
+    f = RADICAL / "tools" / "vita-console" / "lock.py"
+    if not f.is_file():
+        sys.exit(f"{RADICAL} has no tools/vita-console/lock.py: the console's lock needs Radical's; update Radical")
+    return [sys.executable, "-I", str(f), "run", "vita-device", holder, "--wait", str(wait), "--"]
+
+
+def inside_lock():
+    """Whether this process runs inside a console's lock (lock.py run vita-device)."""
+    return any("vita-device" in (os.environ.get(v) or "").split(",") for v in LOCK_RECEIPTS)
+
+
+def console_lock_env(host):
+    """The environment for lock.py run vita-device on host: Radical's binding of the host to its own lock file.
+    Exits for a host Radical's tools don't drive, before any lock is taken."""
+    device = console_device()
+    try:
+        return device.wrapper_env(host)
+    except device.Failed as e:
+        sys.exit(str(e))
+
+
+def console_tree(c, folder, rel=""):
+    """{relative path: size} of the files under a console folder (FTP listings), or {} if there is none."""
+    out = {}
+    device = console_device()
+    for name, is_dir, size in c.listing(f"{folder}/{rel}" if rel else folder) or []:
+        if not device.plain_name(name):
+            sys.exit(f"{folder}/{rel}: the console lists a name that isn't plain: {name!r}")
+        sub = f"{rel}/{name}" if rel else name
+        if is_dir:
+            out.update(console_tree(c, folder, sub))
+        else:
+            out[sub] = size
+    return out
+
+
+def console_upload(c, files, folder, sizes):
+    """Sends [(file, name)] into the console folder, making the folders on the way; prints progress."""
+    made, sent, total, t0, shown = set(), 0, sum(sizes[n] for _, n in files), time.time(), 0
+    for f, name in files:
+        parent = posixpath.dirname(name)
+        if parent not in made:
+            c.mkdirs(f"{folder}/{parent}" if parent else folder)
+            made.add(parent)
+        for attempt in (1, 2):
+            try:
+                c.put(f, f"{folder}/{name}", blocksize=1 << 20)
+                break
+            except (OSError, EOFError, ftplib.Error) as e:
+                if attempt == 2:
+                    sys.exit(f"sending {name} to {c.host} failed twice: {e}")
+                c.close()
+        sent += sizes[name]
+        if sent - shown >= 64 << 20 or sent == total:
+            shown = sent
+            dt = max(time.time() - t0, 0.001)
+            print(f"  {sent / 2**20:.0f} of {total / 2**20:.0f} MiB ({sent / 2**20 / dt:.2f} MiB/s)", flush=True)
+
+
+def console_check(m, tree_hashes, manifest_bytes):
+    """The names that differ between the manifest and the agent's hashes of the folder. The stager's own files (the
+    version record and the stager marker) don't count."""
+    want = {e["name"]: e for e in m["files"]}
+    have = dict(tree_hashes)
+    meta = have.pop(MANIFEST, None)
+    for own in (RECORD, console_device().OWNER_FILE):
+        have.pop(own, None)
+    bad = sorted(set(have) ^ set(want))
+    for name, e in want.items():
+        if name in have and have[name] != (e["size"], e["sha256"]):
+            bad.append(name)
+    if meta != (len(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest()):
+        bad.append(MANIFEST)
+    return bad
+
+
+def console_send(c, files, remote, dry_run, force=False, keep=KEEP):
+    """Stages one destination on the console c. With dry_run it only says what would go there: with no c (--dry-run
+    without --probe) all locally; with c (--probe) it reads what is staged and asks for the free space."""
+    device = console_device()
+    dest = console_path(checked_dest(remote))
+    total = sum(f.stat().st_size for f, _ in files)
+    print(f"hashing {len(files)} files, {total / 2**20:.1f} MiB ...", flush=True)
+    m = manifest(files)
+    want = m["digest"]
+    if c is None:
+        print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {dest} (version {want[:16]}); dry run, local: the "
+              "console isn't asked what it has (--probe asks it)")
+        return
+    have = (c.get_or_none(f"{dest}/{RECORD}") or b"").decode("utf-8", "replace").strip()
+    if have == want and not force:
+        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {c.host}:{dest} (sha256 {want[:16]})")
+        return
+    tmp = f"{dest}.v-{want[:16]}.tmp-console"
+    sizes = {e["name"]: e["size"] for e in m["files"]}
+    there = console_tree(c, tmp)
+    todo = [(f, n) for f, n in files if there.get(n) != sizes[n]]
+    need = sum(sizes[n] for _, n in todo) + CONSOLE_CLUSTER * len(todo) + CONSOLE_MARGIN
+    mx, free, how = c.df("ux0:")
+    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {c.host}:{dest} ({len(files) - len(todo)} already in "
+          f"{tmp}); ux0: has {free / 2**20:.0f} MiB free of {mx / 2**30:.1f} GiB ({how}), this needs {need / 2**20:.0f}")
+    if free < need:
+        sys.exit(f"not enough room on {c.host}'s ux0: {free / 2**20:.0f} MiB free, {need / 2**20:.0f} MiB needed "
+                 f"(the upload, a {CONSOLE_CLUSTER >> 10} KiB cluster per file and {CONSOLE_MARGIN >> 20} MiB "
+                 "spare); nothing was sent")
+    if dry_run:
+        return
+    c.mkdirs(tmp)
+    # The stager's marker first: an upload cut off here is this stager's, which pruning may remove (device.prune).
+    c.put_bytes(device.owner_marker(CONSOLE_OWNER, want), f"{tmp}/{device.OWNER_FILE}")
+    console_upload(c, todo, tmp, sizes)
+    meta = json.dumps(m).encode("utf-8")
+    c.put_bytes(meta, f"{tmp}/{MANIFEST}")
+    seconds = int(total / (2 << 20)) + 600
+    for attempt in (1, 2):
+        hashes, _, secs = c.hash(tmp, seconds=seconds)
+        bad = console_check(m, hashes, meta)
+        print(f"  hashed on the console: {len(hashes)} files, {sum(s for s, _ in hashes.values()) / 2**20:.1f} MiB in "
+              f"{secs:.1f} s; {len(bad)} differ from the manifest")
+        if not bad:
+            break
+        if attempt == 2:
+            device.remove_tree(c, tmp)
+            sys.exit(f"the copy on {c.host} didn't verify ({', '.join(bad[:10])}); it was removed, nothing replaced")
+        by_name = {n: f for f, n in files}
+        for name in bad:
+            if name in by_name or name == MANIFEST:
+                continue
+            if not all(device.plain_name(p) for p in name.split("/")):
+                sys.exit(f"{tmp}: the agent lists a name that isn't plain: {name!r}; nothing published")
+            c.remove(f"{tmp}/{name}")  # a file the manifest doesn't list
+        console_upload(c, [(by_name[n], n) for n in bad if n in by_name], tmp, sizes)
+        if MANIFEST in bad:
+            c.put_bytes(meta, f"{tmp}/{MANIFEST}")
+    c.put_bytes((want + "\n").encode(), f"{tmp}/{RECORD}")
+    try:
+        device.publish(c, dest, tmp, want, RECORD, CONSOLE_OWNER, keep)
+    except device.Failed as e:
+        sys.exit(f"{c.host}: {e}; the verified copy stays in {tmp}, and the next staging publishes it")
+
+
+def console_args(a, events):
+    """The options for the run inside the lock, every path absolute."""
+    out = ["--console", a.console, "--fmod-events", str(Path(events).resolve()), "--keep", str(a.keep)]
+    if a.schemas:
+        out += ["--schemas", str(Path(a.schemas).resolve())]
+    if a.game:
+        out += ["--game", str(Path(a.game).resolve())]
+    out += ["--full"] if a.full else ["--texture-pack", str(Path(a.texture_pack).resolve())]
+    for flag, on in (("--dry-run", a.dry_run), ("--probe", a.probe), ("--force", a.force)):
+        if on:
+            out.append(flag)
+    return out
+
+
+def console_main(a, events):
+    """--console outside the lock: each part is staged by this script again inside the console's own lock, one part at
+    a time. Returns False when this process stages itself (inside the lock, or a local dry run)."""
+    if inside_lock() or (a.dry_run and not a.probe):
+        return False
+    env = console_lock_env(a.console)
+    for part in [a.only] if a.only else CONSOLE_PARTS:
+        cmd = lock_command(f"rubinite-radical stage_data: {part} to {a.console}")
+        cmd += [sys.executable, "-I", str(Path(__file__).resolve())] + console_args(a, events) + ["--only", part]
+        rc = subprocess.run(cmd, env=env).returncode
+        if rc != 0:
+            sys.exit(f"staging {part} to {a.console} failed (exit {rc})")
+    return True
+
+
+def console_stage(a, parts):
+    """Inside the lock (or a local dry run): stages each of parts ([(files, Vita host destination)]) on the console."""
+    device = console_device()
+    c = None
+    if not a.dry_run or a.probe:
+        try:
+            c = device.Console(a.console)
+            if a.dry_run:
+                left = [n for n, _, _ in c.listing(device.JOURNAL) or []] + \
+                    [n for n, _, _ in c.listing(device.RUNS) or []]
+                if left:
+                    print(f"{a.console}: publish intents or run markers are left ({', '.join(left)}); a staging or a "
+                          "run settles them first")
+            else:
+                device.reconcile(c)  # a publish an earlier staging didn't finish, before anything is sent
+        except device.Failed as e:
+            sys.exit(f"{a.console}: {e}")
+    try:
+        for files, remote in parts:
+            console_send(c, files, remote, a.dry_run, a.force, a.keep)
+    except device.Failed as e:
+        sys.exit(f"{a.console}: {e}")
+    finally:
+        if c is not None:
+            c.close()
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
+    ap.add_argument("--console", metavar="HOST",
+                    help="stage to this PS Vita console (its address; no default) instead of the Vita host, each part inside "
+                         "the console's lock")
+    ap.add_argument("--only", choices=CONSOLE_PARTS, help=argparse.SUPPRESS)
+    ap.add_argument("--probe", action="store_true",
+                    help="with --console --dry-run: inside the console's lock, read what is staged and ask the console "
+                         "agent how much of ux0: is free; nothing is written")
     ap.add_argument("--game", help="the Rubinite install (default: the pack's game.install)")
     ap.add_argument("--schemas", help="Radical's type-tree schemas folder (default: <Radical>/work/typetrees)")
     ap.add_argument("--fmod-events",
@@ -674,6 +934,14 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.keep < 1:
         sys.exit("--keep must be at least 1")
+    if a.only and not a.console:
+        sys.exit("--only is for --console")
+    if a.probe and not (a.console and a.dry_run):
+        sys.exit("--probe is for --console --dry-run")
+    if a.console and a.local:
+        sys.exit("--local and --console don't go together")
+    if a.console and not inside_lock():
+        console_lock_env(a.console)  # a host Radical's tools don't drive stops here, before anything is read
 
     pack = load_pack()
     data_remote, schemas_remote = destinations(pack)
@@ -685,14 +953,18 @@ def main(argv=None):
         sys.exit(str(e))
     print(f"build identity: {build_name} ({game})")
 
-    files = data_files(game, game / "Rubinite_Data")
     events = fmod_events(a.fmod_events, game)
-    if any(n == FMOD_EVENTS_NAME for _, n in files):
-        sys.exit(f"the game's data already has {FMOD_EVENTS_NAME}")
-    files.append((events.resolve(strict=True), FMOD_EVENTS_NAME))
-    print(f"FMOD events table: {events}")
+    # The data isn't read for the console's schemas part (the run inside the lock that stages only them).
+    files = None if a.only == "schemas" else data_files(game, game / "Rubinite_Data")
+    if files is not None:
+        if any(n == FMOD_EVENTS_NAME for _, n in files):
+            sys.exit(f"the game's data already has {FMOD_EVENTS_NAME}")
+        files.append((events.resolve(strict=True), FMOD_EVENTS_NAME))
+        print(f"FMOD events table: {events}")
     mib = lambda n: f"{n / 2**20:.1f} MiB"  # noqa: E731
-    if a.full:
+    if files is None:
+        pass
+    elif a.full:
         print(f"full data, no texture pack: {mib(sum(f.stat().st_size for f, _ in files))}")
     else:
         files, sizes = slim(files, a.texture_pack, build_name)
@@ -713,6 +985,13 @@ def main(argv=None):
         if not f.is_file():
             sys.exit(f"no schema {f}: generate it with Radical's tools/typetrees/gen_schema.py {ver}")
         schema_files.append((f.resolve(strict=True), f.name))
+
+    if a.console:
+        if console_main(a, events):
+            return 0
+        parts = {"data": (files, data_remote), "schemas": (schema_files, schemas_remote)}
+        console_stage(a, [parts[k] for k in CONSOLE_PARTS if k == a.only or not a.only])
+        return 0
 
     entries = [send(schema_files, schemas_remote, "schemas", a.dry_run, a.force),
                send(files, data_remote, "data", a.dry_run, a.force)]

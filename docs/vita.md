@@ -63,6 +63,22 @@ version, and a publish whose session drops while it checks a 3 GiB version under
   ends. The game gets the folders as `RADICAL_DATA` and `RADICAL_SCHEMAS`. Vita3K follows the Vita host's links on every open,
   so a run reading through `Data` would see a publish made while it runs; a held version isn't changed or deleted.
 
+**On a console** (`--console <host>`, adapted from t2d-radical's stager): the same two folders, as
+`ux0:radical-data/rubinite/Data` and `.../typetrees`, sent over vitacompanion's FTP with Radical's console tools
+(`tools/vita-console`). Each folder is staged inside that console's own lock (Radical's `lock.py run vita-device`,
+started with `device.wrapper_env(host)`), one at a time: the console agent says how much of `ux0:` is free first,
+the copy goes to `<dest>.v-<digest>.tmp-console`, the agent hashes every file there against the manifest, and
+Radical's `device.publish` renames it into place (a console has no links, so a run reads `Data` and `typetrees`
+themselves, with no stage request). An interrupted upload resumes. `--dry-run` stays local; `--dry-run --probe` asks
+the console what it has and how much room there is.
+
+```
+RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --console <host> --schemas <radical main checkout>/work/typetrees
+```
+
+First staging (2026-12-04): the 140 slim files, 812.8 MiB, went at 1.6 MiB/s (about 8.5 min); the console hashed
+them in 171 s, none differing.
+
 ## Textures
 
 `tools/textures/build_pack.py` makes a texture substitution pack (Radical's `docs/texture-subst.md`) of the game's
