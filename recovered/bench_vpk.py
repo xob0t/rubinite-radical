@@ -4,7 +4,7 @@ Compiles RubCompat (RubFixes.cs + RubBench.cs) against the repaired PugTool.dll
 (with ElideMainThreadLocks applied by RubiniteFixes), transpiles with dn2cpp
 (--trim-reflection --no-root-all), and builds a safe extended-memory VPK via
 Radical's tools/recovered/vita.py so Track D0 gate 3 microbenchmarks can run
-directly on physical PS Vita hardware (192.168.1.139) with RADICAL_BENCH_ENTRY.
+directly on physical PS Vita hardware with RADICAL_BENCH_ENTRY.
 
 Requires `recovered/build.py --arch armv7 recover repair link`
 to have been run first so work/recovered/rewind/assemblies and
@@ -103,8 +103,9 @@ def main(argv=None):
     ap.add_argument("--work", default=str(REPO / "work" / "vita-bench-pkg"))
     ap.add_argument("--heap-mb", type=int, default=64)
     ap.add_argument("--opt", default="-O2")
-    ap.add_argument("--host", default="green")
-    ap.add_argument("--skip-vpk", action="store_true", help="only transpile and package, do not build VPK on green")
+    ap.add_argument("--host", help="the Vita host (ssh name) that builds the VPK (default: RADICAL_VITA_HOST, else "
+                                   "the local config's vita_host.ssh; Radical's docs/local-config.md)")
+    ap.add_argument("--skip-vpk", action="store_true", help="only transpile and package, do not build VPK on the Vita host")
     args = ap.parse_args(argv)
 
     radical = locate.radical(needs=("pipeline", "vita_target"))
@@ -199,7 +200,7 @@ def main(argv=None):
         "--dn2cpp", str(dn2cpp),
         "--package", str(pkg),
         "--out", str(vpk_out),
-        "--host", args.host,
+        *(["--host", args.host] if args.host else []),
         "--heap-mb", str(args.heap_mb),
         "--gc-time-slice-ms", "0",
         f"--opt={args.opt}",

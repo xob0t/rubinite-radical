@@ -1,13 +1,13 @@
-"""Runs Rubinite's Vita build on Vita3K on green (Radical's tools/recovered/vita_emu.sh), holding the staged data it reads.
+"""Runs Rubinite's Vita build on Vita3K on the Vita host (Radical's tools/recovered/vita_emu.sh), holding the staged data it reads.
 
     python -I scripts/vita/run.py [--vpk <vpk>] [--out work/vita/emu] [vita_emu.sh options ...]
 
 The run reads the versions stage_data.py published, not the links: vita_emu.sh gets the stage request
 (--stage-request ux0:radical-data/rubinite/stage.request, the single commit point naming the Data and typetrees
-version folders) and the port's staging lock (--stage-lock stage-rubinite). On green it reads the request once under
+version folders) and the port's staging lock (--stage-lock stage-rubinite). On the Vita host it reads the request once under
 that lock and holds both folders (a shared flock on <version>.hold) in its remote session and inside the emulator's
 container, so the holds last as long as the emulator, however the session ends; the game gets the folders as
-RADICAL_DATA and RADICAL_SCHEMAS. Vita3K follows green's links on every open, so a run that read through the links
+RADICAL_DATA and RADICAL_SCHEMAS. Vita3K follows the Vita host's links on every open, so a run that read through the links
 would see a publish made while it runs; held, a publish neither changes its data nor deletes it.
 
 Every other option goes to vita_emu.sh as it is (--frames, --seconds, --env, --instance, --clear-saves, ...). With an

@@ -27,7 +27,7 @@ class LocateTest(unittest.TestCase):
         self.assertTrue((root / "tools" / "recovered" / "engine" / "Engine.cs").is_file())
 
     def test_written_for_dn2cpp_vita_and_port_helpers(self):
-        self.assertEqual(locate.API["vita_target"], 9)
+        self.assertEqual(locate.API["vita_target"], 10)
         self.assertEqual(locate.API["port_helpers"], 1)
         self.assertNotIn("run_harness", locate.API)  # no tool here uses tools/coverage
 
