@@ -3,3 +3,5 @@ build/
 __pycache__/
 *.pyc
 web/base/
+# Notes for agents about one PC (Radical's docs/local-config.md)
+AGENTS.local.md

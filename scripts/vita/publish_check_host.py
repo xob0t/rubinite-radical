@@ -1,5 +1,5 @@
-# Runs on green (python3), with PUBLISH and VERIFY prepended by scripts/vita/publish_check.py: stage_data.py's publish
-# program in a scratch folder under /tmp on green, removed at the end. Prints PASS/FAIL lines, and ALL PASSED or
+# Runs on the Vita host (python3), with PUBLISH and VERIFY prepended by scripts/vita/publish_check.py: stage_data.py's publish
+# program in a scratch folder under /tmp on the Vita host, removed at the end. Prints PASS/FAIL lines, and ALL PASSED or
 # FAILED last; exits 1 on a failure.
 import hashlib
 import json
@@ -108,7 +108,7 @@ try:
 
     # B: both already there: the request is written again, the same.
     rc = publish([e("data", DATA, d1), e("schemas", SCH, s1)])
-    check(rc == 0 and request() == req, "republish of versions on green: the same request")
+    check(rc == 0 and request() == req, "republish of versions on the Vita host: the same request")
 
     # C, D: new data twice; the schemas stay; keep 2.
     td, d2 = mk_tmp(DATA, {"globalgamemanagers": b"two"})

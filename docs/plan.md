@@ -4,7 +4,7 @@ Architecture and milestone plan for bringing **Rubinite** (Steam build `26734516
 
 Synthesized from three independent read-only audits of the Steam install, `rubinite-vita`, and `radical` (`main`).
 
-> **Goal:** Playable Rubinite on real PS Vita hardware (`192.168.1.139`) with zero Unity runtime/IL2CPP (`dn2cpp` clean-room AOT + open `vitasdk`), hitting a **locked 30 fps (`p95 < 33 ms`) exit gate** across all fights and hub with **60 fps stretch targets per fight** — while landing the generic 2D Unity engine subsystems in `xob0t/radical` needed for modern Unity 2D games (including Hollow Knight afterward).
+> **Goal:** Playable Rubinite on real PS Vita hardware with zero Unity runtime/IL2CPP (`dn2cpp` clean-room AOT + open `vitasdk`), hitting a **locked 30 fps (`p95 < 33 ms`) exit gate** across all fights and hub with **60 fps stretch targets per fight** — while landing the generic 2D Unity engine subsystems in `xob0t/radical` needed for modern Unity 2D games (including Hollow Knight afterward).
 
 ---
 
@@ -99,7 +99,7 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
    - Optionally keep a thin 1-file PC `mono-2.0-bdwgc.dll` loader shim during M0.1–M0.2 *only* for instant first-call icall census and reference WAV capture (via shipped `fmodstudio.dll`), while running `dn2cpp` parity weekly and switching fully to `dn2cpp --arch x64` once TitleMenu boots.
 2. **Zero-Transcode Multi-Subsound FSB5 Audio (with Vita CPU gate in A0):**
    - Extend `runtime/audio/fsb5.cpp` for bounded RIFF/FSB5 slice reads + cached subsound index (never load 114 MiB `Master.bank` whole!), bake/verify the 4 reconstructed Vorbis setup headers, wire `AudioSource.pitch` and `SetScheduledEndTime` to `mixer.cpp` (already implemented in the mixer!), and expose `Radical.Audio.CreateFsb5Clip(bankPath, subsoundIndex, stream)`.
-   - Benchmark concurrent 48 kHz Vorbis decode CPU and `tbl=0` seek latency on `.139` in A0; add a small decoded-SFX cache or ADPCM fallback if concurrent Vorbis CPU spikes.
+   - Benchmark concurrent 48 kHz Vorbis decode CPU and `tbl=0` seek latency on the console in A0; add a small decoded-SFX cache or ADPCM fallback if concurrent Vorbis CPU spikes.
 3. **Hybrid Vita Shader Pipeline (for 197+ `(shader, keyword)` combinations):**
    - Hand-written Cg in Radical for Unity built-ins (`Sprites/Default`, `UI/Default`, TMP SDF, Particles, `BlitCopy`, `Internal-Colored`).
    - Clean-room MIT **HLSLcc → Cg** emitter for the long tail (`AllIn1SpriteShader`, `2DxFX`, `Shader Graphs`, `AmplifyColor`), verified by compiling its output on PC with `D3DCompile` and pixel-diffing against shipped DXBC, incorporating `rubinite-vita`'s known `psp2cgc` rules (`INTERP`→`TEXCOORDn`, named-cbuffer uniforms, `asint`/`uint` noise hashes, `SV_POSITION`→`WPOS`, loop counters). Never touch GPL `USCSandbox`.
@@ -123,10 +123,10 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
 ### Parallel De-Risk Tracks (Run Alongside M0!)
 - **Track D0 (`dn2cpp` x64 + ARMv7 Vita Gate):**
   - Update `RadicalBackend.cs` for multi-assembly rooting, `UnityEngine.UI` + all missing MonoBehaviour/Physics2D/UI/Animation/Playable messages, scene/IL name scanner for `UnityEvent`/`SendMessage`/`Invoke`/`DOTween`/`PugTool` reflection roots, plus `TrimUniTask*` and the port's typed 7-DTO JSON save serializer (dropping `Newtonsoft.Json.dll` completely!).
-  - **Executable gates:** (1) 0 `dn2cpp` refusals + triaged `reflection-unrecognized.tsv`; (2) `UniTask` PlayerLoop + typed JSON save round-trip (plaintext & optional pure-C# AES-256-CBC `ENC1:` PC save import) + `I2.Loc` culture switch + `UnityEvent` (0-arg & object-arg); (3) ARMv7 `eboot.bin` `.text` size measured + `-rub-bench` microbenchmark VPK run on `.139` (lock, `GetComponent`, interface/generic calls, GC pause) to verify `ElideMainThreadLocks`.
+  - **Executable gates:** (1) 0 `dn2cpp` refusals + triaged `reflection-unrecognized.tsv`; (2) `UniTask` PlayerLoop + typed JSON save round-trip (plaintext & optional pure-C# AES-256-CBC `ENC1:` PC save import) + `I2.Loc` culture switch + `UnityEvent` (0-arg & object-arg); (3) ARMv7 `eboot.bin` `.text` size measured + `-rub-bench` microbenchmark VPK run on the console (lock, `GetComponent`, interface/generic calls, GC pause) to verify `ElideMainThreadLocks`.
 - **Track A0 (Audio Gate):**
   - Multi-subsound RIFF/FSB5 offset reader in `fsb5.cpp` + `AudioSource.pitch` / `SetScheduledEndTime` + `Radical.Audio.CreateFsb5Clip`.
-  - **Gate:** All 1,638 subsounds decode with sample-accurate length clamp; seek & loop-region test passes; concurrent Vorbis CPU benchmark run on `.139`.
+  - **Gate:** All 1,638 subsounds decode with sample-accurate length clamp; seek & loop-region test passes; concurrent Vorbis CPU benchmark run on the console.
 
 ### M1 — `TitleMenu` Logic & Rendering (PC)
 - **M1.1 (Headless logic first):** Port MIT `RubVitaInputDevice` (`InControl`), `Menus.cs`, `Fonts.cs`; input script navigates `TitleMenu` → New Game → Intro/Prologue with 0 exceptions.
@@ -142,7 +142,7 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
 - **Port Repo (`xob0t/rubinite-radical`):**
   - Port MIT FMOD shim (`FmodNative`/`FmodRuntime`/`FmodInstance` + `events.json`), MIT bug fixes (`TalkNodeListenerFirst`, `RouteForceFriction`, `PlotWalkArrives`), `VideoPlayer` stills, and **MIT `Autoplay.cs` (stripped of `Diag`)** right here in M2.
 - **PC Gate:** **`GhostLevel` first** (only 197 active objects, 2 light masks) via `ApplicationCore.LoadLevel` — bot drops boss HP, `speed=` within 3% of real time, non-silent WAV mix, 0 exceptions; then `BeastLevel` + Timeline `AnimationTrack`s + particles.
-- **Early Vita Hardware Gate (end of M2, NOT deferred to M4!):** Run textured `GhostLevel` on physical PS Vita `.139` with early hybrid Cg shaders + whole-texture replacement; log `p50`/`p95`/`p99`, `speed=`, GC pauses, peak main/CDRAM, and audio underruns.
+- **Early Vita Hardware Gate (end of M2, NOT deferred to M4!):** Run textured `GhostLevel` on a physical PS Vita with early hybrid Cg shaders + whole-texture replacement; log `p50`/`p95`/`p99`, `speed=`, GC pauses, peak main/CDRAM, and audio underruns.
 
 ### M3 — Full Game Coverage on PC
 - Complete `Tilemap` edge cases, `SpriteShape`/`SpriteSkin` stand-in generators (Queen's `WhiteLine`), `SliceScreenCore` RT capture, scene-unload memory hygiene across all 51 scenes.
@@ -153,5 +153,5 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
 - Complete hybrid DXBC→Cg shader pack + serialized `Texture2D` pack + MIT Vita perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic` off, half-res RTs, `LightMaskCamera` throttle, `Perf9` physics culling, static sprite batching, 199k inactive object pruning, `Cubic_11`/`fusion-pixel` font atlas trimming).
 - Boehm GC discipline: hold collector during fights, collect at scene loads (plus evaluate worker jobs for particles/animators/culling if needed to beat 30 fps → 60 fps).
 - LiveArea (`RUBI00001`, `short_title = Rubinite`) and native `TROPHY.TRP` (`AchievementManager` → `Radical.Trophy.Unlock`).
-- **Exit Gate on `.139`:** All 9 boss fights + hub + tutorial pass the `rubinite-vita` measurement protocol at **locked 30 fps (`p95 < 33 ms`)** minimum (with **60 fps stretch goal per fight**), beating the 2018.2 port's 18.8–39.3 fps baseline, 0 exceptions, 0 audio underruns, clean LiveArea promotion + trophies.
+- **Exit Gate on the console:** All 9 boss fights + hub + tutorial pass the `rubinite-vita` measurement protocol at **locked 30 fps (`p95 < 33 ms`)** minimum (with **60 fps stretch goal per fight**), beating the 2018.2 port's 18.8–39.3 fps baseline, 0 exceptions, 0 audio underruns, clean LiveArea promotion + trophies.
 - *(Post-M4 distribution, tracked separately: browser VPK builder once the VPK build is verified.)*

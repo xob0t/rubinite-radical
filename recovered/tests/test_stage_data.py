@@ -1,14 +1,20 @@
 """scripts/vita/stage_data.py and scripts/vita/run.py: the FMOD events table the stager sends, the publish command (one
 command under flock on the port's lock, a single stage request, rename-safe repair), and the request a run holds.
-Nothing here talks to green; scripts/vita/publish_check.py runs the publish program there, in a scratch folder."""
+Nothing here talks to the Vita host; scripts/vita/publish_check.py runs the publish program there, in a scratch folder."""
 
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 VITA = Path(__file__).resolve().parents[2] / "scripts" / "vita"
+# A placeholder Vita host and folder (Radical's docs/local-config.md): this PC's own local config is never read.
+VITA_HOST_ENV = {"RADICAL_VITA_HOST": "vita-host.example", "RADICAL_VITA_ROOT": "/srv/vita-test",
+                 "RADICAL_LOCAL_CONFIG": str(Path(tempfile.gettempdir()) / "rubinite-no-such-local-config.json")}
+_env = mock.patch.dict(os.environ, VITA_HOST_ENV)
+_env.start()  # for the whole module: stage_data reads the Vita host when a path is first asked for
 
 
 def load(name, file):
@@ -20,6 +26,20 @@ def load(name, file):
 
 stage = load("rubinite_stage_data_test", "stage_data.py")
 run = load("rubinite_run_test", "run.py")
+
+
+class VitaHostConfig(unittest.TestCase):
+    def test_paths_come_from_the_local_config(self):
+        self.assertEqual(stage.HOST, "vita-host.example")
+        self.assertEqual(stage.PORT_DEST, "/srv/vita-test/data/Vita3K/ux0/radical-data/rubinite")
+        self.assertEqual(stage.lock_path(), "/srv/vita-test/radical/locks/stage-rubinite.lock")
+
+    def test_refused_without_a_vita_host(self):
+        with mock.patch.dict(os.environ, {"RADICAL_VITA_HOST": "", "RADICAL_VITA_ROOT": ""}):
+            for name in ("HOST", "PORT_DEST"):
+                with self.subTest(name=name), self.assertRaises(SystemExit) as e:
+                    getattr(stage, name)
+                self.assertIn("vita_host.", str(e.exception.code))
 
 
 class FmodEvents(unittest.TestCase):
@@ -68,7 +88,7 @@ class Publish(unittest.TestCase):
         with self.assertRaises(SystemExit):
             stage.publish_command(bad)
         bad = self.entries()
-        bad[1]["dest"] = "/opt/vita3k/data/Vita3K/ux0/radical-data/t2d/Data"
+        bad[1]["dest"] = "/srv/vita-test/data/Vita3K/ux0/radical-data/t2d/Data"
         with self.assertRaises(SystemExit):
             stage.publish_command(bad)
 
@@ -84,7 +104,7 @@ class Publish(unittest.TestCase):
 
 
 class Verify(unittest.TestCase):
-    """The VERIFY snippet green runs, here on a local folder: a folder it already checked (with its .radical-stage
+    """The VERIFY snippet the Vita host runs, here on a local folder: a folder it already checked (with its .radical-stage
     record) checks again, and a changed file doesn't."""
 
     def verify(self, folder):

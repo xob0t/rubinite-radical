@@ -1,6 +1,8 @@
 # Working in this repo
 
-This is the Rubinite port on [Radical](https://github.com/xob0t/radical), for PC and the PS Vita. Radical, the generic engine, is `xob0t/radical`, checked out at `C:\Users\admin\.t3\projects\radical`. Read Radical's `AGENTS.md` and `docs/plan.md`, and this repo's [docs/plan.md](docs/plan.md), first. Radical's rules on the user's PC (headless/hidden runs, `--frames N`), content hygiene, shared hardware (`192.168.1.139` under `~/.t3/vita-device.lock`, never touch `192.168.1.151`), and building/running apply here too.
+This is the Rubinite port on [Radical](https://github.com/xob0t/radical), for PC and the PS Vita. Radical, the generic engine, is `xob0t/radical`, checked out as a sibling `radical` (or wherever `RADICAL_ROOT` points). Read Radical's `AGENTS.md` and `docs/plan.md`, and this repo's [docs/plan.md](docs/plan.md), first. Radical's rules on the user's PC (headless/hidden runs, `--frames N`), content hygiene, shared hardware, and building/running apply here too.
+
+Facts about one PC (which consoles and Vita host it uses, their locks, who else shares them) aren't in this repo. The tools read them from Radical's local config (Radical's `docs/local-config.md`); notes for agents on that PC go in `AGENTS.local.md` (gitignored) in the main checkout: the parent of `git rev-parse --path-format=absolute --git-common-dir`, which a worktree shares. Read it before touching consoles, the Vita host or locks; `CLAUDE.md` includes it only when it is in the checkout you work in.
 
 ## Where code goes
 
@@ -24,7 +26,7 @@ The FMOD Studio shim (`recovered/compat/Fmod*.cs`, `FmodRedirect`, `tools/fmod/`
 ## Content & License Boundary
 
 - Output goes under `work/` (gitignored). Game data, DLLs, `.bank`/`.resS` files, screenshots, LiveArea PNGs, and `TROPHY.TRP` stay out of git.
-- The game install (`C:\Program Files (x86)\Steam\steamapps\common\Rubinite`) and `C:\Users\admin\.t3\projects\rubinite-vita` are **read-only**.
+- The game install and the `rubinite-vita` checkout are **read-only**.
 - **MIT vs GPL-3.0:** Code in `rubinite-vita` itself is **MIT** and may be copied/adapted with attribution in the file header and `THIRD_PARTY_NOTICES`. **`vita-port-kit` (`vitakit`, `kit:*` files) and `uscsandbox` / `assetripper` patches are GPL-3.0 — NEVER copy any code from them into `rubinite-radical` or `radical`.**
 
 ## How changes land

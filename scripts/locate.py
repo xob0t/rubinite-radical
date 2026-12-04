@@ -5,7 +5,7 @@ finds Radical's checkout, loads that module from it by path and describes this r
 
 - Radical (xob0t/radical, the engine): RADICAL_ROOT (RADICAL is a deprecated alias), or else a checkout named
   `radical` beside this repo or one of its parents, or in their projects/, so a worktree under
-  <home>/.t3/worktrees/rubinite-radical/<name> finds <home>/.t3/projects/radical.
+  <base>/worktrees/rubinite-radical/<name> finds <base>/projects/radical.
 - The Rubinite Vita port (rubinite-vita, MIT; read-only, OPTIONAL): RUBINITE_PORT (RUBINITE_VITA_PORT is a deprecated
   alias), or else a checkout named `rubinite-vita` found the same way, marked by its port.toml. It is optional so
   standalone checkouts and CI work without it; when present, the pack's toolchain.cecil comes from it.
@@ -24,7 +24,7 @@ DEFAULT_STEAM_INSTALL = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Rub
 
 # The Radical API versions this repo is written for (Radical's tools/api.json; docs/game-pack.md, "Versions").
 # port_helpers: this file loads tools/port_locate.py, and the pack takes Radical's repair engine (no toolchain.engine).
-API = {"pipeline": 4, "vita_target": 9, "texture_pack": 8, "web_builder": 4, "port_helpers": 1, "texture_subst": 1}
+API = {"pipeline": 4, "vita_target": 10, "texture_pack": 8, "web_builder": 4, "port_helpers": 1, "texture_subst": 1}
 
 
 def _radical_root():

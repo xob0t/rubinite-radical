@@ -8,7 +8,7 @@ console yet.
 ## Repeat it
 
 ```
-# the user's data, the FMOD events table (made from the install's banks) and the 6000.3.23f1 schema to green
+# the user's data, the FMOD events table (made from the install's banks) and the 6000.3.23f1 schema to the Vita host
 # (build identity check first)
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
 # the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 256 for armv7)
@@ -35,8 +35,8 @@ first, then in the shared `ux0:radical-data/typetrees` (which T2D's stager publi
 and falls back to another version only when neither has it.
 
 **How it publishes** (as Radical's `tools/texture-pack/stage.sh` does for the probes' pack). Each folder is uploaded
-to a temporary folder and verified there, file by file, against the manifest sent with it. Then one command on green,
-run under `flock` on the port's staging lock (`/opt/vita3k/radical/locks/stage-rubinite.lock`), so the lock lasts
+to a temporary folder and verified there, file by file, against the manifest sent with it. Then one command on the Vita host,
+run under `flock` on the port's staging lock (`<root>/radical/locks/stage-rubinite.lock`), so the lock lasts
 exactly as long as the publish:
 - puts each verified folder in place as a version folder, `Data.v-<digest>` and `typetrees.v-<digest>`, never changed
   once there;
@@ -47,20 +47,20 @@ exactly as long as the publish:
   shared flock on `<version>.hold`; removal takes an exclusive, non-blocking one).
 
 The publish step ignores a hang-up, so a dropped ssh session can't stop it half way while the lock goes.
-`scripts/vita/publish_check.py` runs it on green in a scratch folder: first publish, republish, keep, a damaged held
+`scripts/vita/publish_check.py` runs it on the Vita host in a scratch folder: first publish, republish, keep, a damaged held
 version, and a publish whose session drops while it checks a 3 GiB version under the lock.
 
 - **The events table** is made by the stager from the verified install's banks (`recovered/build.py`'s
   `export_fmod_events`, into `work/fmod/events.json`), so staging needn't wait for a build. Without banks it stops
   rather than stage data the FMOD shim would play nothing from. `--fmod-events <file>` sends a given table.
-- **A version already on green** isn't sent again. With `--force` it is sent, and the version folder there is
+- **A version already on the Vita host** isn't sent again. With `--force` it is sent, and the version folder there is
   checked against its manifest under the lock; one that passes is kept. One that fails is never moved away: the fresh
   copy goes in under a new name (`Data.v-<digest>.r<random>`), the request switches to it, and the damaged folder
   loses its record and is removed once no run holds it.
 - **One version per run.** `run.py` passes Radical's `vita_emu.sh` the request and the lock (`--stage-request`,
-  `--stage-lock stage-rubinite`). On green it reads the request once under the lock and holds both folders, in its
+  `--stage-lock stage-rubinite`). On the Vita host it reads the request once under the lock and holds both folders, in its
   remote session and inside the emulator's container, so the holds last as long as the emulator, however the session
-  ends. The game gets the folders as `RADICAL_DATA` and `RADICAL_SCHEMAS`. Vita3K follows green's links on every open,
+  ends. The game gets the folders as `RADICAL_DATA` and `RADICAL_SCHEMAS`. Vita3K follows the Vita host's links on every open,
   so a run reading through `Data` would see a publish made while it runs; a held version isn't changed or deleted.
 
 ## Textures
@@ -150,6 +150,6 @@ RGBA8 at upload (GXM has no BC7, and its block formats need power-of-two sides),
 
 ## Frame times (Vita3K, not the console)
 
-Vita3K on green (dynarmic JIT, lavapipe), `RADICAL_FIXED_DT=1`: frame 0 ends 57 s after the process starts, 37 s of it
+Vita3K on the Vita host (dynarmic JIT, lavapipe), `RADICAL_FIXED_DT=1`: frame 0 ends 57 s after the process starts, 37 s of it
 compiling 457 GXP programs with an empty shader cache (each run clears it by default), GameStartup's intro 44 ms p50 / 62 ms p99, TitleMenu (frames
 700-999) 132 ms p50 / 165 ms p99 of work. Console numbers will differ.
