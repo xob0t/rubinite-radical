@@ -195,6 +195,116 @@ namespace RubCompat
             GC.Collect();
         }
 
+        // Save-file round trip through CoreLib's Windows file APIs (Radical's Win32 shim on the Vita):
+        // the calls a game's save code makes, each checked for Win32-accurate results and errors.
+        // Unity's .NET 4.x API has no File.Move overwrite overload, so overwrite is the
+        // Delete-then-Move pattern games use; moving onto an existing file must throw.
+        static bool CheckSaves(out string report)
+        {
+            var r = new StringBuilder();
+            bool ok = true;
+            string step = "persistentDataPath";
+            try
+            {
+                string dir = System.IO.Path.Combine(Application.persistentDataPath, "rubbench-saves");
+                string save = System.IO.Path.Combine(dir, "slot0.sav");
+                string tmp = System.IO.Path.Combine(dir, "slot0.tmp");
+                string bak = System.IO.Path.Combine(dir, "slot0.bak");
+                r.Append(" dir=").Append(dir);
+
+                step = "cleanup";
+                if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true);
+
+                step = "CreateDirectory";
+                System.IO.Directory.CreateDirectory(dir);
+                System.IO.Directory.CreateDirectory(dir);
+                bool createOk = System.IO.Directory.Exists(dir);
+                r.Append(" createTwice=").Append(createOk);
+                ok &= createOk;
+
+                step = "WriteAllText";
+                System.IO.File.WriteAllText(save, "v1");
+                System.IO.File.WriteAllText(tmp, "v2");
+                bool writeOk = System.IO.File.ReadAllText(save) == "v1" && System.IO.File.Exists(tmp);
+                r.Append(" write=").Append(writeOk);
+                ok &= writeOk;
+
+                step = "Replace";
+                System.IO.File.Replace(tmp, save, bak);
+                bool replaceOk = System.IO.File.ReadAllText(save) == "v2" && System.IO.File.ReadAllText(bak) == "v1" && !System.IO.File.Exists(tmp);
+                r.Append(" replace=").Append(replaceOk);
+                ok &= replaceOk;
+
+                step = "ReplaceMissingTarget";
+                System.IO.File.WriteAllText(tmp, "v3");
+                string replaceMissing = "none";
+                try { System.IO.File.Replace(tmp, System.IO.Path.Combine(dir, "missing.sav"), null); }
+                catch (System.IO.FileNotFoundException) { replaceMissing = "FileNotFound"; }
+                catch (Exception e) { replaceMissing = e.GetType().Name; }
+                bool replaceMissingOk = replaceMissing == "FileNotFound" && System.IO.File.ReadAllText(tmp) == "v3";
+                r.Append(" replaceMissingTarget=").Append(replaceMissing).Append(replaceMissingOk ? "" : "(BAD)");
+                ok &= replaceMissingOk;
+
+                step = "MoveOntoExisting";
+                string moveOnto = "none";
+                try { System.IO.File.Move(tmp, save); }
+                catch (System.IO.IOException e) { moveOnto = e.GetType().Name; }
+                bool moveOntoOk = moveOnto == "IOException" && System.IO.File.ReadAllText(save) == "v2" && System.IO.File.ReadAllText(tmp) == "v3";
+                r.Append(" moveOntoExisting=").Append(moveOnto).Append(moveOntoOk ? "" : "(BAD)");
+                ok &= moveOntoOk;
+
+                step = "MoveOverwrite";
+                System.IO.File.Delete(save);
+                System.IO.File.Move(tmp, save);
+                bool moveOk = System.IO.File.ReadAllText(save) == "v3" && !System.IO.File.Exists(tmp);
+                r.Append(" moveOverwrite=").Append(moveOk);
+                ok &= moveOk;
+
+                step = "GetFiles";
+                string[] all = System.IO.Directory.GetFiles(dir);
+                string[] saves = System.IO.Directory.GetFiles(dir, "*.sav");
+                // CoreLib joins enumerated names with a backslash; dn2cpp's non-Windows Path.GetFileName only splits on '/'
+                // (a dn2cpp issue), so the name is cut here and GetFileName's answer is only logged.
+                string first = saves.Length > 0 ? saves[0] : "";
+                string firstName = first.Substring(Math.Max(first.LastIndexOf('/'), first.LastIndexOf('\\')) + 1);
+                bool getFilesOk = all.Length == 2 && saves.Length == 1 && firstName == "slot0.sav";
+                r.Append(" getFiles=").Append(all.Length).Append('/').Append(saves.Length);
+                r.Append(':').Append(first).Append(" getFileName=").Append(saves.Length > 0 ? System.IO.Path.GetFileName(first) : "");
+                if (!getFilesOk) r.Append("(BAD)");
+                ok &= getFilesOk;
+
+                step = "GetFilesMissingDir";
+                string missingDir = "none";
+                try { System.IO.Directory.GetFiles(System.IO.Path.Combine(dir, "nope")); }
+                catch (System.IO.DirectoryNotFoundException) { missingDir = "DirectoryNotFound"; }
+                catch (Exception e) { missingDir = e.GetType().Name; }
+                r.Append(" getFilesMissingDir=").Append(missingDir);
+                ok &= missingDir == "DirectoryNotFound";
+
+                step = "GetLastWriteTime";
+                DateTime utc = System.IO.File.GetLastWriteTimeUtc(save);
+                DateTime local = System.IO.File.GetLastWriteTime(save);
+                bool timeOk = utc.Year >= 2000 && local.Year >= 2000;
+                r.Append(" lastWriteUtc=").Append(utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                r.Append(" lastWriteLocal=").Append(local.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                if (!timeOk) r.Append("(BAD)");
+                ok &= timeOk;
+
+                step = "Delete";
+                System.IO.Directory.Delete(dir, true);
+                bool deleteOk = !System.IO.Directory.Exists(dir);
+                r.Append(" delete=").Append(deleteOk);
+                ok &= deleteOk;
+            }
+            catch (Exception e)
+            {
+                ok = false;
+                r.Append(" EXCEPTION at ").Append(step).Append(": ").Append(e.GetType().Name).Append(": ").Append(e.Message);
+            }
+            report = r.ToString();
+            return ok;
+        }
+
         public static void Run()
         {
             int N = ReadIters();
@@ -413,7 +523,13 @@ namespace RubCompat
             MeasureGcPhase(clock, perTickMs, "live_8m", 32768, 256, 0);
             MeasureGcPhase(clock, perTickMs, "garbage_4m", 0, 0, 16384);
 
-            // 6. Summary.
+            // 6. Save files.
+            string saveReport;
+            bool savesOk = CheckSaves(out saveReport);
+            if (!savesOk) checksOk = false;
+            Debug.Log("RUB_BENCH check_saves: " + (savesOk ? "PASS" : "FAIL") + saveReport);
+
+            // 7. Summary.
             double lockSpeedup = nsLockElided > 0.1 ? nsLock / nsLockElided : 0.0;
             double singletonSpeedup = nsSingletonElided > 0.1 ? nsSingletonTaken / nsSingletonElided : 0.0;
             keepAliveSink ^= sink ^ counter;
