@@ -27,7 +27,8 @@ loads TitleMenu; frames 700 on show the title.
 ## The data
 
 `scripts/vita/stage_data.py` (adapted from t2d-radical's, MIT) puts `Rubinite_Data` without `Managed` and `Plugins`
-at `ux0:radical-data/rubinite/Data` (3.9 GB, sent gzipped: the `.resS` files are mostly zeros, about 12:1), the FMOD
+at `ux0:radical-data/rubinite/Data`, slim with the texture pack ("Textures", below: 812.8 MiB; `--full` sends the
+game's 3.9 GB as it is), the FMOD
 events table at `StreamingAssets/FmodData/events.json` inside it, and the `6000.3.23f1` schema at
 `ux0:radical-data/rubinite/typetrees`. Radical's Vita host looks each Unity version up in that folder beside the data
 first, then in the shared `ux0:radical-data/typetrees` (which T2D's stager publishes with its own two schemas only),
@@ -61,6 +62,61 @@ version, and a publish whose session drops while it checks a 3 GiB version under
   remote session and inside the emulator's container, so the holds last as long as the emulator, however the session
   ends. The game gets the folders as `RADICAL_DATA` and `RADICAL_SCHEMAS`. Vita3K follows green's links on every open,
   so a run reading through `Data` would see a publish made while it runs; a held version isn't changed or deleted.
+
+## Textures
+
+`tools/textures/build_pack.py` makes a texture substitution pack (Radical's `docs/texture-subst.md`) of the game's
+Texture2Ds, 1731 of them, in about 60 s:
+
+```
+RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py      # into work/textures/pack
+```
+
+What each becomes is `tools/textures/rules.py`, rubinite-vita's measured rules (MIT, its commit `ab4b882`): at most
+1024 on the longer side, 512 for the finishing moves and the water splash; Alpha8 font atlases at most 2048, SILVER at
+1024 and NotJamOldStyle11 and Butler_Black at 512 (48 texels to an em); `smooth_factor`'s round trip for fades, glows
+and gradients (2, 4 or 8 times smaller than the measured image, RGBA8 at 4 and 8); DXT1, DXT1 with one-bit alpha
+(rubinite-vita's `binary_alpha`) or DXT5 by the game's own alpha, at powers of two with the asset's mips. This port's
+own: colour-grading LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red` shifted every colour
+of the title), and RGBA8 for anything under 4 texels on a side (`White1px`, the 4x1 palettes; D3D11 makes block
+textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB, which no Vita texture can hold) is A8 at 2048,
+4 MiB.
+
+The 156 readable textures stay out (`build_pack.substitutable`; Radical refuses them too): ShapeTextureFollowSprite and
+Combustion_Debuff read their pixels for particle shapes. They are inline in the serialized files, 246 MiB of them.
+
+The pack: 52.1 MiB stored (LZ4), 253.2 MiB of texels (DXT1A 105.6, DXT5 95.4, DXT1 36.2, A8 12.3, RGBA8 3.7).
+The stager leaves out what it stands in for, and writes `radical-textures.required` (the manifest's SHA-256) so Radical
+runs that data only with that very pack:
+
+| | MiB |
+|---|---|
+| the game's data (and the events table) | 3960.8 |
+| 45 `.resS` files only listed textures read (Radical never opens them) | -3072.5 |
+| 2 `.resource` files only VideoClips read (Radical plays no video) | -127.9 |
+| the pack and its marker | +52.4 |
+| **staged** | **812.8** |
+
+Before it stages, it checks every file right in `Rubinite_Data` against the size and SHA-256 the builder recorded
+(`staging.json` "files"): what to leave out was worked out from those files, so a changed, missing or new file stops
+it. Names compare without letter case, as Radical opens them.
+
+What's left: the serialized files (about 450 MiB, 246 of it the readable textures), the FMOD banks (214 MiB), and
+three stream files that something else reads too: `resources.resource` (59 MiB of video and 0.1 MiB of AudioClip),
+`sharedassets43.assets.resS` (24 MiB of listed textures and a 0.5 MiB Cubemap) and `sharedassets20.resource`
+(0.3 MiB of AudioClip).
+
+TitleMenu, frame 999, Vita3K (run `work/vita/emu/20261204-130507-i44`, RUBI00001 with only the slim data): the pack
+bound to the data, 28 textures from it, none failed; Texture2D 10.2 MiB of device memory, render textures 20.3 MiB,
+GXM CDRAM 20.6 MiB (65.6 with the full data), CDRAM free 74.0 MiB (36.5), C heap 118.3 MiB used (180).
+rubinite-vita's budget for TitleMenu was 84.4 MB of textures and render textures (73.7 with DXT1A). On PC (D3D11,
+`stage_data.py --local`, `RUBINITE_FMOD_EVENTS` set) the title is the same picture as with the full data, apart from
+DXT and the downscale (a mean difference of 3 of 255 a pixel; the logo's hairline red stroke comes out shorter at
+1024), Texture2D 104.4 MiB to 10.2 MiB. The full install with the pack (`--texture-subst`, not bound: each texture's own
+texels checked, 28 in 503 ms) draws the very same pixels as the slim data.
+
+Not done by substitution: rubinite-vita's fonts by language (a font asset's glyph table, not its atlas) and its
+half-size masks (render textures the game makes, not Texture2D assets).
 
 ## Shaders
 

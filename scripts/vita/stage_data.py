@@ -5,7 +5,8 @@ Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) scripts/vita/stage_data.py:
 same versioned publish and the same on-green verification, without T2D's texture pack and console parts.
 
     python -I scripts/vita/stage_data.py [--game "<Rubinite folder>"] [--schemas <radical>/work/typetrees]
-                                         [--fmod-events <events.json>] [--dry-run] [--force] [--keep N]
+                                         [--fmod-events <events.json>] [--texture-pack <dir> | --full]
+                                         [--dry-run] [--force] [--keep N]
 
 First the build identity check (recovered/build.py verify_build_pins, this repo's game pack): every file the pack pins
 must match a build it lists, by SHA-256. If it fails, nothing is read or sent. Then:
@@ -18,6 +19,20 @@ must match a build it lists, by SHA-256. If it fails, nothing is read or sent. T
 - The 6000.3.23f1 schema (the game's; its built-in resources' 6000.3.19f1 has none and the engine uses 6000.3.23f1)
   goes to ux0:radical-data/rubinite/typetrees, beside the data: Radical's Vita host takes a typetrees folder beside
   the data folder over the shared ux0:radical-data/typetrees, which T2D's stager publishes with its own schemas only.
+
+The data is slim by default: the texture substitution pack tools/textures/build_pack.py made (--texture-pack, default
+work/textures/pack; Radical's docs/texture-subst.md) goes in as Data/radical-textures/, where Radical's Vita host
+opens it, and the stream files it stands in for stay out: those only listed textures read, which Radical never
+opens (staging.json "streams"), and those only VideoClips read ("video": Radical plays no video; this port's
+VideoPlayer shows stills). Data/radical-textures.required names the pack's manifest, so Radical runs that data only
+with that very pack.
+Checked first: the pack (every stored range's SHA-256, the manifest's against staging.json, the build the identity
+check found), and every file right in Rubinite_Data against the size and SHA-256 the pack's builder recorded
+("files"): the lists of what to leave out hold only for those files, so another file, a missing one or a changed one
+stops the copy. Names compare without letter case, as Radical opens them. --full sends the game's data as it is,
+with no pack. Both print the sizes.
+--local <folder> writes the same files into <folder>/Rubinite_Data instead of sending them (a new folder under this
+repo's work/), for a PC run of exactly what the Vita gets.
 
 Every file is resolved and must be a regular file inside the data folder: a link or junction out of it stops the copy.
 --dry-run checks and lists, and sends nothing.
@@ -70,8 +85,9 @@ sys.path.insert(0, str(REPO / "scripts"))
 import importlib.util  # noqa: E402
 import locate  # noqa: E402
 
-RADICAL = locate.radical_tools("recovered", exe=False, needs=("pipeline", "vita_target"))
+RADICAL = locate.radical_tools("recovered", "texture-subst", exe=False, needs=("pipeline", "vita_target", "texture_subst"))
 import pack as packs  # noqa: E402  (Radical's tools/recovered/pack.py)
+import subst  # noqa: E402  (Radical's tools/texture-subst/subst.py)
 import vita  # noqa: E402  (Radical's tools/recovered/vita.py: REMOTE)
 
 # This repo's recovered/build.py (the build identity check), under a name of its own: Radical's build.py is "build".
@@ -79,6 +95,8 @@ _spec = importlib.util.spec_from_file_location("rubinite_port_build", REPO / "re
 port_build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(port_build)
 
+TEXTURE_PACK = REPO / "work" / "textures" / "pack"
+TEXTURES_DIR = subst.DEFAULT_FOLDER  # Data/radical-textures/manifest.bin: the folder Radical's host opens by default
 HOST = "green"
 UX0 = "/opt/vita3k/data/Vita3K/ux0"
 DEST = f"{UX0}/radical-data"
@@ -320,6 +338,64 @@ def file_sha256(f):
     return h.hexdigest()
 
 
+def slim(files, pack_dir, build_name):
+    """`files` ([(file, name in the data)]) with the pack in and what it stands in for out (the docstring above):
+    (files, {"before", "after", "left_out", "pack", "textures"}). Stops if the pack isn't sound or isn't for this
+    build, or the data's files aren't the ones its builder recorded."""
+    pack_dir = Path(pack_dir)
+    try:
+        staging = json.loads((pack_dir / "staging.json").read_text(encoding="utf-8"))
+        m, digests = subst.verify_pack(pack_dir / "manifest.bin")
+        required = (pack_dir / subst.REQUIRED_NAME).read_text(encoding="ascii").strip()
+    except (OSError, ValueError, subst.SubstError) as e:
+        sys.exit(f"the texture pack in {pack_dir} isn't usable ({e}): run tools/textures/build_pack.py, or stage --full")
+    if m.build != build_name or staging.get("build") != build_name:
+        sys.exit(f"the texture pack is for {m.build!r}, the install is {build_name!r}: build the pack again")
+    if staging.get("manifest_sha256") != digests["manifest.bin"] or required != digests["manifest.bin"]:
+        sys.exit("the texture pack's staging.json or required marker is from another pack: build the pack again")
+    # Every file right in the data folder, as the builder recorded it: what to leave out was worked out from them.
+    recorded = staging["files"]
+    top = {name.lower(): f for f, name in files if "/" not in name}
+    other = sorted(set(top) ^ set(recorded))
+    if other:
+        sys.exit(f"the data's files aren't the ones the texture pack was built from ({', '.join(other[:5])}): "
+                 "build the pack again")
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        digests_now = dict(zip(top, pool.map(file_sha256, top.values())))
+    changed = sorted(k for k, f in top.items()
+                     if f.stat().st_size != recorded[k]["size"] or digests_now[k] != recorded[k]["sha256"])
+    if changed:
+        sys.exit(f"{', '.join(changed[:5])} changed since the texture pack was built: build the pack again")
+    leave = set(staging["streams"]) | set(staging["video"])
+    out = [(f, name) for f, name in files if name.lower() not in leave]
+    left_out = sum(top[k].stat().st_size for k in leave)
+    if any(n.lower().startswith(TEXTURES_DIR + "/") or n.lower() == subst.REQUIRED_NAME for _, n in files):
+        sys.exit(f"the game's data already has a {TEXTURES_DIR} folder or {subst.REQUIRED_NAME}")
+    pack = [((pack_dir / n).resolve(strict=True), f"{TEXTURES_DIR}/{n}") for n, _ in m.containers]
+    pack.append(((pack_dir / "manifest.bin").resolve(strict=True), f"{TEXTURES_DIR}/manifest.bin"))
+    pack.append(((pack_dir / subst.REQUIRED_NAME).resolve(strict=True), subst.REQUIRED_NAME))
+    out += pack
+    size = lambda lst: sum(f.stat().st_size for f, _ in lst)  # noqa: E731
+    return out, {"before": size(files), "after": size(out), "left_out": left_out, "pack": size(pack),
+                 "textures": len(m.textures)}
+
+
+def write_local(files, folder):
+    """Copies `files` into folder/Rubinite_Data: a new folder inside this repo's work/."""
+    folder = Path(folder).resolve()
+    if not is_under(folder, (REPO / "work").resolve()) or folder.exists():
+        sys.exit(f"--local takes a new folder under {REPO / 'work'}: {folder}")
+    import shutil
+
+    for f, name in files:
+        dst = folder / "Rubinite_Data" / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, dst)
+    print(f"wrote {len(files)} files to {folder / 'Rubinite_Data'}")
+
+
 def manifest(files):
     """{"digest", "files": [{"name", "size", "sha256"}]}: each file in order, and a digest of the whole list."""
     entries = [{"name": name, "size": f.stat().st_size, "sha256": file_sha256(f)} for f, name in files]
@@ -483,6 +559,10 @@ def main(argv=None):
     ap.add_argument("--fmod-events",
                     help="an FMOD events table to send (default: made now from the install's banks, into "
                          "work/fmod/events.json)")
+    ap.add_argument("--texture-pack", type=Path, default=TEXTURE_PACK,
+                    help="the texture substitution pack folder build_pack.py wrote (default work/textures/pack)")
+    ap.add_argument("--full", action="store_true", help="the game's data as it is, without a texture pack")
+    ap.add_argument("--local", type=Path, help="write the data into <folder>/Rubinite_Data (under work/), not to green")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--keep", type=int, default=KEEP)
@@ -506,6 +586,17 @@ def main(argv=None):
         sys.exit(f"the game's data already has {FMOD_EVENTS_NAME}")
     files.append((events.resolve(strict=True), FMOD_EVENTS_NAME))
     print(f"FMOD events table: {events}")
+    mib = lambda n: f"{n / 2**20:.1f} MiB"  # noqa: E731
+    if a.full:
+        print(f"full data, no texture pack: {mib(sum(f.stat().st_size for f, _ in files))}")
+    else:
+        files, sizes = slim(files, a.texture_pack, build_name)
+        print(f"slim data: {mib(sizes['after'])}, from {mib(sizes['before'])}: {mib(sizes['left_out'])} of stream "
+              f"files left out, the texture pack's {mib(sizes['pack'])} ({sizes['textures']} textures) in")
+
+    if a.local:
+        write_local(files, a.local)
+        return 0
 
     schemas = Path(a.schemas) if a.schemas else RADICAL / "work" / "typetrees"
     schema_files = []
