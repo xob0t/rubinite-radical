@@ -62,10 +62,54 @@ class Rules(unittest.TestCase):
 
 class Choice(unittest.TestCase):
     def test_readable_and_empty_textures_stay_out(self):
-        tex = lambda w=4, h=4, readable=False: SimpleNamespace(m_Width=w, m_Height=h, m_IsReadable=readable)  # noqa: E731
+        tex = lambda w=4, h=4, readable=False, name="t": SimpleNamespace(  # noqa: E731
+            m_Width=w, m_Height=h, m_IsReadable=readable, m_Name=name)
         self.assertTrue(build_pack.substitutable(tex()))
         self.assertFalse(build_pack.substitutable(tex(readable=True)))
         self.assertFalse(build_pack.substitutable(tex(0, 0)))
+
+    def test_readable_textures_on_the_allowlist_go_in(self):
+        tex = lambda name="Beast_Idle": SimpleNamespace(m_Width=4, m_Height=4, m_IsReadable=True, m_Name=name)  # noqa: E731
+        approved = {("sharedassets9.assets", 36): "Beast_Idle"}
+        self.assertTrue(build_pack.substitutable(tex(), ("sharedassets9.assets", 36), approved))
+        # Another path ID, or the same one holding another asset (another build), isn't approved.
+        self.assertFalse(build_pack.substitutable(tex(), ("sharedassets9.assets", 37), approved))
+        self.assertFalse(build_pack.substitutable(tex("Beast_Move"), ("sharedassets9.assets", 36), approved))
+
+    def test_the_allowlist_is_sound(self):
+        approved = build_pack.load_allowlist()
+        self.assertTrue(approved)
+        doc = json.loads(build_pack.ALLOWLIST.read_text(encoding="utf-8"))
+        kept = {(e["file"], e["path_id"]) for e in doc["kept"]}
+        # Nothing the audit found a reader for is approved.
+        self.assertFalse(kept & set(approved))
+        with tempfile.TemporaryDirectory() as d:
+            twice = Path(d) / "a.json"
+            e = {"file": "f", "path_id": 1, "name": "n"}
+            twice.write_text(json.dumps({"approved": [e, e]}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_pack.load_allowlist(twice)
+
+
+class Trim(unittest.TestCase):
+    def test_a_stream_files_video_tail_is_cut(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "resources.resource").write_bytes(bytes(range(256)) * 4)
+            (d / "video.resource").write_bytes(b"v" * 100)
+            (d / "sharedassets43.assets.resS").write_bytes(b"t" * 100)
+            inv = {"streams": [
+                {"path": "resources.resource", "class": "AudioClip", "offset": 0, "size": 40},
+                {"path": "resources.resource", "class": "AudioClip", "offset": 40, "size": 60},
+                {"path": "resources.resource", "class": "VideoClip", "offset": 100, "size": 924},
+                {"path": "video.resource", "class": "VideoClip", "offset": 0, "size": 100},
+                # Padding after the last range, and no video: nothing to cut.
+                {"path": "sharedassets43.assets.resS", "class": "Texture2D", "offset": 50, "size": 40},
+            ]}
+            out = build_pack.trim_streams(d, inv, {"video.resource"}, d / "trimmed")
+            self.assertEqual([t["name"] for t in out], ["resources.resource"])
+            self.assertEqual(out[0]["stripped_size"], 100)
+            self.assertEqual((d / "trimmed" / "resources.resource").read_bytes(), (bytes(range(256)) * 4)[:100])
 
 
 class Slim(unittest.TestCase):
@@ -78,19 +122,34 @@ class Slim(unittest.TestCase):
         self.data.mkdir()
         self.files = {}
         for name, size in (("sharedassets0.assets", 1000), ("SharedAssets0.assets.resS", 5000),
-                           ("resources.resource", 3000), ("level0", 200)):
+                           ("resources.resource", 3000), ("sharedassets20.resource", 400), ("level0", 200)):
             self.put(name, bytes([len(name)]) * size)
         self.pack = root / "pack"
         w = subst.Writer("Steam build 1", lz4=False)
         texels = subst.encode(np.zeros((4, 4, 4), np.uint8), subst.RGBA8)
         streamed = subst.AssetInfo("a", 4, 4, 4, 1, 64, subst.STREAM, "sharedassets0.assets.resS", 0, 5000, b"\1" * 32)
         w.add("sharedassets0.assets", 1, streamed, subst.RGBA8, 4, 4, 1, texels)
+        inline = subst.AssetInfo("r", 4, 4, 4, 1, 64, subst.INLINE, None, 0, 64, b"\1" * 32, readable=True)
+        w.add("level0", 2, inline, subst.RGBA8, 4, 4, 1, texels, approved_readable=True)
         manifest = w.write(self.pack)
+        (self.pack / "stripped").mkdir()
+        self.cut = self.pack / "stripped" / "level0"
+        self.cut.write_bytes(b"cut" * 10)
         self.digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
         (self.pack / subst.REQUIRED_NAME).write_text(self.digest + "\n", encoding="ascii")
         self.staging = {"build": "Steam build 1", "manifest_sha256": self.digest,
                         "streams": ["sharedassets0.assets.ress"], "video": ["resources.resource"],
                         "files": self.record()}
+        level0 = self.staging["files"]["level0"]
+        self.staging["stripped"] = [{"name": "level0", "size": level0["size"], "sha256": level0["sha256"],
+                                     "stripped_size": 30, "stripped_sha256": hashlib.sha256(b"cut" * 10).hexdigest()}]
+        (self.pack / "trimmed").mkdir()
+        self.trimmed = self.pack / "trimmed" / "sharedassets20.resource"
+        self.trimmed.write_bytes(b"\x13" * 100)
+        res = self.staging["files"]["sharedassets20.resource"]
+        self.staging["trimmed"] = [{"name": "sharedassets20.resource", "size": res["size"], "sha256": res["sha256"],
+                                    "stripped_size": 100,
+                                    "stripped_sha256": hashlib.sha256(b"\x13" * 100).hexdigest()}]
         self.write_staging()
 
     def tearDown(self):
@@ -121,10 +180,33 @@ class Slim(unittest.TestCase):
         names = sorted(n for _, n in files)
         # The stream file's letter case differs from the texture's reference: it's left out all the same.
         self.assertEqual(names, ["level0", subst.REQUIRED_NAME, "radical-textures/manifest.bin",
-                                 "radical-textures/textures.bin", "sharedassets0.assets"])
+                                 "radical-textures/textures.bin", "sharedassets0.assets", "sharedassets20.resource"])
         marker = dict((n, f) for f, n in files)[subst.REQUIRED_NAME]
         self.assertEqual(marker.read_text(encoding="ascii").strip(), self.digest)
         self.assertEqual(sizes["left_out"], 8000)
+
+    def test_serialized_files_go_with_their_inline_texels_cut(self):
+        files, sizes = stage.slim(self.listing(), self.pack, "Steam build 1")
+        self.assertEqual(dict((n, f) for f, n in files)["level0"], self.cut.resolve())
+        self.assertEqual(sizes["stripped"], (200 - 30) + (400 - 100))
+        # The stream file whose video tail the builder cut goes as its copy.
+        self.assertEqual(dict((n, f) for f, n in files)["sharedassets20.resource"], self.trimmed.resolve())
+
+    def test_refuses_a_cut_copy_that_isnt_the_builders(self):
+        self.cut.write_bytes(b"cut" * 9 + b"cuT")
+        self.refused("isn't the copy")
+        self.cut.unlink()
+        self.refused("isn't the copy")
+
+    def test_refuses_a_cut_of_another_file(self):
+        self.staging["stripped"][0]["sha256"] = "0" * 64
+        self.write_staging()
+        self.refused("another file")
+
+    def test_refuses_a_cut_of_a_file_the_data_hasnt(self):
+        self.staging["stripped"].append(dict(self.staging["stripped"][0], name="level9"))
+        self.write_staging()
+        self.refused("none of")
 
     def test_refuses_another_build(self):
         with self.assertRaises(SystemExit) as e:
@@ -164,6 +246,43 @@ class Slim(unittest.TestCase):
         self.write_staging()
         (self.pack / subst.REQUIRED_NAME).write_text("0" * 64, encoding="ascii")
         self.refused("another pack")
+
+
+
+class Banks(unittest.TestCase):
+    """stage_data.unplayed_banks: the FMOD banks no clip of the events table names stay out of slim data."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.files = []
+        for name in ("StreamingAssets/Master.bank", "StreamingAssets/Master.strings.bank",
+                     "StreamingAssets/Queen&King.bank", "StreamingAssets/Licenses/Silver", "level0"):
+            f = root / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x" * 10)
+            self.files.append((f, name))
+        self.events = root / "events.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def table(self, *banks):
+        self.events.write_text(json.dumps({"clips": [{"bankFile": b} for b in banks]}), encoding="utf-8")
+
+    def test_banks_no_clip_names_stay_out(self):
+        self.table("Master.bank")
+        out, left_out = stage.unplayed_banks(self.files, self.events)
+        self.assertEqual([n for _, n in out], ["StreamingAssets/Master.bank", "StreamingAssets/Licenses/Silver", "level0"])
+        self.assertEqual(left_out, 20)
+
+    def test_refuses_a_table_whose_banks_the_data_hasnt(self):
+        self.table("Master.bank", "Beast.bank")
+        with self.assertRaises(SystemExit):
+            stage.unplayed_banks(self.files, self.events)
+        self.table()
+        with self.assertRaises(SystemExit):
+            stage.unplayed_banks(self.files, self.events)
 
 
 if __name__ == "__main__":
