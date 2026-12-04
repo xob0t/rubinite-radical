@@ -1,0 +1,391 @@
+// The reference capture inside the real Rubinite (docs/reference-capture.md).
+//
+// Boot() runs from Doorstop before the first scene. It reads the plan (Config.cs) and installs Harmony patches:
+//   - FMOD.System.setOutput -> OUTPUTTYPE.NOSOUND: FMOD never opens an audio device;
+//   - SteamManager.Awake with appID NONE (the game's own "no Steam" path): SteamAPI is never initialised, so nothing
+//     relaunches the game through Steam and no stats, achievements or cloud calls happen;
+//   - Mixpanel: MixpanelManager's constructor and Mixpanel's controller start-up are skipped (no analytics);
+//   - DataSaver.path_versionFolder -> the plan's sandbox: saves and settings never touch the player's real ones;
+//   - DataSaver.ApplyResolution -> windowed at the plan's size;
+//   - InControl's UnityKeyboardProvider.GetKeyIsPressed / AnyKeyIsPressed -> OR the scripted keys in.
+// The first sceneLoaded creates the Driver, which fixes time (Time.captureFramerate), keeps everything muted, feeds
+// uGUI through a BaseInput override, counts frames, takes the shots at the end of their frames and quits.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using InControl;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.SceneManagement;
+
+namespace RefCapture
+{
+    public static class Capture
+    {
+        internal static Config Plan;
+        internal static StreamWriter LogFile;
+        internal static int BaseFrame = -1;           // Time.frameCount of frame 0
+        static readonly Dictionary<string, int> loads = new Dictionary<string, int>();
+        static readonly Dictionary<string, bool> scriptedDown = new Dictionary<string, bool>();
+        static bool driverMade;
+
+        public static void Boot()
+        {
+            string planPath = Environment.GetEnvironmentVariable("RUBINITE_REFCAP");
+            if (string.IsNullOrEmpty(planPath))
+                return; // started without a plan: behave as if not installed
+            try
+            {
+                Plan = Config.Load(planPath);
+                Directory.CreateDirectory(Plan.Out);
+                Directory.CreateDirectory(Plan.Sandbox);
+                LogFile = new StreamWriter(System.IO.Path.Combine(Plan.Out, "refcap.log"), false) { AutoFlush = true };
+                Log("plan " + planPath + ": " + Plan.Keys.Count + " key events, " + Plan.Shots.Count + " shots, fps " +
+                    Plan.Fps + ", pace " + Plan.Pace + ", size " + Plan.Width + "x" + Plan.Height);
+                Patch();
+                SceneManager.sceneLoaded += OnSceneLoaded;
+            }
+            catch (Exception e)
+            {
+                Log("boot failed: " + e);
+                // Without the patches the game would make sound and use Steam and the real saves: stop it.
+                Environment.Exit(3);
+            }
+        }
+
+        internal static void Log(string msg)
+        {
+            string line = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + " [" + CurrentFrame() + "] " + msg;
+            try { LogFile?.WriteLine(line); } catch { }
+        }
+
+        internal static int CurrentFrame() => BaseFrame < 0 ? -1 : Now();
+
+        // Doorstop calls Boot() before Unity has registered its internal calls, and Mono binds an internal call when it
+        // compiles the first method that calls it: a method compiled during Boot that calls e.g. Time.frameCount
+        // directly leaves Time.frameCount throwing MissingMethodException for the whole game. So code that Boot runs
+        // never calls an extern Unity property itself; this one, compiled only once a scene has loaded, does.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int Now() => Time.frameCount - BaseFrame;
+
+        // ------------------------------------------------------------------------------------------- patches
+
+        static void Patch()
+        {
+            var h = new Harmony("rubinite.refcap");
+            int n = 0;
+            n += Prefix(h, AccessTools.Method(typeof(FMOD.System), "setOutput"), nameof(SetOutputPrefix));
+            n += Prefix(h, AccessTools.Method(typeof(SteamManager), "Awake"), nameof(SteamAwakePrefix));
+            n += Prefix(h, AccessTools.Constructor(typeof(MixpanelManager)), nameof(SkipPrefix));
+            Type mpController = AccessTools.TypeByName("mixpanel.Controller");
+            Type mp = AccessTools.TypeByName("mixpanel.Mixpanel");
+            n += Prefix(h, mpController == null ? null : AccessTools.Method(mpController, "Initialize"), nameof(SkipPrefix));
+            n += Prefix(h, mp == null ? null : AccessTools.Method(mp, "Init"), nameof(SkipPrefix));
+            n += Prefix(h, AccessTools.PropertyGetter(typeof(DataSaver), "path_versionFolder"), nameof(VersionFolderPrefix));
+            n += Prefix(h, AccessTools.Method(typeof(DataSaver), "ApplyResolution"), nameof(ApplyResolutionPrefix));
+            Log("patched " + n + " of 7 methods at boot");
+            if (n != 7) throw new Exception("not every patch applied");
+        }
+
+        // Input patches wait for the first scene: UnityKeyboardProvider.AnyKeyIsPressed calls Input.anyKey, and Harmony
+        // compiles the patched method (original body included) when it patches.
+        static void PatchInput()
+        {
+            var h = new Harmony("rubinite.refcap.input");
+            int n = 0;
+            n += Postfix(h, AccessTools.Method(typeof(UnityKeyboardProvider), "GetKeyIsPressed"), nameof(GetKeyIsPressedPostfix));
+            n += Postfix(h, AccessTools.Method(typeof(UnityKeyboardProvider), "AnyKeyIsPressed"), nameof(AnyKeyIsPressedPostfix));
+            Log("patched " + n + " of 2 input methods");
+        }
+
+        static int Prefix(Harmony h, MethodBase target, string name)
+        {
+            if (target == null) { Log("patch target missing for " + name); return 0; }
+            h.Patch(target, prefix: new HarmonyMethod(typeof(Capture).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)));
+            Log("prefix " + target.DeclaringType.FullName + "." + target.Name);
+            return 1;
+        }
+
+        static int Postfix(Harmony h, MethodBase target, string name)
+        {
+            if (target == null) { Log("patch target missing for " + name); return 0; }
+            h.Patch(target, postfix: new HarmonyMethod(typeof(Capture).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)));
+            Log("postfix " + target.DeclaringType.FullName + "." + target.Name);
+            return 1;
+        }
+
+        static void SetOutputPrefix(ref FMOD.OUTPUTTYPE output)
+        {
+            Log("FMOD setOutput " + output + " -> NOSOUND");
+            output = FMOD.OUTPUTTYPE.NOSOUND;
+        }
+
+        static void SteamAwakePrefix(SteamManager __instance)
+        {
+            __instance.appID = SteamIDEnum.NONE;
+            Log("SteamManager.Awake: appID NONE (Steam API not started)");
+        }
+
+        static bool SkipPrefix() => false;
+
+        static bool VersionFolderPrefix(ref string __result)
+        {
+            __result = Plan.Sandbox;
+            return false;
+        }
+
+        static void ApplyResolutionPrefix(ref int width, ref int height, ref bool isFullScreen)
+        {
+            Log("DataSaver.ApplyResolution " + width + "x" + height + (isFullScreen ? " fullscreen" : " windowed") +
+                " -> " + Plan.Width + "x" + Plan.Height + " windowed");
+            width = Plan.Width;
+            height = Plan.Height;
+            isFullScreen = false;
+        }
+
+        static void GetKeyIsPressedPostfix(Key control, ref bool __result)
+        {
+            if (!__result && Plan.Keys.Count > 0 && KeyDown(control.ToString())) __result = true;
+        }
+
+        static void AnyKeyIsPressedPostfix(ref bool __result)
+        {
+            if (__result) return;
+            UpdateKeys(CurrentFrame());
+            foreach (var kv in scriptedDown) if (kv.Value) { __result = true; return; }
+        }
+
+        // ------------------------------------------------------------------------------------------- the route
+
+        static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            if (!driverMade)
+            {
+                driverMade = true;
+                BaseFrame = FrameCountNow();
+                PatchInput();
+                var go = new GameObject("RefCapture");
+                UnityEngine.Object.DontDestroyOnLoad(go);
+                go.hideFlags = HideFlags.HideAndDontSave;
+                go.AddComponent<Driver>();
+                Resolve("start", 0);
+            }
+            int frame = CurrentFrame();
+            loads.TryGetValue(scene.name, out int count);
+            loads[scene.name] = ++count;
+            Log("scene loaded '" + scene.name + "' #" + count + " (" + mode + ")");
+            try { File.AppendAllText(System.IO.Path.Combine(Plan.Out, "scenes.tsv"), frame + "\t" + scene.name + "\t" + count + "\t" + mode + "\n"); }
+            catch { }
+            Resolve(scene.name + "#" + count, frame);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int FrameCountNow() => Time.frameCount;
+
+        static void Resolve(string anchor, int frame)
+        {
+            foreach (var list in new[] { Plan.Keys, Plan.Shots, Plan.Quits })
+                foreach (Anchored a in list)
+                    if (a.Frame < 0 && a.Anchor == anchor)
+                        a.Frame = frame + a.Offset;
+        }
+
+        // Key state is a function of the frame number (whoever reads input first in a frame sees the same state): the
+        // last resolved event of a key at or before the frame wins.
+        static int keysFrame = int.MinValue;
+
+        internal static void UpdateKeys(int frame)
+        {
+            if (frame == keysFrame) return;
+            keysFrame = frame;
+            scriptedDown.Clear();
+            var best = new Dictionary<string, int>();
+            foreach (Anchored a in Plan.Keys)
+            {
+                if (a.Frame < 0 || a.Frame > frame) continue;
+                if (best.TryGetValue(a.Key, out int at) && at > a.Frame) continue;
+                best[a.Key] = a.Frame;
+                scriptedDown[a.Key] = a.Verb == "down";
+            }
+        }
+
+        internal static bool KeyDown(string name)
+        {
+            UpdateKeys(CurrentFrame());
+            return scriptedDown.TryGetValue(name, out bool d) && d;
+        }
+
+        internal static bool KeyPressedThisFrame(string name, int frame)
+        {
+            foreach (Anchored a in Plan.Keys)
+                if (a.Frame == frame && a.Key == name && a.Verb == "down") return true;
+            return false;
+        }
+
+        internal static bool KeyReleasedThisFrame(string name, int frame)
+        {
+            foreach (Anchored a in Plan.Keys)
+                if (a.Frame == frame && a.Key == name && a.Verb == "up") return true;
+            return false;
+        }
+    }
+
+    // uGUI reads input through BaseInputModule.input; this override answers from the script only, so the real mouse
+    // (which never reaches the hidden desktop anyway) can't move the selection.
+    internal sealed class ScriptedInput : BaseInput
+    {
+        static int F => Capture.CurrentFrame();
+
+        public override bool GetButtonDown(string buttonName)
+        {
+            if (buttonName == "Submit") return Capture.KeyPressedThisFrame("Return", F) || Capture.KeyPressedThisFrame("Space", F);
+            if (buttonName == "Cancel") return Capture.KeyPressedThisFrame("Escape", F);
+            return false;
+        }
+
+        public override float GetAxisRaw(string axisName)
+        {
+            float v = 0;
+            if (axisName == "Horizontal")
+            {
+                if (Capture.KeyDown("D") || Capture.KeyDown("RightArrow")) v += 1;
+                if (Capture.KeyDown("A") || Capture.KeyDown("LeftArrow")) v -= 1;
+            }
+            else if (axisName == "Vertical")
+            {
+                if (Capture.KeyDown("W") || Capture.KeyDown("UpArrow")) v += 1;
+                if (Capture.KeyDown("S") || Capture.KeyDown("DownArrow")) v -= 1;
+            }
+            return v;
+        }
+
+        public override bool GetMouseButtonDown(int button) => false;
+        public override bool GetMouseButtonUp(int button) => false;
+        public override bool GetMouseButton(int button) => false;
+        public override Vector2 mousePosition => new Vector2(-10000, -10000);
+        public override Vector2 mouseScrollDelta => Vector2.zero;
+        public override bool mousePresent => false;
+        public override int touchCount => 0;
+    }
+
+    internal sealed class Driver : MonoBehaviour
+    {
+        ScriptedInput input;
+        int lastFrame = -1;
+        int taken;
+        bool quitting;
+
+        void Awake()
+        {
+            input = gameObject.AddComponent<ScriptedInput>();
+            Hold();
+            Capture.Log("driver up: screen " + Screen.width + "x" + Screen.height + ", fullScreenMode " + Screen.fullScreenMode);
+            Screen.SetResolution(Capture.Plan.Width, Capture.Plan.Height, FullScreenMode.Windowed);
+            // Unity's own analytics: capture runs aren't play sessions.
+            foreach (string t in new[] { "UnityEngine.Analytics.Analytics, UnityEngine.UnityAnalyticsModule",
+                                         "UnityEngine.Analytics.PerformanceReporting, UnityEngine.PerformanceReportingModule" })
+            {
+                try { Type.GetType(t)?.GetProperty("enabled")?.SetValue(null, false, null); }
+                catch (Exception e) { Capture.Log("analytics off: " + t + ": " + e.Message); }
+            }
+            StartCoroutine(EndOfFrame());
+        }
+
+        // Things the game may change back: reassert them every frame.
+        void Hold()
+        {
+            Application.runInBackground = true;
+            Time.captureFramerate = Capture.Plan.Fps;
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = Capture.Plan.Pace;
+            AudioListener.volume = 0f;
+            AudioListener.pause = true;
+            InputManager.SuspendInBackground = false;
+        }
+
+        void Update()
+        {
+            int f = Capture.CurrentFrame();
+            Hold();
+            Capture.UpdateKeys(f);
+            if (f != lastFrame && f % 60 == 0) MuteFmod(f % 1200 == 0);
+            if (f % 10 == 0)
+                foreach (BaseInputModule m in FindObjectsByType<BaseInputModule>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                    if (m.inputOverride != input) { m.inputOverride = input; Capture.Log("input override on " + m.GetType().Name + " '" + m.name + "'"); }
+            lastFrame = f;
+            if (!quitting && f >= Capture.Plan.MaxFrames) Quit("max_frames " + Capture.Plan.MaxFrames);
+            foreach (Anchored q in Capture.Plan.Quits)
+                if (!quitting && q.Frame >= 0 && f >= q.Frame) Quit("quit at " + q.Anchor + "+" + q.Offset);
+        }
+
+        static void MuteFmod(bool log)
+        {
+            try
+            {
+                if (!FMODUnity.RuntimeManager.IsInitialized) return;
+                FMODUnity.RuntimeManager.MuteAllEvents(true);
+                FMODUnity.RuntimeManager.CoreSystem.getMasterChannelGroup(out FMOD.ChannelGroup master);
+                master.setMute(true);
+                master.setVolume(0f);
+                if (log)
+                {
+                    FMODUnity.RuntimeManager.CoreSystem.getOutput(out FMOD.OUTPUTTYPE output);
+                    Capture.Log("FMOD output " + output + ", master muted");
+                }
+            }
+            catch (Exception e) { if (log) Capture.Log("FMOD mute: " + e.Message); }
+        }
+
+        IEnumerator EndOfFrame()
+        {
+            var wait = new WaitForEndOfFrame();
+            while (true)
+            {
+                yield return wait;
+                int f = Capture.CurrentFrame();
+                foreach (Anchored s in Capture.Plan.Shots)
+                {
+                    if (s.Frame != f) continue;
+                    try
+                    {
+                        Texture2D tex = ScreenCapture.CaptureScreenshotAsTexture();
+                        string path = System.IO.Path.Combine(Capture.Plan.Out, s.Verb);
+                        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+                        File.WriteAllBytes(path, tex.EncodeToPNG());
+                        Capture.Log("shot " + s.Verb + " (" + s.Anchor + "+" + s.Offset + ") " + tex.width + "x" + tex.height +
+                                    " scene '" + SceneManager.GetActiveScene().name + "'");
+                        Destroy(tex);
+                        taken++;
+                    }
+                    catch (Exception e) { Capture.Log("shot " + s.Verb + " failed: " + e); }
+                }
+                bool pending = false;
+                foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > f) { pending = true; break; }
+                if (!quitting && Capture.Plan.Quits.Count == 0 && !pending && Capture.Plan.Shots.Count > 0 && AllResolved())
+                    Quit("all " + taken + " shots taken");
+            }
+        }
+
+        static bool AllResolved()
+        {
+            foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0) return false;
+            return true;
+        }
+
+        void Quit(string why)
+        {
+            quitting = true;
+            Capture.Log("quit: " + why + "; " + taken + " shots");
+            var missed = new List<string>();
+            foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > Capture.CurrentFrame()) missed.Add(s.Verb + "@" + s.Anchor + "+" + s.Offset);
+            if (missed.Count > 0) Capture.Log("not taken: " + string.Join(", ", missed.ToArray()));
+            Capture.Log("done");
+            Application.Quit();
+        }
+    }
+}

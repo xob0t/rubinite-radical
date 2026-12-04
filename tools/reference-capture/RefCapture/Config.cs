@@ -1,0 +1,104 @@
+// The capture plan capture.py writes (RUBINITE_REFCAP=<file>): one directive per line; a line starting with '#' is a
+// comment.
+//
+//   out <dir>                          where shots, refcap.log and scenes.tsv go
+//   sandbox <dir>                      the game's save/settings folder (DataSaver.path_versionFolder) for this run
+//   fps <n>                            Time.captureFramerate: every frame advances game time by 1/n s
+//   pace <n>                           Application.targetFrameRate (wall-clock frames per second; GPU load)
+//   size <w> <h>                       the window's client size (the shots' size)
+//   max_frames <n>                     quit at this frame whatever happened
+//   key <anchor> <offset> down|up <KeyCode name>
+//   shot <anchor> <offset> <png path relative to out, no spaces>
+//   quit <anchor> <offset>
+//
+// <anchor> is `start` (frame 0 is the first frame of the first scene) or `<scene>#<n>`, the n-th time (1-based) the
+// scene named <scene> loaded; <offset> counts frames from that load. An event whose anchor never loads never fires.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+
+namespace RefCapture
+{
+    internal sealed class Anchored
+    {
+        public string Anchor;
+        public int Offset;
+        public int Frame = -1; // resolved absolute frame, -1 until the anchor loads
+        public string Verb;     // key: "down"/"up"; shot: the file name; quit: "quit"
+        public string Key;
+        public int Line;
+    }
+
+    internal sealed class Config
+    {
+        public string Out;
+        public string Sandbox;
+        public int Fps = 50;
+        public int Pace = 100;
+        public int Width = 1920, Height = 1080;
+        public int MaxFrames = 30000;
+        public readonly List<Anchored> Keys = new List<Anchored>();
+        public readonly List<Anchored> Shots = new List<Anchored>();
+        public readonly List<Anchored> Quits = new List<Anchored>();
+
+        public static Config Load(string path)
+        {
+            var c = new Config();
+            int n = 0;
+            foreach (string raw in File.ReadAllLines(path))
+            {
+                n++;
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+                string[] t = line.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+                if (t.Length == 0) continue;
+                switch (t[0])
+                {
+                    case "out": c.Out = Rest(line); break;
+                    case "sandbox": c.Sandbox = Rest(line); break;
+                    case "fps": c.Fps = Int(t, 1, n); break;
+                    case "pace": c.Pace = Int(t, 1, n); break;
+                    case "size": c.Width = Int(t, 1, n); c.Height = Int(t, 2, n); break;
+                    case "max_frames": c.MaxFrames = Int(t, 1, n); break;
+                    case "key":
+                        Need(t, 5, n);
+                        c.Keys.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Key = t[4], Line = n });
+                        break;
+                    case "shot":
+                        Need(t, 4, n);
+                        c.Shots.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Line = n });
+                        break;
+                    case "quit":
+                        Need(t, 3, n);
+                        c.Quits.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = "quit", Line = n });
+                        break;
+                    default:
+                        throw new FormatException(path + ":" + n + ": unknown directive '" + t[0] + "'");
+                }
+            }
+            if (string.IsNullOrEmpty(c.Out) || string.IsNullOrEmpty(c.Sandbox))
+                throw new FormatException(path + ": 'out' and 'sandbox' are required");
+            return c;
+        }
+
+        // Everything after the directive (paths may hold spaces).
+        static string Rest(string line)
+        {
+            int sp = line.IndexOfAny(new[] { ' ', '	' });
+            return sp < 0 ? "" : line.Substring(sp + 1).Trim();
+        }
+
+        static void Need(string[] t, int n, int line)
+        {
+            if (t.Length < n) throw new FormatException("line " + line + ": '" + t[0] + "' needs " + (n - 1) + " arguments");
+        }
+
+        static int Int(string[] t, int i, int line)
+        {
+            if (i >= t.Length || !int.TryParse(t[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+                throw new FormatException("line " + line + ": expected an integer at argument " + i);
+            return v;
+        }
+    }
+}

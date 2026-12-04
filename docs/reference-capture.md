@@ -1,0 +1,91 @@
+# Reference captures from the real Rubinite
+
+To judge Radical's rendering you need the real game at the same spot. `tools/reference-capture/` runs the shipped
+Rubinite (Steam's Mono build) in the background, drives it along the input route of a Radical run, and saves
+screenshots at the matching spots. `compare.py` then puts Radical's shots and the real game's side by side.
+
+The game folder is only read. Nothing is added to it or changed in it.
+
+## What it does
+
+- **Loads through the game's own UnityDoorstop 4** (`winhttp.dll`). `capture.py` passes
+  `--doorstop-enabled true --doorstop-target-assembly <work>/bin/RefCapture.dll` on the command line. Command-line
+  options override `doorstop_config.ini`, so whatever hook the ini names is **not** loaded in capture runs and the
+  game is vanilla. `RefCapture.dll` is built with the .NET SDK against the game's `Rubinite_Data/Managed` DLLs, which
+  are referenced, not copied, plus Lib.Harmony from NuGet.
+- **Never shows a window.** The game runs on a desktop of its own (`CreateDesktop`, then `STARTUPINFO.lpDesktop`,
+  see `hidden_launch.py`). Its window never appears on the user's screen, can't take focus, and gets no input from
+  the user's keyboard or mouse. Rendering continues there, and the shots read the back buffer
+  (`ScreenCapture.CaptureScreenshotAsTexture` at the end of the frame). The game runs windowed at 1920x1080
+  (`-screen-fullscreen 0 -popupwindow -screen-width/-height`, and `DataSaver.ApplyResolution` forced windowed).
+  It runs at BelowNormal priority (`--idle` for Idle), inside a job object that kills the whole process tree on
+  timeout, error or Ctrl+C.
+- **No sound.** `FMOD.System.setOutput` is forced to `NOSOUND`, so FMOD never opens an audio device. The FMOD master
+  is also muted, and Unity's `AudioListener` is set to volume 0 and paused.
+- **No Steam.** `SteamManager.Awake` runs with `appID = NONE`, the game's own "no Steam" path, so `SteamAPI` is never
+  initialised. The process also gets `SteamAppId`/`SteamGameId`, read from the library's `appmanifest_*.acf`, the way
+  Steam starts its games: even if something did call `SteamAPI_RestartAppIfNecessary`, it would not relaunch the game
+  through the Steam client. Mixpanel (`MixpanelManager`, `mixpanel.Controller.Initialize`, `Mixpanel.Init`) and
+  Unity's own Analytics and PerformanceReporting are off.
+- **The player's data is left as it was.** `DataSaver.path_versionFolder` points at a fresh sandbox under
+  `work/reference-capture/sandbox/`, so every run starts as a new player (no save, default settings), like Radical's
+  sandboxed runs. Unity still writes its PlayerPrefs (the `HKCU\Software\Cup Dog Games\Rubinite` key: window size,
+  session counters) and its analytics cache under `LocalLow`. `capture.py` snapshots both before the run and puts them
+  back afterwards. If the saves themselves changed (they never have), it keeps the changed copy under
+  `work/reference-capture/changed/` and restores the original.
+- **Other Rubinite processes are never touched.** If one is running (the player's own session), the capture waits
+  for it to exit. If one appears during a run, it is left alone and only reported, and the registry and saves are not
+  restored afterwards, because the player's session may have changed them on purpose.
+
+Doorstop calls the entry point before Unity has registered its internal calls. Mono binds an internal call when it
+first compiles a method that calls it, so anything compiled at that point that calls, say, `Time.frameCount` breaks
+`Time.frameCount` for the whole game (`MissingMethodException`). `Capture.cs` keeps every Unity call out of the boot
+path and patches `UnityKeyboardProvider` only after the first scene has loaded. Keep it that way when you change it.
+
+## Time, input and frame numbers
+
+- `Time.captureFramerate = 50`: each frame advances game time by 0.02 s, as `RADICAL_FIXED_DT=1` does in Radical
+  (Rubinite's `fixedDeltaTime` is 0.02). `--pace` caps the wall-clock frame rate (default 100) to bound the GPU load.
+- Frame 0 is the first frame of `GameStartup`, as in Radical.
+- Input: the keys of Radical's input script (`down`/`up`/`tap`, `end` releases everything) are added to InControl
+  (`UnityKeyboardProvider.GetKeyIsPressed`/`AnyKeyIsPressed`) and to uGUI through a `BaseInput` override on every
+  input module: Return/Space is Submit, Escape is Cancel, WASD and the arrows are the axes. Mouse and touch read as
+  absent.
+- **Frames are aligned on scene loads, not on absolute numbers.** The real game loads scenes at different frames
+  than Radical (on route `r6`: TitleMenu at 732 vs 670, Prologue at 5517 vs 6368, TutorialLevel at 11568 vs 11106).
+  So every Radical frame F, keys and shots alike, is rewritten as "the scene S that Radical last loaded at or before
+  F (load frame L), plus F - L". `SceneTransition` is skipped as an anchor. Scene-load frames come from the Radical
+  run's `radical.log` (`--radical-log`), or from `--scene-frames TitleMenu=670,...`.
+- If the real game leaves a scene earlier than Radical did, a shot anchored on that scene lands in the next one. The
+  index records the scene that was actually active (`unity_active_scene`), and `compare.py` says so in the caption.
+
+## Usage
+
+```sh
+# Real-game shots at the spots of a Radical run (route + its radical.log):
+python -I tools/reference-capture/capture.py --route <route.txt> --radical-log <run>/radical.log \
+    --shots 1250,1400,11000,13499,14999 [--landmarks 1,60,250] [--extra TutorialLevel#1+5000:late-load+5000] \
+    [--prefix shot] [--game <install>] [--out <reference folder>]
+
+# Side by side with that Radical run's RADICAL_RENDER_PROBE_DIR:
+python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label radical-<sha>-<route> \
+    --route <route.txt> [--pair <radical png>=<reference file>:<name>]
+```
+
+- The game comes from `--game`, else `RUBINITE_GAME`, else the game pack's `game.install`. The .NET SDK comes from
+  `--dotnet`, else `RADICAL_DOTNET`, else vita-port-kit's `dotnet-*`, else `PATH`.
+- The reference folder defaults to `%LOCALAPPDATA%\radical\reference\rubinite`, outside every checkout, so all
+  worktrees share it. Shots go to `<scene>/<prefix>-<radical frame>.png`, `<scene>/landmark-load+<n>.png` (n frames
+  after the scene loaded) and `<scene>/<name>.png` for `--extra`. `index.json` describes each shot: scene, Radical
+  frame, real frame, anchor and offset, the scene actually active, route, how it was reached, a timestamp, and the
+  hash of the game's `Assembly-CSharp.dll`. Each run's plan, `refcap.log`, `scenes.tsv` and Unity `player.log` stay in
+  `runs/<timestamp>/`.
+- A whole route to TutorialLevel and on takes about 3.5 minutes. Pillow is needed for `compare.py` only.
+
+## Limits
+
+- Only keys are replayed: an input script that uses pads, the mouse, text, focus or close is refused.
+- The real game's physics, loading and timing are its own, so a route tuned for Radical can drift: on `r6` the real
+  game is still in TutorialLevel's opening dialogue at Radical's frame 14999, which needs Return to advance.
+  Content-matched pairs (`--pair`) cover spots that both reach at different times.
+- Shots are what the game presented, at the window's size. They aren't pixel-exact across GPUs or driver versions.
