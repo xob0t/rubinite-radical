@@ -44,8 +44,10 @@ path and patches `UnityKeyboardProvider` only after the first scene has loaded. 
 
 ## Time, input and frame numbers
 
-- `Time.captureFramerate = 50`: each frame advances game time by 0.02 s, as `RADICAL_FIXED_DT=1` does in Radical
-  (Rubinite's `fixedDeltaTime` is 0.02). `--pace` caps the wall-clock frame rate (default 100) to bound the GPU load.
+- `Time.captureFramerate = 50`: each frame advances game time by 0.02 s. Run Radical with `RADICAL_FIXED_DT=50`
+  (1/50 s per frame) to match. `RADICAL_FIXED_DT=1` steps by `fixedDeltaTime` instead, which is 0.02 only until the game
+  changes it: the Intro sets it to 0.016, so a `=1` run plays the Intro 25% slower than the capture. `--pace` caps the
+  wall-clock frame rate (default 100) to bound the GPU load.
 - Frame 0 is the first frame of `GameStartup`, as in Radical.
 - Input: the keys of Radical's input script (`down`/`up`/`tap`, `end` releases everything) are added to InControl
   (`UnityKeyboardProvider.GetKeyIsPressed`/`AnyKeyIsPressed`) and to uGUI through a `BaseInput` override on every
