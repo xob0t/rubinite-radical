@@ -77,7 +77,7 @@ Of 179 DLLs in `Rubinite_Data/Managed/`, 51+ are unstripped/unused packages. See
 > - `kit:compat/Video.cs`, `tools/downgrade/patches/uscsandbox-*.patch`, or `assetripper-*.patch` (GPL-3.0).
 
 ### MIT Components & Rules to Reuse (with attribution)
-1. **FMOD Studio 2.3.8 Replacement:** `fmod_bank.py`, `fmod_rules.py` (exporting `events.json` only — no WAV transcoding), `FmodNative.cs`, `FmodRuntime.cs`, `FmodInstance.cs`.
+1. **FMOD Studio 2.3.8 Replacement:** `fmod_bank.py`, `fmod_rules.py` (exporting `events.json` only — no WAV transcoding), `FmodNative.cs`, `FmodRuntime.cs`, `FmodInstance.cs`. Scope is frozen at the cues the game uses: no general FMOD Studio runtime; tricky cues get pre-unpacked sounds or simple cue rewrites (`AGENTS.md`, "FMOD shim scope").
 2. **Input & Menus:** `compat/Input.cs` & `rewriter/Input.cs` (`RubVitaInputDevice`), `compat/Menus.cs` & `rewriter/Menus.cs` (`VitaSettingsMenu`, `PlotWalkArrives`).
 3. **Game Bugs & IL/Lock Optimizations:**
    - `TalkNodeListenerFirst` (Witch/cutscene dialogue deadlock), `RouteForceFriction` (knockback friction >62.5 ms), `PlotWalkArrives` (MirrorRoom snag), `ProtonQuitCrashFix` stub.

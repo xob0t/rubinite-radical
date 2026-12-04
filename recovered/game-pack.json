@@ -119,7 +119,6 @@
     ]
   },
   "toolchain": {
-    "engine": "engine",
     "cecil": "${RUBINITE_PORT}/tools/external/mono.cecil-0.10.0-beta6/Mono.Cecil.dll"
   },
   "pass_sources": [
