@@ -13,7 +13,7 @@ console yet.
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
 # the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 256 for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
-# run on Vita3K (instance 44 by default), holding the staged Data and typetrees versions for the whole run
+# run on Vita3K (instance 44 by default), holding the Data and typetrees versions stage.request names
 RADICAL_ROOT=<radical> python -I scripts/vita/run.py --frames 1000 --seconds 420 \
     --env RADICAL_RENDER_SHOT=700,850,999 --env RADICAL_FIXED_DT=1 --clear-saves
 ```
@@ -31,20 +31,36 @@ at `ux0:radical-data/rubinite/Data` (3.9 GB, sent gzipped: the `.resS` files are
 events table at `StreamingAssets/FmodData/events.json` inside it, and the `6000.3.23f1` schema at
 `ux0:radical-data/rubinite/typetrees`. Radical's Vita host looks each Unity version up in that folder beside the data
 first, then in the shared `ux0:radical-data/typetrees` (which T2D's stager publishes with its own two schemas only),
-and falls back to another version only when neither has it. Each folder is published as a verified version folder
-behind a link, under a lock on green, as T2D's stager does.
+and falls back to another version only when neither has it.
+
+**How it publishes** (as Radical's `tools/texture-pack/stage.sh` does for the probes' pack). Each folder is uploaded
+to a temporary folder and verified there, file by file, against the manifest sent with it. Then one command on green,
+run under `flock` on the port's staging lock (`/opt/vita3k/radical/locks/stage-rubinite.lock`), so the lock lasts
+exactly as long as the publish:
+- puts each verified folder in place as a version folder, `Data.v-<digest>` and `typetrees.v-<digest>`, never changed
+  once there;
+- writes `ux0:radical-data/rubinite/stage.request` in one rename: a `data` line and a `schemas` line naming both
+  version folders. This is the single commit point of both; a run resolves it once;
+- points the `Data` and `typetrees` links at the same folders, as a convenience only;
+- removes old versions but the newest `--keep` of each (2), unverified ones first, and never one a run holds (a
+  shared flock on `<version>.hold`; removal takes an exclusive, non-blocking one).
+
+The publish step ignores a hang-up, so a dropped ssh session can't stop it half way while the lock goes.
+`scripts/vita/publish_check.py` runs it on green in a scratch folder: first publish, republish, keep, a damaged held
+version, and a publish whose session drops while it checks a 3 GiB version under the lock.
 
 - **The events table** is made by the stager from the verified install's banks (`recovered/build.py`'s
   `export_fmod_events`, into `work/fmod/events.json`), so staging needn't wait for a build. Without banks it stops
   rather than stage data the FMOD shim would play nothing from. `--fmod-events <file>` sends a given table.
-- **A version already on green** (a `--force`, or a link put back to an older digest) is checked against its
-  manifest under the lock before the link names it. One that fails is replaced by the fresh verified upload, unless a
-  run holds it; then nothing changes and the stager stops.
-- **One version per run.** `run.py` holds the Data and typetrees versions the links name (under each destination's
-  lock, a shared flock on `<version>.hold` by a process on green that lives as long as the run) and passes those
-  version folders to the game in `RADICAL_DATA` and `RADICAL_SCHEMAS`. Vita3K follows green's links on every open, so
-  a run reading through `Data` would see a publish made while it runs. A held version isn't changed or deleted by a
-  publish. This is T2D's rule for its texture pack (t2d-radical `scripts/vita/build.py --run`).
+- **A version already on green** isn't sent again. With `--force` it is sent, and the version folder there is
+  checked against its manifest under the lock; one that passes is kept. One that fails is never moved away: the fresh
+  copy goes in under a new name (`Data.v-<digest>.r<random>`), the request switches to it, and the damaged folder
+  loses its record and is removed once no run holds it.
+- **One version per run.** `run.py` passes Radical's `vita_emu.sh` the request and the lock (`--stage-request`,
+  `--stage-lock stage-rubinite`). On green it reads the request once under the lock and holds both folders, in its
+  remote session and inside the emulator's container, so the holds last as long as the emulator, however the session
+  ends. The game gets the folders as `RADICAL_DATA` and `RADICAL_SCHEMAS`. Vita3K follows green's links on every open,
+  so a run reading through `Data` would see a publish made while it runs; a held version isn't changed or deleted.
 
 ## Shaders
 

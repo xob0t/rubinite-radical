@@ -1,5 +1,6 @@
-"""scripts/vita/stage_data.py and scripts/vita/run.py: the FMOD events table the stager sends, the republish of a
-version folder already on green, and the holds a run takes. Nothing here talks to green."""
+"""scripts/vita/stage_data.py and scripts/vita/run.py: the FMOD events table the stager sends, the publish command (one
+command under flock on the port's lock, a single stage request, rename-safe repair), and the request a run holds.
+Nothing here talks to green; scripts/vita/publish_check.py runs the publish program there, in a scratch folder."""
 
 import importlib.util
 import tempfile
@@ -48,16 +49,38 @@ class FmodEvents(unittest.TestCase):
 
 
 class Publish(unittest.TestCase):
-    def test_an_existing_version_is_verified_or_replaced(self):
-        remote = f"{stage.PORT_DEST}/Data"
-        script = stage.publish_script(remote, f"{remote}.v-0123456789abcdef", f"{remote}.v-0123456789abcdef.tmp-aa")
-        # The existing folder is checked with the same VERIFY as a fresh copy before the link names it...
-        self.assertIn("if python3 -c", script)
-        self.assertIn(".radical-stage.json", script)
-        # ...and one that fails is swapped for the fresh copy only when no run holds it.
-        self.assertIn("flock -n -x 7", script)
-        self.assertIn("exit 4", script)
-        self.assertLess(script.index("python3 -c"), script.index("ln -sfn"))
+    def entries(self):
+        d = f"{stage.PORT_DEST}/Data"
+        return [{"key": "data", "dest": d, "digest": "0123456789abcdef" + "0" * 48,
+                 "tmp": f"{d}.v-0123456789abcdef.tmp-aabbccddeeff"},
+                {"key": "schemas", "dest": f"{stage.PORT_DEST}/typetrees", "digest": "f" * 64, "tmp": ""}]
+
+    def test_one_command_under_flock_on_the_port_lock(self):
+        cmd = stage.publish_command(self.entries())
+        # The lock lives as long as the publishing process: flock runs it.
+        self.assertIn(f"exec flock -w 1800 {stage.lock_path()} python3 -c", cmd)
+        self.assertTrue(stage.lock_path().endswith("/locks/stage-rubinite.lock"))
+        self.assertIn("stage.request", cmd)
+
+    def test_bad_entries_refused(self):
+        bad = self.entries()
+        bad[0]["tmp"] = "/etc"
+        with self.assertRaises(SystemExit):
+            stage.publish_command(bad)
+        bad = self.entries()
+        bad[1]["dest"] = "/opt/vita3k/data/Vita3K/ux0/radical-data/t2d/Data"
+        with self.assertRaises(SystemExit):
+            stage.publish_command(bad)
+
+    def test_the_program_parses_and_never_moves_a_damaged_version_away(self):
+        import ast
+        ast.parse(stage.PUBLISH)
+        # A damaged version folder isn't renamed: the fresh copy goes in under a new name, the request switches, and
+        # only then is the old one removed, after an exclusive non-blocking flock on its .hold.
+        self.assertIn('name += ".r" + secrets.token_hex(6)', stage.PUBLISH)
+        self.assertLess(stage.PUBLISH.index("os.rename(tmp_req, req)"), stage.PUBLISH.index("remove_free(os.path.join"))
+        self.assertIn("fcntl.LOCK_EX | fcntl.LOCK_NB", stage.PUBLISH)
+        self.assertIn("signal.SIGHUP, signal.SIG_IGN", stage.PUBLISH)
 
 
 class Verify(unittest.TestCase):
@@ -85,21 +108,23 @@ class Verify(unittest.TestCase):
 
 class Holds(unittest.TestCase):
     def test_vita_path(self):
-        self.assertEqual(stage.vita_path(f"{stage.PORT_DEST}/Data.v-0123456789abcdef"),
-                         "ux0:radical-data/rubinite/Data.v-0123456789abcdef")
+        self.assertEqual(stage.vita_path(stage.REQUEST), "ux0:radical-data/rubinite/stage.request")
 
-    def test_the_run_gets_the_held_folders(self):
-        cmd = run.command("/r", "a.vpk", "out", ["--frames", "10"], "ux0:radical-data/rubinite/Data.v-1",
-                          "ux0:radical-data/rubinite/typetrees.v-2")
+    def test_the_run_gets_the_request_and_the_lock(self):
+        cmd = run.command("/r", "a.vpk", "out", ["--frames", "10"], "ux0:radical-data/rubinite/stage.request",
+                          "stage-rubinite")
         self.assertEqual(cmd[:6], ["bash", str(Path("/r") / "tools" / "recovered" / "vita_emu.sh"), "--vpk", "a.vpk",
                                    "--out", "out"])
-        self.assertIn("RADICAL_DATA=ux0:radical-data/rubinite/Data.v-1", cmd)
-        self.assertIn("RADICAL_SCHEMAS=ux0:radical-data/rubinite/typetrees.v-2", cmd)
+        i = cmd.index("--stage-request")
+        self.assertEqual(cmd[i:i + 4], ["--stage-request", "ux0:radical-data/rubinite/stage.request", "--stage-lock",
+                                        "stage-rubinite"])
         self.assertEqual(cmd[-2:], ["--frames", "10"])
 
-    def test_a_callers_own_folder_takes_no_hold(self):
+    def test_a_callers_own_folder_takes_no_request(self):
         self.assertEqual(run.own_envs(["--env", "RADICAL_DATA=x", "--env=RADICAL_FIXED_DT=1", "--frames", "5"]),
                          {"RADICAL_DATA", "RADICAL_FIXED_DT"})
+        cmd = run.command("/r", "a.vpk", "out", ["--env", "RADICAL_DATA=x"])
+        self.assertNotIn("--stage-request", cmd)
 
 
 if __name__ == "__main__":

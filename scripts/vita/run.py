@@ -2,16 +2,16 @@
 
     python -I scripts/vita/run.py [--vpk <vpk>] [--out work/vita/emu] [vita_emu.sh options ...]
 
-Before the run starts, the Data and typetrees versions the staged links name on green are held (stage_data.py
-hold_published: under each destination's lock, a shared flock on <version>.hold by a process on green that lives as
-long as this one), and the run is given those version folders, not the links: --env RADICAL_DATA=ux0:radical-data/
-rubinite/Data.v-<digest> and RADICAL_SCHEMAS=ux0:radical-data/rubinite/typetrees.v-<digest> (Radical's Vita host takes
-them over its radical-game.txt). Vita3K follows green's links on every open, so a run that read through the links
-would see a publish made while it runs; held, a publish neither changes its data nor deletes it. This is T2D's rule
-for its texture pack (t2d-radical scripts/vita/build.py --run).
+The run reads the versions stage_data.py published, not the links: vita_emu.sh gets the stage request
+(--stage-request ux0:radical-data/rubinite/stage.request, the single commit point naming the Data and typetrees
+version folders) and the port's staging lock (--stage-lock stage-rubinite). On green it reads the request once under
+that lock and holds both folders (a shared flock on <version>.hold) in its remote session and inside the emulator's
+container, so the holds last as long as the emulator, however the session ends; the game gets the folders as
+RADICAL_DATA and RADICAL_SCHEMAS. Vita3K follows green's links on every open, so a run that read through the links
+would see a publish made while it runs; held, a publish neither changes its data nor deletes it.
 
-Every other option goes to vita_emu.sh as it is (--frames, --seconds, --env, --instance, --clear-saves, ...). An --env
-RADICAL_DATA or RADICAL_SCHEMAS of the caller's own takes no hold for that folder.
+Every other option goes to vita_emu.sh as it is (--frames, --seconds, --env, --instance, --clear-saves, ...). With an
+--env RADICAL_DATA or RADICAL_SCHEMAS of the caller's own, the request isn't used and nothing is held.
 """
 
 import argparse
@@ -44,12 +44,10 @@ def own_envs(rest):
     return names
 
 
-def command(radical, vpk, out, rest, data=None, schemas=None):
+def command(radical, vpk, out, rest, request=None, lock=None):
     cmd = ["bash", str(Path(radical) / "tools" / "recovered" / "vita_emu.sh"), "--vpk", str(vpk), "--out", str(out)]
-    if data:
-        cmd += ["--env", f"RADICAL_DATA={data}"]
-    if schemas:
-        cmd += ["--env", f"RADICAL_SCHEMAS={schemas}"]
+    if request:
+        cmd += ["--stage-request", request, "--stage-lock", lock]
     return cmd + list(rest)
 
 
@@ -59,18 +57,14 @@ def main(argv=None):
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     a, rest = ap.parse_known_args(argv)
     st = stage_data()
-    data_remote, schemas_remote = st.destinations(st.load_pack())
-    mine = own_envs(rest)
-    with st.contextlib.ExitStack() as stack:
-        data = None if "RADICAL_DATA" in mine else stack.enter_context(st.hold_published(data_remote))
-        schemas = None if "RADICAL_SCHEMAS" in mine else stack.enter_context(st.hold_published(schemas_remote))
-        if data:
-            print(f"holding {data}")
-        if schemas:
-            print(f"holding {schemas}")
-        cmd = command(st.RADICAL, Path(a.vpk).resolve(), Path(a.out).resolve(), rest, data, schemas)
-        sys.stdout.flush()
-        return subprocess.run(cmd).returncode
+    st.destinations(st.load_pack())  # the pack's vita.data must be this port's staging subtree
+    own = own_envs(rest) & {"RADICAL_DATA", "RADICAL_SCHEMAS"}
+    request = None if own else st.vita_path(st.REQUEST)
+    if request:
+        print(f"holding what {request} names, for the run")
+    cmd = command(st.RADICAL, Path(a.vpk).resolve(), Path(a.out).resolve(), rest, request, st.LOCK_NAME)
+    sys.stdout.flush()
+    return subprocess.run(cmd).returncode
 
 
 if __name__ == "__main__":
