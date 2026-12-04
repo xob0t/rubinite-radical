@@ -101,7 +101,14 @@ def verify(d):
         m = json.load(open(os.path.join(d, ".radical-stage.json")))
     except (OSError, ValueError):
         return "no readable manifest"
-    want = {f["name"]: f for f in m["files"]}
+    # A manifest of any other shape ({} or a file entry without its fields) is damage too, never an error that stops
+    # the publish: the version fails its check and is replaced.
+    files = m.get("files") if isinstance(m, dict) else None
+    if (not isinstance(files, list) or not isinstance(m.get("digest"), str) or not m["digest"] or
+            not all(isinstance(f, dict) and isinstance(f.get("name"), str) and type(f.get("size")) is int and
+                    isinstance(f.get("sha256"), str) for f in files)):
+        return "a malformed manifest"
+    want = {f["name"]: f for f in files}
     have = set()
     for root, dirs, files in os.walk(d):
         for n in files:
@@ -369,6 +376,12 @@ def publish_command(entries, keep=KEEP):
             f"python3 -c {shlex.quote(PUBLISH)} {shlex.quote(args)}")
 
 
+def cleanup_command(tmps):
+    """Removes a failed publish's uploads (`tmps`, already quoted) under the port's staging lock."""
+    return (f"mkdir -p {shlex.quote(vita.REMOTE)}/locks && exec flock -w 1800 {shlex.quote(lock_path())} "
+            f"rm -rf -- {tmps}")
+
+
 def on_green(remote, digest):
     """Whether a verified version folder of `digest` is on green for `remote` (its record names the digest)."""
     q = shlex.quote(f"{remote}.v-{digest[:16]}")
@@ -454,9 +467,12 @@ def publish(entries, keep=KEEP):
     if text:
         print(text)
     if r.returncode != 0:
+        # A dropped session doesn't stop the publish on green (it ignores the hang-up) and it may still need these
+        # folders: they go only under the same staging lock, once no publish runs. By then a publish that went through
+        # has moved them into place (nothing is left to remove), and one that stopped has left them unused.
         tmps = " ".join(shlex.quote(e["tmp"]) for e in entries if e["tmp"])
         if tmps:
-            ssh(f"rm -rf {tmps}", check=False)
+            ssh(cleanup_command(tmps), check=False)
         sys.exit(f"ssh {HOST}: the publish failed (exit {r.returncode}); the stage request is as it was")
 
 

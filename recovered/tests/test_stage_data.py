@@ -105,6 +105,43 @@ class Verify(unittest.TestCase):
             (d / "a.txt").write_bytes(b"CORRUPT\n")
             self.assertEqual(self.verify(d), 1)
 
+    def test_a_malformed_manifest_is_damage_not_an_error(self):
+        # --force repairs a version whose manifest is {} or lost a field: the check says so and fails (the publish
+        # then installs the fresh copy), it doesn't raise.
+        import json
+        import subprocess
+        import sys
+        good = {"digest": "d" * 64, "files": [{"name": "a.txt", "size": 6, "sha256": "0" * 64}]}
+        bad = [{}, [], {"files": []}, {"digest": "d" * 64}, {"digest": "d" * 64, "files": {}},
+               {"digest": "d" * 64, "files": [{"name": "a.txt", "size": 6}]},
+               {"digest": "d" * 64, "files": ["a.txt"]}, {"digest": 1, "files": good["files"]}]
+        scope = {}
+        exec(stage.VERIFY_FN, scope)
+        for m in bad:
+            with tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                (d / "a.txt").write_bytes(b"alpha\n")
+                (d / stage.MANIFEST).write_text(json.dumps(m), encoding="utf-8")
+                self.assertEqual(scope["verify"](str(d)), "a malformed manifest", m)
+                r = subprocess.run([sys.executable, "-I", "-c", stage.VERIFY, str(d)], capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (1, "a malformed manifest", ""), m)
+                self.assertFalse((d / stage.RECORD).exists())
+
+
+class Cleanup(unittest.TestCase):
+    def test_a_failed_publish_cleans_up_under_the_staging_lock(self):
+        tmp = f"{stage.PORT_DEST}/Data.v-0123456789abcdef.tmp-aabbccddeeff"
+        failed = mock.Mock(returncode=255, stdout=b"", stderr=b"Connection reset")
+        entries = [{"key": "data", "dest": f"{stage.PORT_DEST}/Data", "digest": "0123456789abcdef" + "0" * 48,
+                    "tmp": tmp}]
+        with mock.patch.object(stage.subprocess, "run", return_value=failed), \
+                mock.patch.object(stage, "ssh", return_value="") as ssh:
+            with self.assertRaises(SystemExit):
+                stage.publish(entries)
+        ssh.assert_called_once()
+        cmd = ssh.call_args.args[0]
+        self.assertIn(f"exec flock -w 1800 {stage.lock_path()} rm -rf -- {tmp}", cmd)
+
 
 class Holds(unittest.TestCase):
     def test_vita_path(self):
