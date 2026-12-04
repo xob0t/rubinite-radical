@@ -1,0 +1,29 @@
+// Hidden/Amplify Color/Mask's vertex program (the game's DXBC, shared by every pass): the UV through _MainTex_ST for
+// the source (TEXCOORD0.xy), and the UV with v flipped when _MainTex_TexelSize.y is negative for the mask
+// (TEXCOORD0.zw).
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#else
+#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__MainTex_TexelSize
+uniform float4 _MainTex_TexelSize;
+#else
+#define _MainTex_TexelSize float4(1.0, 1.0, 1.0, 1.0)
+#endif
+void main(float3 position : POSITION, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float4 o_texcoord : TEXCOORD0) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+    o_position = c;
+    o_texcoord.xy = texcoord * _MainTex_ST.xy + _MainTex_ST.zw;
+    o_texcoord.zw = float2(texcoord.x, _MainTex_TexelSize.y < 0.0 ? 1.0 - texcoord.y : texcoord.y);
+}

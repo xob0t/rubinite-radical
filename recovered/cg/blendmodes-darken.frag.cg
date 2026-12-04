@@ -1,0 +1,9 @@
+// BlendModes/SpriteDefault/Grab, pass 1, BMDarken: the game's DXBC draws min(the grab texture at the pixel, the
+// sprite) with the sprite's alpha. Radical has no GrabPass yet, so on PC the game's DXBC reads _GrabTexture unbound, as
+// 0, and draws the sprite black at its alpha; this draws the same (an unbound sampler reads white on GXM).
+uniform sampler2D _MainTex;
+float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
+    float4 c = tex2D(_MainTex, texcoord) * color;
+    float3 grab = float3(0.0, 0.0, 0.0);
+    return float4(min(grab, c.rgb), c.a);
+}

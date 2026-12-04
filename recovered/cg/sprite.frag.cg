@@ -1,0 +1,20 @@
+// Sprites/SpriteHDR's fragment program (the game's DXBC): the texture times the colour, premultiplied (its pass blends
+// One OneMinusSrcAlpha). With ETC1_EXTERNAL_ALPHA, the alpha from _AlphaTex.
+uniform sampler2D _MainTex;
+#ifdef ETC1_EXTERNAL_ALPHA
+uniform sampler2D _AlphaTex;
+#ifdef HAS__EnableExternalAlpha
+uniform float _EnableExternalAlpha;
+#else
+#define _EnableExternalAlpha 0.0
+#endif
+#endif
+float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0) : COLOR {
+    float4 t = tex2D(_MainTex, texcoord);
+#ifdef ETC1_EXTERNAL_ALPHA
+    t.a = lerp(t.a, tex2D(_AlphaTex, texcoord).r, _EnableExternalAlpha);
+#endif
+    float4 c = t * color;
+    c.rgb *= c.a;
+    return c;
+}

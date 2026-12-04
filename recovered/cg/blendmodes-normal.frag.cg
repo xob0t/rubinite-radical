@@ -1,0 +1,7 @@
+// BlendModes/SpriteDefault/Grab, pass 1, every blend mode without a program of its own in this manifest: the sprite
+// as a normal blend draws it (texture times colour, straight alpha). A stand-in for the long tail until Radical has
+// GrabPass; the log names the program each variant compiles with.
+uniform sampler2D _MainTex;
+float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
+    return tex2D(_MainTex, texcoord) * color;
+}

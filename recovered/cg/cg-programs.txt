@@ -1,0 +1,56 @@
+# Rubinite Cg programs for the PS Vita: what Radical compiles to GXP with the console SceShaccCg for the game
+# shaders its built-in programs do not cover (Radical docs/vita-shaders.md, "The manifest"). The game pack names this
+# file (game-pack.json, vita.cg_programs); the package stage puts it and the files below in the VPK as app0:cg/.
+#
+# Each program was written from the game Direct3D 11 program it replaces (its DXBC disassembly and the shader
+# reflection names), as standalone Cg with no UnityCG.cginc: matrices as four float4 columns, constants named as the
+# reflection data names them. These are the shaders TitleMenu draws with (radical.exe logs "drawn with no Cg program"
+# for each one a PC run reaches). The lines without keywords are visible stand-ins for the long tail: the base sprite
+# for AllIn1SpriteShader effects, a normal blend for BlendModes modes, the source copied for Amplify Color passes;
+# the Vita log names the program each variant compiles with.
+#
+# program<TAB>shader<TAB>pass<TAB>keywords (- for any variant)<TAB>vertex file<TAB>fragment file
+radical-cg-programs 1
+program	Sprites/SpriteHDR	0	-	sprite.vert.cg	sprite.frag.cg
+program	Shader Graphs/ColorGradient	0	-	shadergraph-unlit.vert.cg	color-gradient.frag.cg
+program	Shader Graphs/SecondMaskEmission	0	-	shadergraph-unlit.vert.cg	second-mask-emission.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShader	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShader	0	-	allin1.vert.cg	allin1-base.frag.cg
+program	BlendModes/SpriteDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/SpriteDefault/Grab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	Hidden/Amplify Color/Mask	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	2	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	3	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	4	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	5	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	6	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	7	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	8	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	9	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	10	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	11	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	12	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	13	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	14	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	15	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	16	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	17	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	18	-	amplify-mask.vert.cg	amplify-mask-lut.frag.cg
+program	Hidden/Amplify Color/Mask	19	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	20	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	21	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	22	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	23	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	24	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	25	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	26	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	27	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	28	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	29	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	30	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	31	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	32	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	33	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	34	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	35	-	amplify-mask.vert.cg	amplify-copy.frag.cg

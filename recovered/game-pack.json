@@ -131,6 +131,7 @@
     "short_title": "Rubinite",
     "data": "ux0:radical-data/rubinite/Data",
     "platform": "WindowsPlayer",
+    "cg_programs": "cg/cg-programs.txt",
     "gc_time_slice_ms": 3
   },
   "assemblies": [

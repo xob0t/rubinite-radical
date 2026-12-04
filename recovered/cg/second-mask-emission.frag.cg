@@ -1,0 +1,25 @@
+// Shader Graphs/SecondMaskEmission (the title's UI glows; the game's DXBC): _Color, converted from linear to sRGB as
+// the graph does, times _EmissionTex's red and _SecondColor_Float; when _SecondTex is on, plus _ThirdColor (also
+// converted) times _ThirdEmissionTex and _ThirdColor_Float. The alpha is the result's red times the vertex alpha, as the
+// graph wires it.
+uniform float4 _Color;
+uniform float4 _ThirdColor;
+uniform float _SecondTex;
+uniform float _SecondColor_Float;
+uniform float _ThirdColor_Float;
+uniform sampler2D _EmissionTex;
+uniform sampler2D _ThirdEmissionTex;
+float3 linear_to_srgb(float3 c) {
+    float3 hi = pow(abs(c), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return float3(c.r <= 0.0031308 ? lo.r : hi.r, c.g <= 0.0031308 ? lo.g : hi.g, c.b <= 0.0031308 ? lo.b : hi.b);
+}
+float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+    float3 first = linear_to_srgb(_Color.rgb) * tex2D(_EmissionTex, texcoord.xy).r * _SecondColor_Float;
+    float3 rgb = first;
+    if (_SecondTex != 0.0) {
+        float3 third = linear_to_srgb(_ThirdColor.rgb) * tex2D(_ThirdEmissionTex, texcoord.xy).rgb;
+        rgb = third * _ThirdColor_Float + first;
+    }
+    return float4(rgb, rgb.r * color.a);
+}
