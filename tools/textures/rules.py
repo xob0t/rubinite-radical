@@ -147,14 +147,20 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
             size, why = cap, cap_name
             break
     # Measured at the Vita's size (rubinite-vita: the image scaled to the cap, then smooth_factor).
-    factor = smooth_factor(rgba_at(*fit(width, height, size)), filter_mode == POINT) if rgba_at is not None else 1
+    mw, mh = fit(width, height, size)
+    factor = smooth_factor(rgba_at(mw, mh), filter_mode == POINT) if rgba_at is not None else 1
     if factor > 1:
-        size, why = max(1, size // factor), f'smooth/{factor}'
+        # The factor is of the measured image, not of the cap: a 256x256 fade at an eighth is 32x32.
+        size, why = max(1, max(mw, mh) // factor), f'smooth/{factor}'
     w, h = fit(width, height, size)
     if factor >= 4:
         # Stored uncompressed, sides as they come (rubinite-vita: 'raw').
         return 'RGBA8', w, h, _mips(w, h, mips_wanted), why
     pw, ph = pot(w, h, size)
+    if min(pw, ph) < 4:
+        # Smaller than a 4x4 block on a side (White1px, palette strips): D3D11 makes block textures only of whole
+        # blocks, and the bytes are few anyway.
+        return 'RGBA8', w, h, _mips(w, h, mips_wanted), why or 'small'
     if (pw, ph) != (width, height) and why is None:
         why = 'cap' if max(width, height) > VITA_MAX_TEXTURE else 'pot'
     if texture_format == TF_RGB24:

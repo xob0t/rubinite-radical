@@ -1,27 +1,29 @@
-"""tools/textures (rules.py's decisions, strip_inline.py's cut) and scripts/vita/stage_data.py's slim data: what the
-stager leaves out and puts in, and what it refuses. Nothing here reads the game: a pack is written with Radical's
-tools/texture-subst/subst.py in a scratch folder."""
+"""tools/textures (rules.py's decisions, build_pack.py's choice of textures) and scripts/vita/stage_data.py's slim
+data: what the stager leaves out and puts in, and what it refuses. Nothing here reads the game: a pack is written with
+Radical's tools/texture-subst/subst.py in a scratch folder."""
 
 import hashlib
 import importlib.util
 import json
-import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "textures"))
 import rules  # noqa: E402
-import strip_inline  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("rubinite_stage_data_tex", REPO / "scripts" / "vita" / "stage_data.py")
 stage = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(stage)
 subst = stage.subst
+_spec = importlib.util.spec_from_file_location("rubinite_build_pack_tex", REPO / "tools" / "textures" / "build_pack.py")
+build_pack = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(build_pack)
 
 
 class Rules(unittest.TestCase):
@@ -45,37 +47,29 @@ class Rules(unittest.TestCase):
         soft[..., 3] = 128
         self.assertEqual(rules.decide("s", 100, 60, 4, 1, 0, source=soft)[0], "DXT5")
 
-    def test_smooth_images_go_small_and_uncompressed(self):
-        y, x = np.mgrid[0:512, 0:512]
-        grad = np.dstack([x // 2, y // 2, np.full_like(x, 128), np.full_like(x, 255)]).astype(np.uint8)
-        fmt, w, h, mips, why = rules.decide("light_fade", 512, 512, 4, 1, 1, rgba_at=lambda w, h: rules.resample(grad, w, h),
-                                            source=grad)
-        self.assertEqual(fmt, "RGBA8")
-        self.assertTrue(why.startswith("smooth/"))
-        self.assertLessEqual(w, 128)
+    def test_textures_under_a_block_are_rgba8(self):
+        opaque = np.full((4, 4, 4), 255, np.uint8)
+        self.assertEqual(rules.decide("White1px", 1, 1, 10, 1, 1, source=opaque)[:3], ("RGBA8", 1, 1))
+        self.assertEqual(rules.decide("palette-gameboy", 4, 1, 10, 1, 0, source=opaque)[:3], ("RGBA8", 4, 1))
+
+    def test_smooth_factor_divides_the_measured_size(self):
+        flat = np.full((256, 256, 4), 200, np.uint8)
+        fmt, w, h, mips, why = rules.decide("fade", 256, 256, 4, 1, 1, rgba_at=lambda w, h: rules.resample(flat, w, h),
+                                            source=flat)
+        # A flat 256x256 at an eighth is 32x32, not an eighth of the 1024 cap (128x128).
+        self.assertEqual((fmt, w, h, why), ("RGBA8", 32, 32, "smooth/8"))
 
 
-def texture_object(prefix, image):
-    """Raw bytes of an inline Texture2D as format 22 has them: the fields before, the image data, an empty stream."""
-    pad = (-len(image)) % 4
-    return prefix + struct.pack("<i", len(image)) + image + b"\0" * pad + b"\0" * 16
-
-
-class StripInline(unittest.TestCase):
-    def test_cut_keeps_everything_but_the_image(self):
-        raw = texture_object(b"HEAD" * 3, b"\x01\x02\x03\x04\x05")
-        self.assertEqual(strip_inline._cut(raw, b"\x01\x02\x03\x04\x05"), b"HEAD" * 3 + b"\0\0\0\0" + b"\0" * 16)
-
-    def test_cut_refuses_what_isnt_the_layout(self):
-        image = b"\x07" * 8
-        raw = texture_object(b"HEAD", image)
-        self.assertIsNone(strip_inline._cut(raw, b"\x08" * 8))  # not its bytes
-        self.assertIsNone(strip_inline._cut(raw[:-1] + b"\x01", image))  # a stream after it
-        self.assertIsNone(strip_inline._cut(raw, b""))  # nothing to cut
+class Choice(unittest.TestCase):
+    def test_readable_and_empty_textures_stay_out(self):
+        tex = lambda w=4, h=4, readable=False: SimpleNamespace(m_Width=w, m_Height=h, m_IsReadable=readable)  # noqa: E731
+        self.assertTrue(build_pack.substitutable(tex()))
+        self.assertFalse(build_pack.substitutable(tex(readable=True)))
+        self.assertFalse(build_pack.substitutable(tex(0, 0)))
 
 
 class Slim(unittest.TestCase):
-    """stage_data.slim on a scratch data folder and a pack of one streamed and one inline texture."""
+    """stage_data.slim on a scratch data folder and a pack of one streamed texture."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -83,33 +77,33 @@ class Slim(unittest.TestCase):
         self.data = root / "Rubinite_Data"
         self.data.mkdir()
         self.files = {}
-        for name, size in (("sharedassets0.assets", 1000), ("sharedassets0.assets.resS", 5000),
+        for name, size in (("sharedassets0.assets", 1000), ("SharedAssets0.assets.resS", 5000),
                            ("resources.resource", 3000), ("level0", 200)):
-            p = self.data / name
-            p.write_bytes(bytes([len(name)]) * size)
-            self.files[name] = p
+            self.put(name, bytes([len(name)]) * size)
         self.pack = root / "pack"
         w = subst.Writer("Steam build 1", lz4=False)
         texels = subst.encode(np.zeros((4, 4, 4), np.uint8), subst.RGBA8)
-        streamed = subst.AssetInfo("a", 4, 4, 4, 1, 64, subst.STREAM, "sharedassets0.assets.resS", 0, 5000)
-        inline = subst.AssetInfo("b", 4, 4, 4, 1, 64, subst.INLINE, None, 0, 64)
+        streamed = subst.AssetInfo("a", 4, 4, 4, 1, 64, subst.STREAM, "sharedassets0.assets.resS", 0, 5000, b"\1" * 32)
         w.add("sharedassets0.assets", 1, streamed, subst.RGBA8, 4, 4, 1, texels)
-        w.add("sharedassets0.assets", 2, inline, subst.RGBA8, 4, 4, 1, texels)
         manifest = w.write(self.pack)
-        (self.pack / "stripped").mkdir()
-        cut = b"cut" * 100
-        (self.pack / "stripped" / "sharedassets0.assets").write_bytes(cut)
-        src = self.files["sharedassets0.assets"].read_bytes()
-        self.staging = {"build": "Steam build 1",
-                        "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
-                        "streams": ["sharedassets0.assets.resS"], "video": ["resources.resource"],
-                        "stripped": [{"name": "sharedassets0.assets", "size": len(src),
-                                      "sha256": hashlib.sha256(src).hexdigest(), "stripped_size": len(cut),
-                                      "stripped_sha256": hashlib.sha256(cut).hexdigest()}]}
+        self.digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        (self.pack / subst.REQUIRED_NAME).write_text(self.digest + "\n", encoding="ascii")
+        self.staging = {"build": "Steam build 1", "manifest_sha256": self.digest,
+                        "streams": ["sharedassets0.assets.ress"], "video": ["resources.resource"],
+                        "files": self.record()}
         self.write_staging()
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def put(self, name, data):
+        p = self.data / name
+        p.write_bytes(data)
+        self.files[name] = p
+
+    def record(self):
+        return {n.lower(): {"name": n, "size": p.stat().st_size, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+                for n, p in self.files.items()}
 
     def write_staging(self):
         (self.pack / "staging.json").write_text(json.dumps(self.staging), encoding="utf-8")
@@ -117,41 +111,59 @@ class Slim(unittest.TestCase):
     def listing(self):
         return [(p, n) for n, p in sorted(self.files.items())]
 
-    def test_leaves_out_streams_cuts_inline_and_adds_the_pack(self):
+    def refused(self, says):
+        with self.assertRaises(SystemExit) as e:
+            stage.slim(self.listing(), self.pack, "Steam build 1")
+        self.assertIn(says, str(e.exception))
+
+    def test_leaves_out_streams_and_adds_the_pack_and_its_marker(self):
         files, sizes = stage.slim(self.listing(), self.pack, "Steam build 1")
         names = sorted(n for _, n in files)
-        self.assertEqual(names, ["level0", "radical-textures/manifest.bin", "radical-textures/textures.bin",
-                                 "sharedassets0.assets"])
-        copy = dict((n, f) for f, n in files)["sharedassets0.assets"]
-        self.assertEqual(copy.read_bytes(), b"cut" * 100)
+        # The stream file's letter case differs from the texture's reference: it's left out all the same.
+        self.assertEqual(names, ["level0", subst.REQUIRED_NAME, "radical-textures/manifest.bin",
+                                 "radical-textures/textures.bin", "sharedassets0.assets"])
+        marker = dict((n, f) for f, n in files)[subst.REQUIRED_NAME]
+        self.assertEqual(marker.read_text(encoding="ascii").strip(), self.digest)
         self.assertEqual(sizes["left_out"], 8000)
-        self.assertEqual(sizes["stripped"], 1000 - 300)
 
     def test_refuses_another_build(self):
         with self.assertRaises(SystemExit) as e:
             stage.slim(self.listing(), self.pack, "Steam build 2")
         self.assertIn("build the pack again", str(e.exception))
 
-    def test_refuses_a_changed_game_file(self):
-        self.files["sharedassets0.assets"].write_bytes(b"x" * 1000)
-        with self.assertRaises(SystemExit) as e:
-            stage.slim(self.listing(), self.pack, "Steam build 1")
-        self.assertIn("isn't the file", str(e.exception))
+    def test_refuses_a_changed_stream_file(self):
+        # Same size, other bytes: the textures the pack stands in for may be other pictures.
+        self.put("SharedAssets0.assets.resS", b"\0" * 5000)
+        self.refused("changed since")
+
+    def test_refuses_a_changed_serialized_file(self):
+        self.put("level0", b"x" * 200)
+        self.refused("changed since")
+
+    def test_refuses_a_file_the_builder_didnt_see(self):
+        # A file it never scanned may reference a stream file it leaves out.
+        self.put("level1", b"new")
+        self.refused("aren't the ones")
+
+    def test_refuses_a_missing_file(self):
+        del self.files["level0"]
+        self.refused("aren't the ones")
 
     def test_refuses_a_damaged_pack(self):
         container = self.pack / "textures.bin"
         b = bytearray(container.read_bytes())
         b[0] ^= 1
         container.write_bytes(bytes(b))
-        with self.assertRaises(SystemExit) as e:
-            stage.slim(self.listing(), self.pack, "Steam build 1")
-        self.assertIn("isn't usable", str(e.exception))
+        self.refused("isn't usable")
 
     def test_refuses_staging_of_another_pack(self):
         self.staging["manifest_sha256"] = "0" * 64
         self.write_staging()
-        with self.assertRaises(SystemExit):
-            stage.slim(self.listing(), self.pack, "Steam build 1")
+        self.refused("another pack")
+        self.staging["manifest_sha256"] = self.digest
+        self.write_staging()
+        (self.pack / subst.REQUIRED_NAME).write_text("0" * 64, encoding="ascii")
+        self.refused("another pack")
 
 
 if __name__ == "__main__":

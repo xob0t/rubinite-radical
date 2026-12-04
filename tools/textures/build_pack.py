@@ -12,13 +12,18 @@ rows put bottom first as Unity keeps them, sized and encoded by the rules, with 
 mips. Each record keeps what the asset says (name, size, format, mip count, its stream or inline range) and the
 SHA-256 of its own texel bytes, so the engine reads the pack only for the very asset it was made from.
 
+Readable textures are left out: their pixels are the game's to read (ShapeTextureFollowSprite and Combustion_Debuff
+read theirs for particle shapes), and Radical never substitutes one.
+
 Writes <out>/manifest.bin and <out>/textures.bin (the pack; scripts/vita/stage_data.py puts it in the staged data
-as radical-textures/), <out>/report.json (every texture's decision and sizes), <out>/stripped/ (the serialized files
-with listed textures' inline image data cut out, tools/textures/strip_inline.py, each checked against the game's) and
-<out>/staging.json, what the stager leaves out or replaces:
-- "streams": the stream files no object but a listed texture reads (subst.skippable_streams): Radical never opens them;
+as radical-textures/), <out>/radical-textures.required (the manifest's SHA-256, which the stager puts in the data so
+Radical runs it only with this pack), <out>/report.json (every texture's decision and sizes) and <out>/staging.json,
+what the stager leaves out and what it must find:
+- "streams": the stream files no object but a listed texture reads (subst.skippable_streams; names in lower case, as
+  Radical opens them without case): Radical never opens them;
 - "video": the stream files only VideoClips read: Radical plays no video, and this port's VideoPlayer shows stills;
-- "stripped": each cut file's name, the game file's size and SHA-256, and the copy's.
+- "files": every file right in Rubinite_Data, by lower-case name, with its size and SHA-256. Those lists hold for
+  exactly these files: the stager stages only an install whose files are these.
 Reads only the game folder.
 """
 
@@ -42,7 +47,6 @@ locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
 import subst  # noqa: E402  (Radical's tools/texture-subst/subst.py)
 
 import rules  # noqa: E402
-import strip_inline  # noqa: E402
 
 FORMATS = {"DXT1": subst.DXT1, "DXT1A": subst.DXT1A, "DXT5": subst.DXT5, "RGBA4444": subst.RGBA4444,
            "RGBA8": subst.RGBA8, "A8": subst.A8, "R8": subst.R8}
@@ -67,6 +71,12 @@ def decode_rgba(tex):
 
 
 
+def substitutable(tex):
+    """Whether a Texture2D goes in the pack: not a legacy Font's texture (0x0, made at run time) and not readable (the
+    game may read its pixels; Radical never substitutes one)."""
+    return tex.m_Width > 0 and tex.m_Height > 0 and not tex.m_IsReadable
+
+
 def build_file(job):
     """Every Texture2D of one serialized file: [(key, AssetInfo dict, format, w, h, mips, texels, decision)]."""
     data_dir, name, only, path_ids = job
@@ -83,8 +93,8 @@ def build_file(job):
         tex = obj.read()
         if only and not re.search(only, tex.m_Name):
             continue
-        if tex.m_Width <= 0 or tex.m_Height <= 0:
-            continue  # a legacy Font's texture, made at run time: nothing to substitute
+        if not substitutable(tex):
+            continue
         t0 = time.time()
         raw = tex.image_data if tex.m_StreamData is None or not tex.m_StreamData.size else None
         try:
@@ -129,25 +139,14 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-def strip_files(data_dir, m, out):
-    """Each serialized file holding listed textures' inline image data, written to out/ with that data cut out and
-    checked against the game's (strip_inline.verify): [{name, size, sha256, stripped_size, stripped_sha256}]."""
-    by = {}
-    for r in m.textures:
-        if r.asset.data_kind == subst.INLINE:
-            by.setdefault(r.file, set()).add(r.path_id)
-    out.mkdir(parents=True, exist_ok=True)
-    for old in out.iterdir():
-        old.unlink()
-    result = []
-    for name, ids in sorted(by.items()):
-        src = data_dir / name
-        data, _ = strip_inline.strip(src, ids)
-        strip_inline.verify(src, data, ids)
-        (out / name).write_bytes(data)
-        result.append({"name": name, "size": src.stat().st_size, "sha256": file_sha256(src),
-                       "stripped_size": len(data), "stripped_sha256": hashlib.sha256(data).hexdigest()})
-    return result
+def data_files(data_dir):
+    """{lower-case name: {"name", "size", "sha256"}} of every file right in the data folder."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    paths = sorted(p for p in Path(data_dir).iterdir() if p.is_file())
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        digests = list(pool.map(file_sha256, paths))
+    return {p.name.lower(): {"name": p.name, "size": p.stat().st_size, "sha256": d} for p, d in zip(paths, digests)}
 
 
 def main(argv=None):
@@ -210,13 +209,14 @@ def main(argv=None):
     skippable = subst.skippable_streams(m, inv)
     refs = {}
     for s in inv["streams"]:
-        refs.setdefault(s["path"], set()).add(s["class"])
+        refs.setdefault(subst.stream_key(s["path"]), set()).add(s["class"])
     video = sorted(p for p, classes in refs.items() if classes == {"VideoClip"})
-    stripped = strip_files(data_dir, m, a.out / "stripped")
+    files = data_files(data_dir)
+    (a.out / subst.REQUIRED_NAME).write_text(digests[manifest.name] + "\n", encoding="ascii")
     stored = sum(s for _, s in m.containers)
     (a.out / "report.json").write_text(json.dumps({"build": build_name, "textures": report, "errors": errors}, indent=0))
     (a.out / "staging.json").write_text(json.dumps({"build": build_name, "manifest_sha256": digests[manifest.name],
-                                                    "streams": skippable, "video": video, "stripped": stripped},
+                                                    "streams": skippable, "video": video, "files": files},
                                                    indent=1))
     by = {}
     for r in report:
@@ -224,9 +224,8 @@ def main(argv=None):
     print(f"pack: {len(m.textures)} textures, {stored / 2**20:.1f} MiB stored, "
           f"{sum(r['texel_bytes'] for r in report) / 2**20:.1f} MiB of texels "
           f"({', '.join(f'{k} {v / 2**20:.1f}' for k, v in sorted(by.items()))}); {len(errors)} not decoded; "
-          f"{len(skippable)} stream files the stager can leave out, {len(video)} of video; "
-          f"{sum(s['size'] - s['stripped_size'] for s in stripped) / 2**20:.1f} MiB of inline image data cut from "
-          f"{len(stripped)} files; {time.time() - t0:.0f} s")
+          f"{len(skippable)} stream files the stager can leave out, {len(video)} of video; {len(files)} data files "
+          f"recorded; {time.time() - t0:.0f} s")
     print(f"manifest SHA-256 {digests[manifest.name]}")
     return 1 if errors else 0
 
