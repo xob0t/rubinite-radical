@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The capture assembly UnityDoorstop loads into the real Rubinite (docs/reference-capture.md).
+       Built against the game's own Managed DLLs, which are referenced read-only and never copied: pass
+       -p:GameManaged=<game>/Rubinite_Data/Managed (capture.py does). -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>RefCapture</AssemblyName>
+    <RootNamespace>RefCapture</RootNamespace>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <NoWarn>$(NoWarn);CS0436;MSB3277</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="2.3.6" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <GameRef Include="Assembly-CSharp;InControl;FMODUnity;UnityEngine;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.ImageConversionModule;UnityEngine.ScreenCaptureModule;UnityEngine.UI;UnityEngine.InputLegacyModule;UnityEngine.UIModule" />
+    <Reference Include="@(GameRef)">
+      <HintPath>$(GameManaged)\%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckGameManaged" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(GameManaged)' == '' Or !Exists('$(GameManaged)\Assembly-CSharp.dll')"
+           Text="Set -p:GameManaged=&lt;game&gt;\Rubinite_Data\Managed (got '$(GameManaged)')" />
+  </Target>
+</Project>
