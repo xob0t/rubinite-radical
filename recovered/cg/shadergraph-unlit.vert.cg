@@ -1,0 +1,19 @@
+// The vertex program of the game's built-in-pipeline Unlit shader graphs (Shader Graphs/ColorGradient,
+// Shader Graphs/SecondMaskEmission; the game's DXBC): the position through unity_ObjectToWorld and unity_MatrixVP, the
+// UV (TEXCOORD0, four components) and the vertex colour passed on.
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+void main(float3 position : POSITION, float4 texcoord : TEXCOORD0, float4 color : COLOR,
+          out float4 o_position : POSITION, out float4 o_texcoord : TEXCOORD0, out float4 o_color : TEXCOORD1) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+    o_position = c;
+    o_texcoord = texcoord;
+    o_color = color;
+}

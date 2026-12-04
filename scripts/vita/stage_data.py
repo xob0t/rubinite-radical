@@ -1,0 +1,528 @@
+"""Copies the user's own Rubinite data and the type-tree schema it needs to green's emulated ux0, for Rubinite's Vita
+build (RUBI00001, Radical's tools/recovered/vita_emu.sh).
+
+Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) scripts/vita/stage_data.py: the same build identity check, the
+same versioned publish and the same on-green verification, without T2D's texture pack and console parts.
+
+    python -I scripts/vita/stage_data.py [--game "<Rubinite folder>"] [--schemas <radical>/work/typetrees]
+                                         [--fmod-events <events.json>] [--dry-run] [--force] [--keep N]
+
+First the build identity check (recovered/build.py verify_build_pins, this repo's game pack): every file the pack pins
+must match a build it lists, by SHA-256. If it fails, nothing is read or sent. Then:
+- Rubinite_Data without Managed and Plugins (the Vita build runs the dn2cpp code in its eboot and FMOD through the
+  port's managed shim) goes where the game pack's vita.data says, ux0:radical-data/rubinite/Data
+  (/opt/vita3k/data/Vita3K/ux0/radical-data/rubinite/Data on green). The port's FMOD events table goes with it as
+  StreamingAssets/FmodData/events.json, where the shim looks on the Vita. This tool makes it from the verified install's
+  banks (recovered/build.py's export_fmod_events, into work/fmod/events.json), so it needn't run after a build;
+  --fmod-events sends a given table instead. Without banks or the given file it stops: the shim would have no events.
+- The 6000.3.23f1 schema (the game's; its built-in resources' 6000.3.19f1 has none and the engine uses 6000.3.23f1)
+  goes to ux0:radical-data/rubinite/typetrees, beside the data: Radical's Vita host takes a typetrees folder beside
+  the data folder over the shared ux0:radical-data/typetrees, which T2D's stager publishes with its own schemas only.
+
+Every file is resolved and must be a regular file inside the data folder: a link or junction out of it stops the copy.
+--dry-run checks and lists, and sends nothing.
+
+How it publishes, as Radical's tools/texture-pack/stage.sh does for the probes' pack: each folder is a version folder,
+<dest>.v-<digest>, never changed once there. A new version is unpacked (tar, gzip -1 in transit: the .resS files are
+mostly zeros) into a temporary folder of its own and checked file by file against the manifest sent with it (every
+name, size and SHA-256, and no other file). Then one command on green, run under `flock` on the port's staging lock
+(/opt/vita3k/radical/locks/stage-rubinite.lock), so the lock lives exactly as long as the publish:
+- puts each verified folder in place under its version name. A version folder of that digest already there is checked
+  against its manifest first (on --force; otherwise its record is trusted) and kept if it passes. One that fails is
+  never moved away: the fresh copy goes in under a new name (<dest>.v-<digest>.r<random>), and the bad one is removed
+  after the switch, when no run holds it;
+- writes the stage request, ux0:radical-data/rubinite/stage.request, in one rename: `data <Data version folder>` and
+  `schemas <typetrees version folder>`. It is the single commit point of both: a reader resolves it once;
+- points the Data and typetrees links at the same folders (a convenience for tools that read through them);
+- removes old versions but the newest --keep of each (2: the one requested and the one before it), and never one a
+  run holds (a shared flock on <version>.hold; a removal needs an exclusive, non-blocking one).
+A destination whose verified version is already on green is not sent again; --force sends it anyway. The publish
+step runs every time, so the request always names both.
+
+Versions a run uses: a run reads one version from start to end. scripts/vita/run.py gives Radical's vita_emu.sh the
+request and the lock (--stage-request, --stage-lock). vita_emu.sh reads the request once under the lock, holds each
+folder it names for the run (in its remote session and inside the emulator's container), and names them to the game
+in RADICAL_DATA and RADICAL_SCHEMAS. A publish while it runs neither changes its data nor deletes it, and the holds
+can't drop while the emulator runs.
+
+Where it writes: only inside radical-data/rubinite/ on green. Nothing goes into a repository; the game folder is only
+read.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import posixpath
+import re
+import secrets
+import shlex
+import stat
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import importlib.util  # noqa: E402
+import locate  # noqa: E402
+
+RADICAL = locate.radical_tools("recovered", exe=False, needs=("pipeline", "vita_target"))
+import pack as packs  # noqa: E402  (Radical's tools/recovered/pack.py)
+import vita  # noqa: E402  (Radical's tools/recovered/vita.py: REMOTE)
+
+# This repo's recovered/build.py (the build identity check), under a name of its own: Radical's build.py is "build".
+_spec = importlib.util.spec_from_file_location("rubinite_port_build", REPO / "recovered" / "build.py")
+port_build = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(port_build)
+
+HOST = "green"
+UX0 = "/opt/vita3k/data/Vita3K/ux0"
+DEST = f"{UX0}/radical-data"
+PORT_DEST = f"{DEST}/rubinite"  # this port's staging subtree
+RECORD = ".radical-stage"
+MANIFEST = ".radical-stage.json"
+SCHEMAS = ("6000.3.23f1",)
+LEFT_OUT = ("Managed", "Plugins")
+FMOD_EVENTS_NAME = "StreamingAssets/FmodData/events.json"
+KEEP = 2
+REQUEST = f"{PORT_DEST}/stage.request"  # the single commit point of the Data and typetrees versions
+LOCK_NAME = "stage-rubinite"  # the port's staging lock, <vita.REMOTE>/locks/<LOCK_NAME>.lock (vita_emu.sh --stage-lock)
+
+# Run on green: python3 -c VERIFY <folder>. The folder must hold exactly the files its manifest lists, each with the
+# listed size and SHA-256; then the version record is written. Exit 0 or 1.
+VERIFY_FN = r"""
+import hashlib, json, os, sys
+def verify(d):
+    try:
+        m = json.load(open(os.path.join(d, ".radical-stage.json")))
+    except (OSError, ValueError):
+        return "no readable manifest"
+    # A manifest of any other shape ({} or a file entry without its fields) is damage too, never an error that stops
+    # the publish: the version fails its check and is replaced.
+    files = m.get("files") if isinstance(m, dict) else None
+    if (not isinstance(files, list) or not isinstance(m.get("digest"), str) or not m["digest"] or
+            not all(isinstance(f, dict) and isinstance(f.get("name"), str) and type(f.get("size")) is int and
+                    isinstance(f.get("sha256"), str) for f in files)):
+        return "a malformed manifest"
+    want = {f["name"]: f for f in files}
+    have = set()
+    for root, dirs, files in os.walk(d):
+        for n in files:
+            rel = os.path.relpath(os.path.join(root, n), d).replace(os.sep, "/")
+            if rel not in (".radical-stage.json", ".radical-stage"):  # the manifest and a previous check's record
+                have.add(rel)
+    bad = sorted(have ^ set(want))
+    for name, f in want.items():
+        p = os.path.join(d, name)
+        if name in have and (os.path.islink(p) or os.path.getsize(p) != f["size"]):
+            bad.append(name)
+        elif name in have:
+            h = hashlib.sha256()
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            if h.hexdigest() != f["sha256"]:
+                bad.append(name)
+    if bad:
+        return "staged copy differs from its manifest: " + ", ".join(bad[:10])
+    with open(os.path.join(d, ".radical-stage"), "w") as fh:
+        fh.write(m["digest"] + "\n")
+    return None
+"""
+# Run on green: python3 -c VERIFY <folder>. The folder must hold exactly the files its manifest lists, each with the
+# listed size and SHA-256; then the version record is written. Exit 0 or 1.
+VERIFY = VERIFY_FN + r"""
+why = verify(sys.argv[1])
+if why:
+    print(why)
+    sys.exit(1)
+"""
+
+# Run on green under the port's staging lock (flock ... python3 -c PUBLISH <json>): puts the verified folders in place,
+# writes the stage request in one rename, points the links, prunes. Its output is printed at the end, and a hang-up
+# doesn't stop it, so a dropped ssh session can't leave a publish half done while the lock goes.
+PUBLISH = VERIFY_FN + r"""
+import fcntl, re, secrets, shutil, signal
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+a = json.loads(sys.argv[1])
+out = []
+
+def say(line):
+    out.append(line)
+
+def record(d):
+    try:
+        return open(os.path.join(d, ".radical-stage")).read().strip()
+    except OSError:
+        return ""
+
+def remove_free(path):
+    # An exclusive, non-blocking flock on <path>.hold: a run holds the version while it has a shared one.
+    fd = os.open(path + ".hold", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            say("kept " + os.path.basename(path) + ": a run holds it")
+            return
+        shutil.rmtree(path)
+        os.unlink(path + ".hold")
+        say("removed " + os.path.basename(path))
+    finally:
+        os.close(fd)
+
+def requested():
+    names = {}
+    try:
+        for line in open(a["request"]):
+            k, _, v = line.strip().partition(" ")
+            if k in ("data", "schemas") and v.startswith(a["ux0"] + "/"):
+                names[k] = os.path.basename(v)
+    except OSError:
+        pass
+    return names
+
+def finish(code):
+    try:
+        print("\n".join(out), flush=True)
+    except OSError:
+        pass
+    sys.exit(code)
+
+current = requested()
+chosen = {}
+for e in a["entries"]:
+    dest, digest, tmp, key = e["dest"], e["digest"], e["tmp"], e["key"]
+    parent, base = os.path.dirname(dest), os.path.basename(dest)
+    pat = re.compile(re.escape(base) + r"\.v-" + digest[:16] + r"(\.r[0-9a-f]{12})?$")
+    cands = sorted(n for n in os.listdir(parent) if pat.match(n) and os.path.isdir(os.path.join(parent, n))
+                   and not os.path.islink(os.path.join(parent, n)))
+    if current.get(key) in cands:
+        cands.remove(current[key])
+        cands.insert(0, current[key])
+    if tmp:
+        for c in cands:
+            why = verify(os.path.join(parent, c))
+            if why is None:
+                chosen[key] = c
+                break
+            say(c + " on green does not match its manifest (" + why + ")")
+            # Never trusted again: no record, so no later publish names it, and pruning takes it first.
+            try:
+                os.unlink(os.path.join(parent, c, ".radical-stage"))
+            except OSError:
+                pass
+        if key in chosen:
+            shutil.rmtree(tmp)
+            say("verified the existing " + chosen[key])
+        else:
+            name = base + ".v-" + digest[:16]
+            if os.path.lexists(os.path.join(parent, name)):
+                name += ".r" + secrets.token_hex(6)
+            os.rename(tmp, os.path.join(parent, name))
+            chosen[key] = name
+            say("installed " + name)
+    else:
+        for c in cands:
+            if record(os.path.join(parent, c)) == digest:
+                chosen[key] = c
+                break
+        if key not in chosen:
+            say("no verified " + base + ".v-" + digest[:16] + " on green; send it again (--force)")
+            finish(3)
+
+# The commit point: one rename of a request naming every version.
+req = a["request"]
+tmp_req = req + ".tmp-" + str(os.getpid())
+with open(tmp_req, "w") as fh:
+    fh.write("# scripts/vita/stage_data.py (rubinite-radical): the staged versions, read once by a run\n")
+    for e in a["entries"]:
+        fh.write(e["key"] + " " + a["ux0"] + "/" + os.path.relpath(os.path.join(os.path.dirname(e["dest"]),
+                                                                             chosen[e["key"]]), a["root"]) + "\n")
+    fh.flush()
+    os.fsync(fh.fileno())
+os.rename(tmp_req, req)
+dfd = os.open(os.path.dirname(req), os.O_RDONLY)
+os.fsync(dfd)
+os.close(dfd)
+say("requested " + ", ".join(e["key"] + " " + chosen[e["key"]] for e in a["entries"]))
+
+# The links, a convenience: each names the requested folder.
+for e in a["entries"]:
+    dest = e["dest"]
+    new = dest + ".link-new"
+    if os.path.lexists(new):
+        os.unlink(new)
+    os.symlink(chosen[e["key"]], new)
+    if os.path.isdir(dest) and not os.path.islink(dest):
+        os.rename(dest, dest + ".v-old-" + str(os.getpid()))
+    os.rename(new, dest)
+
+# Old versions: the newest `keep` verified ones of each stay (the requested one among them); unverified ones (a failed
+# check, a legacy folder) go first. None goes while a run holds it.
+for e in a["entries"]:
+    dest, key = e["dest"], e["key"]
+    parent, base = os.path.dirname(dest), os.path.basename(dest)
+    vers = [n for n in os.listdir(parent) if n.startswith(base + ".v-") and not n.endswith(".hold")
+            and ".tmp-" not in n and os.path.isdir(os.path.join(parent, n)) and not os.path.islink(os.path.join(parent, n))]
+    vers.sort(key=lambda n: os.path.getmtime(os.path.join(parent, n)), reverse=True)
+    others = [n for n in vers if n != chosen[key]]
+    unverified = [n for n in others if not record(os.path.join(parent, n))]
+    verified = [n for n in others if n not in unverified]
+    for n in unverified + verified[a["keep"] - 1:]:
+        remove_free(os.path.join(parent, n))
+finish(0)
+"""
+
+
+def is_under(p, root):
+    try:
+        Path(p).relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def data_files(root, data):
+    """The data folder's files, but LEFT_OUT, each resolved inside it: [(resolved file, name in the archive)]."""
+    data = data.resolve(strict=True)
+    if not is_under(data, root):
+        sys.exit(f"{data} is outside the install {root}")
+    out = []
+    for dirpath, dirnames, filenames in os.walk(data):
+        d = Path(dirpath)
+        if d == data:
+            dirnames[:] = [n for n in dirnames if n not in LEFT_OUT]
+        dirnames.sort()
+        for n in dirnames:
+            r = (d / n).resolve()
+            if not is_under(r, data):
+                sys.exit(f"{d / n} resolves to {r}, outside {data}")
+        for n in sorted(filenames):
+            f = d / n
+            r = f.resolve(strict=True)
+            if not is_under(r, data) or not stat.S_ISREG(os.stat(r).st_mode):
+                sys.exit(f"{f} resolves to {r}: not a regular file inside {data}")
+            out.append((r, (d / n).relative_to(data).as_posix()))
+    return out
+
+
+def file_sha256(f):
+    h = hashlib.sha256()
+    with open(f, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def manifest(files):
+    """{"digest", "files": [{"name", "size", "sha256"}]}: each file in order, and a digest of the whole list."""
+    entries = [{"name": name, "size": f.stat().st_size, "sha256": file_sha256(f)} for f, name in files]
+    h = hashlib.sha256()
+    for e in entries:
+        h.update(f"{e['name']}\0{e['size']}\0{e['sha256']}\n".encode("utf-8"))
+    return {"digest": h.hexdigest(), "files": entries}
+
+
+def checked_dest(remote):
+    """A destination on green: normalized, made of plain names, and inside PORT_DEST."""
+    norm = posixpath.normpath(remote)
+    if norm != remote or not re.fullmatch(r"/[A-Za-z0-9_./-]+", remote) or ".." in remote.split("/"):
+        sys.exit(f"refusing to stage to {remote!r}: not a plain path")
+    if not remote.startswith(PORT_DEST + "/"):
+        sys.exit(f"refusing to stage to {remote}: only {PORT_DEST}/... is this tool's")
+    return remote
+
+
+def remote_dir(vita_path):
+    """The folder on green for the pack's vita.data, inside this port's staging subtree."""
+    if not packs.VITA_DIR.fullmatch(vita_path or "") or not vita_path.startswith("ux0:"):
+        sys.exit(f"the pack's vita.data {vita_path!r} is not a plain folder on ux0:")
+    return checked_dest(f"{UX0}/{vita_path[len('ux0:'):]}")
+
+
+def ssh(command, stdin=None, check=True):
+    r = subprocess.run(["ssh", HOST, command], input=stdin, capture_output=True)
+    if check and r.returncode != 0:
+        sys.exit(f"ssh {HOST}: exit {r.returncode}: {(r.stdout + r.stderr).decode('utf-8', 'replace').strip()}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def vita_path(remote):
+    """The Vita's path (ux0:...) of a file or folder on green under UX0."""
+    return "ux0:" + remote[len(UX0) + 1:]
+
+
+def lock_path():
+    return f"{vita.REMOTE}/locks/{LOCK_NAME}.lock"
+
+
+def publish_command(entries, keep=KEEP):
+    """The one command on green that publishes `entries` ([{"key", "dest", "digest", "tmp"}], tmp "" for a version
+    already there): PUBLISH under flock on the port's staging lock, which it holds exactly as long as it runs."""
+    for e in entries:
+        checked_dest(e["dest"])
+        if e["key"] not in ("data", "schemas") or not re.fullmatch(r"[0-9a-f]{64}", e["digest"]):
+            sys.exit(f"bad publish entry {e}")
+        if e["tmp"] and not e["tmp"].startswith(f"{e['dest']}.v-{e['digest'][:16]}.tmp-"):
+            sys.exit(f"bad publish entry {e}")
+    args = json.dumps({"entries": entries, "keep": keep, "request": REQUEST, "ux0": "ux0:radical-data", "root": DEST})
+    return (f"mkdir -p {shlex.quote(vita.REMOTE)}/locks && exec flock -w 1800 {shlex.quote(lock_path())} "
+            f"python3 -c {shlex.quote(PUBLISH)} {shlex.quote(args)}")
+
+
+def cleanup_command(tmps):
+    """Removes a failed publish's uploads (`tmps`, already quoted) under the port's staging lock."""
+    return (f"mkdir -p {shlex.quote(vita.REMOTE)}/locks && exec flock -w 1800 {shlex.quote(lock_path())} "
+            f"rm -rf -- {tmps}")
+
+
+def on_green(remote, digest):
+    """Whether a verified version folder of `digest` is on green for `remote` (its record names the digest)."""
+    q = shlex.quote(f"{remote}.v-{digest[:16]}")
+    out = ssh(f"for d in {q} {q}.r????????????; do [ -d \"$d\" ] && [ ! -L \"$d\" ] && "
+              f"cat \"$d/{RECORD}\" 2>/dev/null; done; true")
+    return digest in out.split()
+
+
+def destinations(pack):
+    """(data folder, schemas folder) on green for the game pack's vita.data."""
+    data_remote = remote_dir(pack.vita.data)
+    if not data_remote.endswith("/Data"):
+        sys.exit(f"the pack's vita.data {pack.vita.data} doesn't end in /Data: the schemas go beside it")
+    return data_remote, checked_dest(posixpath.dirname(data_remote) + "/typetrees")
+
+
+def load_pack():
+    try:
+        pack = packs.load(REPO / "recovered", dict(os.environ, RUBINITE_PORT=str(REPO)))
+    except packs.PackError as e:
+        sys.exit(f"bad game pack: {e}")
+    if not pack.vita:
+        sys.exit("the game pack has no vita section")
+    return pack
+
+
+def fmod_events(given, game):
+    """The FMOD events table to send: `given` (which must exist), else made now from the verified install's banks."""
+    if given:
+        events = Path(given)
+        if not events.is_file():
+            sys.exit(f"no FMOD events table at {events}; nothing was sent")
+        return events
+    events = port_build.export_fmod_events(game)
+    if events is None or not Path(events).is_file():
+        sys.exit(f"no FMOD banks (Rubinite_Data/StreamingAssets/Master.bank) in {game} to make the events table from: "
+                 "the FMOD shim would have no events; nothing was sent")
+    return Path(events)
+
+
+def send(files, remote, key, dry_run, force=False):
+    """Sends `files` to a temporary folder beside `remote` on green and verifies it there, unless a verified version
+    of them is there already (and not --force). Returns the publish entry for them (None on --dry-run)."""
+    remote = checked_dest(remote)
+    total = sum(f.stat().st_size for f, _ in files)
+    print(f"hashing {len(files)} files, {total / 2**20:.1f} MiB ...", flush=True)
+    m = manifest(files)
+    want = m["digest"]
+    entry = {"key": key, "dest": remote, "digest": want, "tmp": ""}
+    if not force and on_green(remote, want):
+        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {HOST}:{remote}.v-{want[:16]}")
+        return None if dry_run else entry
+    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {HOST}:{remote} (sha256 {want[:16]})", flush=True)
+    if dry_run:
+        return None
+    version = f"{remote}.v-{want[:16]}"
+    tmp = f"{version}.tmp-{secrets.token_hex(6)}"
+    proc = subprocess.Popen(["ssh", HOST, f"mkdir -p {shlex.quote(tmp)} && tar xzf - -C {shlex.quote(tmp)}"],
+                            stdin=subprocess.PIPE)
+    with tarfile.open(fileobj=proc.stdin, mode="w|gz", compresslevel=1) as tar:
+        for f, name in files:
+            tar.add(str(f), arcname=name, recursive=False)
+        data = json.dumps(m).encode("utf-8")
+        info = tarfile.TarInfo(MANIFEST)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    proc.stdin.close()
+    if proc.wait() != 0:
+        ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
+        sys.exit(f"ssh {HOST}: the copy failed (exit {proc.returncode})")
+    r = subprocess.run(["ssh", HOST, f"python3 -c {shlex.quote(VERIFY)} {shlex.quote(tmp)}"])
+    if r.returncode != 0:
+        ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
+        sys.exit(f"the copy on {HOST} didn't verify; nothing was replaced")
+    entry["tmp"] = tmp
+    return entry
+
+
+def publish(entries, keep=KEEP):
+    """Puts every entry in place and writes the stage request naming them all, in one command under the lock."""
+    r = subprocess.run(["ssh", HOST, publish_command(entries, keep)], capture_output=True)
+    text = (r.stdout + r.stderr).decode("utf-8", "replace").strip()
+    if text:
+        print(text)
+    if r.returncode != 0:
+        # A dropped session doesn't stop the publish on green (it ignores the hang-up) and it may still need these
+        # folders: they go only under the same staging lock, once no publish runs. By then a publish that went through
+        # has moved them into place (nothing is left to remove), and one that stopped has left them unused.
+        tmps = " ".join(shlex.quote(e["tmp"]) for e in entries if e["tmp"])
+        if tmps:
+            ssh(cleanup_command(tmps), check=False)
+        sys.exit(f"ssh {HOST}: the publish failed (exit {r.returncode}); the stage request is as it was")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--game", help="the Rubinite install (default: the pack's game.install)")
+    ap.add_argument("--schemas", help="Radical's type-tree schemas folder (default: <Radical>/work/typetrees)")
+    ap.add_argument("--fmod-events",
+                    help="an FMOD events table to send (default: made now from the install's banks, into "
+                         "work/fmod/events.json)")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--keep", type=int, default=KEEP)
+    a = ap.parse_args(argv)
+    if a.keep < 1:
+        sys.exit("--keep must be at least 1")
+
+    pack = load_pack()
+    data_remote, schemas_remote = destinations(pack)
+
+    game = Path(a.game or port_build.load_manifest()["game"]["install"]).resolve(strict=True)
+    try:
+        build_name, _ = port_build.verify_build_pins(game)
+    except ValueError as e:
+        sys.exit(str(e))
+    print(f"build identity: {build_name} ({game})")
+
+    files = data_files(game, game / "Rubinite_Data")
+    events = fmod_events(a.fmod_events, game)
+    if any(n == FMOD_EVENTS_NAME for _, n in files):
+        sys.exit(f"the game's data already has {FMOD_EVENTS_NAME}")
+    files.append((events.resolve(strict=True), FMOD_EVENTS_NAME))
+    print(f"FMOD events table: {events}")
+
+    schemas = Path(a.schemas) if a.schemas else RADICAL / "work" / "typetrees"
+    schema_files = []
+    for ver in SCHEMAS:
+        f = schemas / f"{ver}.bin"
+        if not f.is_file():
+            sys.exit(f"no schema {f}: generate it with Radical's tools/typetrees/gen_schema.py {ver}")
+        schema_files.append((f.resolve(strict=True), f.name))
+
+    entries = [send(schema_files, schemas_remote, "schemas", a.dry_run, a.force),
+               send(files, data_remote, "data", a.dry_run, a.force)]
+    if a.dry_run:
+        return 0
+    entries = [entries[1], entries[0]]  # data first in the request
+    publish(entries, a.keep)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

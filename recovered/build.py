@@ -107,6 +107,22 @@ def export_fmod_events(game_dir):
     return out_json
 
 
+# The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). Rubinite's full game fills 192 MiB in
+# TitleMenu (dn2cpp's metadata and the asset database take 58 MiB before the first scene, TitleMenu's scene, UI and
+# decoded textures the rest: 180 MiB in use at frame 999 on Vita3K), and the extended memory mode leaves room for 256.
+VITA_HEAP_MB = 256
+
+
+def with_vita_heap(args):
+    """args with --vita-heap-mb VITA_HEAP_MB added for an armv7 build that doesn't give one."""
+    head = args[:args.index("--")] if "--" in args else args
+    armv7 = any(a == "--arch=armv7" for a in head) or any(
+        a == "--arch" and i + 1 < len(head) and head[i + 1] == "armv7" for i, a in enumerate(head))
+    if not armv7 or any(a == "--vita-heap-mb" or a.startswith("--vita-heap-mb=") for a in head):
+        return args
+    return ["--vita-heap-mb", str(VITA_HEAP_MB)] + args
+
+
 def command(radical_root, args):
     return [
         sys.executable,
@@ -176,6 +192,7 @@ def main(argv=None):
         if not args:
             return
 
+    args = with_vita_heap(args)
     radical_root = locate.radical(needs=needs(args), exe=False)
     env = dict(os.environ)
     p = locate.port(required=False)

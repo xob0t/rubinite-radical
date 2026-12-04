@@ -1,0 +1,7 @@
+// Hidden/Amplify Color/Mask, every pass but 18: the source copied through, without grading. A stand-in for the passes
+// TitleMenu doesn't use (tonemapping, LUT blends, the depth mask), so an image effect on them keeps the frame; the log
+// names the program each pass compiles with.
+uniform sampler2D _MainTex;
+float4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    return tex2D(_MainTex, texcoord.xy);
+}

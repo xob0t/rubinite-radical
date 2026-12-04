@@ -1,0 +1,15 @@
+// Hidden/Amplify Color/Mask, pass 18 (one LUT, masked, no tonemapping; the game's DXBC): the source colour, clamped
+// to 0.999, looked up in the 1024x32 LUT strip _RgbTex (32 slices of 32x32 by blue, the slice rounded to the nearest),
+// and the lookup blended over the source by 1 - the mask's red. The alpha is the source's.
+uniform sampler2D _MainTex;
+uniform sampler2D _MaskTex;
+uniform sampler2D _RgbTex;
+float4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    float mask = 1.0 - tex2D(_MaskTex, texcoord.zw).r;
+    float4 c = tex2D(_MainTex, texcoord.xy);
+    float3 s = min(c.rgb, float3(0.999, 0.999, 0.999));
+    float2 uv = float2(s.r * (31.0 / 1024.0) + 0.5 / 1024.0, s.g * (31.0 / 32.0) + 0.5 / 32.0);
+    uv.x += floor(s.b * 31.0 + 0.5) * (32.0 / 1024.0);
+    float3 graded = tex2D(_RgbTex, uv).rgb;
+    return float4(s + mask * (graded - s), c.a);
+}

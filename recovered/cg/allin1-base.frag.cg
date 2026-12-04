@@ -1,0 +1,23 @@
+// AllIn1SpriteShader, every variant without a program of its own in this manifest: the base sprite only (texture
+// times vertex colour, the alpha times _Alpha, times _Color), without the variant's effects. A stand-in for the long
+// tail; the log names the program each variant compiles with.
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Alpha
+uniform float _Alpha;
+#else
+#define _Alpha 1.0
+#endif
+float4 main(float4 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float4 c = tex2D(_MainTex, texcoord.xy) * color;
+    c.a *= _Alpha;
+    c *= _Color;
+#ifdef PREMULTIPLYALPHA_ON
+    c.rgb *= c.a;
+#endif
+    return c;
+}

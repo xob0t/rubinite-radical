@@ -1,0 +1,41 @@
+// Sprites/SpriteHDR's vertex program (the game's DXBC): the vertex colour times _Color and _RendererColor, the
+// position flipped by _Flip, snapped to pixels with PIXELSNAP_ON. Sprites/Default's behaviour.
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__RendererColor
+uniform float4 _RendererColor;
+#else
+#define _RendererColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Flip
+uniform float2 _Flip;
+#else
+#define _Flip float2(1.0, 1.0)
+#endif
+#if defined(PIXELSNAP_ON) && defined(HAS__ScreenParams)
+uniform float4 _ScreenParams;
+#endif
+void main(float3 position : POSITION, float4 color : COLOR, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float4 o_color : COLOR0, out float2 o_texcoord : TEXCOORD0) {
+    float3 p = float3(position.xy * _Flip, position.z);
+    float4 w = unity_ObjectToWorld[0] * p.x;
+    w = unity_ObjectToWorld[1] * p.y + w;
+    w = unity_ObjectToWorld[2] * p.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+#if defined(PIXELSNAP_ON) && defined(HAS__ScreenParams)
+    float2 half_size = _ScreenParams.xy * 0.5;
+    c.xy = round(c.xy / c.w * half_size) / half_size * c.w;
+#endif
+    o_position = c;
+    o_color = color * _Color * _RendererColor;
+    o_texcoord = texcoord;
+}

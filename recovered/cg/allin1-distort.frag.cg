@@ -1,0 +1,43 @@
+// AllIn1SpriteShader with DISTORT_ON (and ATLAS_ON), as the game's DXBC computes it: the distortion texture's UV
+// (with ATLAS_ON scaled by the sprite's size in its atlas, 1 / (_MaxUV - _MinUV)) scrolled by
+// frac((_Time.x + _RandomSeed) * _DistortTex{X,Y}Speed) with the sign kept; its red, moved to -0.5..0.5 and times 0.2
+// and _DistortAmount, offsets the sprite's UV. Then texture times vertex colour, the alpha times _Alpha, all times
+// _Color. Straight alpha (the material's blend).
+uniform sampler2D _MainTex;
+uniform sampler2D _DistortTex;
+uniform float4 _Color;
+uniform float _Alpha;
+uniform float _DistortAmount;
+uniform float _DistortTexXSpeed;
+uniform float _DistortTexYSpeed;
+#ifdef HAS__RandomSeed
+uniform float _RandomSeed;
+#else
+#define _RandomSeed 0.0
+#endif
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef ATLAS_ON
+uniform float _MinXUV;
+uniform float _MaxXUV;
+uniform float _MinYUV;
+uniform float _MaxYUV;
+#endif
+float2 signed_frac(float2 v) {
+    float2 s = float2(v.x >= -v.x ? 1.0 : -1.0, v.y >= -v.y ? 1.0 : -1.0);
+    return s * frac(s * v);
+}
+float4 main(float4 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float2 scroll = signed_frac((_Time.x + _RandomSeed) * float2(_DistortTexXSpeed, _DistortTexYSpeed));
+    float2 duv = texcoord.zw;
+#ifdef ATLAS_ON
+    duv *= float2(1.0 / (_MaxXUV - _MinXUV), 1.0 / (_MaxYUV - _MinYUV));
+#endif
+    float d = (tex2D(_DistortTex, duv + scroll).r - 0.5) * 0.2 * _DistortAmount;
+    float4 c = tex2D(_MainTex, texcoord.xy + d) * color;
+    c.a *= _Alpha;
+    return c * _Color;
+}
