@@ -37,7 +37,9 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
 ==============================================================================
 Terminator 2D: NO FATE on Radical (https://github.com/xob0t/t2d-radical, MIT, (c) 2026 xob0t)
   Adapted standalone MIT components:
-  - scripts/locate.py, recovered/build.py, and recovered/passes/Platform.cs structure.
+  - recovered/build.py and recovered/passes/Platform.cs structure.
+  (scripts/locate.py now loads Radical's shared tools/port_locate.py, and the IL repair engine is Radical's
+  built-in tools/recovered/engine; neither is copied here.)
 ==============================================================================
 
 MIT License

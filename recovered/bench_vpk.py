@@ -6,7 +6,7 @@ Compiles RubCompat (RubFixes.cs + RubBench.cs) against the repaired PugTool.dll
 Radical's tools/recovered/vita.py so Track D0 gate 3 microbenchmarks can run
 directly on physical PS Vita hardware (192.168.1.139) with RADICAL_BENCH_ENTRY.
 
-Requires `recovered/build.py --arch armv7 --backend dn2cpp recover repair link`
+Requires `recovered/build.py --arch armv7 recover repair link`
 to have been run first so work/recovered/rewind/assemblies and
 work/recovered/armv7-release-dn2cpp/linked exist.
 """
@@ -107,7 +107,7 @@ def main(argv=None):
     ap.add_argument("--skip-vpk", action="store_true", help="only transpile and package, do not build VPK on green")
     args = ap.parse_args(argv)
 
-    radical = locate.radical()
+    radical = locate.radical(needs=("pipeline", "vita_target"))
     csc = find_csc()
     dotnet = find_dotnet(radical)
     dn2cpp = find_dn2cpp(radical)
@@ -116,7 +116,7 @@ def main(argv=None):
     rewind = REPO / "work" / "recovered" / "rewind" / "assemblies"
     linked = REPO / "work" / "recovered" / "armv7-release-dn2cpp" / "linked"
     if not (linked / "PugTool.dll").is_file() or not (rewind / "mscorlib.dll").is_file():
-        sys.exit("missing repaired assemblies; run recovered/build.py --arch armv7 --backend dn2cpp recover repair link first")
+        sys.exit("missing repaired assemblies; run recovered/build.py --arch armv7 recover repair link first")
 
     work = Path(args.work).resolve()
     if work.exists():
