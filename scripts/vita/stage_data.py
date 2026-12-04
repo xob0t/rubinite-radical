@@ -5,15 +5,16 @@ Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) scripts/vita/stage_data.py:
 same versioned publish and the same on-green verification, without T2D's texture pack and console parts.
 
     python -I scripts/vita/stage_data.py [--game "<Rubinite folder>"] [--schemas <radical>/work/typetrees]
-                                         [--fmod-events work/fmod/events.json] [--dry-run] [--force] [--keep N]
+                                         [--fmod-events <events.json>] [--dry-run] [--force] [--keep N]
 
 First the build identity check (recovered/build.py verify_build_pins, this repo's game pack): every file the pack pins
 must match a build it lists, by SHA-256. If it fails, nothing is read or sent. Then:
 - Rubinite_Data without Managed and Plugins (the Vita build runs the dn2cpp code in its eboot and FMOD through the
   port's managed shim) goes where the game pack's vita.data says, ux0:radical-data/rubinite/Data
-  (/opt/vita3k/data/Vita3K/ux0/radical-data/rubinite/Data on green). The port's FMOD events table
-  (recovered/build.py writes work/fmod/events.json from the game's banks) goes with it as
-  StreamingAssets/FmodData/events.json, where the shim looks on the Vita.
+  (/opt/vita3k/data/Vita3K/ux0/radical-data/rubinite/Data on green). The port's FMOD events table goes with it as
+  StreamingAssets/FmodData/events.json, where the shim looks on the Vita. This tool makes it from the verified install's
+  banks (recovered/build.py's export_fmod_events, into work/fmod/events.json), so it needn't run after a build;
+  --fmod-events sends a given table instead. Without banks or the given file it stops: the shim would have no events.
 - The 6000.3.23f1 schema (the game's; its built-in resources' 6000.3.19f1 has none and the engine uses 6000.3.23f1)
   goes to ux0:radical-data/rubinite/typetrees, beside the data: Radical's Vita host takes a typetrees folder beside
   the data folder over the shared ux0:radical-data/typetrees, which T2D's stager publishes with its own schemas only.
@@ -27,13 +28,23 @@ by file against the manifest sent with it (every name, size and SHA-256, and no 
 place by renaming a new link over the old one, under a lock on green per destination (Radical's vita.remote_lock), so
 a run never sees half of it. The newest --keep versions stay (2: the one in place and the one before it); older ones
 go unless a run holds one (a shared flock on <version>.hold). A destination whose version record (.radical-stage)
-matches is not sent again; --force sends it anyway.
+matches is not sent again; --force sends it anyway. When the version folder of that digest is already on green (a
+--force, or a link put back), it is checked against its manifest under the lock before the link names it; one that
+fails is replaced by the fresh verified copy, unless a run holds it (then nothing changes and this stops).
+
+Versions a run uses: a run reads one version from start to end. scripts/vita/run.py holds the Data and typetrees
+versions the links name (hold_published: under the destination's lock, a shared flock on <version>.hold by a process
+on green that lives as long as the run), and names those version folders to the game in RADICAL_DATA and
+RADICAL_SCHEMAS, so a publish while it runs neither changes its data nor deletes it. This is T2D's rule for its
+texture pack (t2d-radical scripts/vita/stage_data.py hold_texture_pack) and Radical's for the probes' pack
+(tools/texture-pack/stage.sh).
 
 Where it writes: only inside radical-data/rubinite/ on green. Nothing goes into a repository; the game folder is only
 read.
 """
 
 import argparse
+import contextlib
 import hashlib
 import io
 import json
@@ -180,12 +191,21 @@ def ssh(command, stdin=None, check=True):
 
 
 def publish_script(remote, version, tmp, keep=KEEP):
-    """Run under the lock, after the version folder is verified: the link goes over the destination in one rename.
-    Then old versions go, but the newest `keep` and every one a run holds (a shared flock on <version>.hold)."""
+    """Run under the lock, after the fresh copy `tmp` is verified: the version folder is put in place, then the link
+    goes over the destination in one rename. A version folder already there is verified against its own manifest
+    first: kept if it passes (the fresh copy goes), else replaced by the fresh copy, unless a run holds it (exit 4,
+    nothing changed). Then old versions go, but the newest `keep` and every one a run holds (a shared flock on
+    <version>.hold)."""
     q, v, t = shlex.quote(remote), shlex.quote(version), shlex.quote(tmp)
     name = shlex.quote(posixpath.basename(version))
     base = shlex.quote(posixpath.basename(remote))
-    return (f"set -e; if [ -e {v} ]; then rm -rf {t}; else mv -T {t} {v}; fi; "
+    return (f"set -e; if [ -e {v} ]; then "
+            f"if python3 -c {shlex.quote(VERIFY)} {v}; then rm -rf {t}; echo verified the existing {name}; "
+            f"else exec 7>>{v}.hold; if ! flock -n -x 7; then rm -rf {t}; "
+            f"echo {name} on green does not match its manifest and a run holds it, nothing was replaced >&2; exit 4; fi; "
+            f"mv -T {v} {v}.bad-$$; mv -T {t} {v}; rm -rf {v}.bad-$$; exec 7>&-; "
+            f"echo replaced {name}, which did not match its manifest, with the fresh copy; fi; "
+            f"else mv -T {t} {v}; fi; "
             f"ln -sfn {name} {q}.link-new && "
             f"if [ -d {q} ] && [ ! -L {q} ]; then mv -T {q} {q}.v-old-$$; fi; mv -T {q}.link-new {q}; "
             f"cd {shlex.quote(posixpath.dirname(remote))}; "
@@ -197,6 +217,88 @@ def publish_script(remote, version, tmp, keep=KEEP):
 
 def lock_name(remote):
     return "stage-" + remote[len(DEST) + 1:].replace("/", "-")
+
+
+# Run on green with LOCK and DEST: under the destination's lock, the version the link names is checked (a verified
+# version folder) and held with a shared flock on <version>.hold; the lock goes and the hold stays until stdin closes.
+HOLD = r"""
+set -e
+exec 8>"$LOCK"; flock -w 1800 8
+target=$(readlink "$DEST" || true)
+case "$target" in
+  *.v-*) ;;
+  *) echo "NOVERSION ${target:-none}"; exit 3 ;;
+esac
+version="$(dirname "$DEST")/$target"
+[ -f "$version/.radical-stage" ] || { echo "UNVERIFIED $target"; exit 3; }
+exec 9>>"$version.hold"; flock -s 9
+echo "HELD $target"
+flock -u 8; exec 8>&-
+exec cat >/dev/null
+"""
+
+
+def vita_path(remote):
+    """The Vita's path (ux0:...) of a folder on green under UX0."""
+    return "ux0:" + remote[len(UX0) + 1:]
+
+
+@contextlib.contextmanager
+def hold_published(remote):
+    """Holds the version a staged link names while the block runs, and yields its folder's Vita path
+    (ux0:radical-data/rubinite/Data.v-<digest>). A publish then neither changes what the run reads nor deletes it.
+    Exits if nothing verified is published there."""
+    remote = checked_dest(remote)
+    lock = f"{vita.REMOTE}/locks/{lock_name(remote)}.lock"
+    env = " ".join(f"{k}={shlex.quote(v)}" for k, v in (("LOCK", lock), ("DEST", remote)))
+    proc = subprocess.Popen(["ssh", HOST, f"mkdir -p {shlex.quote(vita.REMOTE)}/locks && {env} bash -c {shlex.quote(HOLD)}"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    line = proc.stdout.readline().decode("utf-8", "replace").split()
+    if len(line) != 2 or line[0] != "HELD" or not re.fullmatch(r"[A-Za-z0-9_]+\.v-[0-9a-f]{16}", line[1]):
+        proc.kill()
+        proc.wait()
+        sys.exit(f"nothing published to hold at {HOST}:{remote} ({' '.join(line) or 'no answer'}): stage it "
+                 "(scripts/vita/stage_data.py)")
+    try:
+        yield vita_path(posixpath.join(posixpath.dirname(remote), line[1]))
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def destinations(pack):
+    """(data folder, schemas folder) on green for the game pack's vita.data."""
+    data_remote = remote_dir(pack.vita.data)
+    if not data_remote.endswith("/Data"):
+        sys.exit(f"the pack's vita.data {pack.vita.data} doesn't end in /Data: the schemas go beside it")
+    return data_remote, checked_dest(posixpath.dirname(data_remote) + "/typetrees")
+
+
+def load_pack():
+    try:
+        pack = packs.load(REPO / "recovered", dict(os.environ, RUBINITE_PORT=str(REPO)))
+    except packs.PackError as e:
+        sys.exit(f"bad game pack: {e}")
+    if not pack.vita:
+        sys.exit("the game pack has no vita section")
+    return pack
+
+
+def fmod_events(given, game):
+    """The FMOD events table to send: `given` (which must exist), else made now from the verified install's banks."""
+    if given:
+        events = Path(given)
+        if not events.is_file():
+            sys.exit(f"no FMOD events table at {events}; nothing was sent")
+        return events
+    events = port_build.export_fmod_events(game)
+    if events is None or not Path(events).is_file():
+        sys.exit(f"no FMOD banks (Rubinite_Data/StreamingAssets/Master.bank) in {game} to make the events table from: "
+                 "the FMOD shim would have no events; nothing was sent")
+    return Path(events)
 
 
 def send(files, remote, dry_run, force=False, keep=KEEP):
@@ -243,8 +345,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--game", help="the Rubinite install (default: the pack's game.install)")
     ap.add_argument("--schemas", help="Radical's type-tree schemas folder (default: <Radical>/work/typetrees)")
-    ap.add_argument("--fmod-events", default=str(locate.WORK / "fmod" / "events.json"),
-                    help="the port's FMOD events table (recovered/build.py writes it)")
+    ap.add_argument("--fmod-events",
+                    help="an FMOD events table to send (default: made now from the install's banks, into "
+                         "work/fmod/events.json)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--keep", type=int, default=KEEP)
@@ -252,16 +355,8 @@ def main(argv=None):
     if a.keep < 1:
         sys.exit("--keep must be at least 1")
 
-    try:
-        pack = packs.load(REPO / "recovered", dict(os.environ, RUBINITE_PORT=str(REPO)))
-    except packs.PackError as e:
-        sys.exit(f"bad game pack: {e}")
-    if not pack.vita:
-        sys.exit("the game pack has no vita section")
-    data_remote = remote_dir(pack.vita.data)
-    if not data_remote.endswith("/Data"):
-        sys.exit(f"the pack's vita.data {pack.vita.data} doesn't end in /Data: the schemas go beside it")
-    schemas_remote = checked_dest(posixpath.dirname(data_remote) + "/typetrees")
+    pack = load_pack()
+    data_remote, schemas_remote = destinations(pack)
 
     game = Path(a.game or port_build.load_manifest()["game"]["install"]).resolve(strict=True)
     try:
@@ -271,14 +366,11 @@ def main(argv=None):
     print(f"build identity: {build_name} ({game})")
 
     files = data_files(game, game / "Rubinite_Data")
-    events = Path(a.fmod_events)
-    if events.is_file():
-        if any(n == FMOD_EVENTS_NAME for _, n in files):
-            sys.exit(f"the game's data already has {FMOD_EVENTS_NAME}")
-        files.append((events.resolve(strict=True), FMOD_EVENTS_NAME))
-        print(f"FMOD events table: {events}")
-    else:
-        print(f"no FMOD events table at {events}: the FMOD shim will have no events (run recovered/build.py first)")
+    events = fmod_events(a.fmod_events, game)
+    if any(n == FMOD_EVENTS_NAME for _, n in files):
+        sys.exit(f"the game's data already has {FMOD_EVENTS_NAME}")
+    files.append((events.resolve(strict=True), FMOD_EVENTS_NAME))
+    print(f"FMOD events table: {events}")
 
     schemas = Path(a.schemas) if a.schemas else RADICAL / "work" / "typetrees"
     schema_files = []
