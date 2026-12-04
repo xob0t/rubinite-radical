@@ -39,6 +39,14 @@ def reserved(args):
     return out
 
 
+def needs(args):
+    """The Radical APIs a build with these arguments uses: pipeline; port_helpers, since the pack names no
+    toolchain.engine and so gets Radical's built-in repair engine; vita_target for the PS Vita (--arch armv7)."""
+    own = args[:args.index("--")] if "--" in args else args
+    vita = "--arch=armv7" in own or any(a == "--arch" and b == "armv7" for a, b in zip(own, own[1:]))
+    return ("pipeline", "port_helpers") + (("vita_target",) if vita else ())
+
+
 def load_manifest():
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
@@ -168,7 +176,7 @@ def main(argv=None):
         if not args:
             return
 
-    radical_root = locate.radical(needs=("pipeline",), exe=False)
+    radical_root = locate.radical(needs=needs(args), exe=False)
     env = dict(os.environ)
     p = locate.port(required=False)
     if p is not None:

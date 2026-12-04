@@ -98,6 +98,10 @@ class GamePackTest(unittest.TestCase):
             {"format", "name", "game", "toolchain", "pass_sources", "vita", "assemblies"},
         )
 
+        # The repair engine is Radical's built-in tools/recovered/engine (port_helpers 1): the pack names none.
+        self.assertNotIn("engine", m["toolchain"])
+        self.assertFalse((REPO / "recovered" / "engine").exists())
+
         game = m["game"]
         self.assertEqual(game["scripting"], "mono")
         self.assertEqual(game["binary"], "Rubinite.exe")
@@ -182,6 +186,12 @@ class GamePackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build._game_dir_from_args(["--game="])
 
+    def test_wrapper_checks_the_apis_a_build_uses(self):
+        self.assertEqual(build.needs(["tools"]), ("pipeline", "port_helpers"))
+        self.assertEqual(build.needs(["--arch", "armv7", "all"]), ("pipeline", "port_helpers", "vita_target"))
+        self.assertEqual(build.needs(["--arch=armv7"]), ("pipeline", "port_helpers", "vita_target"))
+        self.assertEqual(build.needs(["--", "--arch", "armv7"]), ("pipeline", "port_helpers"))
+
     def test_verify_build_pins_on_steam_install(self):
         install = locate.default_game()
         if not (install / "Rubinite.exe").is_file():
@@ -192,9 +202,7 @@ class GamePackTest(unittest.TestCase):
         self.assertEqual(len(hashes), expected_count)
 
     def test_radical_pack_loader_accepts_manifest(self):
-        radical = locate._find("RADICAL_ROOT", "radical", "tools/recovered/build.py", required=False)
-        if radical is None:
-            self.skipTest("Radical checkout not found")
+        radical = locate.radical(needs=("pipeline", "vita_target", "port_helpers"), exe=False)
         pack_py = radical / "tools" / "recovered" / "pack.py"
         if not pack_py.is_file():
             self.skipTest("Radical tools/recovered/pack.py not found")

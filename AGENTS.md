@@ -12,6 +12,14 @@ This is the Rubinite port on [Radical](https://github.com/xob0t/radical), for PC
   - Vita texture/font/shader presets, LiveArea & 33/Steam-achievement Trophy recipes, browser VPK builder (`web/`), and the fight autoplay / coverage harness.
 - Anything generic goes in `xob0t/radical` (direct-Mono pack ingestion, `dn2cpp` x64+armv7 multi-assembly rooting, Unity `6000.3` serialization, `PlayerLoop`/Coroutines/Multi-Scene/`Instantiate`, `SpriteRenderer`/`Tilemap`/`SpriteMask`, uGUI/`RectTransform`/TMP, Box2D `Physics2D`, `Animator`/`PlayableDirector`, `ParticleSystem`, multi-subsound FSB5 audio, DXBC->Cg shader pipeline).
 - When Rubinite needs a new engine feature or hook, open one PR in `xob0t/radical` for the generic side and one PR here for Rubinite's side, naming each other.
+- Take Radical's shared port helpers instead of copying them (Radical's `docs/game-pack.md`, "Port helpers"): `scripts/locate.py` loads Radical's `tools/port_locate.py`, and the pack names no `toolchain.engine`, so the repair stage compiles Radical's built-in `tools/recovered/engine`. Don't bring back a local copy of either.
+
+## FMOD shim scope
+
+The FMOD Studio shim (`recovered/compat/Fmod*.cs`, `FmodRedirect`, `tools/fmod/`) stays frozen at what Rubinite's own code and data use: the events, parameters and calls the game's assemblies and scenes reach (`events.json`, the 124 redirected `fmodstudio` calls). It is not a general FMOD Studio runtime.
+- Don't add FMOD Studio features (DSP graphs, mixer snapshots, buses beyond what the game sets, automation, 3D panning models, programmer sounds) for their own sake. A new feature lands only with the game call or cue that needs it.
+- For a cue that is hard to reproduce (multi-instrument timelines, modulated or scattered sounds, tricky loop regions), prefer pre-unpacking it to plain sounds at build time, or a simple per-cue rewrite in `fmod_rules.py`, over growing the runtime.
+- Generic audio (FSB5 decoding, mixing, `AudioSource`) belongs in Radical; FMOD's event model stays here.
 
 ## Content & License Boundary
 
