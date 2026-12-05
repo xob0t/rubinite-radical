@@ -11,7 +11,10 @@ RubVideo reads:
   <out>/<clip>/NNN.jpg  the stills, one every --step seconds of the clip, --width wide
 
 The clips are the game's own (VP8 WebM in the .resource files next to the serialized files); ffmpeg decodes them.
-Nothing here is committed: the output goes under work/ and is staged with the game data (stage_data.py).
+The table doesn't need ffmpeg: the clips' lengths come from the VideoClip assets (UnityPy), so without ffmpeg, or when
+a clip fails to decode, that clip just has no stills and RubVideo keeps its timing (DemoEnd's trailer still ends, the
+Intro still waits out its clip). Nothing here is committed: the output goes under work/ and is staged with the game
+data (stage_data.py).
 
     python -I tools/video/video_rules.py [--game <install>] [--out work/video] [--step 2] [--width 640] [--quality 6]
 """
@@ -189,18 +192,26 @@ def tsv(table):
 
 
 def export(game, out, step=2.0, width=640, quality=6, ffmpeg=None):
-    """Writes out/videos.tsv, out/videos.json and the stills; returns the table (with a "summary")."""
+    """Writes out/videos.tsv, out/videos.json and the stills; returns the table (with a "summary"). Without ffmpeg
+    (or for a clip ffmpeg fails on) the table is still written, with no stills for those clips."""
     ffmpeg = ffmpeg or shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise RuntimeError("ffmpeg not found (the stills are decoded from the game's WebM clips with it)")
     data_dir = Path(game) / "Rubinite_Data"
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     clips, players = collect(data_dir)
     used = {p["clipKey"] for p in players if "clipKey" in p}
     table = {"version": 1, "step": step, "clips": {}, "players": []}
+    problems = []
+    if not ffmpeg:
+        problems.append("ffmpeg not found: no stills")
     for key, clip in sorted(clips.items(), key=lambda kv: kv[1]["name"]):
-        length, stills = extract_frames(data_dir, clip, out, step, width, quality, ffmpeg)
+        length = clip["frameCount"] / clip["frameRate"] if clip["frameRate"] > 0 else 0.0
+        stills = []
+        if ffmpeg:
+            try:
+                length, stills = extract_frames(data_dir, clip, out, step, width, quality, ffmpeg)
+            except Exception as e:  # noqa: BLE001 - a clip without stills still keeps its timing
+                problems.append(f"{clip['name']}: no stills ({type(e).__name__}: {e})")
         table["clips"][clip["name"]] = {"length": length, "frameRate": clip["frameRate"],
                                         "frameCount": clip["frameCount"], "width": clip["width"],
                                         "height": clip["height"], "stills": stills}
@@ -216,7 +227,7 @@ def export(game, out, step=2.0, width=640, quality=6, ffmpeg=None):
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     table["summary"] = {"clips": len(table["clips"]), "players": len(table["players"]),
                         "stills": sum(len(c["stills"]) for c in table["clips"].values()),
-                        "bytes": size, "unused clips": len(clips) - len(used)}
+                        "bytes": size, "unused clips": len(clips) - len(used), "problems": problems}
     return table
 
 

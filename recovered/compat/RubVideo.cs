@@ -10,13 +10,15 @@
 //   (DemoEnd's WaitTrailerEnd, VideoPlayerAudioSync's started) fire when the real game's would.
 // - The picture is the clip's stills, one every couple of seconds, which tools/video/video_rules.py extracts at port
 //   build time (videos.tsv and <clip>/NNN.jpg, staged with the data, never committed): drawn on the camera's far or
-//   near plane, or blitted into the target RenderTexture, as the VideoPlayer's render mode says. Only the current
-//   still is in memory.
+//   near plane (on the first sorting layer at the lowest order, or the last at the highest, so it is behind or in front
+//   of everything that camera draws), or blitted into the target RenderTexture, as the VideoPlayer's render mode says.
+//   Each player keeps one texture, GPU only (markNonReadable), which every still change decodes into in place.
 // - Where each player draws, its first clip, play on awake and looping come from the same table, matched by scene
 //   and GameObject path, since Radical doesn't read a VideoPlayer's serialized settings. A player playing on awake
 //   starts when its GameObject becomes active and stops when it goes inactive, as Unity's does.
-// - The table: RUBINITE_VIDEO (a folder holding videos.tsv), else StreamingAssets/RubVideo. Without one the players
-//   keep their timing and draw nothing.
+// - The table: RUBINITE_VIDEO (a folder holding videos.tsv), else StreamingAssets/RubVideo. The stager writes it
+//   even without ffmpeg (the lengths are the VideoClip assets'); then the clips have no stills and the players keep
+//   their timing and draw nothing. Without a table at all the lengths are 0.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -72,6 +74,7 @@ namespace RubCompat
         static readonly Dictionary<string, VideoClip> s_ClipObjects = new Dictionary<string, VideoClip>(StringComparer.Ordinal);
         static readonly Dictionary<string, RenderTexture> s_Targets = new Dictionary<string, RenderTexture>(StringComparer.Ordinal);
         static string s_Folder;
+        static double s_Step = 2.0;
         static bool s_Installed;
 
         public static void Install()
@@ -93,14 +96,18 @@ namespace RubCompat
             string table = System.IO.Path.Combine(folder, "videos.tsv");
             if (!File.Exists(table))
             {
-                Debug.Log("RubVideo: no stills (videos.tsv): VideoPlayers keep their timing and draw nothing");
+                Debug.Log("RubVideo: no videos.tsv: VideoPlayers have no clip lengths and draw nothing");
                 return;
             }
             s_Folder = folder;
             foreach (string line in File.ReadAllLines(table))
             {
                 string[] f = line.Split('\t');
-                if (f.Length >= 4 && f[0] == "clip")
+                if (f.Length >= 2 && f[0] == "step")
+                {
+                    s_Step = ParseDouble(f[1]);
+                }
+                else if (f.Length >= 4 && f[0] == "clip")
                 {
                     s_Clips[f[1]] = new ClipInfo {
                         name = f[1], length = ParseDouble(f[2]),
@@ -204,6 +211,7 @@ namespace RubCompat
 
         static void Start(State s)
         {
+            if (s.clipName == null) return;  // Unity's Play() with no clip does nothing: no prepare, no started
             if (!s.prepared)
             {
                 s.prepared = true;
@@ -257,20 +265,28 @@ namespace RubCompat
             if (s_Folder == null || s.config == null || s.clipName == null || !s_Clips.TryGetValue(s.clipName, out clip) ||
                 clip.stills.Length == 0)
                 return;
-            int index = clip.length > 0 ? (int)(s.time / clip.length * clip.stills.Length) : 0;
+            // Still i is the frame at i * step seconds (video_rules.py), shown until the next one's time.
+            int index = s_Step > 0 ? (int)Math.Floor(s.time / s_Step) : 0;
             index = Mathf.Clamp(index, 0, clip.stills.Length - 1);
             if (index == s.shownStill && s.texture != null) { KeepPlane(s); return; }
             byte[] bytes;
             try { bytes = File.ReadAllBytes(System.IO.Path.Combine(s_Folder, clip.stills[index])); }
             catch (Exception e) { Debug.LogWarning("RubVideo: " + e.Message); return; }
-            var tex = new Texture2D(2, 2, TextureFormat.RGB24, false);
-            if (!ImageConversion.LoadImage(tex, bytes, false))
+            // One texture a player: each still decodes into it in place (the old picture's GPU texture goes as the new
+            // one is made), and markNonReadable drops the decoded CPU copy once it is uploaded.
+            bool fresh = s.texture == null;
+            if (fresh) s.texture = new Texture2D(2, 2, TextureFormat.RGB24, false);
+            int w = s.texture.width, h = s.texture.height;
+            if (!ImageConversion.LoadImage(s.texture, bytes, true))
             {
-                UnityEngine.Object.Destroy(tex);
+                if (fresh) { UnityEngine.Object.Destroy(s.texture); s.texture = null; }
                 return;
             }
-            DropTexture(s);
-            s.texture = tex;
+            if (!fresh && (s.texture.width != w || s.texture.height != h) && s.sprite != null)
+            {
+                UnityEngine.Object.Destroy(s.sprite);
+                s.sprite = null;
+            }
             s.shownStill = index;
             switch (s.config.renderMode)
             {
@@ -312,14 +328,18 @@ namespace RubCompat
                 s.plane.AddComponent<SpriteRenderer>();
             }
             var sr = s.plane.GetComponent<SpriteRenderer>();
-            if (s.sprite != null) UnityEngine.Object.Destroy(s.sprite);
             bool far = s.config.renderMode == 0;
             float distance = far ? cam.farClipPlane * 0.98f : cam.nearClipPlane * 1.02f;
             float height = cam.orthographic ? cam.orthographicSize * 2f
                                             : 2f * distance * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
-            s.sprite = Sprite.Create(s.texture, new Rect(0, 0, s.texture.width, s.texture.height), new Vector2(0.5f, 0.5f),
-                                     s.texture.height / height);
+            float ppu = s.texture.height / height;
+            if (s.sprite == null || !Mathf.Approximately(s.sprite.pixelsPerUnit, ppu))
+            {
+                if (s.sprite != null) UnityEngine.Object.Destroy(s.sprite);
+                s.sprite = Sprite.Create(s.texture, new Rect(0, 0, s.texture.width, s.texture.height), new Vector2(0.5f, 0.5f), ppu);
+            }
             sr.sprite = s.sprite;
+            sr.sortingLayerID = EdgeSortingLayer(!far);
             sr.sortingOrder = far ? short.MinValue : short.MaxValue;
             s.plane.layer = FirstLayer(cam.cullingMask);
             s.plane.transform.SetParent(cam.transform, false);
@@ -342,6 +362,21 @@ namespace RubCompat
                 if (found == null) found = c;
             }
             return found ?? Camera.main;
+        }
+
+        // The first sorting layer (drawn first) or the last.
+        static int EdgeSortingLayer(bool last)
+        {
+            int best = 0, bestValue = 0;
+            bool any = false;
+            foreach (SortingLayer l in SortingLayer.layers)
+            {
+                if (any && (last ? l.value <= bestValue : l.value >= bestValue)) continue;
+                best = l.id;
+                bestValue = l.value;
+                any = true;
+            }
+            return best;
         }
 
         static void KeepPlane(State s)
@@ -422,8 +457,11 @@ namespace RubCompat
             if (name == s.clipName) return;
             s.clipName = name;
             s.time = 0;
-            s.prepared = false;
-            if (s.playing) { s.playing = false; HidePicture(s); }
+            s.shownStill = -1;
+            // Unity keeps playing, the new clip from its start (I2 Localize swaps a clip on a language change); a
+            // stopped player is unprepared until it plays or prepares again.
+            if (s.playing && name == null) VideoPlayer_Stop(self);
+            else if (!s.playing) s.prepared = false;
         }
 
         public static double VideoPlayer_get_time(VideoPlayer self) { State s = Get(self); return s != null ? s.time : 0.0; }
@@ -489,8 +527,10 @@ namespace RubCompat
     }
 
     // Steps every known VideoPlayer once a frame, starts play-on-awake ones as their GameObject becomes active and
-    // stops them as it goes inactive, and forgets destroyed ones. New players are looked for after each scene load
-    // and every 30 frames (prefabs instantiated later, menus).
+    // stops them as it goes inactive, and forgets destroyed ones. A player is known from the first redirected call on
+    // it, and the scene's are looked for after each scene load. Only a play-on-awake player that no script touches and
+    // that appears later (an instantiated prefab: the tutorial window) waits for the rescan every 30 frames, up to half
+    // a second late; scanning every frame (FindObjectsByType, inactive objects included) costs more than that is worth.
     public sealed class RubVideoDriver : MonoBehaviour
     {
         internal static bool rescan = true;
@@ -522,5 +562,6 @@ namespace RubCompat
                 if (active) RubVideo.Step(s);
             }
             if (gone) RubVideo.ForgetDestroyed();
-        }    }
+        }
+    }
 }
