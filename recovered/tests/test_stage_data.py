@@ -184,5 +184,125 @@ class Holds(unittest.TestCase):
         self.assertNotIn("--stage-request", cmd)
 
 
+class Console(unittest.TestCase):
+    """--console: the paths, what the agent's hashes are checked against, and the run inside the lock."""
+
+    def test_console_paths_need_no_vita_host(self):
+        pack = mock.Mock()
+        pack.vita.data = "ux0:radical-data/rubinite/Data"
+        # No Vita host in the environment or the local config: a console's paths come from the pack alone.
+        with mock.patch.dict(os.environ, {"RADICAL_VITA_HOST": "", "RADICAL_VITA_ROOT": ""}):
+            self.assertEqual(stage.console_destinations(pack),
+                             ("ux0:radical-data/rubinite/Data", "ux0:radical-data/rubinite/typetrees"))
+            for bad in ("ux0:radical-data/other/Data", "ux0:radical-data/rubinite/../x/Data", "ux0:radical-data/rubinite/D"):
+                pack.vita.data = bad
+                with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                    stage.console_destinations(pack)
+
+    def fake_console(self, tree, record=None, marker=b"m", hashes=None):
+        """A console with `tree` ({console path: {name: size}}) whose writes and agent fail the test, except `hash`
+        when hashes is given."""
+        c = mock.Mock(host="h")
+        for write in ("put", "put_bytes", "mkdirs", "remove", "rename", "rmdir", "remove_tree", "install", "cmd",
+                      "agent", "df", "ensure_agent"):
+            getattr(c, write).side_effect = AssertionError(f"{write} on the console")
+        if hashes is None:
+            c.hash.side_effect = AssertionError("hash on the console")
+        else:
+            c.hash.return_value = (hashes, [], 0.1)
+
+        def listing(folder):
+            names = tree.get(folder.rstrip("/"))
+            return None if names is None else [(n, False, s) for n, s in names.items()]
+        c.listing.side_effect = listing
+        c.get_or_none.side_effect = lambda p: (record.encode() if p.endswith(stage.RECORD) and record else
+                                               marker if p.endswith(stage.subst.REQUIRED_NAME) else None)
+        return c
+
+    def staged(self, d):
+        import hashlib
+        files = []
+        for name, data in (("level0", b"L" * 10), (stage.subst.REQUIRED_NAME, b"m")):
+            f = Path(d) / name.replace("/", "_")
+            f.write_bytes(data)
+            files.append((f, name))
+        m = stage.manifest(files)
+        sha = {n: hashlib.sha256(f.read_bytes()).hexdigest() for f, n in files}
+        return files, m, sha
+
+    def test_dry_run_probe_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            files, m, _ = self.staged(d)
+            dest = "ux0:radical-data/rubinite/Data"
+            # Nothing staged yet: it lists, says what is needed, and asks the agent for nothing.
+            c = self.fake_console({})
+            with mock.patch.object(stage, "console_device", return_value=mock.Mock(OWNER_FILE=".owner",
+                                                                                    plain_name=lambda n: True)):
+                stage.console_send(c, files, dest, dry_run=True)
+                # Already staged by size: reported as such, still without the agent.
+                c = self.fake_console({dest: {"level0": 10, stage.subst.REQUIRED_NAME: 1}}, record=m["digest"])
+                stage.console_send(c, files, dest, dry_run=True)
+
+    def test_staging_again_checks_the_live_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            files, m, sha = self.staged(d)
+            dest = "ux0:radical-data/rubinite/Data"
+            device = mock.Mock(OWNER_FILE=".owner", plain_name=lambda n: True)
+            with mock.patch.object(stage, "console_device", return_value=device):
+                tree = {dest: {"level0": 10, stage.subst.REQUIRED_NAME: 1}}
+                c = self.fake_console(tree, record=m["digest"], hashes={})
+                self.assertEqual(stage.console_staged(c, dest, m, dry_run=False), (True, ""))
+                # A file of another size, or a marker whose bytes changed, isn't staged.
+                c = self.fake_console({dest: {"level0": 9, stage.subst.REQUIRED_NAME: 1}}, record=m["digest"], hashes={})
+                self.assertFalse(stage.console_staged(c, dest, m, dry_run=False)[0])
+                c = self.fake_console(tree, record=m["digest"], marker=b"x", hashes={})
+                ok, why = stage.console_staged(c, dest, m, dry_run=False)
+                self.assertFalse(ok)
+                self.assertIn(stage.subst.REQUIRED_NAME, why)
+
+    def test_check_against_the_manifest(self):
+        m = {"digest": "d" * 64, "files": [{"name": "a", "size": 1, "sha256": "1" * 64},
+                                           {"name": "s/b", "size": 2, "sha256": "2" * 64}]}
+        meta = b"{}"
+        import hashlib
+        own = {stage.MANIFEST: (len(meta), hashlib.sha256(meta).hexdigest()), stage.RECORD: (65, "x"),
+               stage.console_device().OWNER_FILE: (10, "y")}
+        good = dict(own, **{"a": (1, "1" * 64), "s/b": (2, "2" * 64)})
+        self.assertEqual(stage.console_check(m, good, meta), [])
+        # A changed file, an extra one, a missing one and a different manifest all count.
+        self.assertEqual(stage.console_check(m, dict(good, a=(1, "0" * 64)), meta), ["a"])
+        self.assertEqual(stage.console_check(m, dict(good, c=(1, "3" * 64)), meta), ["c"])
+        self.assertEqual(stage.console_check(m, {k: v for k, v in good.items() if k != "s/b"}, meta), ["s/b"])
+        self.assertEqual(stage.console_check(m, good, b"[]"), [stage.MANIFEST])
+
+    def test_the_run_inside_the_lock_gets_absolute_paths(self):
+        a = mock.Mock(console="h", keep=2, schemas="sch", game=None, full=False, texture_pack=Path("pk"),
+                      dry_run=False, probe=False, force=True)
+        args = stage.console_args(a, Path("ev.json"))
+        self.assertEqual(args[:2], ["--console", "h"])
+        for flag, rel in (("--fmod-events", "ev.json"), ("--schemas", "sch"), ("--texture-pack", "pk")):
+            self.assertEqual(Path(args[args.index(flag) + 1]), Path(rel).resolve())
+        self.assertIn("--force", args)
+        self.assertNotIn("--full", args)
+        a.full = True
+        self.assertNotIn("--texture-pack", stage.console_args(a, Path("ev.json")))
+
+    def test_inside_lock_reads_either_receipt(self):
+        with mock.patch.dict(stage.os.environ, {"RADICAL_LOCKS": "vita-device"}, clear=True):
+            self.assertTrue(stage.inside_lock())
+        with mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "vita3k-4,vita-device"}, clear=True):
+            self.assertTrue(stage.inside_lock())
+        with mock.patch.dict(stage.os.environ, {"RADICAL_LOCKS": "vita3k-4"}, clear=True):
+            self.assertFalse(stage.inside_lock())
+
+    def test_option_misuse_stops_before_anything_is_read(self):
+        for argv in (["--only", "data"], ["--probe"], ["--console", "h", "--probe"],
+                     ["--console", "h", "--local", "x"]):
+            with mock.patch.object(stage, "load_pack") as load:
+                with self.assertRaises(SystemExit):
+                    stage.main(argv)
+                load.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

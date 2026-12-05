@@ -63,6 +63,26 @@ version, and a publish whose session drops while it checks a 3 GiB version under
   ends. The game gets the folders as `RADICAL_DATA` and `RADICAL_SCHEMAS`. Vita3K follows the Vita host's links on every open,
   so a run reading through `Data` would see a publish made while it runs; a held version isn't changed or deleted.
 
+**On a console** (`--console <host>`, adapted from t2d-radical's stager): the same two folders, as
+`ux0:radical-data/rubinite/Data` and `.../typetrees`, sent over vitacompanion's FTP with Radical's console tools
+(`tools/vita-console`). Each folder is staged inside that console's own lock (Radical's `lock.py run vita-device`,
+started with `device.wrapper_env(host)`), one at a time: the console agent says how much of `ux0:` is free first,
+the copy goes to `<dest>.v-<digest>.tmp-console`, the agent hashes every file there against the manifest, and
+Radical's `device.publish` renames it into place (a console has no links, so a run reads `Data` and `typetrees`
+themselves, with no stage request). An interrupted upload resumes. Staging again, a folder whose record already names
+the version counts as staged only if every file's size matches and the agent's hashes of `radical-textures/` and the
+marker do (for the schemas, every file); otherwise it is staged again. The console's paths come from the game pack's
+`vita.data` alone, so console staging needs no Vita host in the local config. `--dry-run` stays local;
+`--dry-run --probe` reads what the console has over FTP (each file's size) and writes nothing there: it doesn't ask
+the console agent, whose request is a file on the console, for the free space or for hashes.
+
+```
+RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --console <host> --schemas <radical main checkout>/work/typetrees
+```
+
+First staging (2026-12-04): the 140 slim files, 812.8 MiB, went at 1.6 MiB/s (about 8.5 min); the console hashed
+them in 171 s, none differing.
+
 ## Textures
 
 `tools/textures/build_pack.py` makes a texture substitution pack (Radical's `docs/texture-subst.md`) of the game's
