@@ -1,0 +1,274 @@
+// Rubinite's X-PostProcessing effects on the post-processing replacement: after-stack effects drawn with the game's own
+// Hidden/X-PostProcessing shaders, their parameters set as the game's renderers set them (the renderers themselves stay
+// rebased off PPv2 by the platform pass; their settings classes are kept, so profiles load them). PostFx.Install
+// registers them while post-processing is on.
+//   - RapidVignetteV2: PlagueRoot's opening and other vignettes (classic or coloured).
+//   - ColorReplace: replaces a colour within a range.
+//   - The glitches (memory and Mirra transitions): AnalogNoise, DigitalStripe, ImageBlock, ImageBlockV4, ScanLineJitter,
+//     TileJitter. Their clocks run on Time.deltaTime and their noise on UnityEngine.Random, as the game's, so a run
+//     under RADICAL_FIXED_DT draws them the same way each time.
+using System;
+using UnityEngine;
+using UnityEngine.Rendering.PostProcessing;
+using XPostProcessing;
+
+namespace RubCompat
+{
+    abstract class XEffect<T> : PostFxEffect where T : PostProcessEffectSettings
+    {
+        readonly string m_ShaderName;
+        Material m_Material;
+
+        protected XEffect(string shader) { m_ShaderName = shader; }
+
+        public override Type SettingsType { get { return typeof(T); } }
+        public override PostProcessEffectSettings CreateSettings() { return ScriptableObject.CreateInstance<T>(); }
+        public override ParameterOverride[] Parameters(PostProcessEffectSettings settings) { return Of((T)settings); }
+        public override bool IsActive(PostProcessEffectSettings blended) { return blended.enabled.value && Active((T)blended); }
+
+        // RUBINITE_POSTFX_TEST: the class's own defaults, every parameter overridden and the effect enabled.
+        public override PostProcessEffectSettings TestSettings()
+        {
+            T s = ScriptableObject.CreateInstance<T>();
+            foreach (ParameterOverride p in Of(s))
+                if (p != null) p.overrideState = true;
+            s.enabled.value = true;
+            return s;
+        }
+
+        protected abstract ParameterOverride[] Of(T s);
+        protected virtual bool Active(T s) { return true; }
+        protected abstract int Setup(T s, Material m, RenderTexture src);  // the pass to draw
+
+        public override void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst)
+        {
+            if (m_Material == null)
+            {
+                Shader shader = Shader.Find(m_ShaderName);
+                if (shader == null) return;
+                m_Material = new Material(shader);
+            }
+            int pass = Setup((T)blended, m_Material, src);
+            PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, pass);
+        }
+
+        protected static void Keyword(Material m, string keyword, bool on)
+        {
+            if (on) m.EnableKeyword(keyword);
+            else m.DisableKeyword(keyword);
+        }
+    }
+
+    sealed class RapidVignetteV2Effect : XEffect<RapidVignetteV2>
+    {
+        public RapidVignetteV2Effect() : base("Hidden/X-PostProcessing/RapidVignetteV2") { }
+
+        protected override ParameterOverride[] Of(RapidVignetteV2 s)
+        {
+            return new ParameterOverride[] { s.enabled, s.vignetteType, s.vignetteIndensity, s.vignetteSharpness, s.vignetteCenter, s.vignetteColor, s.grident1 };
+        }
+
+        protected override int Setup(RapidVignetteV2 s, Material m, RenderTexture src)
+        {
+            m.SetFloat("_VignetteIndensity", s.vignetteIndensity.value);
+            m.SetFloat("_VignetteSharpness", s.vignetteSharpness.value);
+            m.SetVector("_VignetteCenter", s.vignetteCenter.value);
+            if (s.vignetteType.value == VignetteType.ColorMode) m.SetColor("_VignetteColor", s.vignetteColor.value);
+            return (int)s.vignetteType.value;
+        }
+    }
+
+    sealed class ColorReplaceEffect : XEffect<ColorReplace>
+    {
+        public ColorReplaceEffect() : base("Hidden/X-PostProcessing/ColorReplace") { }
+
+        protected override ParameterOverride[] Of(ColorReplace s)
+        {
+            return new ParameterOverride[] { s.enabled, s.FromColor, s.ToColor, s.Range, s.Fuzziness };
+        }
+
+        protected override int Setup(ColorReplace s, Material m, RenderTexture src)
+        {
+            m.SetColor("_FromColor", s.FromColor.value);
+            m.SetColor("_ToColor", s.ToColor.value);
+            m.SetFloat("_Range", s.Range.value);
+            m.SetFloat("_Fuzziness", s.Fuzziness.value);
+            return 0;
+        }
+    }
+
+    sealed class GlitchAnalogNoiseEffect : XEffect<GlitchAnalogNoise>
+    {
+        float m_Time;
+
+        public GlitchAnalogNoiseEffect() : base("Hidden/X-PostProcessing/Glitch/AnalogNoise") { }
+
+        protected override ParameterOverride[] Of(GlitchAnalogNoise s)
+        {
+            return new ParameterOverride[] { s.enabled, s.NoiseSpeed, s.NoiseFading, s.LuminanceJitterThreshold };
+        }
+
+        protected override int Setup(GlitchAnalogNoise s, Material m, RenderTexture src)
+        {
+            m_Time += Time.deltaTime;
+            if (m_Time > 100f) m_Time = 0f;
+            m.SetVector("_Params", new Vector4(s.NoiseSpeed.value, s.NoiseFading.value, s.LuminanceJitterThreshold.value, m_Time));
+            return 0;
+        }
+    }
+
+    sealed class GlitchDigitalStripeEffect : XEffect<GlitchDigitalStripe>
+    {
+        Texture2D m_Noise;
+        Color32[] m_Pixels;
+
+        public GlitchDigitalStripeEffect() : base("Hidden/X-PostProcessing/Glitch/DigitalStripe") { }
+
+        protected override ParameterOverride[] Of(GlitchDigitalStripe s)
+        {
+            return new ParameterOverride[] { s.enabled, s.intensity, s.frequncy, s.stripeLength, s.noiseTextureWidth, s.noiseTextureHeight,
+                                             s.needStripColorAdjust, s.StripColorAdjustColor, s.StripColorAdjustIndensity };
+        }
+
+        static Color32 RandomColor()
+        {
+            return new Color32((byte)(UnityEngine.Random.value * 255f), (byte)(UnityEngine.Random.value * 255f),
+                               (byte)(UnityEngine.Random.value * 255f), (byte)(UnityEngine.Random.value * 255f));
+        }
+
+        // A new strip pattern every `frequncy` frames: runs of one random colour, a new colour where a draw passes the
+        // strip length.
+        void UpdateNoise(int frequency, int width, int height, float stripLength)
+        {
+            if (frequency > 0 && Time.frameCount % frequency != 0 && m_Noise != null) return;
+            width = Mathf.Max(1, width);
+            height = Mathf.Max(1, height);
+            if (m_Noise == null || m_Noise.width != width || m_Noise.height != height)
+            {
+                if (m_Noise != null) UnityEngine.Object.Destroy(m_Noise);
+                m_Noise = new Texture2D(width, height, TextureFormat.ARGB32, false);
+                m_Noise.wrapMode = TextureWrapMode.Clamp;
+                m_Noise.filterMode = FilterMode.Point;
+                m_Pixels = new Color32[width * height];
+            }
+            Color32 color = RandomColor();
+            for (int i = 0; i < m_Pixels.Length; i++)
+            {
+                if (UnityEngine.Random.value > stripLength) color = RandomColor();
+                m_Pixels[i] = color;
+            }
+            m_Noise.SetPixels32(m_Pixels);
+            m_Noise.Apply();
+        }
+
+        protected override int Setup(GlitchDigitalStripe s, Material m, RenderTexture src)
+        {
+            UpdateNoise(s.frequncy.value, s.noiseTextureWidth.value, s.noiseTextureHeight.value, s.stripeLength.value);
+            m.SetFloat("_Indensity", s.intensity.value);
+            if (m_Noise != null) m.SetTexture("_NoiseTex", m_Noise);
+            Keyword(m, "NEED_TRASH_FRAME", s.needStripColorAdjust.value);
+            if (s.needStripColorAdjust.value)
+            {
+                m.SetColor("_StripColorAdjustColor", s.StripColorAdjustColor.value);
+                m.SetFloat("_StripColorAdjustIndensity", s.StripColorAdjustIndensity.value);
+            }
+            return 0;
+        }
+    }
+
+    sealed class GlitchImageBlockEffect : XEffect<GlitchImageBlock>
+    {
+        float m_Time = 1f;
+
+        public GlitchImageBlockEffect() : base("Hidden/X-PostProcessing/Glitch/ImageBlock") { }
+
+        protected override ParameterOverride[] Of(GlitchImageBlock s)
+        {
+            return new ParameterOverride[] { s.enabled, s.Fade, s.Speed, s.Amount, s.BlockLayer1_U, s.BlockLayer1_V, s.BlockLayer2_U, s.BlockLayer2_V,
+                                             s.BlockLayer1_Indensity, s.BlockLayer2_Indensity, s.RGBSplitIndensity, s.BlockVisualizeDebug };
+        }
+
+        protected override int Setup(GlitchImageBlock s, Material m, RenderTexture src)
+        {
+            m_Time += Time.deltaTime;
+            if (m_Time > 100f) m_Time = 0f;
+            m.SetVector("_Params", new Vector4(m_Time * s.Speed.value, s.Amount.value, s.Fade.value, 0f));
+            m.SetVector("_Params2", new Vector4(s.BlockLayer1_U.value, s.BlockLayer1_V.value, s.BlockLayer2_U.value, s.BlockLayer2_V.value));
+            m.SetVector("_Params3", new Vector4(s.RGBSplitIndensity.value, s.BlockLayer1_Indensity.value, s.BlockLayer2_Indensity.value, 0f));
+            return s.BlockVisualizeDebug.value ? 1 : 0;
+        }
+    }
+
+    sealed class GlitchImageBlockV4Effect : XEffect<GlitchImageBlockV4>
+    {
+        public GlitchImageBlockV4Effect() : base("Hidden/X-PostProcessing/Glitch/ImageBlockV4") { }
+
+        protected override ParameterOverride[] Of(GlitchImageBlockV4 s)
+        {
+            return new ParameterOverride[] { s.enabled, s.Speed, s.BlockSize, s.MaxRGBSplitX, s.MaxRGBSplitY };
+        }
+
+        protected override int Setup(GlitchImageBlockV4 s, Material m, RenderTexture src)
+        {
+            m.SetVector("_Params", new Vector4(s.Speed.value, s.BlockSize.value, s.MaxRGBSplitX.value, s.MaxRGBSplitY.value));
+            return 0;
+        }
+    }
+
+    sealed class GlitchScanLineJitterEffect : XEffect<GlitchScanLineJitter>
+    {
+        public GlitchScanLineJitterEffect() : base("Hidden/X-PostProcessing/Glitch/ScanLineJitter") { }
+
+        protected override ParameterOverride[] Of(GlitchScanLineJitter s)
+        {
+            return new ParameterOverride[] { s.enabled, s.JitterDirection, s.intervalType, s.frequency, s.JitterIndensity };
+        }
+
+        protected override int Setup(GlitchScanLineJitter s, Material m, RenderTexture src)
+        {
+            float frequency = s.frequency.value;
+            if (s.intervalType.value == IntervalType.Random) frequency = UnityEngine.Random.Range(0f, s.frequency.value);
+            Keyword(m, "USING_FREQUENCY_INFINITE", s.intervalType.value == IntervalType.Infinite);
+            float amount = 0.005f + Mathf.Pow(s.JitterIndensity.value, 3f) * 0.1f;
+            float threshold = Mathf.Clamp01(1f - s.JitterIndensity.value * 1.2f);
+            m.SetVector("_Params", new Vector4(amount, threshold, frequency, 0f));
+            return (int)s.JitterDirection.value;
+        }
+    }
+
+    sealed class GlitchTileJitterEffect : XEffect<GlitchTileJitter>
+    {
+        public GlitchTileJitterEffect() : base("Hidden/X-PostProcessing/Glitch/TileJitter") { }
+
+        protected override ParameterOverride[] Of(GlitchTileJitter s)
+        {
+            return new ParameterOverride[] { s.enabled, s.jitterDirection, s.intervalType, s.frequency, s.splittingDirection, s.splittingNumber,
+                                             s.amount, s.speed };
+        }
+
+        protected override int Setup(GlitchTileJitter s, Material m, RenderTexture src)
+        {
+            float frequency = s.frequency.value;
+            if (s.intervalType.value == IntervalType.Random) frequency = UnityEngine.Random.Range(0f, s.frequency.value);
+            Keyword(m, "USING_FREQUENCY_INFINITE", s.intervalType.value == IntervalType.Infinite);
+            Keyword(m, "JITTER_DIRECTION_HORIZONTAL", s.jitterDirection.value == Direction.Horizontal);
+            m.SetVector("_Params", new Vector4(s.splittingNumber.value, s.amount.value, s.speed.value * 100f, frequency));
+            return s.splittingDirection.value != Direction.Horizontal ? 1 : 0;
+        }
+    }
+
+    static class PostFxX
+    {
+        internal static void Register()
+        {
+            PostFxEffects.Register(new RapidVignetteV2Effect());
+            PostFxEffects.Register(new ColorReplaceEffect());
+            PostFxEffects.Register(new GlitchAnalogNoiseEffect());
+            PostFxEffects.Register(new GlitchDigitalStripeEffect());
+            PostFxEffects.Register(new GlitchImageBlockEffect());
+            PostFxEffects.Register(new GlitchImageBlockV4Effect());
+            PostFxEffects.Register(new GlitchScanLineJitterEffect());
+            PostFxEffects.Register(new GlitchTileJitterEffect());
+        }
+    }
+}

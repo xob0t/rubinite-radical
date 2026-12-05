@@ -37,7 +37,7 @@ namespace UnityEngine.Rendering.PostProcessing
         internal virtual void SetupUber(PostProcessEffectSettings blended, Material uber, RenderTexture src) { }
         // Diagnostics (RUBINITE_POSTFX_TEST): settings the effect is drawn with when forced on, values a profile of
         // the game uses; null for an effect that can't be forced.
-        internal virtual PostProcessEffectSettings TestSettings() { return null; }
+        public virtual PostProcessEffectSettings TestSettings() { return null; }
 
         internal PostProcessEffectSettings defaults, blended;
     }
