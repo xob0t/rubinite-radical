@@ -145,7 +145,8 @@ class Anchors:
     def __init__(self, loads):
         self.points = [(0, "start", FIRST_SCENE, 1)]
         seen = {}
-        for f, name in sorted(loads):
+        # By frame only, stably: loads in the same frame (SceneTransition, then the level) keep the log's order.
+        for f, name in sorted(loads, key=lambda load: load[0]):
             seen[name] = seen.get(name, 0) + 1
             if name in TRANSIENT_SCENES:
                 continue

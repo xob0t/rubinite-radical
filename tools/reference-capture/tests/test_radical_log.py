@@ -8,9 +8,11 @@ from contextlib import redirect_stderr
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from capture import parse_radical_log  # noqa: E402
+from capture import Anchors, parse_radical_log  # noqa: E402
 
 # Shaped like radical.log: the first scene loads before frame 0, then a long stretch names no frame before two loads.
+# The tagged load lines are the ones Radical prints (its player::scene_load_log_line, checked by its
+# scene_lifetime_test): "... scripts) [frame N]" and "... scripts) [before frame 0]".
 LOG = """I scene    LoadScene(0 'GameStartup', mode=Single) -> handle 1 (3 GameObjects, 2 scripts){first}
 I progress frame 0 end: active scene 'GameStartup', 1 loaded
 I icall    #412 impl UnityEngine.SpriteMask::set_sprite_Injected(System.IntPtr,System.IntPtr) [frame 10428 LateUpdate] caller x
@@ -32,9 +34,16 @@ def parse(text):
 
 
 class ParseRadicalLog(unittest.TestCase):
+    def test_same_frame_loads_keep_the_log_order(self):
+        # Two scenes loading in one frame, in the log's order TitleMenu then HUD: the later one anchors the frames
+        # after. Sorting by (frame, name) would put HUD first and anchor them on TitleMenu.
+        anchors = Anchors([(0, "GameStartup"), (670, "SceneTransition"), (670, "TitleMenu"), (670, "HUD")])
+        self.assertEqual([p[1] for p in anchors.points], ["start", "GameStartup#1", "TitleMenu#1", "HUD#1"])
+        self.assertEqual(anchors.of(700)[1], "HUD#1")
+
     def test_load_lines_that_name_their_frame(self):
-        loads, err = parse(LOG.format(first=" [before frame 0]", transition=" [frame 11402]", level=" [frame 11404]"))
-        self.assertEqual(loads, [(0, "GameStartup"), (11402, "SceneTransition"), (11404, "TutorialLevel")])
+        loads, err = parse(LOG.format(first=" [before frame 0]", transition=" [frame 11402]", level=" [frame 11402]"))
+        self.assertEqual(loads, [(0, "GameStartup"), (11402, "SceneTransition"), (11402, "TutorialLevel")])
         self.assertEqual(err, "")
 
     def test_untagged_loads_fall_back_and_warn(self):
