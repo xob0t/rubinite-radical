@@ -21,7 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <GameRef Include="Assembly-CSharp;InControl;FMODUnity;UnityEngine;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.ImageConversionModule;UnityEngine.ScreenCaptureModule;UnityEngine.UI;UnityEngine.InputLegacyModule;UnityEngine.UIModule" />
+    <GameRef Include="Assembly-CSharp;PugTool;InControl;FMODUnity;UnityEngine;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.ImageConversionModule;UnityEngine.ScreenCaptureModule;UnityEngine.UI;UnityEngine.InputLegacyModule;UnityEngine.UIModule" />
     <Reference Include="@(GameRef)">
       <HintPath>$(GameManaged)\%(Identity).dll</HintPath>
       <Private>false</Private>

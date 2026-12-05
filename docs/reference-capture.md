@@ -69,8 +69,13 @@ path and patches `UnityKeyboardProvider` only after the first scene has loaded. 
 - Frame 0 is the first frame of `GameStartup`, as in Radical.
 - Input: the keys of Radical's input script (`down`/`up`/`tap`, `end` releases everything) are added to InControl
   (`UnityKeyboardProvider.GetKeyIsPressed`/`AnyKeyIsPressed`) and to uGUI through a `BaseInput` override on every
-  input module: Return/Space is Submit, Escape is Cancel, WASD and the arrows are the axes. Mouse and touch read as
-  absent.
+  input module: Return/Space is Submit, Escape is Cancel, WASD and the arrows are the axes. The script's mouse buttons
+  (`mousedown`/`mouseup`) and position (`mouse x y`, window pixels from the bottom left) reach InControl's
+  `UnityMouseProvider` and `Input.mousePosition` (the game's keyboard controls attack with the left button and aim at
+  the mouse); uGUI still sees no mouse. Touch reads as absent.
+- Level warps: with `--calls <the run's RADICAL_TEST_CALLS file>`, each `RubCompat.RubTrace LoadLevel <build index>`
+  call loads the same level in the real game through `ApplicationCore.LoadLevel`, at the same anchored frame. Other
+  calls (the trace) are skipped.
 - **Frames are aligned on scene loads, not on absolute numbers.** The real game loads scenes at different frames
   than Radical (on route `r6` with `RADICAL_FIXED_DT=50`: TitleMenu at 732 vs 670, Prologue at 5522 vs 5402,
   TutorialLevel at 11562 vs 11404). So every Radical frame F, keys and shots alike, is rewritten as "the scene S that
@@ -100,7 +105,8 @@ python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label
 ```
 
 - `tools/reference-capture/routes/` holds the reference routes for Radical at `RADICAL_FIXED_DT=50` (`r6.txt`,
-  `explore2.txt`): each key at the real game's offset after a scene load, placed after Radical's own loads. Older route
+  `explore2.txt`, `tutorial-start.txt`; `beast-fight.txt` with `beast-fight-calls.txt`, a warp to BeastLevel and the
+  first boss fight, captured with `--calls`): each key at the real game's offset after a scene load, placed after Radical's own loads. Older route
   files timed for `RADICAL_FIXED_DT=1` put the Prologue walk ~970 frames late at `=50` (the Prologue then lasts ~6970
   frames instead of ~6000), which looks like an engine regression and isn't.
 - The game comes from `--game`, else `RUBINITE_GAME`, else the game pack's `game.install`. The .NET SDK comes from
@@ -115,7 +121,7 @@ python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label
 
 ## Limits
 
-- Only keys are replayed: an input script that uses pads, the mouse, text, focus or close is refused.
+- Only keys and the mouse are replayed: an input script that uses pads, text, focus or close is refused.
 - The real game's physics, loading and timing are its own, so a route tuned for Radical can drift: on `r6` the real
   game is still in TutorialLevel's opening dialogue at Radical's frame 14999, which needs Return to advance.
   Content-matched pairs (`--pair`) cover spots that both reach at different times.

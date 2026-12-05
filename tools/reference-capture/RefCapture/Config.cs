@@ -25,7 +25,7 @@ namespace RefCapture
         public string Anchor;
         public int Offset;
         public int Frame = -1; // resolved absolute frame, -1 until the anchor loads
-        public string Verb;     // key: "down"/"up"; shot: the file name; quit: "quit"
+        public string Verb;     // key: "down"/"up"; shot: the file name; quit: "quit"; load: the level name
         public string Key;
         public int Line;
     }
@@ -41,6 +41,7 @@ namespace RefCapture
         public readonly List<Anchored> Keys = new List<Anchored>();
         public readonly List<Anchored> Shots = new List<Anchored>();
         public readonly List<Anchored> Quits = new List<Anchored>();
+        public readonly List<Anchored> Loads = new List<Anchored>();
 
         public static Config Load(string path)
         {
@@ -68,6 +69,10 @@ namespace RefCapture
                     case "shot":
                         Need(t, 4, n);
                         c.Shots.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Line = n });
+                        break;
+                    case "load":
+                        Need(t, 4, n);
+                        c.Loads.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Line = n });
                         break;
                     case "quit":
                         Need(t, 3, n);

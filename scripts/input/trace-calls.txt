@@ -1,0 +1,3 @@
+# TEST-ONLY: RubTrace state lines every 30 frames (recovered/compat/RubTrace.cs).
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i)"
+frame 2 call RubCompat.RubTrace Install 30

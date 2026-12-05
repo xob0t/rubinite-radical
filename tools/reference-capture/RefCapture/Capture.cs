@@ -7,11 +7,15 @@
 //   - Mixpanel: MixpanelManager's constructor and Mixpanel's controller start-up are skipped (no analytics);
 //   - DataSaver.path_versionFolder -> the plan's sandbox: saves and settings never touch the player's real ones;
 //   - DataSaver.ApplyResolution -> windowed at the plan's size;
-//   - InControl's UnityKeyboardProvider.GetKeyIsPressed / AnyKeyIsPressed -> OR the scripted keys in.
+//   - InControl's UnityKeyboardProvider.GetKeyIsPressed / AnyKeyIsPressed -> OR the scripted keys in;
+//   - InControl's UnityMouseProvider.Update and Input.mousePosition -> the scripted mouse buttons (keys
+//     Mouse0..Mouse6) and position (the game's keyboard controls attack with the left button and aim at the mouse).
+//     Input.GetMouseButton is an internal call, which Harmony can't patch, so code that asks Unity directly sees no
+//     button.
 // The first sceneLoaded frame-locks the managed reads of unscaled time (UnscaledLock.cs) and creates the Driver, which
 // fixes time (Time.captureFramerate), keeps everything muted, feeds uGUI through a BaseInput override, counts frames,
-// takes the shots at the end of their frames (with how far the native wall clock drifted from game time since the
-// shot's anchor), and quits once the shots are written.
+// replays the route's level warps, takes the shots at the end of their frames (with how far the native wall clock
+// drifted from game time since the shot's anchor), and quits once the shots are written.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -107,7 +111,9 @@ namespace RefCapture
             int n = 0;
             n += Postfix(h, AccessTools.Method(typeof(UnityKeyboardProvider), "GetKeyIsPressed"), nameof(GetKeyIsPressedPostfix));
             n += Postfix(h, AccessTools.Method(typeof(UnityKeyboardProvider), "AnyKeyIsPressed"), nameof(AnyKeyIsPressedPostfix));
-            Log("patched " + n + " of 2 input methods");
+            n += Postfix(h, AccessTools.Method(typeof(UnityMouseProvider), "Update"), nameof(MouseUpdatePostfix));
+            n += Postfix(h, AccessTools.PropertyGetter(typeof(Input), "mousePosition"), nameof(MousePositionPostfix));
+            Log("patched " + n + " of 4 input methods");
         }
 
         static int Prefix(Harmony h, MethodBase target, string name)
@@ -158,6 +164,31 @@ namespace RefCapture
         static void GetKeyIsPressedPostfix(Key control, ref bool __result)
         {
             if (!__result && Plan.Keys.Count > 0 && KeyDown(control.ToString())) __result = true;
+        }
+
+        // In a class of their own so that nothing builds them before the first scene (Boot touches no Unity type).
+        static class MouseFields
+        {
+            // UnityMouseProvider.buttonPressed: 1, 2, 3 are the left, right and middle buttons, 10..13 the rest.
+            internal static readonly AccessTools.FieldRef<UnityMouseProvider, bool[]> Buttons =
+                AccessTools.FieldRefAccess<UnityMouseProvider, bool[]>("buttonPressed");
+            internal static readonly AccessTools.FieldRef<UnityMouseProvider, Vector2> Position =
+                AccessTools.FieldRefAccess<UnityMouseProvider, Vector2>("position");
+            internal static readonly int[] Slot = { 1, 2, 3, 10, 11, 12, 13 };
+        }
+
+        static void MouseUpdatePostfix(UnityMouseProvider __instance)
+        {
+            if (Plan.Keys.Count == 0) return;
+            bool[] pressed = MouseFields.Buttons(__instance);
+            for (int b = 0; b < MouseFields.Slot.Length; b++)
+                if (KeyDown("Mouse" + b)) pressed[MouseFields.Slot[b]] = true;
+            if (MousePosition(out Vector2 at)) MouseFields.Position(__instance) = at;
+        }
+
+        static void MousePositionPostfix(ref Vector3 __result)
+        {
+            if (Plan.Keys.Count > 0 && MousePosition(out Vector2 at)) __result = new Vector3(at.x, at.y, 0f);
         }
 
         static void AnyKeyIsPressedPostfix(ref bool __result)
@@ -214,7 +245,7 @@ namespace RefCapture
 
         static void Resolve(string anchor, int frame)
         {
-            foreach (var list in new[] { Plan.Keys, Plan.Shots, Plan.Quits })
+            foreach (var list in new[] { Plan.Keys, Plan.Shots, Plan.Quits, Plan.Loads })
                 foreach (Anchored a in list)
                     if (a.Frame < 0 && a.Anchor == anchor)
                         a.Frame = frame + a.Offset;
@@ -223,6 +254,8 @@ namespace RefCapture
         // Key state is a function of the frame number (whoever reads input first in a frame sees the same state): the
         // last resolved event of a key at or before the frame wins.
         static int keysFrame = int.MinValue;
+        static bool scriptedPosSet;
+        static Vector2 scriptedPos;
 
         internal static void UpdateKeys(int frame)
         {
@@ -230,9 +263,18 @@ namespace RefCapture
             keysFrame = frame;
             scriptedDown.Clear();
             var best = new Dictionary<string, int>();
+            int posFrame = int.MinValue;
             foreach (Anchored a in Plan.Keys)
             {
                 if (a.Frame < 0 || a.Frame > frame) continue;
+                if (a.Verb == "pos")
+                {
+                    if (a.Frame < posFrame) continue;
+                    posFrame = a.Frame;
+                    string[] xy = a.Key.Split(',');
+                    scriptedPos = new Vector2(float.Parse(xy[0], CultureInfo.InvariantCulture), float.Parse(xy[1], CultureInfo.InvariantCulture));
+                    continue;
+                }
                 if (best.TryGetValue(a.Key, out int at) && at > a.Frame) continue;
                 best[a.Key] = a.Frame;
                 scriptedDown[a.Key] = a.Verb == "down";
@@ -243,6 +285,17 @@ namespace RefCapture
         {
             UpdateKeys(CurrentFrame());
             return scriptedDown.TryGetValue(name, out bool d) && d;
+        }
+
+        // The scripted mouse position (window pixels from the bottom left, as Radical's script), once one is set.
+        internal static bool MousePosition(out Vector2 at)
+        {
+            UpdateKeys(CurrentFrame());
+            scriptedPosSet = false;
+            foreach (Anchored a in Plan.Keys)
+                if (a.Verb == "pos" && a.Frame >= 0 && a.Frame <= CurrentFrame()) { scriptedPosSet = true; break; }
+            at = scriptedPos;
+            return scriptedPosSet;
         }
 
         internal static bool KeyPressedThisFrame(string name, int frame)
@@ -350,10 +403,24 @@ namespace RefCapture
             if (f % 10 == 0)
                 foreach (BaseInputModule m in FindObjectsByType<BaseInputModule>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                     if (m.inputOverride != input) { m.inputOverride = input; Capture.Log("input override on " + m.GetType().Name + " '" + m.name + "'"); }
+            foreach (Anchored l in Capture.Plan.Loads)
+                if (l.Frame >= 0 && f >= l.Frame && l.Key == null) LoadLevel(l);
             lastFrame = f;
             if (!quitting && f >= Capture.Plan.MaxFrames) Quit("max_frames " + Capture.Plan.MaxFrames);
             foreach (Anchored q in Capture.Plan.Quits)
                 if (!quitting && q.Frame >= 0 && f >= q.Frame) Quit("quit at " + q.Anchor + "+" + q.Offset);
+        }
+
+        // A route's level warp (Radical's RubTrace.LoadLevel): the game's own ApplicationCore.LoadLevel, as there.
+        static void LoadLevel(Anchored l)
+        {
+            l.Key = "done";
+            try
+            {
+                Capture.Log("load " + l.Verb + " (" + l.Anchor + "+" + l.Offset + "): ApplicationCore.LoadLevel");
+                PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(l.Verb);
+            }
+            catch (Exception e) { Capture.Log("load " + l.Verb + " failed: " + e); }
         }
 
         static void MuteFmod(bool log)
@@ -414,6 +481,9 @@ namespace RefCapture
                 }
                 bool pending = false;
                 foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > f) { pending = true; break; }
+                // A route's level warp still to run (or still unresolved) keeps the run going: the shots taken so far may
+                // all come before it, and the run is about what follows it.
+                foreach (Anchored l in Capture.Plan.Loads) if (l.Key == null) { pending = true; break; }
                 if (!quitting && Capture.Plan.Quits.Count == 0 && !pending && Capture.Plan.Shots.Count > 0 && AllResolved())
                     Quit("all " + taken + " shots taken");
             }
