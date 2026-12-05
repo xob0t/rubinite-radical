@@ -35,6 +35,7 @@
           "Rubinite_Data/Managed/System.Core.dll": "ebf140bf5f8d49ccac20c14935625b0ae0a46c30aa4f90b2808f3b9678822470",
           "Rubinite_Data/Managed/UniTask.dll": "e8d2ac5916ab5bb51a9b3924280f067e46e43eccd6afc519ec26f02a342ac548",
           "Rubinite_Data/Managed/Unity.2D.PixelPerfect.dll": "b2eacff543857182a461c3de66d7b231e40a1a3254958aa2b2ec2ba7b13065d6",
+          "Rubinite_Data/Managed/Unity.2D.SpriteShape.Runtime.dll": "da212a4b2dcc37ad63f12faf156d3cfeb4b8e9e739ab4aae965ff0f428264d8a",
           "Rubinite_Data/Managed/Unity.2D.Tilemap.Extras.dll": "42f4f4ba5de793b9fd34524d2f238c9af3fc38650eb5b90746d9fab4df4c0c44",
           "Rubinite_Data/Managed/Unity.InternalAPIEngineBridge.004.dll": "1fcf82271ae9a9ee0db129414ea7f783964ababdc8a49b26fda2254c7bdae430",
           "Rubinite_Data/Managed/Unity.Postprocessing.Runtime.dll": "974883f128bc0d5f48458b749f97d0a62b7ce5a448da80358555ee149a338720",
@@ -174,6 +175,20 @@
         ],
         "unsafe": true,
         "new_assembly": true
+      }
+    },
+    {
+      "name": "Unity.2D.SpriteShape.Runtime",
+      "replacement": {
+        "sources": [
+          "compat/spriteshape/*.cs"
+        ],
+        "references": [
+          "mscorlib.dll",
+          "netstandard.dll",
+          "UnityEngine.CoreModule.dll",
+          "UnityEngine.SpriteShapeModule.dll"
+        ]
       }
     },
     {

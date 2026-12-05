@@ -28,9 +28,11 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
     tools/downgrade/perf_rules.py smooth_factor/binary_alpha/font_atlas_caps, tools/builder/textures.py
     target_size/resample, as of rubinite-vita commit ab4b882): tools/textures/rules.py. DXT1 with
     one-bit alpha (tools/builder/bc1a.py at ab4b882) is in Radical's tools/texture-subst/subst.py;
+  - The SpriteShape stand-in's serialized types (tools/downgrade/standins/SpriteShape.cs):
+      recovered/compat/spriteshape/SpriteShape.cs (its geometry generator is new);
   Planned MIT reuse in later milestones:
   - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
-  - SpriteShape and 2D Animation (`SpriteSkin`) managed stand-ins;
+  - 2D Animation (`SpriteSkin`) managed stand-in;
   - Vita menu & perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,
     `Perf3`/`Perf4`/`Perf9`, `compat/Render.cs`, `scene_rules.py`, `font_rules.py`),
     and LiveArea recipe;

@@ -27,6 +27,7 @@ REQUIRED_ACTIVE_ASSEMBLIES = {
     "Unity.Postprocessing.Runtime",
     "RubCompat",
     "Coffee.UIParticle",
+    "Unity.2D.SpriteShape.Runtime",
     "Assembly-CSharp",
     "Assembly-CSharp-firstpass",
     "PugTool",
@@ -59,7 +60,6 @@ MUST_BE_EXCLUDED = {
     "Unity.Burst",
     "Unity.Collections",
     "Unity.Mathematics",
-    "Unity.2D.SpriteShape.Runtime",
     "Unity.2D.Animation.Runtime",
     "com.rlabrecque.steamworks.net",
     "Mixpanel",
@@ -148,6 +148,13 @@ class GamePackTest(unittest.TestCase):
         self.assertFalse(uip.get("new_assembly", False))
         self.assertEqual(uip["sources"], ["compat/uiparticle/*.cs"])
         self.assertIn("Coffee.UIParticle", by_name["Assembly-CSharp"]["forbid"])
+
+        # Unity.2D.SpriteShape.Runtime is the port's managed generator (compat/spriteshape), not the game's Burst one;
+        # Assembly-CSharp still names it nowhere
+        ss = by_name["Unity.2D.SpriteShape.Runtime"]["replacement"]
+        self.assertFalse(ss.get("new_assembly", False))
+        self.assertEqual(ss["sources"], ["compat/spriteshape/*.cs"])
+        self.assertIn("Unity.2D.SpriteShape.Runtime", by_name["Assembly-CSharp"]["forbid"])
 
         # Post Processing v2 is the port's replacement, bound by Assembly-CSharp, which may name it again
         pp = by_name["Unity.Postprocessing.Runtime"]
