@@ -77,6 +77,36 @@ namespace UnityEngine.Rendering.PostProcessing
     }
 
     [Serializable]
+    public sealed class Grain : PostProcessEffectSettings
+    {
+        public BoolParameter colored = new BoolParameter { value = true };
+        public FloatParameter intensity = new FloatParameter { value = 0f };
+        public FloatParameter size = new FloatParameter { value = 1f };
+        public FloatParameter lumContrib = new FloatParameter { value = 0.8f };
+
+        internal override ParameterOverride[] GetParameters()
+        {
+            return new ParameterOverride[] { enabled, colored, intensity, size, lumContrib };
+        }
+    }
+
+    [Serializable]
+    public sealed class LensDistortion : PostProcessEffectSettings
+    {
+        public FloatParameter intensity = new FloatParameter { value = 0f };
+        public FloatParameter intensityX = new FloatParameter { value = 1f };
+        public FloatParameter intensityY = new FloatParameter { value = 1f };
+        public FloatParameter centerX = new FloatParameter { value = 0f };
+        public FloatParameter centerY = new FloatParameter { value = 0f };
+        public FloatParameter scale = new FloatParameter { value = 1f };
+
+        internal override ParameterOverride[] GetParameters()
+        {
+            return new ParameterOverride[] { enabled, intensity, intensityX, intensityY, centerX, centerY, scale };
+        }
+    }
+
+    [Serializable]
     public sealed class DepthOfField : PostProcessEffectSettings
     {
         public FloatParameter focusDistance = new FloatParameter { value = 10f };

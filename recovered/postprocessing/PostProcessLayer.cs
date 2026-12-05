@@ -6,9 +6,9 @@
 //     within blendDistance), skipped when the layer has no trigger or the volume no enabled collider;
 //   - blends each supported effect's parameters over its defaults, as PPv2's volume manager does (overridden
 //     parameters only, numbers and colours by weight, textures through Texture2DLerp, the rest switched);
-//   - draws the stack's effects in one Uber pass with the game's Uber shader, as PPv2's builtin stack does: Bloom (its
-//     pyramid drawn first with the Bloom shader), Vignette and ColorGrading (a strip LUT baked with Lut2DBaker when
-//     its parameters change); then the after-stack ones (registered by the port, PostFxEffects.Register), each a
+//   - draws the stack's effects in one Uber pass with the game's Uber shader, as PPv2's builtin stack does: Lens
+//     Distortion, Bloom (its pyramid drawn first with the Bloom shader), Vignette, Grain (a lookup baked with
+//     GrainBaker) and ColorGrading (a strip LUT baked with Lut2DBaker when its parameters change); then the after-stack ones (registered by the port, PostFxEffects.Register), each a
 //     full-screen triangle into a temporary target, as BlitFullscreenTriangle does.
 // Off (PostFxEffects.enabled false, the default until the port turns it on for the PC): the layer adds no image
 // effect to its camera and volumes don't register, so the camera renders as if there were no layer.
@@ -35,6 +35,9 @@ namespace UnityEngine.Rendering.PostProcessing
         // it drew from src) instead of drawing.
         public virtual bool InUber { get { return false; } }
         internal virtual void SetupUber(PostProcessEffectSettings blended, Material uber, RenderTexture src) { }
+        // Diagnostics (RUBINITE_POSTFX_TEST): settings the effect is drawn with when forced on, values a profile of
+        // the game uses; null for an effect that can't be forced.
+        internal virtual PostProcessEffectSettings TestSettings() { return null; }
 
         internal PostProcessEffectSettings defaults, blended;
     }
@@ -60,6 +63,17 @@ namespace UnityEngine.Rendering.PostProcessing
         public static string only;
         // Diagnostics (RUBINITE_POSTFX_TIMING=1): the layers log their main-thread time every 500 frames.
         public static bool timing;
+        // Diagnostics (set by the port from RUBINITE_POSTFX_TEST): effects (settings class names, comma-separated)
+        // drawn on every camera with a layer, with game values (PostFxEffect.TestSettings), whatever the volumes say.
+        public static string test;
+
+        internal static bool Forced(string name)
+        {
+            if (test == null) return false;
+            foreach (string n in test.Split(','))
+                if (n.Trim() == name) return true;
+            return false;
+        }
 
         internal static bool Allowed(string name)
         {
@@ -86,8 +100,10 @@ namespace UnityEngine.Rendering.PostProcessing
         {
             if (s_Builtins) return;
             s_Builtins = true;
+            Register(new LensDistortionEffect());
             Register(new BloomEffect());
             Register(new VignetteEffect());
+            Register(new GrainEffect());
             Register(new ColorGradingEffect());
         }
 
@@ -162,7 +178,8 @@ namespace UnityEngine.Rendering.PostProcessing
 
         static Material s_Uber;
         static Texture2D s_White;
-        static readonly string[] s_UberKeywords = { "BLOOM", "BLOOM_LOW", "VIGNETTE", "COLOR_GRADING_HDR_2D", "COLOR_GRADING_LDR_2D", "FINALPASS" };
+        static readonly string[] s_UberKeywords = { "DISTORT", "BLOOM", "BLOOM_LOW", "VIGNETTE", "GRAIN", "COLOR_GRADING_HDR_2D",
+                                                     "COLOR_GRADING_LDR_2D", "FINALPASS" };
 
         internal static Texture2D White
         {
@@ -259,6 +276,7 @@ namespace UnityEngine.Rendering.PostProcessing
         {
             PostFxEffects.EnsureBuiltins();
             GatherVolumes();
+            LogUndrawn();
             Texture current = src;
             string drawn = "";
             // The Uber pass: every active effect of it sets the one material up, then a single draw.
@@ -303,6 +321,32 @@ namespace UnityEngine.Rendering.PostProcessing
                 for (int i = 0; i < s_Volumes.Count; i++)
                     vols += (i > 0 ? ", " : "") + s_Volumes[i].name + " (" + s_Volumes[i].profileRef.name + ", " + s_Weights[i] + ")";
                 Debug.Log("PostProcessLayer on '" + name + "': " + (drawn.Length > 0 ? drawn : "nothing") + "; volumes: " + vols);
+            }
+        }
+
+        static readonly Dictionary<string, bool> s_Undrawn = new Dictionary<string, bool>();
+
+        // A line, once per profile and class, for an active effect of a volume this camera sees that the replacement
+        // doesn't draw (Depth of Field, the X-PostProcessing effects, ...).
+        static void LogUndrawn()
+        {
+            for (int i = 0; i < s_Volumes.Count; i++)
+            {
+                PostProcessProfile profile = s_Volumes[i].profileRef;
+                if (profile == null || profile.settings == null) continue;
+                for (int j = 0; j < profile.settings.Count; j++)
+                {
+                    PostProcessEffectSettings fx = profile.settings[j];
+                    if (fx == null || !fx.active || !fx.enabled.value) continue;
+                    Type type = fx.GetType();
+                    bool drawn = false;
+                    for (int k = 0; k < PostFxEffects.list.Count && !drawn; k++) drawn = PostFxEffects.list[k].SettingsType == type;
+                    if (drawn) continue;
+                    string key = profile.name + "/" + type.FullName;
+                    if (s_Undrawn.ContainsKey(key)) continue;
+                    s_Undrawn[key] = true;
+                    Debug.Log("PostFx: profile '" + profile.name + "' uses " + type.FullName + ", which the replacement doesn't draw");
+                }
             }
         }
 
@@ -394,6 +438,17 @@ namespace UnityEngine.Rendering.PostProcessing
                         target[p].BlendTo(from[p], t);
                         target[p].overrideState = true;
                     }
+                    any = true;
+                }
+            }
+            if (PostFxEffects.Forced(effect.SettingsType.Name))
+            {
+                PostProcessEffectSettings forced = effect.TestSettings();
+                if (forced != null)
+                {
+                    ParameterOverride[] from = effect.Parameters(forced);
+                    for (int p = 0; p < target.Length && p < from.Length; p++)
+                        if (from[p] != null && from[p].overrideState) target[p].CopyFrom(from[p]);
                     any = true;
                 }
             }
