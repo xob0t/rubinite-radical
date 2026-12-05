@@ -24,6 +24,9 @@ subst = stage.subst
 _spec = importlib.util.spec_from_file_location("rubinite_build_pack_tex", REPO / "tools" / "textures" / "build_pack.py")
 build_pack = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build_pack)
+_spec = importlib.util.spec_from_file_location("rubinite_readable_audit", REPO / "tools" / "textures" / "readable_audit.py")
+audit = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(audit)
 
 
 class Rules(unittest.TestCase):
@@ -89,6 +92,77 @@ class Choice(unittest.TestCase):
             twice.write_text(json.dumps({"approved": [e, e]}), encoding="utf-8")
             with self.assertRaises(ValueError):
                 build_pack.load_allowlist(twice)
+
+
+def K(n):
+    return ("level1", n)
+
+
+class Audit(unittest.TestCase):
+    """readable_audit.resolve on a made-up scene: what a reader reaches, and where it fails closed."""
+
+    def setUp(self):
+        # Textures 1..9, each with a sprite 100+n. A boss (GameObject 10, renderer 11) under root 12 shows sprite 101;
+        # its animator plays clip 20 (sprite 102). A Combustion_Debuff (30) on the boss reads renderer 11.
+        self.readable = {K(n): {"file": "level1", "path_id": n, "name": f"t{n}", "size": 1, "inline": True}
+                         for n in range(1, 10)}
+        self.sprites = {K(100 + n): K(n) for n in range(1, 10)}
+        self.g = {"name": {K(10): "Boss", K(12): "Root", K(40): "Prop"},
+                  "parent": {K(110): (K(10), K(112)), K(112): (K(12), None), K(140): (K(40), None)},
+                  "sr": {K(11): (K(10), K(101)), K(41): (K(40), K(103))},
+                  "ps": {}, "anim": {K(15): (K(10), K(16))}, "ctrl": {K(16): [K(20)]}, "ovr": {},
+                  "clip": {K(20): [K(102)]}}
+        self.mbs = [{"k": K(30), "cls": "Combustion_Debuff", "go": K(10), "hits": [], "mrefs": [], "sr": K(11)}]
+        self.container = {}
+
+    def run_audit(self):
+        r = audit.resolve(self.readable, self.sprites, self.g, self.mbs, self.container)
+        return {e["path_id"] for e in r["approved"]}, r
+
+    def test_a_readers_renderer_and_its_clips_stay(self):
+        approved, r = self.run_audit()
+        self.assertNotIn(1, approved)  # the renderer's sprite
+        self.assertNotIn(2, approved)  # its animator's clip
+        self.assertIn(3, approved)     # a prop no reader reaches
+        self.assertEqual(r["unresolved"], [])
+
+    def test_scriptable_objects_a_reader_hierarchy_names_are_followed(self):
+        self.mbs += [{"k": K(31), "cls": "BossSkins", "go": K(10), "hits": [], "mrefs": [K(50)]},
+                     {"k": K(50), "cls": "SkinSet", "go": None, "hits": [], "mrefs": [K(51)]},
+                     {"k": K(51), "cls": "SkinSet", "go": None, "hits": [K(104)], "mrefs": []}]
+        approved, _ = self.run_audit()
+        self.assertNotIn(4, approved)
+
+    def test_an_unknown_renderer_keeps_its_readers_hierarchy(self):
+        self.mbs[0]["sr"] = None
+        approved, r = self.run_audit()
+        self.assertNotIn(1, approved)
+        self.assertNotIn(2, approved)
+        self.assertIn(3, approved)
+        self.assertTrue(any("isn't in the data" in u for u in r["unresolved"]))
+
+    def test_a_reader_on_no_gameobject_approves_nothing(self):
+        self.mbs[0]["sr"] = None
+        self.mbs[0]["go"] = None
+        approved, r = self.run_audit()
+        self.assertEqual(approved, set())
+        self.assertEqual(len(r["kept"]), 9)
+
+    def test_script_fields_outside_readers_are_kept_but_ui_images_arent(self):
+        self.mbs += [{"k": K(60), "cls": "ObjectPool", "go": None, "hits": [K(105)], "mrefs": []},
+                     {"k": K(61), "cls": "Image", "go": K(40), "hits": [K(106)], "mrefs": []}]
+        approved, r = self.run_audit()
+        self.assertNotIn(5, approved)
+        self.assertIn(6, approved)
+        self.assertTrue(any("ObjectPool" in u for u in r["unresolved"]))
+
+    def test_resources_and_unplayed_clips_are_kept(self):
+        self.container = {K(107): "fx/smoke"}
+        self.g["clip"][K(21)] = [K(108)]  # a clip no controller plays (Timeline)
+        approved, _ = self.run_audit()
+        self.assertNotIn(7, approved)
+        self.assertNotIn(8, approved)
+        self.assertIn(9, approved)
 
 
 class Trim(unittest.TestCase):
@@ -275,6 +349,15 @@ class Banks(unittest.TestCase):
         out, left_out = stage.unplayed_banks(self.files, self.events)
         self.assertEqual([n for _, n in out], ["StreamingAssets/Master.bank", "StreamingAssets/Licenses/Silver", "level0"])
         self.assertEqual(left_out, 20)
+
+    def test_a_clip_without_bankfile_plays_from_its_bank(self):
+        # FmodRuntime.Clip opens bankFile, else bank + ".bank": a clip naming only its bank keeps that bank in.
+        self.events.write_text(json.dumps({"clips": [{"bank": "Master", "bankFile": "Master.bank"},
+                                                     {"bank": "Queen&King", "bankFile": ""}]}), encoding="utf-8")
+        out, left_out = stage.unplayed_banks(self.files, self.events)
+        self.assertEqual([n for _, n in out], ["StreamingAssets/Master.bank", "StreamingAssets/Queen&King.bank",
+                                               "StreamingAssets/Licenses/Silver", "level0"])
+        self.assertEqual(left_out, 10)
 
     def test_refuses_a_table_whose_banks_the_data_hasnt(self):
         self.table("Master.bank", "Beast.bank")

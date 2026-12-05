@@ -23,8 +23,21 @@ sets it.
 What a renderer can show is taken broadly. A reader marks every readable texture that anything under its renderer's
 top-level GameObject can reference: sprites of SpriteRenderers, sprites the clips of its Animators (and their override
 controllers) set, and textures or sprites named by its MonoBehaviours' fields (found as object references in their
-raw bytes, so a script's sprite list counts too). A boss's sheets are read when its Combustion_Debuff burns: they stay
-full. Every readable texture no reader reaches is approved.
+raw bytes, so a script's sprite list counts too), following those MonoBehaviours' references to other MonoBehaviours
+and ScriptableObjects, transitively. A boss's sheets are read when its Combustion_Debuff burns: they stay full.
+
+What it can't see, and how it fails closed (each case is listed in the output's "unresolved"):
+- A reader whose renderer the data doesn't name (a userSR or shape.spriteRenderer a script sets at run time): every
+  readable texture under the reader's own top-level GameObject is kept. A reader on no GameObject approves nothing.
+- Sprites a script hands a renderer at run time from somewhere else: a texture or sprite any MonoBehaviour or
+  ScriptableObject field names, outside a reader's hierarchy, is kept (the audit can't tell where a script sends it),
+  except uGUI's Image and RawImage, which only draw theirs.
+- Sprites loaded by path: a texture or sprite in the Resources container (Resources.Load) is kept.
+- Clips no Animator's controller plays (Timeline tracks, clips a script plays): their sprites' textures are kept.
+- Calls the IL scan can't see, through UnityEvent persistent calls or reflection: a UnityEvent's object argument is a
+  field reference of its MonoBehaviour, so the rules above keep it; a reflected call to a pixel reader is assumed not to
+  exist (the scan found no reflection on Texture2D, Sprite or ParticleSystem members).
+Every readable texture none of this reaches is approved.
 
 Reads only the game folder. Takes about a minute with two processes.
 """
@@ -45,6 +58,8 @@ import locate  # noqa: E402
 
 READERS = ("ShapeTextureFollowSprite", "Combustion_Debuff")
 FONT_ASSET = "TMP_FontAsset"
+# Components that only draw the sprite they name (uGUI): their sprites are no script's to hand on.
+DRAW_ONLY = ("Image", "RawImage")
 SKIP = (".resS", ".resource", ".json", ".info", ".config")
 
 
@@ -93,10 +108,11 @@ def _pptrs(v, out):
 
 
 def scan_assets(job):
-    """Pass 1 of one file: its readable textures, sprites (their textures) and scripts (their class names)."""
+    """Pass 1 of one file: its readable textures, sprites (their textures), scripts (their class names), every
+    MonoBehaviour's key, and the Resources container's objects (globalgamemanagers' ResourceManager)."""
     data_dir, name = job
     env, ext = _load(data_dir, name)
-    readable, sprites, scripts = {}, {}, {}
+    readable, sprites, scripts, mb_keys, container = {}, {}, {}, set(), {}
     for o in env.objects:
         if o.assets_file.name != name:
             continue
@@ -114,19 +130,28 @@ def scan_assets(job):
         elif t == "MonoScript":
             d = o.read_typetree()
             scripts[k] = d["m_ClassName"]
-    return readable, sprites, scripts
+        elif t == "MonoBehaviour":
+            mb_keys.add(k)
+        elif t == "ResourceManager":
+            for entry in o.read_typetree()["m_Container"]:
+                path, ptr = (entry[0], entry[1]) if isinstance(entry, (list, tuple)) else (entry["first"], entry["second"])
+                r = _pptr(name, ext, ptr)
+                if r:
+                    container[r] = path
+    return readable, sprites, scripts, mb_keys, container
 
 
 def scan_refs(job):
     """Pass 2 of one file: the hierarchy, renderers, particle systems, animators and the MonoBehaviours that matter."""
-    data_dir, name, scripts, interesting = job
+    data_dir, name, scripts, interesting, mb_keys = job
     env, ext = _load(data_dir, name)
     index = {e: i + 1 for i, e in enumerate(ext)}
     patterns = {}
-    for f, pid in interesting:
-        fid = 0 if f == name.lower() else index.get(f)
-        if fid is not None:
-            patterns[struct.pack("<iq", fid, pid)] = (f, pid)
+    for keys, kind in ((mb_keys, "mb"), (interesting, "hit")):
+        for f, pid in keys:
+            fid = 0 if f == name.lower() else index.get(f)
+            if fid is not None:
+                patterns[struct.pack("<iq", fid, pid)] = (kind, (f, pid))
     out = {k: {} for k in ("name", "parent", "sr", "ps", "anim", "ctrl", "ovr", "clip")}
     out["mb"] = []
     for o in env.objects:
@@ -168,11 +193,13 @@ def scan_refs(job):
             cls = scripts.get(_ref(name, ext, *struct.unpack_from("<iq", raw, 16)), "?")
             n = struct.unpack_from("<i", raw, 28)[0]
             fields = 32 + n + (-n) % 4
-            hits = {patterns[raw[i:i + 12]] for i in range(fields, len(raw) - 11, 4) if raw[i:i + 12] in patterns}
-            rec = {"k": k, "cls": cls, "go": go, "hits": sorted(hits)}
+            found = [patterns[raw[i:i + 12]] for i in range(fields, len(raw) - 11, 4) if raw[i:i + 12] in patterns]
+            hits = sorted({r for kind, r in found if kind == "hit"})
+            mrefs = sorted({r for kind, r in found if kind == "mb" and r != k})
+            rec = {"k": k, "cls": cls, "go": go, "hits": hits, "mrefs": mrefs}
             if cls == "Combustion_Debuff":
                 rec["sr"] = _ref(name, ext, *struct.unpack_from("<iq", raw, fields))  # userSR
-            if hits or cls in READERS:
+            if hits or mrefs or cls in READERS:
                 out["mb"].append(rec)
     return out
 
@@ -181,21 +208,30 @@ def audit(data_dir, jobs=2):
     names = serialized_files(data_dir)
     with ProcessPoolExecutor(max_workers=jobs) as pool:
         first = list(pool.map(scan_assets, [(str(data_dir), n) for n in names]))
-    readable, sprites, scripts = {}, {}, {}
-    for r, s, c in first:
+    readable, sprites, scripts, mb_keys, container = {}, {}, {}, set(), {}
+    for r, s, c, m, res in first:
         readable.update(r)
         sprites.update(s)
         scripts.update(c)
+        mb_keys |= m
+        container.update(res)
     interesting = set(readable) | {k for k, tex in sprites.items() if tex in readable}
     with ProcessPoolExecutor(max_workers=jobs) as pool:
-        second = list(pool.map(scan_refs, [(str(data_dir), n, scripts, interesting) for n in names]))
+        second = list(pool.map(scan_refs, [(str(data_dir), n, scripts, interesting, mb_keys) for n in names]))
     g = {k: {} for k in ("name", "parent", "sr", "ps", "anim", "ctrl", "ovr", "clip")}
     mbs = []
     for s in second:
         for k in g:
             g[k].update(s[k])
         mbs += s["mb"]
+    return resolve(readable, sprites, g, mbs, container)
 
+
+def resolve(readable, sprites, g, mbs, container):
+    """The audit's verdict from what the passes found: {"approved", "kept", "readers", "unresolved"}. `readable`:
+    {key: entry}; `sprites`: {sprite key: texture key}; `g`: {"name", "parent", "sr", "ps", "anim", "ctrl", "ovr",
+    "clip"} by object key; `mbs`: MonoBehaviour records ({"k", "cls", "go", "hits", "mrefs"}, "sr" for a
+    Combustion_Debuff); `container`: {key: Resources path}. Keys are (lower-case file name, path ID)."""
     go_of_tr = {t: go for t, (go, _) in g["parent"].items()}
     parent = {go: go_of_tr.get(father) for go, father in g["parent"].values() if father}
     children = collections.defaultdict(list)
@@ -219,45 +255,85 @@ def audit(data_dir, jobs=2):
         return out
 
     def texture(r):
+        r = tuple(r)
         return r if r in readable else sprites.get(r) if sprites.get(r) in readable else None
 
     def clips(c, depth=0):
         if c in g["ctrl"]:
-            return g["ctrl"][c]
+            return list(g["ctrl"][c])
         if c in g["ovr"] and depth < 8:
             base, over = g["ovr"][c]
-            return clips(base, depth + 1) + over
+            return clips(base, depth + 1) + list(over)
         return []
+
+    by_key = {tuple(m["k"]): m for m in mbs}
+    on_go = collections.defaultdict(list)
+    for m in mbs:
+        if m["go"]:
+            on_go[tuple(m["go"])].append(m)
+
+    def script_hits(start):
+        """The texture references of the MonoBehaviours `start`, and of every MonoBehaviour or ScriptableObject they
+        reference, transitively."""
+        hits, seen, stack = set(), set(), list(start)
+        while stack:
+            m = stack.pop()
+            if tuple(m["k"]) in seen:
+                continue
+            seen.add(tuple(m["k"]))
+            hits |= {tuple(h) for h in m["hits"]}
+            stack += [by_key[tuple(r)] for r in m.get("mrefs", ()) if tuple(r) in by_key]
+        return hits
 
     refs = collections.defaultdict(set)
     for go, spr in g["sr"].values():
         if spr:
-            refs[go].add(spr)
+            refs[go].add(tuple(spr))
+    played = set()
     for go, c in g["anim"].values():
         for cl in clips(c):
-            refs[go] |= set(g["clip"].get(cl, ()))
-    for m in mbs:
-        if m["go"]:
-            refs[m["go"]] |= {tuple(h) for h in m["hits"]}
+            played.add(cl)
+            refs[go] |= {tuple(r) for r in g["clip"].get(cl, ())}
 
-    kept, readers = collections.defaultdict(set), []
+    kept, readers, unresolved = collections.defaultdict(set), [], []
+    reached_scripts = set()
+
+    def keep_root(root, why):
+        gos = under(root)
+        for x in gos:
+            for r in refs.get(x, ()):
+                t = texture(r)
+                if t:
+                    kept[t].add(why)
+        start = [m for x in gos for m in on_go.get(x, ())]
+        reached_scripts.update(tuple(m["k"]) for m in start)
+        for r in script_hits(start):
+            t = texture(r)
+            if t:
+                kept[t].add(why)
+
     by_go_ps = {ps_go: sr for ps_go, sr, _ in g["ps"].values()}
+    fail_closed = None
     for m in mbs:
         if m["cls"] not in READERS:
             continue
         sr = m.get("sr") if m["cls"] == "Combustion_Debuff" else by_go_ps.get(m["go"])
-        renderer = g["sr"].get(sr, (None,))[0]
-        where = f"{m['cls']} on '{g['name'].get(m['go'], '?')}' ({m['k'][0]})"
+        renderer = g["sr"].get(tuple(sr) if sr else None, (None,))[0]
+        where = f"{m['cls']} on '{g['name'].get(m['go'], '?')}' ({m['k'][0]} {m['k'][1]})"
         if renderer is None:
-            readers.append({"reader": where, "renderer": None})
+            if not m["go"]:
+                fail_closed = f"{where}: on no GameObject, so nothing it can read is known"
+                unresolved.append(fail_closed)
+                continue
+            root = top(tuple(m["go"]))
+            unresolved.append(f"{where}: its renderer isn't in the data (set at run time); everything under "
+                              f"'{g['name'].get(root, '?')}' is kept")
+            readers.append({"reader": where, "renderer": None, "root": g["name"].get(root, "?")})
+            keep_root(root, f"{where} (renderer unknown), under '{g['name'].get(root, '?')}'")
             continue
         root = top(renderer)
         readers.append({"reader": where, "renderer": g["name"].get(renderer, "?"), "root": g["name"].get(root, "?")})
-        for x in under(root):
-            for r in refs.get(x, ()):
-                t = texture(r)
-                if t:
-                    kept[t].add(f"{where}, under '{g['name'].get(root, '?')}'")
+        keep_root(root, f"{where}, under '{g['name'].get(root, '?')}'")
     for k, (go, _, tex) in g["ps"].items():
         t = texture(tex) if tex else None
         if t:
@@ -265,15 +341,42 @@ def audit(data_dir, jobs=2):
     for m in mbs:
         if m["cls"] == FONT_ASSET:
             for h in m["hits"]:
-                t = texture(tuple(h))
+                t = texture(h)
                 if t:
                     kept[t].add(f"an atlas of a TMP_FontAsset ({m['k'][0]} {m['k'][1]})")
+    # Fail closed on what the audit can't follow.
+    untraced = collections.defaultdict(set)
+    for m in mbs:
+        if m["cls"] in DRAW_ONLY or m["cls"] == FONT_ASSET or tuple(m["k"]) in reached_scripts:
+            continue
+        for h in m["hits"]:
+            t = texture(h)
+            if t:
+                untraced[t].add(m["cls"])
+                kept[t].add(f"a {m['cls']} names it ({m['k'][0]} {m['k'][1]}); where a script sends it isn't traced")
+    for r, path in container.items():
+        t = texture(r)
+        if t:
+            kept[t].add(f"loadable by path from Resources ('{path}')")
+    for cl, hits in g["clip"].items():
+        if cl in played:
+            continue
+        for h in hits:
+            t = texture(h)
+            if t:
+                kept[t].add(f"a clip no Animator's controller plays ({cl[0]} {cl[1]}): Timeline or a script")
+    if untraced:
+        unresolved.append(f"{len(untraced)} readable textures named by script fields outside every reader's "
+                          f"hierarchy ({', '.join(sorted({c for cs in untraced.values() for c in cs})[:12])}): kept")
+
     entry = lambda k: {key: readable[k][key] for key in ("file", "path_id", "name", "size", "inline")}  # noqa: E731
-    approved = sorted(set(readable) - set(kept))
+    approved = [] if fail_closed else sorted(set(readable) - set(kept))
     return {
         "approved": [entry(k) for k in approved],
-        "kept": [dict(entry(k), why=sorted(kept[k])[:4]) for k in sorted(kept)],
+        "kept": [dict(entry(k), why=sorted(kept[k])[:4]) for k in sorted(kept)]
+                + ([] if not fail_closed else [dict(entry(k), why=[fail_closed]) for k in sorted(set(readable) - set(kept))]),
         "readers": readers,
+        "unresolved": unresolved,
     }
 
 
@@ -292,14 +395,17 @@ def main(argv=None):
     doc = {
         "comment": "Readable Texture2Ds of Rubinite the port approves for texture substitution: nothing in the game "
                    "reads their pixels on the CPU (tools/textures/readable_audit.py wrote this; docs/vita.md, "
-                   "\"Readable textures\"). build_pack.py reads \"approved\" (file, path_id, name); \"kept\" and "
-                   "\"readers\" are the audit's record.",
+                   "\"Readable textures\"). build_pack.py reads \"approved\" (file, path_id, name); \"kept\", "
+                   "\"readers\" and \"unresolved\" (what it couldn't follow, kept) are the audit's record.",
         "build": build_name,
         **result,
     }
     a.out.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{len(result['approved'])} approved ({mib(result['approved']):.1f} MiB), {len(result['kept'])} kept "
-          f"({mib(result['kept']):.1f} MiB), {len(result['readers'])} readers: {a.out}")
+          f"({mib(result['kept']):.1f} MiB), {len(result['readers'])} readers, {len(result['unresolved'])} unresolved: "
+          f"{a.out}")
+    for u in result["unresolved"]:
+        print(f"  unresolved: {u}")
     return 0
 
 

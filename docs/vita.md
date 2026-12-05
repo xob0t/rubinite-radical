@@ -27,7 +27,7 @@ loads TitleMenu; frames 700 on show the title.
 ## The data
 
 `scripts/vita/stage_data.py` (adapted from t2d-radical's, MIT) puts `Rubinite_Data` without `Managed` and `Plugins`
-at `ux0:radical-data/rubinite/Data`, slim with the texture pack ("Textures", below: 746.0 MiB; `--full` sends the
+at `ux0:radical-data/rubinite/Data`, slim with the texture pack ("Textures", below: 747.0 MiB; `--full` sends the
 game's 3.9 GB as it is), the FMOD
 events table at `StreamingAssets/FmodData/events.json` inside it, and the `6000.3.23f1` schema at
 `ux0:radical-data/rubinite/typetrees`. Radical's Vita host looks each Unity version up in that folder beside the data
@@ -66,7 +66,7 @@ version, and a publish whose session drops while it checks a 3 GiB version under
 ## Textures
 
 `tools/textures/build_pack.py` makes a texture substitution pack (Radical's `docs/texture-subst.md`) of the game's
-Texture2Ds, 1777 of them, in about 60 s (8 minutes with `--jobs 2`):
+Texture2Ds, 1770 of them, in about 60 s (3 to 8 minutes with `--jobs 2`):
 
 ```
 RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py      # into work/textures/pack
@@ -109,20 +109,33 @@ EncodeTo*/ImageConversion, ReadPixels, Graphics.CopyTexture, SetPixel(s), Apply 
 
 What a reader's renderer can show is taken broadly: every readable texture that anything under the renderer's
 top-level GameObject references. That covers its SpriteRenderers' sprites, the clips of its Animators (override
-controllers too), and its MonoBehaviours' object references, found in their raw bytes. A tighter rule (the clips that
-animate the renderer itself) would free only 1.9 MiB more.
+controllers too), and its MonoBehaviours' object references, found in their raw bytes and followed through the
+MonoBehaviours and ScriptableObjects they name, transitively. A tighter rule (the clips that animate the renderer
+itself) would free only 1.9 MiB more.
 
-The result: **110 textures, 239.3 MiB, stay full.** The readable flags are deliberate. They are the burnable bosses'
+Where the audit can't see who reads a texture, it keeps it, and its output's "unresolved" says why:
+- A reader whose renderer isn't in the data (set at run time) keeps everything under its own top-level GameObject. A
+  reader on no GameObject approves nothing.
+- A texture or sprite named by a script field outside every reader's hierarchy stays: a script may hand it to a
+  renderer at run time, and the audit doesn't trace where. uGUI's Image and RawImage are the exception, since they only
+  draw theirs. In Rubinite this keeps 21 textures, named by ObjectPool, TimelineAsset, ActivationTrack, BehaviourTree,
+  RuleTile and others.
+- Textures and sprites in the Resources container (loadable by path) stay, and so do the sprites of clips no
+  Animator's controller plays (Timeline tracks, clips a script plays).
+- UnityEvent persistent calls carry their object arguments as field references, so the rule above covers them.
+  Reflection isn't followed: the IL scan found none on Texture2D, Sprite or ParticleSystem members.
+
+The result: **117 textures, 240.2 MiB, stay full.** The readable flags are deliberate. They are the burnable bosses'
 and Ruby's sprite sheets (Beast_Attack4 48.8 MiB, Beast_Opening 32.7, Beast_Execution 25.0, Alcina_Attack3 16.4,
-...), which Combustion_Debuff gives to the fire's particle shape. **46 are approved, 6.4 MiB**: smoke, the AllIn1
-colour ramps, the light fade circle, and a few one-off sprites (Beast_DeadBody, Ruby_Beg, ...). The builder cuts an
+...), which Combustion_Debuff gives to the fire's particle shape. **39 are approved, 5.4 MiB**: smoke, AllIn1 colour
+ramps, the light fade circle, and a few one-off sprites. The builder cuts an
 approved texture's inline texels out of a copy of its serialized file (`tools/textures/strip_inline.py`: its image
 data becomes 0 bytes, objects after it move down, and the copy is read back and checked object by object against the
 game's file). Radical takes such an asset as the pack's only in data bound to the pack.
 
 ### What the stager stages
 
-The pack: 52.9 MiB stored (LZ4), 256.6 MiB of texels (DXT1A 105.9, DXT5 98.0, DXT1 36.7, A8 12.3, RGBA8 3.8).
+The pack: 52.9 MiB stored (LZ4), 256.5 MiB of texels (DXT1A 105.8, DXT5 98.0, DXT1 36.7, A8 12.3, RGBA8 3.8).
 The stager leaves out what it stands in for and writes `radical-textures.required` (the manifest's SHA-256), so
 Radical runs that data only with that very pack:
 
@@ -132,10 +145,10 @@ Radical runs that data only with that very pack:
 | 45 `.resS` files only listed textures read (Radical never opens them) | -3072.5 |
 | 2 `.resource` files only VideoClips read (Radical plays no video) | -127.9 |
 | the video at the end of `resources.resource`, after its two AudioClips (`staging.json` "trimmed") | -58.9 |
-| the approved readable textures' inline texels, cut from 7 serialized files ("stripped") | -6.4 |
+| the approved readable textures' inline texels, cut from 4 serialized files ("stripped") | -5.4 |
 | the FMOD banks no clip of the events table names (`Queen&King.bank`, `Master.strings.bank`) | -2.4 |
 | the pack and its marker | +53.2 |
-| **staged** | **746.0** (812.8 before) |
+| **staged** | **747.0** (812.8 before) |
 
 The builder writes the cut copies (`stripped/`, `trimmed/`) beside the pack, and the stager sends them in place of the
 game's files after checking both against the SHA-256s the builder recorded. The video cut works because Radical reads
@@ -147,11 +160,11 @@ Before it stages, it checks every file right in `Rubinite_Data` against the size
 (`staging.json` "files"): what to leave out was worked out from those files, so a changed, missing or new file stops
 it. Names compare without letter case, as Radical opens them.
 
-### What's left (746.0 MiB)
+### What's left (747.0 MiB)
 
 | kind | MiB | how it could shrink | saving |
 |---|---|---|---|
-| readable sprite sheets the fire's particle shape reads | 239.3 | Option one: a small CPU copy of each sheet for the particle shape (an eighth of the size is plenty to place particles), once Radical has a ParticleSystem with shape textures. Option two: a port patch so Combustion_Debuff and ShapeTextureFollowSprite pass no texture, which changes the fire's emission shape. Radical draws no particles today, so neither changes a frame yet. | about 210 (the sheets go into the pack at 1024: about 25 MiB) |
+| readable sprite sheets the fire's particle shape reads, and textures the audit can't trace | 240.2 | Option one: a small CPU copy of each sheet for the particle shape (an eighth of the size is plenty to place particles), once Radical has a ParticleSystem with shape textures. Option two: a port patch so Combustion_Debuff and ShapeTextureFollowSprite pass no texture, which changes the fire's emission shape. Radical draws no particles today, so neither changes a frame yet. | about 210 (the sheets go into the pack at 1024: about 25 MiB) |
 | FMOD banks (FSB5 Vorbis, 48 kHz, 125 kbit/s on average) | 208.9 | drop the subsounds no clip plays (WitchCore 19.7, Memory 14.5, Ghost 2.1, ...), rewriting the FSB5 and the events table's indices. First check that no programmer instrument or audio table plays them | about 51 |
 | | | re-encode as lower-rate Vorbis (about 64 kbit/s, 32 kHz for SFX). This needs Radical's FSB5 reader to take setup headers other than FMOD's four, plus listening checks | about 100 more |
 | scene objects (level23 16.6, level35 11.5, level45 10.4, ...) | 116.5 | prune inactive objects nothing enables, as rubinite-vita's `scene_rules.py` did (199k objects). That rewrites scenes, so every reference has to be checked | 30-60 (a guess) |

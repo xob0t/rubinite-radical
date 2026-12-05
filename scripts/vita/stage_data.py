@@ -32,9 +32,10 @@ opens it, and the game's bytes it stands in for stay out:
   after its last AudioClip ("trimmed"), checked the same way.
 Data/radical-textures.required names the pack's manifest, so Radical runs that data only with that very pack (and
 only then takes an inline texture of 0 bytes as the one the pack was made from).
-Slim data also leaves out the FMOD banks no clip of the events table it sends names (Queen&King.bank and
-Master.strings.bank): the port's FMOD shim opens a bank file only to read a clip's subsound from it
-(Radical.Audio.CreateFsb5Clip), and answers loadBankFile by name from the table.
+Slim data also leaves out the FMOD banks no clip of the events table it sends plays from (a clip's bankFile, else its
+bank and ".bank", as FmodRuntime opens it: Queen&King.bank and Master.strings.bank): the port's FMOD shim opens a
+bank file only to read a clip's subsound from it (Radical.Audio.CreateFsb5Clip), and answers loadBankFile by name from
+the table.
 Checked first: the pack (every stored range's SHA-256, the manifest's against staging.json, the build the identity
 check found), and every file right in Rubinite_Data against the size and SHA-256 the pack's builder recorded
 ("files"): the lists of what to leave out hold only for those files, so another file, a missing one or a changed one
@@ -575,21 +576,28 @@ def fmod_events(given, game):
     return Path(events)
 
 
+def clip_bank_file(clip):
+    """The bank file a clip of the events table plays from, as FmodRuntime.Clip opens it: its bankFile, else its bank
+    and ".bank"; None for a clip that names neither."""
+    name = clip.get("bankFile") or (clip["bank"] + ".bank" if clip.get("bank") else None)
+    return name.replace("\\", "/").lower() if name else None
+
+
 def unplayed_banks(files, events):
     """`files` without the StreamingAssets/*.bank files no clip of the events table names (FmodRuntime opens a bank
     file only for a clip's subsound), and the bytes left out."""
     table = json.loads(Path(events).read_text(encoding="utf-8"))
-    named = {c["bankFile"].lower() for c in table["clips"] if c.get("bankFile")}
+    named = {b for b in (clip_bank_file(c) for c in table["clips"]) if b}
     if not named:
         sys.exit(f"{events} names no bank file: an events table this stager doesn't know")
     out, left_out = [], 0
     for f, name in files:
-        folder, _, base = name.rpartition("/")
-        if folder.lower() == "streamingassets" and base.lower().endswith(".bank") and base.lower() not in named:
+        folder, _, rest = name.partition("/")
+        if folder.lower() == "streamingassets" and rest.lower().endswith(".bank") and rest.lower() not in named:
             left_out += f.stat().st_size
             continue
         out.append((f, name))
-    missing = named - {n.rpartition("/")[2].lower() for _, n in files if n.lower().startswith("streamingassets/")}
+    missing = named - {n.partition("/")[2].lower() for _, n in files if n.lower().startswith("streamingassets/")}
     if missing:
         sys.exit(f"the events table names banks the data hasn't: {sorted(missing)[:3]}")
     return out, left_out

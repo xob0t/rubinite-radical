@@ -1,5 +1,5 @@
 {
- "comment": "Readable Texture2Ds of Rubinite the port approves for texture substitution: nothing in the game reads their pixels on the CPU (tools/textures/readable_audit.py wrote this; docs/vita.md, \"Readable textures\"). build_pack.py reads \"approved\" (file, path_id, name); \"kept\" and \"readers\" are the audit's record.",
+ "comment": "Readable Texture2Ds of Rubinite the port approves for texture substitution: nothing in the game reads their pixels on the CPU (tools/textures/readable_audit.py wrote this; docs/vita.md, \"Readable textures\"). build_pack.py reads \"approved\" (file, path_id, name); \"kept\", \"readers\" and \"unresolved\" (what it couldn't follow, kept) are the audit's record.",
  "build": "Steam build 26734516",
  "approved": [
   {
@@ -75,13 +75,6 @@
   {
    "file": "resources.assets",
    "path_id": 176,
-   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
-   "size": 256,
-   "inline": true
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 177,
    "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
    "size": 256,
    "inline": true
@@ -262,24 +255,10 @@
    "inline": true
   },
   {
-   "file": "sharedassets13.assets",
-   "path_id": 2,
-   "name": "Ruby_Beg",
-   "size": 46800,
-   "inline": true
-  },
-  {
    "file": "sharedassets22.assets",
    "path_id": 14,
    "name": "Smoke_2",
    "size": 1473120,
-   "inline": true
-  },
-  {
-   "file": "sharedassets4.assets",
-   "path_id": 106,
-   "name": "Ruby_CutScene_WakeUp_Default_WithBlanket",
-   "size": 461760,
    "inline": true
   },
   {
@@ -290,38 +269,10 @@
    "inline": true
   },
   {
-   "file": "sharedassets44.assets",
-   "path_id": 9,
-   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
-   "size": 256,
-   "inline": true
-  },
-  {
-   "file": "sharedassets44.assets",
-   "path_id": 10,
-   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
-   "size": 256,
-   "inline": true
-  },
-  {
-   "file": "sharedassets44.assets",
-   "path_id": 13,
-   "name": "Ruby_Death_LastFrameOnly",
-   "size": 8256,
-   "inline": true
-  },
-  {
    "file": "sharedassets6.assets",
    "path_id": 11,
    "name": "Particle_Scene_BlackSmoke",
    "size": 775680,
-   "inline": true
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 27,
-   "name": "Beast_DeadBody",
-   "size": 511680,
    "inline": true
   }
  ],
@@ -333,10 +284,23 @@
    "size": 1764,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
+   ]
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 177,
+   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
+   "size": 256,
+   "inline": true,
+   "why": [
+    "a ObjectPool names it (resources.assets 54934); where a script sends it isn't traced",
+    "a ObjectPool names it (resources.assets 54935); where a script sends it isn't traced",
+    "a ObjectPool names it (resources.assets 54936); where a script sends it isn't traced",
+    "a ObjectPool names it (resources.assets 54949); where a script sends it isn't traced"
    ]
   },
   {
@@ -346,10 +310,10 @@
    "size": 9856,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'"
    ]
   },
   {
@@ -359,10 +323,10 @@
    "size": 141312,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -372,7 +336,7 @@
    "size": 16544,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -382,10 +346,10 @@
    "size": 383040,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -395,10 +359,10 @@
    "size": 236544,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -408,10 +372,10 @@
    "size": 160000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -421,7 +385,9 @@
    "size": 67392,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
+    "a clip no Animator's controller plays (sharedassets10.assets 103): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets18.assets 37): Timeline or a script"
    ]
   },
   {
@@ -431,10 +397,10 @@
    "size": 17280,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -444,7 +410,10 @@
    "size": 35200,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
+    "a clip no Animator's controller plays (sharedassets26.assets 183): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets30.assets 38): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets4.assets 220): Timeline or a script"
    ]
   },
   {
@@ -454,7 +423,7 @@
    "size": 16544,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -464,10 +433,10 @@
    "size": 95256,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'"
    ]
   },
   {
@@ -477,10 +446,10 @@
    "size": 15288,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -490,10 +459,10 @@
    "size": 18304,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -503,10 +472,10 @@
    "size": 76032,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -516,10 +485,10 @@
    "size": 242880,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -529,7 +498,9 @@
    "size": 35200,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
+    "a clip no Animator's controller plays (sharedassets33.assets 122): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets33.assets 124): Timeline or a script"
    ]
   },
   {
@@ -539,10 +510,10 @@
    "size": 268320,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -552,7 +523,7 @@
    "size": 73728,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -562,10 +533,10 @@
    "size": 29400,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -575,7 +546,7 @@
    "size": 105264,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -585,7 +556,8 @@
    "size": 64896,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
+    "a clip no Animator's controller plays (sharedassets46.assets 13): Timeline or a script"
    ]
   },
   {
@@ -595,10 +567,10 @@
    "size": 81144,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -608,10 +580,10 @@
    "size": 71280,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -621,7 +593,7 @@
    "size": 110400,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -631,9 +603,9 @@
    "size": 1000000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level21), under 'Test'"
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level21 12173), under 'Test'"
    ]
   },
   {
@@ -643,10 +615,10 @@
    "size": 117504,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -656,10 +628,10 @@
    "size": 300811,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -669,10 +641,10 @@
    "size": 190464,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -682,10 +654,10 @@
    "size": 65988,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -695,10 +667,10 @@
    "size": 38640,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -708,10 +680,10 @@
    "size": 58320,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -721,10 +693,10 @@
    "size": 36720,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -734,8 +706,8 @@
    "size": 64960,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level25), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level25 7574), under 'Guardian'",
     "the particle system shape texture of 'Particle System' (level10)",
     "the particle system shape texture of 'Particle System' (level25)"
    ]
@@ -747,7 +719,7 @@
    "size": 316416,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level22), under 'Boss5Level_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level22 10077), under 'Boss5Level_GamePlay'",
     "the particle system shape texture of 'Particle System' (level22)"
    ]
   },
@@ -758,10 +730,10 @@
    "size": 6144,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level22), under 'Boss5Level_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level24), under 'CultLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (level22 10077), under 'Boss5Level_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level24 3957), under 'CultLevel_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level24 4099), under 'CultLevel_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -771,10 +743,10 @@
    "size": 128000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -784,10 +756,10 @@
    "size": 63168,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -797,10 +769,10 @@
    "size": 319200,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -810,6 +782,7 @@
    "size": 78720,
    "inline": true,
    "why": [
+    "a ControlIconSetting names it (resources.assets 54596); where a script sends it isn't traced",
     "the particle system shape texture of 'ControlIcon Explosion Particle System' (level21)"
    ]
   },
@@ -820,10 +793,10 @@
    "size": 27048,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'"
    ]
   },
   {
@@ -833,10 +806,10 @@
    "size": 230880,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -846,10 +819,10 @@
    "size": 57960,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -859,10 +832,10 @@
    "size": 28152,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -872,7 +845,7 @@
    "size": 14288,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -882,10 +855,10 @@
    "size": 34528,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -895,10 +868,10 @@
    "size": 99072,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -908,7 +881,8 @@
    "size": 148800,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
+    "a clip no Animator's controller plays (sharedassets3.assets 37): Timeline or a script"
    ]
   },
   {
@@ -918,10 +892,10 @@
    "size": 54000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -931,8 +905,10 @@
    "size": 274560,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level24), under 'CultLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (level24 3957), under 'CultLevel_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level24 4099), under 'CultLevel_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
+    "a clip no Animator's controller plays (sharedassets18.assets 37): Timeline or a script"
    ]
   },
   {
@@ -942,7 +918,7 @@
    "size": 142416,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -952,10 +928,10 @@
    "size": 274400,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -965,10 +941,10 @@
    "size": 54912,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -978,7 +954,10 @@
    "size": 35200,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
+    "a clip no Animator's controller plays (sharedassets10.assets 103): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets25.assets 10): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets3.assets 61): Timeline or a script"
    ]
   },
   {
@@ -988,10 +967,10 @@
    "size": 27048,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -1001,7 +980,7 @@
    "size": 30080,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -1011,10 +990,10 @@
    "size": 61272,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -1024,10 +1003,10 @@
    "size": 250560,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -1037,8 +1016,8 @@
    "size": 65536,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level25), under 'Guardian'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level25 7574), under 'Guardian'"
    ]
   },
   {
@@ -1048,10 +1027,10 @@
    "size": 29400,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -1061,10 +1040,10 @@
    "size": 97920,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -1074,10 +1053,10 @@
    "size": 117504,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -1087,7 +1066,7 @@
    "size": 30080,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets), under 'GamePlayCore'"
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
    ]
   },
   {
@@ -1097,10 +1076,10 @@
    "size": 122304,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -1110,10 +1089,10 @@
    "size": 87768,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
+    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
    ]
   },
   {
@@ -1123,7 +1102,8 @@
    "size": 1,
    "inline": true,
    "why": [
-    "an atlas of a TMP_FontAsset (resources.assets 54955)"
+    "an atlas of a TMP_FontAsset (resources.assets 54955)",
+    "loadable by path from Resources ('fonts & materials/liberationsans sdf - fallback')"
    ]
   },
   {
@@ -1133,7 +1113,8 @@
    "size": 1048576,
    "inline": true,
    "why": [
-    "an atlas of a TMP_FontAsset (resources.assets 54917)"
+    "an atlas of a TMP_FontAsset (resources.assets 54917)",
+    "loadable by path from Resources ('arial sdf')"
    ]
   },
   {
@@ -1143,6 +1124,7 @@
    "size": 4194304,
    "inline": true,
    "why": [
+    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
     "an atlas of a TMP_FontAsset (resources.assets 54914)"
    ]
   },
@@ -1163,10 +1145,10 @@
    "size": 530728,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level25), under 'Guardian'",
-    "the particle system shape texture of 'Particle System' (level10)",
-    "the particle system shape texture of 'Particle System' (level25)"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level25 7574), under 'Guardian'",
+    "a USprite names it (level25 7735); where a script sends it isn't traced",
+    "a USprite names it (level25 7736); where a script sends it isn't traced"
    ]
   },
   {
@@ -1176,8 +1158,9 @@
    "size": 5152,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level25), under 'Guardian'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "Combustion_Debuff on 'Combustion' (level25 7574), under 'Guardian'",
+    "a TimelineAsset names it (sharedassets10.assets 1032); where a script sends it isn't traced"
    ]
   },
   {
@@ -1187,9 +1170,10 @@
    "size": 1048576,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level21), under '[Battle]'",
-    "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21), under '[Battle]'",
-    "the particle system shape texture of 'Particle System' (level21)"
+    "Combustion_Debuff on 'Combustion' (level21 11630), under '[Battle]'",
+    "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 10967), under '[Battle]'",
+    "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 11073), under '[Battle]'",
+    "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 11184), under '[Battle]'"
    ]
   },
   {
@@ -1199,7 +1183,21 @@
    "size": 409248,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level10), under 'Guardian'"
+    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
+    "a clip no Animator's controller plays (sharedassets10.assets 107): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets10.assets 108): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets18.assets 37): Timeline or a script"
+   ]
+  },
+  {
+   "file": "sharedassets13.assets",
+   "path_id": 2,
+   "name": "Ruby_Beg",
+   "size": 46800,
+   "inline": true,
+   "why": [
+    "a ActivationTrack names it (sharedassets13.assets 23); where a script sends it isn't traced",
+    "a ActivationTrack names it (sharedassets13.assets 25); where a script sends it isn't traced"
    ]
   },
   {
@@ -1209,7 +1207,8 @@
    "size": 831888,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'",
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'",
+    "Combustion_Debuff on 'Combustion' (level19 6106), under '[Boss]'",
     "the particle system shape texture of 'Particle System' (level19)"
    ]
   },
@@ -1220,10 +1219,10 @@
    "size": 157920,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level19), under '[Boss]'",
-    "Combustion_Debuff on 'Combustion' (sharedassets19.assets), under 'Ghost_Puppet Variant'",
-    "the particle system shape texture of 'Particle System' (level19)",
-    "the particle system shape texture of 'Particle System' (sharedassets19.assets)"
+    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'",
+    "Combustion_Debuff on 'Combustion' (level19 6106), under '[Boss]'",
+    "Combustion_Debuff on 'Combustion' (sharedassets19.assets 2163), under 'Ghost_Puppet Variant'",
+    "the particle system shape texture of 'Particle System' (level19)"
    ]
   },
   {
@@ -1243,7 +1242,8 @@
    "size": 1662208,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level24), under 'CultLevel_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level24 3957), under 'CultLevel_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level24 4099), under 'CultLevel_GamePlay'",
     "the particle system shape texture of 'Particle System' (level24)"
    ]
   },
@@ -1254,7 +1254,8 @@
    "size": 1306260,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level24), under 'CultLevel_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level24 3957), under 'CultLevel_GamePlay'",
+    "Combustion_Debuff on 'Combustion' (level24 4099), under 'CultLevel_GamePlay'",
     "the particle system shape texture of 'Particle System' (level24)"
    ]
   },
@@ -1265,8 +1266,10 @@
    "size": 7922320,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level26), under '[Battle]'",
-    "the particle system shape texture of 'Particle System' (level26)"
+    "Combustion_Debuff on 'Combustion' (level26 10046), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level26 9906), under '[Battle]'",
+    "a BehaviourTree names it (sharedassets26.assets 1144); where a script sends it isn't traced",
+    "a clip no Animator's controller plays (sharedassets26.assets 177): Timeline or a script"
    ]
   },
   {
@@ -1276,7 +1279,9 @@
    "size": 840000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level26), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level26 10046), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level26 9906), under '[Battle]'",
+    "a clip no Animator's controller plays (sharedassets26.assets 185): Timeline or a script",
     "the particle system shape texture of 'Particle System' (level26)"
    ]
   },
@@ -1287,10 +1292,10 @@
    "size": 248976,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level27), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level28), under 'WitchCore'",
-    "Combustion_Debuff on 'Combustion' (level29), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level29), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level27 21783), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level28 4326), under 'WitchCore'",
+    "Combustion_Debuff on 'Combustion' (level29 13610), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level29 13611), under '[Cutscene]'"
    ]
   },
   {
@@ -1300,10 +1305,10 @@
    "size": 571500,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level27), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level28), under 'WitchCore'",
-    "Combustion_Debuff on 'Combustion' (level29), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level29), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level27 21783), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level28 4326), under 'WitchCore'",
+    "Combustion_Debuff on 'Combustion' (level29 13610), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level29 13611), under '[Cutscene]'"
    ]
   },
   {
@@ -1313,10 +1318,52 @@
    "size": 17228400,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level27), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level28), under 'WitchCore'",
-    "Combustion_Debuff on 'Combustion' (level29), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level29), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level27 21783), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level28 4326), under 'WitchCore'",
+    "Combustion_Debuff on 'Combustion' (level29 13610), under '[Battle]'",
+    "Combustion_Debuff on 'Combustion' (level29 13611), under '[Cutscene]'"
+   ]
+  },
+  {
+   "file": "sharedassets4.assets",
+   "path_id": 106,
+   "name": "Ruby_CutScene_WakeUp_Default_WithBlanket",
+   "size": 461760,
+   "inline": true,
+   "why": [
+    "a clip no Animator's controller plays (sharedassets4.assets 158): Timeline or a script",
+    "a clip no Animator's controller plays (sharedassets4.assets 160): Timeline or a script"
+   ]
+  },
+  {
+   "file": "sharedassets44.assets",
+   "path_id": 9,
+   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
+   "size": 256,
+   "inline": true,
+   "why": [
+    "a BehaviourTree names it (sharedassets44.assets 186); where a script sends it isn't traced"
+   ]
+  },
+  {
+   "file": "sharedassets44.assets",
+   "path_id": 10,
+   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
+   "size": 256,
+   "inline": true,
+   "why": [
+    "a TimelineAsset names it (sharedassets44.assets 191); where a script sends it isn't traced",
+    "a TimelineAsset names it (sharedassets44.assets 194); where a script sends it isn't traced"
+   ]
+  },
+  {
+   "file": "sharedassets44.assets",
+   "path_id": 13,
+   "name": "Ruby_Death_LastFrameOnly",
+   "size": 8256,
+   "inline": true,
+   "why": [
+    "a clip no Animator's controller plays (sharedassets44.assets 17): Timeline or a script"
    ]
   },
   {
@@ -1326,10 +1373,10 @@
    "size": 5727600,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8), under 'Dimon'"
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
+    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
    ]
   },
   {
@@ -1339,10 +1386,10 @@
    "size": 425600,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8), under 'Dimon'"
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
+    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
    ]
   },
   {
@@ -1352,10 +1399,10 @@
    "size": 4559904,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8), under 'Dimon'"
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
+    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
    ]
   },
   {
@@ -1365,10 +1412,10 @@
    "size": 843696,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8), under 'Dimon'"
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
+    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
    ]
   },
   {
@@ -1378,10 +1425,10 @@
    "size": 8045280,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8), under 'Dimon'"
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
+    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
    ]
   },
   {
@@ -1391,7 +1438,7 @@
    "size": 569520,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level6), under '[DimonObjects]'"
+    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'"
    ]
   },
   {
@@ -1401,10 +1448,10 @@
    "size": 2793000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8), under 'Dimon'"
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
+    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
    ]
   },
   {
@@ -1414,10 +1461,10 @@
    "size": 2010960,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level16), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8), under 'Dimon'"
+    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
+    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
+    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
    ]
   },
   {
@@ -1427,9 +1474,10 @@
    "size": 34258400,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1439,9 +1487,10 @@
    "size": 4136640,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1451,9 +1500,10 @@
    "size": 2118400,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1463,9 +1513,10 @@
    "size": 51127200,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1475,9 +1526,10 @@
    "size": 9452000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1487,9 +1539,10 @@
    "size": 13680,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1499,9 +1552,10 @@
    "size": 4771968,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1511,9 +1565,10 @@
    "size": 531000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1523,9 +1578,10 @@
    "size": 3006720,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1535,9 +1591,10 @@
    "size": 17312400,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1547,9 +1604,10 @@
    "size": 476000,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1559,9 +1617,20 @@
    "size": 106720,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
+   ]
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 27,
+   "name": "Beast_DeadBody",
+   "size": 511680,
+   "inline": true,
+   "why": [
+    "a TimelineAsset names it (sharedassets9.assets 1072); where a script sends it isn't traced"
    ]
   },
   {
@@ -1571,9 +1640,10 @@
    "size": 821520,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1583,9 +1653,10 @@
    "size": 2133312,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1595,9 +1666,10 @@
    "size": 685464,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1607,9 +1679,10 @@
    "size": 176416,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1619,9 +1692,10 @@
    "size": 13610880,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1631,9 +1705,10 @@
    "size": 5193900,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   },
   {
@@ -1643,167 +1718,171 @@
    "size": 26183520,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (level28), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9), under 'BeastLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9), under '[Cutscene]'"
+    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
+    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
+    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
    ]
   }
  ],
  "readers": [
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level10)",
+   "reader": "Combustion_Debuff on 'Combustion' (level10 7094)",
    "renderer": "Faye",
    "root": "Guardian"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level16)",
+   "reader": "Combustion_Debuff on 'Combustion' (level16 7031)",
    "renderer": "Dimon",
    "root": "Dimon"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level17)",
+   "reader": "Combustion_Debuff on 'Combustion' (level17 7031)",
    "renderer": "Dimon",
    "root": "Dimon"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level18)",
+   "reader": "Combustion_Debuff on 'Combustion' (level18 6069)",
    "renderer": "PlagueBird",
    "root": "PlagueBirdCore"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level18)",
+   "reader": "Combustion_Debuff on 'Combustion' (level18 6548)",
    "renderer": "PlagueBird",
    "root": "[Cutscene]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level19)",
+   "reader": "Combustion_Debuff on 'Combustion' (level19 6068)",
    "renderer": "Puppet",
    "root": "[Boss]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level19)",
+   "reader": "Combustion_Debuff on 'Combustion' (level19 6106)",
    "renderer": "Prince",
    "root": "[Boss]"
   },
   {
-   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21)",
+   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 10967)",
    "renderer": "DashIcon (2)",
    "root": "[Battle]"
   },
   {
-   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21)",
+   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 11073)",
    "renderer": "DashIcon (2)",
    "root": "[Battle]"
   },
   {
-   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21)",
+   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 11184)",
    "renderer": "DashIcon (2)",
    "root": "[Battle]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level21)",
+   "reader": "Combustion_Debuff on 'Combustion' (level21 11630)",
    "renderer": "Master",
    "root": "[Battle]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level21)",
+   "reader": "Combustion_Debuff on 'Combustion' (level21 12173)",
    "renderer": "PlagueBird",
    "root": "Test"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level22)",
+   "reader": "Combustion_Debuff on 'Combustion' (level22 10077)",
    "renderer": "Nestling",
    "root": "Boss5Level_GamePlay"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level24)",
+   "reader": "Combustion_Debuff on 'Combustion' (level24 3957)",
    "renderer": "Apostle",
    "root": "CultLevel_GamePlay"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level24)",
+   "reader": "Combustion_Debuff on 'Combustion' (level24 4099)",
    "renderer": "Priest",
    "root": "CultLevel_GamePlay"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level25)",
+   "reader": "Combustion_Debuff on 'Combustion' (level25 7574)",
    "renderer": "Faye",
    "root": "Guardian"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level26)",
+   "reader": "Combustion_Debuff on 'Combustion' (level26 9906)",
    "renderer": "RightHand",
    "root": "[Battle]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level26)",
+   "reader": "Combustion_Debuff on 'Combustion' (level26 10046)",
    "renderer": "Queen",
    "root": "[Battle]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level27)",
+   "reader": "Combustion_Debuff on 'Combustion' (level27 21783)",
    "renderer": "Alcina",
    "root": "[Battle]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level28)",
+   "reader": "Combustion_Debuff on 'Combustion' (level28 4152)",
    "renderer": "Beast",
    "root": "Witch2Level"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level28)",
+   "reader": "Combustion_Debuff on 'Combustion' (level28 4326)",
    "renderer": "Alcina",
    "root": "WitchCore"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level29)",
+   "reader": "Combustion_Debuff on 'Combustion' (level29 13610)",
    "renderer": "Alcina",
    "root": "[Battle]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level29)",
+   "reader": "Combustion_Debuff on 'Combustion' (level29 13611)",
    "renderer": "Alcina",
    "root": "[Cutscene]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level29)",
+   "reader": "Combustion_Debuff on 'Combustion' (level29 13612)",
    "renderer": "Alcina",
    "root": "[Cutscene]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level6)",
+   "reader": "Combustion_Debuff on 'Combustion' (level6 4574)",
    "renderer": "Dimon",
    "root": "[DimonObjects]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level8)",
+   "reader": "Combustion_Debuff on 'Combustion' (level8 5762)",
    "renderer": "Dimon",
    "root": "Dimon"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level9)",
+   "reader": "Combustion_Debuff on 'Combustion' (level9 9031)",
    "renderer": "Beast",
    "root": "[Cutscene]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level9)",
+   "reader": "Combustion_Debuff on 'Combustion' (level9 9032)",
    "renderer": "Beast",
    "root": "[Cutscene]"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (level9)",
+   "reader": "Combustion_Debuff on 'Combustion' (level9 9561)",
    "renderer": "Beast",
    "root": "BeastLevel_GamePlay"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (resources.assets)",
+   "reader": "Combustion_Debuff on 'Combustion' (resources.assets 67271)",
    "renderer": "Girl",
    "root": "GamePlayCore"
   },
   {
-   "reader": "Combustion_Debuff on 'Combustion' (sharedassets19.assets)",
+   "reader": "Combustion_Debuff on 'Combustion' (sharedassets19.assets 2163)",
    "renderer": "Puppet",
    "root": "Ghost_Puppet Variant"
   }
+ ],
+ "unresolved": [
+  "21 readable textures named by script fields outside every reader's hierarchy (ActivationTrack, BehaviourTree, ControlIconSetting, FmodEmitterSetTimelinePos, InteractFloor, ItemDataOverview, MissionData, ObjectPool, OnEnableSetSpriteAlpha, RuleTile, SceneConditionChecker, TextMeshProUGUI): kept"
  ]
 }
