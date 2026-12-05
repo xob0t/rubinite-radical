@@ -6,7 +6,7 @@
 // ParticleSystemRenderer.BakeMesh, which Radical doesn't have. This one is an honest no-op: it loads with its
 // serialized fields (so the menus' 226 components are no longer missing scripts), draws nothing, and turns its
 // particle systems' own renderers off as the real one does, so they don't draw as world particles at canvas-pixel
-// positions. The menus show without their particle effects.
+// positions. The menus show without their particle effects. Like the real one, it is never a raycast target.
 //
 // The field lists and their order match the shipped classes; the data is read by them.
 using System;
@@ -78,6 +78,14 @@ namespace Coffee.UIExtensions
         [SerializeField] private float m_TimeScaleMultiplier = 1;
 
         private static readonly List<ParticleSystem> s_Systems = new List<ParticleSystem>();
+
+        // As the shipped class: never a raycast target, whatever m_RaycastTarget says (it's 1 on the save slots' boss
+        // icons, over their buttons), so it blocks no clicks.
+        public override bool raycastTarget
+        {
+            get { return false; }
+            set { }
+        }
 
         protected override void OnEnable()
         {
