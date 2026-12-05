@@ -53,6 +53,12 @@ static class PassTestDriver
         var errors = new List<string>();
         int sites = fn(mod, log, errors);
         Console.WriteLine("PASS " + name + ": " + sites + " sites, " + errors.Count + " errors");
+        if (name == "Platform")
+        {
+            // The kept PPv2 drivers skip their work while the replacement is off: six guards.
+            int guards = log.Count(l => l.StartsWith("PLATFORM guard PPv2 "));
+            if (guards != 6) throw new Exception("Expected 6 PPv2 driver guards, got " + guards);
+        }
         foreach (string e in errors) Console.WriteLine("  ERROR: " + e);
         if (errors.Count > 0) throw new Exception(name + " failed with " + errors.Count + " errors");
         return sites;
@@ -302,7 +308,8 @@ class CecilPassesTest(unittest.TestCase):
             pp_dll = pp_dir / "Unity.Postprocessing.Runtime.dll"
             pp_cmd = [str(csc), "/nologo", "/nostdlib+", "/noconfig", "/target:library", "/langversion:5", "/optimize+",
                       "/warnaserror+", f"/r:{managed / 'mscorlib.dll'}", f"/r:{managed / 'netstandard.dll'}",
-                      f"/r:{managed / 'UnityEngine.CoreModule.dll'}", f"/out:{pp_dll}"]
+                      f"/r:{managed / 'UnityEngine.CoreModule.dll'}", f"/r:{managed / 'UnityEngine.PhysicsModule.dll'}",
+                      f"/out:{pp_dll}"]
             pp_cmd += [str(f) for f in sorted((REPO / "recovered" / "postprocessing").glob("*.cs"))]
             pres = subprocess.run(pp_cmd, capture_output=True, text=True)
             self.assertEqual(pres.returncode, 0, f"Unity.Postprocessing.Runtime csc failed:\n{pres.stdout}\n{pres.stderr}")

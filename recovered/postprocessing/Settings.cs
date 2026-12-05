@@ -31,6 +31,10 @@ namespace UnityEngine.Rendering.PostProcessing
     {
         public bool active = true;
         public BoolParameter enabled = new BoolParameter { overrideState = true, value = false };
+
+        // Every parameter, in a fixed order (for copies and blending); null where the replacement doesn't know the
+        // class (a game's own settings class answers through its registered PostFxEffect).
+        internal virtual ParameterOverride[] GetParameters() { return null; }
     }
 
     [Serializable]
@@ -45,6 +49,11 @@ namespace UnityEngine.Rendering.PostProcessing
         public BoolParameter rounded = new BoolParameter { value = false };
         public TextureParameter mask = new TextureParameter { value = null };
         public FloatParameter opacity = new FloatParameter { value = 1f };
+
+        internal override ParameterOverride[] GetParameters()
+        {
+            return new ParameterOverride[] { enabled, mode, color, center, intensity, smoothness, roundness, rounded, mask, opacity };
+        }
     }
 
     [Serializable]
@@ -60,6 +69,11 @@ namespace UnityEngine.Rendering.PostProcessing
         public BoolParameter fastMode = new BoolParameter { value = false };
         public TextureParameter dirtTexture = new TextureParameter { value = null };
         public FloatParameter dirtIntensity = new FloatParameter { value = 0f };
+
+        internal override ParameterOverride[] GetParameters()
+        {
+            return new ParameterOverride[] { enabled, intensity, threshold, softKnee, clamp, diffusion, anamorphicRatio, color, fastMode, dirtTexture, dirtIntensity };
+        }
     }
 
     [Serializable]
@@ -69,6 +83,11 @@ namespace UnityEngine.Rendering.PostProcessing
         public FloatParameter aperture = new FloatParameter { value = 5.6f };
         public FloatParameter focalLength = new FloatParameter { value = 50f };
         public KernelSizeParameter kernelSize = new KernelSizeParameter { value = KernelSize.Medium };
+
+        internal override ParameterOverride[] GetParameters()
+        {
+            return new ParameterOverride[] { enabled, focusDistance, aperture, focalLength, kernelSize };
+        }
     }
 
     [Serializable]
@@ -113,6 +132,11 @@ namespace UnityEngine.Rendering.PostProcessing
         public SplineParameter hueVsSatCurve = new SplineParameter();
         public SplineParameter satVsSatCurve = new SplineParameter();
         public SplineParameter lumVsSatCurve = new SplineParameter();
+
+        internal override ParameterOverride[] GetParameters()
+        {
+            return new ParameterOverride[] { enabled, gradingMode, externalLut, tonemapper, toneCurveToeStrength, toneCurveToeLength, toneCurveShoulderStrength, toneCurveShoulderLength, toneCurveShoulderAngle, toneCurveGamma, ldrLut, ldrLutContribution, temperature, tint, colorFilter, hueShift, saturation, brightness, postExposure, contrast, mixerRedOutRedIn, mixerRedOutGreenIn, mixerRedOutBlueIn, mixerGreenOutRedIn, mixerGreenOutGreenIn, mixerGreenOutBlueIn, mixerBlueOutRedIn, mixerBlueOutGreenIn, mixerBlueOutBlueIn, lift, gamma, gain, masterCurve, redCurve, greenCurve, blueCurve, hueVsHueCurve, hueVsSatCurve, satVsSatCurve, lumVsSatCurve };
+        }
     }
 
     public sealed class PostProcessProfile : ScriptableObject
@@ -148,6 +172,31 @@ namespace UnityEngine.Rendering.PostProcessing
             T s;
             return TryGetSettings(out s);
         }
+
+        internal static PostProcessProfile CopyOf(PostProcessProfile source)
+        {
+            PostProcessProfile copy = ScriptableObject.CreateInstance<PostProcessProfile>();
+            copy.name = source.name;
+            copy.settings = new List<PostProcessEffectSettings>();
+            if (source.settings != null)
+                for (int i = 0; i < source.settings.Count; i++) copy.settings.Add(CopyOf(source.settings[i]));
+            return copy;
+        }
+
+        static PostProcessEffectSettings CopyOf(PostProcessEffectSettings source)
+        {
+            if (source == null) return null;
+            ParameterOverride[] from = PostFxEffects.ParametersOf(source);
+            if (from == null) return source;
+            PostProcessEffectSettings copy = (PostProcessEffectSettings)ScriptableObject.CreateInstance(source.GetType());
+            ParameterOverride[] to = copy != null ? PostFxEffects.ParametersOf(copy) : null;
+            if (to == null || to.Length != from.Length) return source;
+            copy.name = source.name;
+            copy.active = source.active;
+            for (int i = 0; i < to.Length; i++)
+                if (to[i] != null && from[i] != null) to[i].CopyFrom(from[i]);
+            return copy;
+        }
     }
 
     public sealed class PostProcessVolume : MonoBehaviour
@@ -159,15 +208,21 @@ namespace UnityEngine.Rendering.PostProcessing
         public float priority;
 
         PostProcessProfile m_InternalProfile;
+        internal int m_LoggedFactor = -1;
 
         internal static readonly List<PostProcessVolume> s_Active = new List<PostProcessVolume>();
 
-        // PPv2 makes the first read a copy of the shared profile. Here it is the shared profile itself: an instantiated
-        // copy of these settings doesn't keep their parameter values on Radical, which disabled the effects, and the
-        // game's scripts drive each shared profile from one place (ScreenFX: the hurt volumes' vignette).
+        // As PPv2: the first read makes a private copy of the shared profile, which scripts then change without touching
+        // the asset (GhostLevel's volumes share GhostScream_Volume; the hurt profile is shared across scenes). An explicit
+        // copy of every settings object and its parameters, keeping asset references (textures, curves): Radical's
+        // Instantiate doesn't keep these values. A settings class the replacement can't enumerate stays shared.
         public PostProcessProfile profile
         {
-            get { return m_InternalProfile != null ? m_InternalProfile : sharedProfile; }
+            get
+            {
+                if (m_InternalProfile == null && sharedProfile != null) m_InternalProfile = PostProcessProfile.CopyOf(sharedProfile);
+                return m_InternalProfile;
+            }
             set { m_InternalProfile = value; }
         }
 
@@ -175,9 +230,10 @@ namespace UnityEngine.Rendering.PostProcessing
 
         public bool HasInstantiatedProfile() { return m_InternalProfile != null; }
 
+        // Volumes register only while post-processing is on: off, nothing looks at them.
         void OnEnable()
         {
-            if (!s_Active.Contains(this)) s_Active.Add(this);
+            if (PostFxEffects.enabled && !s_Active.Contains(this)) s_Active.Add(this);
         }
 
         void OnDisable() { s_Active.Remove(this); }

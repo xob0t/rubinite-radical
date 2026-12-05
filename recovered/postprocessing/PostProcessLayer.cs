@@ -1,20 +1,23 @@
 // Port replacement of Post Processing Stack v2: the camera's layer, which blends the volumes it sees and draws the
 // effects this replacement supports with the game's own shaders. Not PPv2's renderer: no command buffers, temporal
 // anti-aliasing, debug layers or bundles. Each frame it
-//   - takes the enabled volumes on the camera's volumeLayer, by priority (lowest first), each at its weight (a local
-//     volume counts as if the camera were inside it: Radical has no 3D colliders to measure the blend distance);
+//   - takes the enabled volumes on the camera's volumeLayer, by priority (lowest first): a global one at its weight,
+//     a local one by PPv2 3.4's falloff (the closest point of its enabled colliders to the layer's volumeTrigger,
+//     within blendDistance), skipped when the layer has no trigger or the volume no enabled collider;
 //   - blends each supported effect's parameters over its defaults, as PPv2's volume manager does (overridden
-//     parameters only, numbers and colours by weight, the rest switched);
+//     parameters only, numbers and colours by weight, textures through Texture2DLerp, the rest switched);
 //   - draws the stack's effects (the Uber pass: Vignette) and then the after-stack ones (registered by the port,
 //     PostFxEffects.Register), each a full-screen triangle into a temporary target, as BlitFullscreenTriangle does.
-// PostFxEffects.enabled turns it all off (the port's install switch: off on the PS Vita until measured).
+// Off (PostFxEffects.enabled false, the default until the port turns it on for the PC): the layer adds no image
+// effect to its camera and volumes don't register, so the camera renders as if there were no layer.
 using System;
 using System.Collections.Generic;
 using UnityEngine;
 
 namespace UnityEngine.Rendering.PostProcessing
 {
-    // One effect the layer draws: its settings class, its parameters in a fixed order (for blending), and its pass.
+    // One effect the layer draws: its settings class, its parameters in a fixed order (for blending and copies), and
+    // its pass.
     public abstract class PostFxEffect
     {
         public abstract Type SettingsType { get; }
@@ -32,9 +35,10 @@ namespace UnityEngine.Rendering.PostProcessing
 
     public static class PostFxEffects
     {
-        public static bool enabled = true;
+        // Off unless the port turns it on (fail closed): set before any scene with a layer loads.
+        public static bool enabled;
         // Diagnostics (set by the port from RUBINITE_POSTFX_ONLY): draw only the effects named here (settings class
-        // names, comma-separated; "Copy" adds a plain copy through PPv2's own copy shader). Null: all.
+        // names, comma-separated). Null: all.
         public static string only;
 
         internal static bool Allowed(string name)
@@ -44,6 +48,7 @@ namespace UnityEngine.Rendering.PostProcessing
                 if (n.Trim() == name) return true;
             return false;
         }
+
         internal static readonly List<PostFxEffect> list = new List<PostFxEffect>();
         static bool s_Builtins;
 
@@ -64,8 +69,64 @@ namespace UnityEngine.Rendering.PostProcessing
             Register(new VignetteEffect());
         }
 
+        // A settings object's parameters: the built-in classes list theirs, a game's class answers through its
+        // registered effect; null for a class neither knows.
+        internal static ParameterOverride[] ParametersOf(PostProcessEffectSettings settings)
+        {
+            ParameterOverride[] own = settings.GetParameters();
+            if (own != null) return own;
+            Type type = settings.GetType();
+            for (int i = 0; i < list.Count; i++)
+                if (list[i].SettingsType == type) return list[i].Parameters(settings);
+            return null;
+        }
+
+        // --- Texture blends (PPv2's TextureLerper): temporaries released when the frame's effects are drawn ---------
+
+        static readonly List<RenderTexture> s_LerpTemps = new List<RenderTexture>();
+        static Material s_Lerp;
+
+        static bool LerpMaterial()
+        {
+            if (s_Lerp != null) return true;
+            Shader shader = Shader.Find("Hidden/PostProcessing/Texture2DLerp");
+            if (shader == null) return false;
+            s_Lerp = new Material(shader);
+            return true;
+        }
+
+        internal static Texture LerpTextures(Texture from, Texture to, float t)
+        {
+            if (from == to || t <= 0f) return from;
+            if (t >= 1f) return to;
+            if (!LerpMaterial()) return t < 0.5f ? from : to;
+            RenderTexture rt = RenderTexture.GetTemporary(to.width, to.height, 0);
+            s_LerpTemps.Add(rt);
+            s_Lerp.SetTexture("_To", to);
+            s_Lerp.SetFloat("_Interp", t);
+            BlitFullscreenTriangle(from, rt, s_Lerp, 0);
+            return rt;
+        }
+
+        internal static Texture LerpToColor(Texture from, Color to, float t)
+        {
+            if (t < 1e-5f) return from;
+            if (!LerpMaterial()) return from;
+            RenderTexture rt = RenderTexture.GetTemporary(from.width, from.height, 0);
+            s_LerpTemps.Add(rt);
+            s_Lerp.SetVector("_TargetColor", new Vector4(to.r, to.g, to.b, to.a));
+            s_Lerp.SetFloat("_Interp", t);
+            BlitFullscreenTriangle(from, rt, s_Lerp, 1);
+            return rt;
+        }
+
+        internal static void ReleaseLerps()
+        {
+            for (int i = 0; i < s_LerpTemps.Count; i++) RenderTexture.ReleaseTemporary(s_LerpTemps[i]);
+            s_LerpTemps.Clear();
+        }
+
         static Mesh s_Triangle;
-        static int s_Logged;
 
         // PPv2's BlitFullscreenTriangle: its shaders take clip-space positions from a triangle covering the screen.
         public static void BlitFullscreenTriangle(Texture src, RenderTexture dst, Material material, int pass)
@@ -81,7 +142,6 @@ namespace UnityEngine.Rendering.PostProcessing
             material.SetTexture("_MainTex", src);
             Shader.SetGlobalTexture("_MainTex", src);
             Shader.SetGlobalFloat("_RenderViewportScaleFactor", 1f);
-            material.SetFloat("_RenderViewportScaleFactor", 1f);
             if (src != null)
             {
                 Vector4 texel = new Vector4(1f / src.width, 1f / src.height, src.width, src.height);
@@ -91,16 +151,8 @@ namespace UnityEngine.Rendering.PostProcessing
             RenderTexture previous = RenderTexture.active;
             RenderTexture.active = dst;
             GL.Clear(true, true, Color.clear);
-            bool set = material.SetPass(pass);
-            if (set) Graphics.DrawMeshNow(s_Triangle, Matrix4x4.identity);
+            if (material.SetPass(pass)) Graphics.DrawMeshNow(s_Triangle, Matrix4x4.identity);
             RenderTexture.active = previous;
-            if (only != null && s_Logged < 4)
-            {
-                s_Logged++;
-                Debug.Log("PostFx blit: " + material.shader.name + " pass " + pass + " SetPass " + set + ", src " +
-                          (src != null ? src.GetInstanceID() + " " + src.width + "x" + src.height : "null") + ", dst " +
-                          (dst != null ? dst.GetInstanceID() + " " + dst.width + "x" + dst.height : "null"));
-            }
         }
     }
 
@@ -111,15 +163,30 @@ namespace UnityEngine.Rendering.PostProcessing
         // The shipped layer's other serialized fields (anti-aliasing, fog, debug, bundles) aren't read.
 
         static readonly List<PostProcessVolume> s_Volumes = new List<PostProcessVolume>();
+        static readonly List<float> s_Weights = new List<float>();
+        static readonly List<Collider> s_Colliders = new List<Collider>();
         static readonly List<RenderTexture> s_Temps = new List<RenderTexture>();
 
-        void OnRenderImage(RenderTexture src, RenderTexture dst)
+        PostProcessRender m_Render;
+        string m_LastDrawn = "";
+
+        // The image effect is a component of its own, added only while on: a camera counts its image effects by
+        // their OnRenderImage, and one that never draws would still cost a full-size target and a blit every frame.
+        void OnEnable()
         {
-            if (!PostFxEffects.enabled)
-            {
-                Graphics.Blit(src, dst);
-                return;
-            }
+            if (!PostFxEffects.enabled) return;
+            m_Render = gameObject.AddComponent<PostProcessRender>();
+            m_Render.layer = this;
+        }
+
+        void OnDisable()
+        {
+            if (m_Render != null) Destroy(m_Render);
+            m_Render = null;
+        }
+
+        internal void Render(RenderTexture src, RenderTexture dst)
+        {
             PostFxEffects.EnsureBuiltins();
             GatherVolumes();
             Texture current = src;
@@ -131,47 +198,29 @@ namespace UnityEngine.Rendering.PostProcessing
                 PostProcessEffectSettings blended = Blend(effect);
                 if (blended == null || !effect.IsActive(blended)) continue;
                 drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
-                RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0);
+                RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 s_Temps.Add(next);
                 effect.Render(blended, current as RenderTexture, next);
                 current = next;
             }
-            if (PostFxEffects.only != null && PostFxEffects.Allowed("Copy"))
-            {
-                if (s_Copy == null)
-                {
-                    Shader copy = Shader.Find("Hidden/PostProcessing/Copy");
-                    if (copy != null) s_Copy = new Material(copy);
-                }
-                if (s_Copy != null)
-                {
-                    RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0);
-                    s_Temps.Add(next);
-                    if (PostFxEffects.Allowed("CopyBlit")) Graphics.Blit(current, next, s_Copy, 0);
-                    else PostFxEffects.BlitFullscreenTriangle(current, next, s_Copy, 0);
-                    current = next;
-                    drawn += (drawn.Length > 0 ? ", " : "") + "Copy";
-                }
-            }
             Graphics.Blit(current, dst);
             for (int i = 0; i < s_Temps.Count; i++) RenderTexture.ReleaseTemporary(s_Temps[i]);
             s_Temps.Clear();
+            PostFxEffects.ReleaseLerps();
             if (drawn != m_LastDrawn)  // a line when what this camera draws changes
             {
                 m_LastDrawn = drawn;
                 string vols = "";
                 for (int i = 0; i < s_Volumes.Count; i++)
-                    vols += (i > 0 ? ", " : "") + s_Volumes[i].name + " (" + s_Volumes[i].profileRef.name + ", weight " + s_Volumes[i].weight + ")";
+                    vols += (i > 0 ? ", " : "") + s_Volumes[i].name + " (" + s_Volumes[i].profileRef.name + ", " + s_Weights[i] + ")";
                 Debug.Log("PostProcessLayer on '" + name + "': " + (drawn.Length > 0 ? drawn : "nothing") + "; volumes: " + vols);
             }
         }
 
-        string m_LastDrawn = "";
-        static Material s_Copy;
-
         void GatherVolumes()
         {
             s_Volumes.Clear();
+            s_Weights.Clear();
             int mask = volumeLayer.value;
             List<PostProcessVolume> active = PostProcessVolume.s_Active;
             for (int i = 0; i < active.Count; i++)
@@ -179,10 +228,48 @@ namespace UnityEngine.Rendering.PostProcessing
                 PostProcessVolume v = active[i];
                 if (v == null || !v.enabled || !v.gameObject.activeInHierarchy || v.weight <= 0f) continue;
                 if ((mask & (1 << v.gameObject.layer)) == 0 || v.profileRef == null) continue;
+                float w = Mathf.Clamp01(v.weight);
+                if (!v.isGlobal)
+                {
+                    float f = LocalFactor(v);
+                    if (f <= 0f) continue;
+                    w *= f;
+                }
                 int at = s_Volumes.Count;
                 while (at > 0 && s_Volumes[at - 1].priority > v.priority) at--;
                 s_Volumes.Insert(at, v);
+                s_Weights.Insert(at, w);
             }
+        }
+
+        // PPv2 3.4 (PostProcessManager.UpdateSettings): a local volume counts only with a trigger to measure from, by
+        // the distance from the trigger to the closest point of the volume's enabled colliders: fully inside them, 1;
+        // beyond blendDistance, 0; between, 1 - distance^2 / blendDistance^2.
+        float LocalFactor(PostProcessVolume v)
+        {
+            if (volumeTrigger == null) return 0f;
+            Vector3 trigger = volumeTrigger.position;
+            s_Colliders.Clear();
+            v.GetComponents(s_Colliders);
+            float closest = float.PositiveInfinity;
+            for (int i = 0; i < s_Colliders.Count; i++)
+            {
+                Collider c = s_Colliders[i];
+                if (c == null || !c.enabled) continue;
+                float d = (c.ClosestPoint(trigger) - trigger).sqrMagnitude;
+                if (d < closest) closest = d;
+            }
+            int found = s_Colliders.Count;
+            s_Colliders.Clear();
+            float blend = v.blendDistance * v.blendDistance;
+            float factor = float.IsPositiveInfinity(closest) || closest > blend ? 0f : (blend > 0f ? 1f - closest / blend : 1f);
+            if (PostFxEffects.only != null && v.m_LoggedFactor != (factor > 0f ? 1 : 0))  // diagnostics
+            {
+                v.m_LoggedFactor = factor > 0f ? 1 : 0;
+                Debug.Log("PostFx local volume '" + v.name + "': " + found + " collider(s), closest^2 " + closest + ", blend^2 " + blend +
+                          ", trigger " + trigger + ", factor " + factor);
+            }
+            return factor;
         }
 
         static PostProcessEffectSettings Blend(PostFxEffect effect)
@@ -203,9 +290,8 @@ namespace UnityEngine.Rendering.PostProcessing
             bool any = false;
             for (int i = 0; i < s_Volumes.Count; i++)
             {
-                PostProcessVolume v = s_Volumes[i];
-                float t = Mathf.Clamp01(v.weight);
-                List<PostProcessEffectSettings> settings = v.profileRef.settings;
+                float t = s_Weights[i];
+                List<PostProcessEffectSettings> settings = s_Volumes[i].profileRef.settings;
                 if (settings == null) continue;
                 for (int s = 0; s < settings.Count; s++)
                 {
@@ -225,6 +311,18 @@ namespace UnityEngine.Rendering.PostProcessing
         }
     }
 
+    // The layer's image effect while post-processing is on (see PostProcessLayer.OnEnable).
+    public sealed class PostProcessRender : MonoBehaviour
+    {
+        internal PostProcessLayer layer;
+
+        void OnRenderImage(RenderTexture src, RenderTexture dst)
+        {
+            if (layer != null && layer.isActiveAndEnabled) layer.Render(src, dst);
+            else Graphics.Blit(src, dst);
+        }
+    }
+
     // PPv2's Vignette, drawn by the game's own Uber shader with only its VIGNETTE path.
     sealed class VignetteEffect : PostFxEffect
     {
@@ -236,11 +334,7 @@ namespace UnityEngine.Rendering.PostProcessing
 
         public override PostProcessEffectSettings CreateSettings() { return ScriptableObject.CreateInstance<Vignette>(); }
 
-        public override ParameterOverride[] Parameters(PostProcessEffectSettings settings)
-        {
-            Vignette v = (Vignette)settings;
-            return new ParameterOverride[] { v.enabled, v.mode, v.color, v.center, v.intensity, v.smoothness, v.roundness, v.rounded, v.mask, v.opacity };
-        }
+        public override ParameterOverride[] Parameters(PostProcessEffectSettings settings) { return settings.GetParameters(); }
 
         public override bool IsActive(PostProcessEffectSettings blended)
         {
@@ -264,10 +358,8 @@ namespace UnityEngine.Rendering.PostProcessing
             }
             Vignette v = (Vignette)blended;
             m_Material.SetTexture("_AutoExposureTex", m_White);
-            // VertUVTransform's scale and offset: PPv2's flip for an intermediate target where UVs start at the top, as
-            // the Direct3D 11 programs Radical draws on PC are compiled (VertDefault flips by UNITY_UV_STARTS_AT_TOP).
-            // Not from SystemInfo.graphicsUVStartsAtTop: Radical reports false there.
-            m_Material.SetVector("_UVTransform", new Vector4(1f, -1f, 0f, 1f));
+            // VertUVTransform's scale and offset: PPv2's default flip for an intermediate target (ApplyDefaultFlip).
+            m_Material.SetVector("_UVTransform", SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
             m_Material.SetColor("_Vignette_Color", v.color.value);
             if (v.mode.value == VignetteMode.Classic)
             {

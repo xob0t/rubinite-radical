@@ -104,6 +104,40 @@ namespace UnityEngine.Rendering.PostProcessing
     public sealed class TextureParameter : ParameterOverride<Texture>
     {
         public TextureParameterDefault defaultState = TextureParameterDefault.Black;
+
+        // As PPv2: two textures blend on the GPU (Texture2DLerp); with one missing, the other blends toward the
+        // default state's colour (None switches; Lut2D endpoints aren't modelled and switch too).
+        public override void Interp(Texture from, Texture to, float t)
+        {
+            if (from == null && to == null)
+            {
+                value = null;
+                return;
+            }
+            if (from != null && to != null)
+            {
+                value = PostFxEffects.LerpTextures(from, to, t);
+                return;
+            }
+            Color color;
+            switch (defaultState)
+            {
+                case TextureParameterDefault.Black: color = Color.black; break;
+                case TextureParameterDefault.White: color = Color.white; break;
+                case TextureParameterDefault.Transparent: color = Color.clear; break;
+                default:
+                    base.Interp(from, to, t);
+                    return;
+            }
+            value = from == null ? PostFxEffects.LerpToColor(to, color, 1f - t) : PostFxEffects.LerpToColor(from, color, t);
+        }
+
+        internal override void CopyFrom(ParameterOverride other)
+        {
+            base.CopyFrom(other);
+            TextureParameter o = other as TextureParameter;
+            if (o != null) defaultState = o.defaultState;
+        }
     }
 
     [Serializable]

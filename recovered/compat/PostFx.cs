@@ -1,8 +1,9 @@
 // Rubinite's side of the post-processing replacement (recovered/postprocessing): which platforms draw it, and the
 // game's own after-stack effects. PostFx.Install runs once at start (the RubiniteFixes pass calls it from
 // ApplicationCore.Awake).
-//   - Off on the PS Vita by default: post-processing at 960x544 costs GPU time not measured yet. RUBINITE_POSTFX=1 or 0
-//     overrides it on any platform.
+//   - On only on the PC (Radical.Runtime.Target() "pc"); off anywhere else, the PS Vita included, until measured there.
+//     RUBINITE_POSTFX=1 or 0 overrides it. Off, the layers add no image effect and the game's PPv2 drivers skip
+//     their work (the platform pass guards them).
 //   - EdgeDetectionRoberts (PugPostProcessing): the outline pass of the game over screen, of aiming and of the memory
 //     transitions, drawn with the game's Hidden/Pug-PostProcessing/EdgeDetectionRoberts shader.
 using System;
@@ -20,20 +21,17 @@ namespace RubCompat
         {
             if (s_Installed) return;
             s_Installed = true;
-            bool on = !IsVita();
+            // Fail closed: on only where Radical says it is the PC; any other target, or no answer, leaves it off.
+            bool on = false;
+            try { on = string.Equals(Radical.Runtime.Target(), "pc", StringComparison.OrdinalIgnoreCase); }
+            catch { on = false; }
             string env = Environment.GetEnvironmentVariable("RUBINITE_POSTFX");
             if (env == "0") on = false;
             else if (env == "1") on = true;
             PostFxEffects.enabled = on;
             PostFxEffects.only = Environment.GetEnvironmentVariable("RUBINITE_POSTFX_ONLY");
-            PostFxEffects.Register(new EdgeDetectionRobertsEffect());
+            if (on) PostFxEffects.Register(new EdgeDetectionRobertsEffect());
             Debug.Log("RubCompat.PostFx: post-processing " + (on ? "on" : "off"));
-        }
-
-        static bool IsVita()
-        {
-            try { return string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
-            catch { return false; }
         }
     }
 
