@@ -54,10 +54,17 @@ path and patches `UnityKeyboardProvider` only after the first scene has loaded. 
   input module: Return/Space is Submit, Escape is Cancel, WASD and the arrows are the axes. Mouse and touch read as
   absent.
 - **Frames are aligned on scene loads, not on absolute numbers.** The real game loads scenes at different frames
-  than Radical (on route `r6`: TitleMenu at 732 vs 670, Prologue at 5517 vs 6368, TutorialLevel at 11568 vs 11106).
-  So every Radical frame F, keys and shots alike, is rewritten as "the scene S that Radical last loaded at or before
-  F (load frame L), plus F - L". `SceneTransition` is skipped as an anchor. Scene-load frames come from the Radical
-  run's `radical.log` (`--radical-log`), or from `--scene-frames TitleMenu=670,...`.
+  than Radical (on route `r6` with `RADICAL_FIXED_DT=50`: TitleMenu at 732 vs 670, Prologue at 5522 vs 5402,
+  TutorialLevel at 11562 vs 11404). So every Radical frame F, keys and shots alike, is rewritten as "the scene S that
+  Radical last loaded at or before F (load frame L), plus F - L". `SceneTransition` is skipped as an anchor.
+  Scene-load frames come from the Radical run's `radical.log` (`--radical-log`), or from
+  `--scene-frames TitleMenu=670,...`.
+- Radical's `LoadScene` log line names the frame it loads in (`[frame N]`). A log from a Radical before that names
+  none, and the parser falls back to the last frame any line named, which can be far too early: through the
+  Prologue's last cutscene nothing names a frame, and TutorialLevel was dated ~1000 frames early, so Radical's
+  "TutorialLevel +1..+300" shots were the Prologue's big-eye cutscene. `capture.py` and `compare.py` warn about such
+  logs. The index's `radical_frame` values from those runs are off the same way; `compare.py --radical-log <a newer
+  run>` pairs by scene and offset instead.
 - If the real game leaves a scene earlier than Radical did, a shot anchored on that scene lands in the next one. The
   index records the scene that was actually active (`unity_active_scene`), and `compare.py` says so in the caption.
 
