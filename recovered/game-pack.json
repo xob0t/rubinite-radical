@@ -149,7 +149,10 @@
           "UnityEngine.AudioModule.dll",
           "UnityEngine.Physics2DModule.dll",
           "PugTool.dll",
-          "Assembly-CSharp.dll"
+          "Assembly-CSharp.dll",
+          "Cinemachine.dll",
+          "Unity.Timeline.dll",
+          "UnityEngine.DirectorModule.dll"
         ],
         "unsafe": true,
         "new_assembly": true
