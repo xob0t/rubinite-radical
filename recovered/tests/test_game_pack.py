@@ -26,6 +26,7 @@ EXPECTED_CORE_PINS = {
 REQUIRED_ACTIVE_ASSEMBLIES = {
     "Unity.Postprocessing.Runtime",
     "RubCompat",
+    "Coffee.UIParticle",
     "Assembly-CSharp",
     "Assembly-CSharp-firstpass",
     "PugTool",
@@ -141,6 +142,12 @@ class GamePackTest(unittest.TestCase):
         self.assertTrue(compat["unsafe"])
         self.assertTrue(compat["new_assembly"])
         self.assertNotIn("UnityEngine.JSONSerializeModule.dll", compat["references"])
+
+        # Coffee.UIParticle is replaced by the port's no-op (compat/uiparticle), not taken from the game
+        uip = by_name["Coffee.UIParticle"]["replacement"]
+        self.assertFalse(uip.get("new_assembly", False))
+        self.assertEqual(uip["sources"], ["compat/uiparticle/*.cs"])
+        self.assertIn("Coffee.UIParticle", by_name["Assembly-CSharp"]["forbid"])
 
         # Post Processing v2 is the port's replacement, bound by Assembly-CSharp, which may name it again
         pp = by_name["Unity.Postprocessing.Runtime"]

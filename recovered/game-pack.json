@@ -177,6 +177,22 @@
       }
     },
     {
+      "name": "Coffee.UIParticle",
+      "replacement": {
+        "sources": [
+          "compat/uiparticle/*.cs"
+        ],
+        "references": [
+          "mscorlib.dll",
+          "netstandard.dll",
+          "UnityEngine.CoreModule.dll",
+          "UnityEngine.UIModule.dll",
+          "UnityEngine.ParticleSystemModule.dll",
+          "UnityEngine.UI.dll"
+        ]
+      }
+    },
+    {
       "name": "Assembly-CSharp",
       "passes": [
         "Platform",
