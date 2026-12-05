@@ -119,6 +119,17 @@ static class PassTestDriver
                 if (check.AssemblyReferences.Any(a => string.Equals(a.Name, asm, StringComparison.OrdinalIgnoreCase)))
                     throw new Exception("Written Cinemachine still has AssemblyReference " + asm);
             }
+
+            // CinemachineTimelineShots: ManualUpdate starts with TimelineCameras.BrainUpdate(this), once, and running
+            // the pass again adds nothing.
+            Func<ModuleDefinition, int> brainCalls = m => m.GetType("Cinemachine.CinemachineBrain").Methods
+                .Single(x => x.Name == "ManualUpdate" && !x.HasParameters).Body.Instructions
+                .Count(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                            ((MethodReference)i.Operand).Name == "BrainUpdate" &&
+                            ((MethodReference)i.Operand).DeclaringType.Name == "TimelineCameras");
+            if (brainCalls(check) != 1) throw new Exception("Expected one TimelineCameras.BrainUpdate call, got " + brainCalls(check));
+            int again = RunPass("RubiniteFixes(Cinemachine, again)", check, RubiniteFixes.Run);
+            if (brainCalls(check) != 1) throw new Exception("A second pass added another BrainUpdate call");
         }
 
         // 5. FMODUnity: FmodRedirect (124 active + 459 stubbed = 583, 0 remaining fmodstudio P/Invokes)

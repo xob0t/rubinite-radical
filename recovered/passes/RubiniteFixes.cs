@@ -10,6 +10,7 @@
 //   - PugTool.dll /
 //     InControl.dll:       ElideMainThreadLocks
 //   - Assembly-CSharp.dll: TalkNodeListenerFirst + RouteForceFriction + PlotWalkArrives
+//   - Cinemachine.dll:     StripCinemachineOptional + CinemachineTimelineShots
 
 using System;
 using System.Collections.Generic;
@@ -47,7 +48,43 @@ static class RubiniteFixes
         sites += RouteForceFriction(module, log, errors);
         sites += PlotWalkArrives(module, log, errors);
         sites += StripCinemachineOptional(module, log, errors);
+        sites += CinemachineTimelineShots(module, log, errors);
         return sites;
+    }
+
+    // Prepends RubCompat.TimelineCameras.BrainUpdate(this) to CinemachineBrain.ManualUpdate: Radical doesn't run
+    // the CinemachineTrack's mixer playable, so the brain takes the playing timelines' shots as its camera override
+    // itself, just before it picks its camera.
+    public static int CinemachineTimelineShots(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition brain = module.GetType("Cinemachine.CinemachineBrain");
+        if (brain == null) return 0;
+        MethodDefinition update = brain.Methods.SingleOrDefault(m => m.Name == "ManualUpdate" && !m.HasParameters && m.HasBody);
+        if (update == null)
+        {
+            errors.Add("CinemachineTimelineShots: CinemachineBrain.ManualUpdate not found");
+            return 0;
+        }
+        // Already there (the pass ran on this module before): nothing to add.
+        var head = update.Body.Instructions;
+        if (head.Count >= 2 && head[1].OpCode == OpCodes.Call && head[1].Operand is MethodReference &&
+            ((MethodReference)head[1].Operand).Name == "BrainUpdate" &&
+            ((MethodReference)head[1].Operand).DeclaringType.Name == "TimelineCameras")
+        {
+            log.Add("FIXES CinemachineTimelineShots: CinemachineBrain.ManualUpdate already calls TimelineCameras.BrainUpdate");
+            return 0;
+        }
+        TypeReference cameras = FindOrMakeCompatType(module, "TimelineCameras");
+        var step = new MethodReference("BrainUpdate", module.TypeSystem.Void, cameras) { HasThis = false };
+        step.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+
+        ExpandShortBranches(update.Body);
+        ILProcessor il = update.Body.GetILProcessor();
+        Instruction first = update.Body.Instructions[0];
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(first, il.Create(OpCodes.Call, step));
+        log.Add("FIXES CinemachineTimelineShots: prepended TimelineCameras.BrainUpdate(this) to CinemachineBrain.ManualUpdate");
+        return 1;
     }
 
     // Removes UniTask<T>.SuppressCancellationThrow() and UniTaskExtensions.Timeout/TimeoutWithoutException<T>,
