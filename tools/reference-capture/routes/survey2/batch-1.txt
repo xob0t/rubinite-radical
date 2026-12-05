@@ -1,0 +1,12 @@
+# TEST-ONLY survey round 2, real-game reference batch 1 (tools/reference-capture/capture.py --calls):
+# the scenes one after the other through ApplicationCore.LoadLevel, 1500 frames apart, from the title menu.
+# Radical surveys each alone (calls-<scene>.txt); the shots are at each load +700 and +1400 in both.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i)"
+frame 2 call RubCompat.RubTrace Install 30
+frame 900 call RubCompat.RubTrace LoadLevel 5  # Corridor
+frame 2400 call RubCompat.RubTrace LoadLevel 6  # PrisonCell
+frame 3900 call RubCompat.RubTrace LoadLevel 7  # Map
+frame 5400 call RubCompat.RubTrace LoadLevel 11  # ChallengeSetupGuardian
+frame 6900 call RubCompat.RubTrace LoadLevel 12  # ChallengeSetupBeast
+frame 8400 call RubCompat.RubTrace LoadLevel 13  # DemoEnd
+frame 9900 call RubCompat.RubTrace LoadLevel 14  # MasterSceneCamp

@@ -1,11 +1,13 @@
 """Summaries of the survey runs (docs/survey-2026-12.md): one line per scene and the details behind it.
 
     python -I tools/reference-capture/survey_summary.py <survey dir> [--frames-py <Radical>/tools/frames.py]
+        [--window 2400-3900]
 
 <survey dir> holds one folder per scene, each a Radical run's --work folder (run/radical.log, run/icall-report.txt,
 run/frames.tsv). For each scene: whether the warp's level loaded (and at which frame), the active scene at the end,
 managed exceptions (distinct, with the top ones), script messages that threw, stubbed icalls the run called, the
-warning and error lines grouped (numbers folded), frame times over the play window (2400-3900) and the last RubTrace
+warning and error lines grouped (numbers folded), MonoBehaviours with missing scripts, frame times over a window
+(--window; the first round's play window 2400-3900 by default, round 2's idle runs use 1000-2400) and the last RubTrace
 state line. Prints Markdown.
 """
 
@@ -33,7 +35,7 @@ def section(lines, title_prefix):
     return None, []
 
 
-def summarize(scene_dir, frames_py):
+def summarize(scene_dir, frames_py, window=PLAY):
     s = {"scene": scene_dir.name}
     log = (scene_dir / "run" / "radical.log")
     rep = (scene_dir / "run" / "icall-report.txt")
@@ -70,12 +72,13 @@ def summarize(scene_dir, frames_py):
             continue
         groups[re.sub(r"\d+(\.\d+)?", "N", l[2:].strip())] += 1
     s["warnings"] = groups.most_common(10)
+    s["missing"] = Counter(m.group(1) for m in re.finditer(r"MonoBehaviour with a missing script \(([^)]*)\)", text))
     tr = [l for l in lines if "RUB_TRACE f=" in l]
     s["trace"] = tr[-1].split("RUB_TRACE ", 1)[1][:240] if tr else ""
     tsv = scene_dir / "run" / "frames.tsv"
     s["timing"] = ""
     if frames_py and tsv.is_file():
-        out = subprocess.run([sys.executable, "-I", frames_py, str(tsv), f"{PLAY[0]}-{PLAY[1]}"], capture_output=True,
+        out = subprocess.run([sys.executable, "-I", frames_py, str(tsv), f"{window[0]}-{window[1]}"], capture_output=True,
                              text=True).stdout
         m = re.search(r"work p50 ([\d.]+) p99 ([\d.]+) max ([\d.]+)", out)
         if m:
@@ -87,17 +90,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("survey", type=Path)
     ap.add_argument("--frames-py", help="Radical's tools/frames.py, for the frame-time column")
+    ap.add_argument("--window", default=f"{PLAY[0]}-{PLAY[1]}", help="frames for the frame-time column, a-b")
     a = ap.parse_args()
+    window = tuple(int(x) for x in a.window.split("-"))
     sys.stdout.reconfigure(encoding="utf-8")
-    rows = [summarize(d, a.frames_py) for d in sorted(a.survey.iterdir()) if d.is_dir()]
-    print("| Scene | Loads (frame) | Active at end | Exceptions | Stubbed icalls called | Threw | Frame time, play window |")
-    print("|---|---|---|---|---|---|---|")
+    rows = [summarize(d, a.frames_py, window) for d in sorted(a.survey.iterdir()) if d.is_dir()]
+    print(f"| Scene | Loads (frame) | Active at end | Exceptions | Missing scripts | Stubbed icalls called | Threw | "
+          f"Frame time, frames {window[0]}-{window[1]} |")
+    print("|---|---|---|---|---|---|---|---|")
     for s in rows:
         if "error" in s:
-            print(f"| {s['scene']} | {s['error']} | | | | | |")
+            print(f"| {s['scene']} | {s['error']} | | | | | | |")
             continue
         print(f"| {s['scene']} | {s['loaded'] if s['loaded'] is not None else 'no'} | {s['end_scene']} | "
-              f"{s['exceptions']} | {s['icalls'][2]} of {s['icalls'][0]} | {len(s['threw'])} | {s['timing']} |")
+              f"{s['exceptions']} | {sum(s['missing'].values())} | {s['icalls'][2]} of {s['icalls'][0]} | {len(s['threw'])} | "
+              f"{s['timing']} |")
     for s in rows:
         if "error" in s:
             continue
@@ -109,6 +116,8 @@ def main():
                 print(f"  - `{e[:200]}`")
         if s["threw"]:
             print("- Threw: " + ", ".join(f"{n} ({c})" for c, n in s["threw"][:8]))
+        if s["missing"]:
+            print("- Missing scripts: " + ", ".join(f"{n} ({c})" for n, c in s["missing"].most_common(8)))
         if s["stubs"]:
             print("- Stubs called: " + ", ".join(f"{n} ({c})" for c, n in sorted(s["stubs"], reverse=True)[:10]))
         if s["warnings"]:

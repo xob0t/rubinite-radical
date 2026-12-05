@@ -1,0 +1,5 @@
+# TEST-ONLY survey round 2 warp (docs/survey-2026-12.md): RubTrace every 30 frames, then DemoEnd (build index 13)
+# through the game's own ApplicationCore.LoadLevel at frame 900; no input after. Shots at its load +700 and +1400.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i)"
+frame 2 call RubCompat.RubTrace Install 30
+frame 900 call RubCompat.RubTrace LoadLevel 13
