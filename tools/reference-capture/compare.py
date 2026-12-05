@@ -23,6 +23,23 @@ HALF = (960, 540)
 CAPTION = 28
 
 
+def same_time(m, fps, pace):
+    """Whether a reference shot ran on Radical's clock: captured at `fps` (Time.captureFramerate, the simulation rate:
+    RADICAL_FIXED_DT=50 is 50) with the wall clock paced at `pace` (so unscaled time keeps step). Shots from before the
+    index recorded them were captured at fps 50, pace 100. `pace` 0: any pace."""
+    return m.get("fps", 50) == fps and (not pace or m.get("pace", 100) == pace)
+
+
+def drift_note(m, fps):
+    """A warning when the real game's native wall clock had drifted more than half a frame from game time since the
+    shot's anchor: something on unscaled time that isn't managed code (an Animator or ParticleSystem in an unscaled
+    mode) may be ahead of Radical there. None when within half a frame, or not measured."""
+    d = m.get("unscaled_drift_s")
+    if d is None or abs(d) <= 0.5 / fps:
+        return None
+    return f"native unscaled clock {d:+.3f} s ({d * fps:+.1f} frames) off game time since {m.get('anchor')}"
+
+
 def side_by_side(radical, ref, caption):
     out = Image.new("RGB", (HALF[0] * 2, HALF[1] + CAPTION), (24, 24, 24))
     for i, path in enumerate((radical, ref)):
@@ -41,6 +58,12 @@ def main():
     ap.add_argument("--label", required=True, help="output subfolder, e.g. radical-<sha>-r6")
     ap.add_argument("--ref", type=Path, default=default_out())
     ap.add_argument("--route", help="only reference shots taken on this route (file name)")
+    ap.add_argument("--fps", type=int, default=50,
+                    help="only reference shots simulated at this rate (Time.captureFramerate; default 50 = "
+                         "RADICAL_FIXED_DT=50)")
+    ap.add_argument("--pace", type=int,
+                    help="only reference shots captured at this wall-clock pace (default: --fps; shots from before "
+                         "the index recorded it were paced at 100), 0 for any")
     ap.add_argument("--radical-log", help="the Radical run's radical.log: pair by scene load + offset (default: by "
                                           "the Radical frame recorded in the index)")
     ap.add_argument("--frames-only", action="store_true",
@@ -49,6 +72,8 @@ def main():
     a = ap.parse_args()
 
     index = json.loads((a.ref / "index.json").read_text(encoding="utf-8"))["shots"]
+    pace = a.fps if a.pace is None else a.pace
+    index = {k: m for k, m in index.items() if same_time(m, a.fps, pace)}
     loads = {}
     if a.radical_log:
         for lf, anchor, _, _ in Anchors(parse_radical_log(a.radical_log)).points:
@@ -77,6 +102,10 @@ def main():
         note = ""
         if m.get("unity_active_scene") and m["unity_active_scene"] != m["scene"]:
             note = f"  [real game already in {m['unity_active_scene']}]"
+        drift = drift_note(m, a.fps)
+        if drift:
+            note += f"  [{drift}]"
+            print(f"warning: {name}: {drift}", file=sys.stderr)
         caption = (f"{m['scene']}: Radical frame {f} / real frame {m.get('unity_frame')} "
                    f"({m['anchor']} +{m['offset']}){note}")
         dst = out_dir / (name.replace("/", "-"))

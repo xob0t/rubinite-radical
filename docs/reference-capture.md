@@ -46,8 +46,26 @@ path and patches `UnityKeyboardProvider` only after the first scene has loaded. 
 
 - `Time.captureFramerate = 50`: each frame advances game time by 0.02 s. Run Radical with `RADICAL_FIXED_DT=50`
   (1/50 s per frame) to match. `RADICAL_FIXED_DT=1` steps by `fixedDeltaTime` instead, which is 0.02 only until the game
-  changes it: the Intro sets it to 0.016, so a `=1` run plays the Intro 25% slower than the capture. `--pace` caps the
-  wall-clock frame rate (default 100) to bound the GPU load.
+  changes it: the Intro sets it to 0.016, so a `=1` run plays the Intro 25% slower than the capture.
+- `Time.captureFramerate` fixes `deltaTime` only. `unscaledDeltaTime`, `unscaledTime(AsDouble)` and
+  `realtimeSinceStartup(AsDouble)` follow the wall clock, where Radical's `RADICAL_FIXED_DT` gives them its virtual
+  clock (frame N is N / fps seconds). Shots taken at the old default pace 100 ran unscaled time at half speed:
+  TitleMenu's "Select Mode" fade was ~20 frames late.
+  - **Managed reads are frame-locked.** Those properties are engine internal calls, which Harmony can't patch, but every
+    managed read of them is an IL call. Once the first scene has loaded, `RefCapture/UnscaledLock.cs` rewrites those
+    calls, in every loaded assembly but the runtime's, Harmony's, RefCapture's and `UnityEngine.CoreModule`, to frame
+    N / fps (116 methods on 2026-12-05: Assembly-CSharp 53 (its AnimatorController timers, menus), InControl 11,
+    UnityEngine.UI 11, Cinemachine, TextMeshPro, DOTween, Febucci TextAnimator, UIElements, IMGUI and others;
+    `unscaled lock:` in `refcap.log`). Generic methods are left on the wall clock (counted in that line).
+  - **Native reads aren't.** An Animator or ParticleSystem on unscaled time is updated by the engine with the wall
+    clock. `--pace` (the wall-clock frame cap) equals `--fps` by default, which keeps steady frames at 1 / fps, but slow
+    frames (scene loads and their streaming, shots) push the wall clock ahead: ~0.2 s in the first ~250 frames after
+    TitleMenu loads, for instance. Each shot records `unscaled_drift_s`, the native wall clock minus game time since
+    two frames after its anchor's load (`unscaled_drift_total_s` since the start), and `compare.py` warns at a shot
+    (stderr and caption) when it is over half a frame. Shots are PNG-encoded off the main thread to slow frames less.
+  - `index.json` records each shot's and run's `fps` and `pace` (missing: fps 50, pace 100) and the lock's method count.
+    `compare.py` uses shots with `--fps` (default 50) and `--pace` (default: `--fps`) only, so a capture at another
+    simulation rate never passes for `RADICAL_FIXED_DT=50`. The capture logs both deltas every 250 frames (`time:`).
 - Frame 0 is the first frame of `GameStartup`, as in Radical.
 - Input: the keys of Radical's input script (`down`/`up`/`tap`, `end` releases everything) are added to InControl
   (`UnityKeyboardProvider.GetKeyIsPressed`/`AnyKeyIsPressed`) and to uGUI through a `BaseInput` override on every
@@ -81,6 +99,10 @@ python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label
     --route <route.txt> [--pair <radical png>=<reference file>:<name>]
 ```
 
+- `tools/reference-capture/routes/` holds the reference routes for Radical at `RADICAL_FIXED_DT=50` (`r6.txt`,
+  `explore2.txt`): each key at the real game's offset after a scene load, placed after Radical's own loads. Older route
+  files timed for `RADICAL_FIXED_DT=1` put the Prologue walk ~970 frames late at `=50` (the Prologue then lasts ~6970
+  frames instead of ~6000), which looks like an engine regression and isn't.
 - The game comes from `--game`, else `RUBINITE_GAME`, else the game pack's `game.install`. The .NET SDK comes from
   `--dotnet`, else `RADICAL_DOTNET`, else vita-port-kit's `dotnet-*`, else `PATH`.
 - The reference folder defaults to `%LOCALAPPDATA%\radical\reference\rubinite`, outside every checkout, so all
