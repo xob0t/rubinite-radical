@@ -10,7 +10,12 @@
 // Radical has no deformable buffer for a SpriteRenderer, so the deformed mesh is drawn by a MeshRenderer on a child
 // ("SpriteSkin mesh"), which takes the SpriteRenderer's material, property block, sprite texture, colour, sorting
 // layer and order, layer and enabled state every frame; the SpriteRenderer itself is kept on but not drawn (forceRenderingOff), so
-// the scripts and clips that animate it still do.
+// the scripts and clips that animate it still do. Not copied: the SpriteRenderer's flipX/flipY and its mask
+// interaction (SpriteMask); none of Rubinite's 12 skinned renderers uses either.
+//
+// The mesh is deformed again only when a bone matrix changed since the last deform (ChainBones swings the strings
+// every frame while they move, but they hang still for long stretches). With m_AlwaysUpdate off, as in the package,
+// a skin no camera sees isn't deformed (its last deformed bounds against each camera's view); Rubinite's are all on.
 //
 // The skin (rest vertices, UVs, triangles, bind poses and weights) is in the Sprite asset, which Radical's managed
 // API doesn't expose: tools/spriteskin/skin_rules.py writes it at port build time to skins.tsv, read from
@@ -35,6 +40,8 @@ namespace UnityEngine.U2D.Animation
         Sprite m_BoundSprite;
         Skin m_Skin;
         Matrix4x4[] m_Pose;
+        Matrix4x4[] m_LastPose;
+        bool m_HasPose;
         Vector3[] m_Deformed;
         Color32[] m_Colors;
         Color32 m_Color;
@@ -79,14 +86,28 @@ namespace UnityEngine.U2D.Animation
                 m_MeshRenderer.enabled = false;
                 return;
             }
+            if (!m_AlwaysUpdate && m_HasPose && !SeenByACamera())
+            {
+                Mirror(sprite);
+                return;
+            }
             int bones = m_Skin.bones;
             Matrix4x4 toLocal = transform.worldToLocalMatrix;
+            bool changed = !m_HasPose;
             for (int b = 0; b < bones; b++)
             {
                 Transform bone = m_BoneTransforms[b];
                 if (bone == null) { Unbind(); return; }
                 m_Pose[b] = toLocal * bone.localToWorldMatrix * m_Skin.bindPoses[b];
+                if (!changed && m_Pose[b] != m_LastPose[b]) changed = true;
             }
+            if (!changed)
+            {
+                Mirror(sprite);
+                return;
+            }
+            Array.Copy(m_Pose, m_LastPose, bones);
+            m_HasPose = true;
             Vector3[] rest = m_Skin.positions;
             float[] weights = m_Skin.weights;
             int[] indices = m_Skin.boneIndices;
@@ -104,6 +125,28 @@ namespace UnityEngine.U2D.Animation
             m_Mesh.vertices = m_Deformed;
             m_Mesh.RecalculateBounds();
             Mirror(sprite);
+        }
+
+        // Whether the last deformed mesh's bounds overlap the view of a camera that draws this layer.
+        bool SeenByACamera()
+        {
+            Bounds b = m_MeshRenderer.bounds;
+            Vector3 min = b.min, max = b.max;
+            foreach (Camera cam in Camera.allCameras)
+            {
+                if (cam == null || (cam.cullingMask & (1 << gameObject.layer)) == 0) continue;
+                float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue, z1 = float.MinValue;
+                for (int i = 0; i < 8; i++)
+                {
+                    var corner = new Vector3((i & 1) != 0 ? max.x : min.x, (i & 2) != 0 ? max.y : min.y, (i & 4) != 0 ? max.z : min.z);
+                    Vector3 v = cam.WorldToViewportPoint(corner);
+                    x0 = Mathf.Min(x0, v.x); x1 = Mathf.Max(x1, v.x);
+                    y0 = Mathf.Min(y0, v.y); y1 = Mathf.Max(y1, v.y);
+                    z1 = Mathf.Max(z1, v.z);
+                }
+                if (z1 > 0f && x1 >= 0f && x0 <= 1f && y1 >= 0f && y0 <= 1f) return true;
+            }
+            return false;
         }
 
         // The MeshRenderer draws as the SpriteRenderer would: same material, block, texture, colour, sorting, layer.
@@ -136,6 +179,8 @@ namespace UnityEngine.U2D.Animation
             if (skin == null || skin.bones > m_BoneTransforms.Length) return;
             m_Skin = skin;
             m_Pose = new Matrix4x4[skin.bones];
+            m_LastPose = new Matrix4x4[skin.bones];
+            m_HasPose = false;
             m_Deformed = new Vector3[skin.positions.Length];
             m_Colors = new Color32[skin.positions.Length];
             m_Color = new Color32(0, 0, 0, 0);
