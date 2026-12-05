@@ -143,6 +143,7 @@
         "references": [
           "mscorlib.dll",
           "netstandard.dll",
+          "System.dll",
           "UnityEngine.CoreModule.dll",
           "UnityEngine.PhysicsModule.dll"
         ],

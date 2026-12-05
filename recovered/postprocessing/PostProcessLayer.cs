@@ -6,8 +6,10 @@
 //     within blendDistance), skipped when the layer has no trigger or the volume no enabled collider;
 //   - blends each supported effect's parameters over its defaults, as PPv2's volume manager does (overridden
 //     parameters only, numbers and colours by weight, textures through Texture2DLerp, the rest switched);
-//   - draws the stack's effects (the Uber pass: Vignette) and then the after-stack ones (registered by the port,
-//     PostFxEffects.Register), each a full-screen triangle into a temporary target, as BlitFullscreenTriangle does.
+//   - draws the stack's effects in one Uber pass with the game's Uber shader, as PPv2's builtin stack does: Bloom (its
+//     pyramid drawn first with the Bloom shader), Vignette and ColorGrading (a strip LUT baked with Lut2DBaker when
+//     its parameters change); then the after-stack ones (registered by the port, PostFxEffects.Register), each a
+//     full-screen triangle into a temporary target, as BlitFullscreenTriangle does.
 // Off (PostFxEffects.enabled false, the default until the port turns it on for the PC): the layer adds no image
 // effect to its camera and volumes don't register, so the camera renders as if there were no layer.
 using System;
@@ -27,8 +29,12 @@ namespace UnityEngine.Rendering.PostProcessing
         public abstract ParameterOverride[] Parameters(PostProcessEffectSettings settings);
         // Whether the blended settings draw anything (PPv2's IsEnabledAndSupported).
         public abstract bool IsActive(PostProcessEffectSettings blended);
-        // Draws src into dst through the effect.
+        // Draws src into dst through the effect (an after-stack effect).
         public abstract void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst);
+        // An effect of the Uber pass sets the shared Uber material up for the frame (keywords, parameters, the textures
+        // it drew from src) instead of drawing.
+        public virtual bool InUber { get { return false; } }
+        internal virtual void SetupUber(PostProcessEffectSettings blended, Material uber, RenderTexture src) { }
 
         internal PostProcessEffectSettings defaults, blended;
     }
@@ -52,6 +58,8 @@ namespace UnityEngine.Rendering.PostProcessing
         // Diagnostics (set by the port from RUBINITE_POSTFX_ONLY): draw only the effects named here (settings class
         // names, comma-separated). Null: all.
         public static string only;
+        // Diagnostics (RUBINITE_POSTFX_TIMING=1): the layers log their main-thread time every 500 frames.
+        public static bool timing;
 
         internal static bool Allowed(string name)
         {
@@ -78,7 +86,9 @@ namespace UnityEngine.Rendering.PostProcessing
         {
             if (s_Builtins) return;
             s_Builtins = true;
+            Register(new BloomEffect());
             Register(new VignetteEffect());
+            Register(new ColorGradingEffect());
         }
 
         // A settings object's parameters: the built-in classes list theirs, a game's class answers through its
@@ -132,10 +142,56 @@ namespace UnityEngine.Rendering.PostProcessing
             return rt;
         }
 
-        internal static void ReleaseLerps()
+        // A temporary target for this frame's effects (texture blends, the bloom pyramid), released after they're drawn.
+        internal static RenderTexture FrameTemporary(int width, int height, RenderTextureFormat format)
+        {
+            RenderTexture rt = RenderTexture.GetTemporary(width, height, 0, format);
+            rt.filterMode = FilterMode.Bilinear;
+            rt.wrapMode = TextureWrapMode.Clamp;
+            s_LerpTemps.Add(rt);
+            return rt;
+        }
+
+        internal static void ReleaseFrameTemporaries()
         {
             for (int i = 0; i < s_LerpTemps.Count; i++) RenderTexture.ReleaseTemporary(s_LerpTemps[i]);
             s_LerpTemps.Clear();
+        }
+
+        // --- The Uber pass ----------------------------------------------------------------------------------------
+
+        static Material s_Uber;
+        static Texture2D s_White;
+        static readonly string[] s_UberKeywords = { "BLOOM", "BLOOM_LOW", "VIGNETTE", "COLOR_GRADING_HDR_2D", "COLOR_GRADING_LDR_2D", "FINALPASS" };
+
+        internal static Texture2D White
+        {
+            get
+            {
+                if (s_White == null)
+                {
+                    s_White = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                    s_White.SetPixel(0, 0, Color.white);
+                    s_White.Apply();
+                }
+                return s_White;
+            }
+        }
+
+        // The game's Uber material, keywords cleared for a new frame: the effects of the pass turn theirs on.
+        internal static Material Uber()
+        {
+            if (s_Uber == null)
+            {
+                Shader shader = Shader.Find("Hidden/PostProcessing/Uber");
+                if (shader == null) return null;
+                s_Uber = new Material(shader);
+            }
+            for (int i = 0; i < s_UberKeywords.Length; i++) s_Uber.DisableKeyword(s_UberKeywords[i]);
+            s_Uber.SetTexture("_AutoExposureTex", White);
+            // VertUVTransform's scale and offset: PPv2's default flip for an intermediate target (ApplyDefaultFlip).
+            s_Uber.SetVector("_UVTransform", SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
+            return s_Uber;
         }
 
         static Mesh s_Triangle;
@@ -205,10 +261,29 @@ namespace UnityEngine.Rendering.PostProcessing
             GatherVolumes();
             Texture current = src;
             string drawn = "";
+            // The Uber pass: every active effect of it sets the one material up, then a single draw.
+            Material uber = null;
             for (int i = 0; i < PostFxEffects.list.Count; i++)
             {
                 PostFxEffect effect = PostFxEffects.list[i];
-                if (!PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
+                if (!effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
+                PostProcessEffectSettings blended = Blend(effect);
+                if (blended == null || !effect.IsActive(blended)) continue;
+                if (uber == null && (uber = PostFxEffects.Uber()) == null) break;
+                drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
+                effect.SetupUber(blended, uber, src);
+            }
+            if (uber != null)
+            {
+                RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                s_Temps.Add(next);
+                PostFxEffects.BlitFullscreenTriangle(src, next, uber, 0);
+                current = next;
+            }
+            for (int i = 0; i < PostFxEffects.list.Count; i++)
+            {
+                PostFxEffect effect = PostFxEffects.list[i];
+                if (effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
                 PostProcessEffectSettings blended = Blend(effect);
                 if (blended == null || !effect.IsActive(blended)) continue;
                 drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
@@ -220,7 +295,7 @@ namespace UnityEngine.Rendering.PostProcessing
             Graphics.Blit(current, dst);
             for (int i = 0; i < s_Temps.Count; i++) RenderTexture.ReleaseTemporary(s_Temps[i]);
             s_Temps.Clear();
-            PostFxEffects.ReleaseLerps();
+            PostFxEffects.ReleaseFrameTemporaries();
             if (drawn != m_LastDrawn)  // a line when what this camera draws changes
             {
                 m_LastDrawn = drawn;
@@ -330,22 +405,39 @@ namespace UnityEngine.Rendering.PostProcessing
     public sealed class PostProcessRender : MonoBehaviour
     {
         internal PostProcessLayer layer;
+        System.Diagnostics.Stopwatch m_Watch;
+        double m_Ms, m_MaxMs;
+        int m_Frames;
 
         void OnRenderImage(RenderTexture src, RenderTexture dst)
         {
+            if (PostFxEffects.timing)
+            {
+                if (m_Watch == null) m_Watch = new System.Diagnostics.Stopwatch();
+                m_Watch.Reset();
+                m_Watch.Start();
+            }
             if (layer != null && layer.isActiveAndEnabled) layer.Render(src, dst);
             else Graphics.Blit(src, dst);
+            if (!PostFxEffects.timing) return;
+            m_Watch.Stop();
+            double ms = m_Watch.Elapsed.TotalMilliseconds;
+            m_Ms += ms;
+            if (ms > m_MaxMs) m_MaxMs = ms;
+            if (++m_Frames < 500) return;
+            Debug.Log("PostFx timing '" + name + "': " + (m_Ms / m_Frames).ToString("F3") + " ms a frame on average, " + m_MaxMs.ToString("F3") +
+                      " ms at most, over " + m_Frames + " frames");
+            m_Ms = m_MaxMs = 0;
+            m_Frames = 0;
         }
     }
 
-    // PPv2's Vignette, drawn by the game's own Uber shader with only its VIGNETTE path.
+    // PPv2's Vignette: the Uber pass's VIGNETTE path.
     sealed class VignetteEffect : PostFxEffect
     {
-        Material m_Material;
-        Texture2D m_White;
-
         public override Type SettingsType { get { return typeof(Vignette); } }
         public override int Order { get { return 100; } }
+        public override bool InUber { get { return true; } }
 
         public override PostProcessEffectSettings CreateSettings() { return ScriptableObject.CreateInstance<Vignette>(); }
 
@@ -359,37 +451,26 @@ namespace UnityEngine.Rendering.PostProcessing
             return v.opacity.value > 0f && v.mask.value != null;
         }
 
-        public override void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst)
+        public override void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst) { }
+
+        internal override void SetupUber(PostProcessEffectSettings blended, Material uber, RenderTexture src)
         {
-            if (m_Material == null)
-            {
-                Shader shader = Shader.Find("Hidden/PostProcessing/Uber");
-                if (shader == null) return;
-                m_Material = new Material(shader);
-                m_Material.EnableKeyword("VIGNETTE");
-                m_White = new Texture2D(1, 1, TextureFormat.RGBA32, false);
-                m_White.SetPixel(0, 0, Color.white);
-                m_White.Apply();
-            }
             Vignette v = (Vignette)blended;
-            m_Material.SetTexture("_AutoExposureTex", m_White);
-            // VertUVTransform's scale and offset: PPv2's default flip for an intermediate target (ApplyDefaultFlip).
-            m_Material.SetVector("_UVTransform", SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
-            m_Material.SetColor("_Vignette_Color", v.color.value);
+            uber.EnableKeyword("VIGNETTE");
+            uber.SetColor("_Vignette_Color", v.color.value);
             if (v.mode.value == VignetteMode.Classic)
             {
-                m_Material.SetFloat("_Vignette_Mode", 0f);
-                m_Material.SetVector("_Vignette_Center", v.center.value);
+                uber.SetFloat("_Vignette_Mode", 0f);
+                uber.SetVector("_Vignette_Center", v.center.value);
                 float roundness = (1f - v.roundness.value) * 6f + v.roundness.value;
-                m_Material.SetVector("_Vignette_Settings", new Vector4(v.intensity.value * 3f, v.smoothness.value * 5f, roundness, v.rounded.value ? 1f : 0f));
+                uber.SetVector("_Vignette_Settings", new Vector4(v.intensity.value * 3f, v.smoothness.value * 5f, roundness, v.rounded.value ? 1f : 0f));
             }
             else
             {
-                m_Material.SetFloat("_Vignette_Mode", 1f);
-                m_Material.SetTexture("_Vignette_Mask", v.mask.value);
-                m_Material.SetFloat("_Vignette_Opacity", Mathf.Clamp01(v.opacity.value));
+                uber.SetFloat("_Vignette_Mode", 1f);
+                uber.SetTexture("_Vignette_Mask", v.mask.value);
+                uber.SetFloat("_Vignette_Opacity", Mathf.Clamp01(v.opacity.value));
             }
-            PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, 0);
         }
     }
 }
