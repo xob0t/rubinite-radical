@@ -197,6 +197,7 @@ MANIFEST = ".radical-stage.json"
 SCHEMAS = ("6000.3.23f1",)
 LEFT_OUT = ("Managed", "Plugins")
 FMOD_EVENTS_NAME = "StreamingAssets/FmodData/events.json"
+SPRITE_SKINS_NAME = "StreamingAssets/RubSpriteSkin/skins.tsv"  # the SpriteSkin stand-in's skins (compat/spriteskin)
 KEEP = 2
 LOCK_NAME = "stage-rubinite"  # the port's staging lock, <root>/radical/locks/<LOCK_NAME>.lock (vita_emu.sh --stage-lock)
 
@@ -608,6 +609,16 @@ def fmod_events(given, game):
     return Path(events)
 
 
+def sprite_skins(given):
+    """(file, name in the data) for the SpriteSkin stand-in's skins: `given`, else work/spriteskin/skins.tsv (made by
+    recovered/build.py's package stage); empty, with a note, when there is none (skinned sprites then draw undeformed)."""
+    table = Path(given) if given else port_build.locate.WORK / "spriteskin" / "skins.tsv"
+    if not table.is_file():
+        print(f"no sprite skins at {table} (recovered/build.py makes them): skinned sprites draw undeformed")
+        return []
+    return [(table.resolve(strict=True), SPRITE_SKINS_NAME)]
+
+
 def clip_bank_file(clip):
     """The bank file a clip of the events table plays from, as FmodRuntime.Clip opens it: its bankFile, else its bank
     and ".bank"; None for a clip that names neither."""
@@ -977,6 +988,7 @@ def main(argv=None):
     ap.add_argument("--fmod-events",
                     help="an FMOD events table to send (default: made now from the install's banks, into "
                          "work/fmod/events.json)")
+    ap.add_argument("--sprite-skins", help="the SpriteSkin stand-in's skins.tsv (default: work/spriteskin, from the build)")
     ap.add_argument("--texture-pack", type=Path, default=TEXTURE_PACK,
                     help="the texture substitution pack folder build_pack.py wrote (default work/textures/pack)")
     ap.add_argument("--full", action="store_true", help="the game's data as it is, without a texture pack")
@@ -1015,6 +1027,12 @@ def main(argv=None):
             sys.exit(f"the game's data already has {FMOD_EVENTS_NAME}")
         files.append((events.resolve(strict=True), FMOD_EVENTS_NAME))
         print(f"FMOD events table: {events}")
+        skins = sprite_skins(a.sprite_skins)
+        if any(n == SPRITE_SKINS_NAME for _, n in files):
+            sys.exit(f"the game's data already has {SPRITE_SKINS_NAME}")
+        files.extend(skins)
+        if skins:
+            print(f"sprite skins: {skins[0][0]} ({skins[0][0].stat().st_size / 1024:.0f} KiB)")
     mib = lambda n: f"{n / 2**20:.1f} MiB"  # noqa: E731
     if files is None:
         pass

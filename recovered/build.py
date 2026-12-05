@@ -107,6 +107,13 @@ def export_fmod_events(game_dir):
     return out_json
 
 
+def export_sprite_skins(game_dir):
+    """The SpriteSkin stand-in's skins into work/spriteskin (tools/spriteskin/skin_rules.py)."""
+    sys.path.insert(0, str(HERE.parent / "tools" / "spriteskin"))
+    import skin_rules  # noqa: E402
+    return skin_rules.export(Path(game_dir), locate.WORK / "spriteskin")
+
+
 # The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). Rubinite's full game fills 192 MiB in
 # TitleMenu (dn2cpp's metadata and the asset database take 58 MiB before the first scene, TitleMenu's scene, UI and
 # decoded textures the rest: 180 MiB in use at frame 999 on Vita3K), and the extended memory mode leaves room for 256.
@@ -206,6 +213,14 @@ def main(argv=None):
         out_json = export_fmod_events(_game_dir_from_args(args))
         if out_json is not None:
             print(f"staged FMOD events table: {out_json} (pass RUBINITE_FMOD_EVENTS={out_json} or copy to StreamingAssets/FmodData/events.json)")
+        # The build is done by now: a failure here (no UnityPy, a sprite packing the tool doesn't handle) only costs
+        # the skins, which then draw undeformed.
+        try:
+            skins = export_sprite_skins(_game_dir_from_args(args))
+            print(f"staged sprite skins: {locate.WORK / 'spriteskin'} ({skins['sprites']} sprites, {skins['bytes'] // 1024} KiB; "
+                  f"pass RUBINITE_SPRITESKIN={locate.WORK / 'spriteskin'} or copy to StreamingAssets/RubSpriteSkin)")
+        except Exception as e:  # noqa: BLE001
+            print(f"sprite skins not exported ({type(e).__name__}: {e}): skinned sprites will draw undeformed")
     sys.exit(rc)
 
 
