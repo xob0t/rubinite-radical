@@ -311,7 +311,10 @@
       "name": "Unity.Timeline"
     },
     {
-      "name": "Febucci.TextAnimator.Runtime"
+      "name": "Febucci.TextAnimator.Runtime",
+      "passes": [
+        "TextAnimatorEffects"
+      ]
     },
     {
       "name": "Unity.2D.Tilemap.Extras"
