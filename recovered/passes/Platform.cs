@@ -48,6 +48,20 @@ static class Platform
         "AimingEffectGate",                        // the aiming volume's weight (CheckMergeSupported stays stubbed)
         "PostProcessingValueOnInspector",          // animated vignette / colour filter values (the hurt volumes)
         "DistanceVignetteControler",               // Belfry's bridge vignette by distance
+        // X-PostProcessing's effect settings and their parameter types: the port draws them (RubCompat/PostFxX.cs),
+        // so they keep their PPv2 shape and load; their renderers are still rebased.
+        "XPostProcessing.RapidVignetteV2",
+        "XPostProcessing.ColorReplace",
+        "XPostProcessing.GlitchAnalogNoise",
+        "XPostProcessing.GlitchDigitalStripe",
+        "XPostProcessing.GlitchImageBlock",
+        "XPostProcessing.GlitchImageBlockV4",
+        "XPostProcessing.GlitchScanLineJitter",
+        "XPostProcessing.GlitchTileJitter",
+        "XPostProcessing.DirectionParameter",
+        "XPostProcessing.IntervalTypeParameter",
+        "XPostProcessing.VignetteTypeParameter",
+        "UnityEngine.Rendering.PostProcessing.GradientParameter",
     };
 
     static bool IsPp2Kept(TypeDefinition t)

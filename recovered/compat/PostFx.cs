@@ -5,6 +5,7 @@
 //     RUBINITE_POSTFX=1 or 0 overrides it (RUBINITE_POSTFX_ONLY, RUBINITE_POSTFX_TIMING=1 and RUBINITE_POSTFX_TEST
 //     are diagnostics). Off, the layers add no image effect and the game's PPv2 drivers skip their work (the platform
 //     pass guards them).
+//   - The X-PostProcessing effects (PostFxX.cs).
 //   - EdgeDetectionRoberts (PugPostProcessing): the outline pass of the game over screen, of aiming and of the memory
 //     transitions, drawn with the game's Hidden/Pug-PostProcessing/EdgeDetectionRoberts shader.
 using System;
@@ -35,6 +36,7 @@ namespace RubCompat
             if (on)
             {
                 PostFxEffects.Register(new EdgeDetectionRobertsEffect());
+                PostFxX.Register();  // X-PostProcessing: RapidVignetteV2, ColorReplace, the glitches
                 PostFxEffects.Enable();  // also catches up layers and volumes enabled before this ran
             }
             Debug.Log("RubCompat.PostFx: post-processing " + (on ? "on" : "off"));

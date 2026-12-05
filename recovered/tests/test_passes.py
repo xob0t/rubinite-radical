@@ -347,6 +347,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "FmodRuntime.cs"),
                 str(compat_dir / "FmodInstance.cs"),
                 str(compat_dir / "PostFx.cs"),
+                str(compat_dir / "PostFxX.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")

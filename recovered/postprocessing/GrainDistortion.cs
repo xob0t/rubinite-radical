@@ -35,7 +35,7 @@ namespace UnityEngine.Rendering.PostProcessing
         public override void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst) { }
 
         // WitchRoom's SecretRoom_PostProfile.
-        internal override PostProcessEffectSettings TestSettings()
+        public override PostProcessEffectSettings TestSettings()
         {
             Grain g = ScriptableObject.CreateInstance<Grain>();
             g.enabled.Override(true);
@@ -111,7 +111,7 @@ namespace UnityEngine.Rendering.PostProcessing
         public override void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst) { }
 
         // EndingSea's Post_EndingSea _MiraFinal.
-        internal override PostProcessEffectSettings TestSettings()
+        public override PostProcessEffectSettings TestSettings()
         {
             LensDistortion d = ScriptableObject.CreateInstance<LensDistortion>();
             d.enabled.Override(true);
