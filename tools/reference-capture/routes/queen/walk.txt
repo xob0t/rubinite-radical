@@ -1,0 +1,33 @@
+# TEST-ONLY QueenLevel route for the SpriteSkin stand-in (the Queen's WhiteLine): with ../survey/calls-QueenLevel.txt
+# (the warp at frame 900), nothing until 2400, then walk north (W) up the corridor into the Queen's appearance,
+# Return every 80 frames to move its dialogue on, into the fight. Run with RADICAL_FIXED_DT=50 and --frames 5200.
+frame 2400 down W
+frame 2750 up W
+frame 2800 tap Return 3
+frame 2880 tap Return 3
+frame 2960 tap Return 3
+frame 3040 tap Return 3
+frame 3120 tap Return 3
+frame 3200 tap Return 3
+frame 3280 tap Return 3
+frame 3360 tap Return 3
+frame 3440 tap Return 3
+frame 3520 tap Return 3
+frame 3600 tap Return 3
+frame 3680 tap Return 3
+frame 3760 tap Return 3
+frame 3840 tap Return 3
+frame 3920 tap Return 3
+frame 4000 tap Return 3
+frame 4080 tap Return 3
+frame 4160 tap Return 3
+frame 4240 tap Return 3
+frame 4320 tap Return 3
+frame 4400 tap Return 3
+frame 4480 tap Return 3
+frame 4560 tap Return 3
+frame 4640 tap Return 3
+frame 4720 tap Return 3
+frame 4800 tap Return 3
+frame 4880 tap Return 3
+frame 4960 tap Return 3
