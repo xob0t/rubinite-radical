@@ -1,10 +1,11 @@
-"""End-to-end Cecil pass tests for recovered/passes/{Platform,RubiniteFixes,FmodRedirect}.cs.
+"""End-to-end Cecil pass tests for recovered/passes/{Platform,RubiniteFixes,FmodRedirect,TextAnimatorEffects}.cs.
 
 Compiles all three passes with C# 5 (-langversion:5 -warnaserror+) against Mono.Cecil 0.10.0-beta6 and, when the
 Steam install and Mono.Cecil are present, executes them on copies of the real Rubinite build 26734516 assemblies:
   - Platform + RubiniteFixes on Assembly-CSharp.dll
   - RubiniteFixes on UniTask.dll and PugTool.dll
   - FmodRedirect on FMODUnity.dll
+  - TextAnimatorEffects on Febucci.TextAnimator.Runtime.dll
 Verifies zero errors, expected site counts, clean round-trip PE write/read, and zero forbidden references/ImplMaps.
 """
 
@@ -152,6 +153,25 @@ static class PassTestDriver
                 throw new Exception("Written FMODUnity still has P/Invokes: " + pinvokes.Count);
         }
 
+        // 5a. Febucci.TextAnimator.Runtime: TextAnimatorEffects registers the 20 tagged effects (8 appearances, 12
+        //     behaviors) in PopulateEffectsFromAssembly, which no longer scans assemblies or reads attributes.
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "Febucci.TextAnimator.Runtime.dll"), managed);
+            int sites = RunPass("TextAnimatorEffects", mod, TextAnimatorEffects.Run);
+            if (sites != 20) throw new Exception("Expected 20 TextAnimator effects, got " + sites);
+            string outPath = Path.Combine(outDir, "Febucci.TextAnimator.Runtime.dll");
+            mod.Write(outPath);
+            ModuleDefinition check = ReadMod(outPath, managed);
+            MethodDefinition populate = check.GetType("Febucci.UI.Core.TAnimBuilder").Methods
+                .Single(m => m.Name.Contains("PopulateEffectsFromAssembly"));
+            Func<string, bool> calls = n => populate.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == n);
+            if (calls("GetAssemblyClasses") || populate.Body.Instructions.Any(i => i.Operand is MethodReference &&
+                    ((MethodReference)i.Operand).Name.Contains("GetAssemblyClasses")) || calls("GetCustomAttribute"))
+                throw new Exception("PopulateEffectsFromAssembly still scans assemblies or reads attributes");
+            if (!populate.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "shake"))
+                throw new Exception("PopulateEffectsFromAssembly doesn't register <shake>");
+        }
+
         // 5b. InControl: Platform (strip 16 InControlNative + XInputInterface P/Invokes + CheckPlatformSupport)
         //     + RubiniteFixes (ElideMainThreadLocks on InControl.SingletonMonoBehavior`1)
         {
@@ -281,6 +301,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "Platform.cs"),
                 str(PASSES / "RubiniteFixes.cs"),
                 str(PASSES / "FmodRedirect.cs"),
+                str(PASSES / "TextAnimatorEffects.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
