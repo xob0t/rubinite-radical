@@ -1,0 +1,26 @@
+# Route r6: TitleMenu, Intro, Prologue walk, TutorialLevel without advancing the opening dialogue.
+# For RADICAL_FIXED_DT=50. Keys sit at the real game's scene-relative offsets (the reference plan), placed
+# after Radical's own scene loads: TitleMenu 683, Prologue 5402, TutorialLevel 11405. Radical's loads can
+# move by a frame or two between runs; compare.py --radical-log anchors the shots on the run's own log.
+frame 1013 down Return
+frame 1016 up Return
+frame 1263 down Return
+frame 1266 up Return
+frame 1513 down Return
+frame 1516 up Return
+frame 8634 down A
+frame 9234 up A
+frame 9334 down W
+frame 11799 up W
+frame 11899 down D
+frame 12699 up D
+frame 12799 down W
+frame 14299 up W
+frame 14399 down S
+frame 14899 up S
+frame 15299 up A
+frame 15299 up D
+frame 15299 up Return
+frame 15299 up S
+frame 15299 up W
+frame 15300 end

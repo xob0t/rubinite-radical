@@ -314,6 +314,12 @@ namespace RefCapture
             Hold();
             Capture.UpdateKeys(f);
             if (f != lastFrame && f % 60 == 0) MuteFmod(f % 1200 == 0);
+            // Time.captureFramerate fixes deltaTime only: unscaledDeltaTime and realtimeSinceStartup follow the wall
+            // clock, which --pace holds near the capture rate. The log shows how near.
+            if (f != lastFrame && f % 250 == 0)
+                Capture.Log("time: deltaTime " + Time.deltaTime.ToString("F4") + ", unscaledDeltaTime " +
+                            Time.unscaledDeltaTime.ToString("F4") + ", unscaledTime " + Time.unscaledTime.ToString("F2") +
+                            ", time " + Time.time.ToString("F2"));
             if (f % 10 == 0)
                 foreach (BaseInputModule m in FindObjectsByType<BaseInputModule>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                     if (m.inputOverride != input) { m.inputOverride = input; Capture.Log("input override on " + m.GetType().Name + " '" + m.name + "'"); }

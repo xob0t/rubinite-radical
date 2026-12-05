@@ -46,8 +46,15 @@ path and patches `UnityKeyboardProvider` only after the first scene has loaded. 
 
 - `Time.captureFramerate = 50`: each frame advances game time by 0.02 s. Run Radical with `RADICAL_FIXED_DT=50`
   (1/50 s per frame) to match. `RADICAL_FIXED_DT=1` steps by `fixedDeltaTime` instead, which is 0.02 only until the game
-  changes it: the Intro sets it to 0.016, so a `=1` run plays the Intro 25% slower than the capture. `--pace` caps the
-  wall-clock frame rate (default 100) to bound the GPU load.
+  changes it: the Intro sets it to 0.016, so a `=1` run plays the Intro 25% slower than the capture.
+- `Time.captureFramerate` fixes `deltaTime` only. `unscaledDeltaTime`, `unscaledTime` and `realtimeSinceStartup`
+  follow the wall clock, so `--pace` (the wall-clock frame cap) has to equal the capture rate, and does by default
+  (`--pace` = `--fps`): then `unscaledDeltaTime` is 0.02 too, as in Radical, where `RADICAL_FIXED_DT` fixes both.
+  Shots taken before this was the default ran at pace 100: `unscaledDeltaTime` was 0.01, so everything on unscaled
+  time (the menus' fades and transitions, the game's own animation timers, UI tweens) took about twice as many frames
+  as in Radical; TitleMenu's "Select Mode" fade was ~20 frames late. `index.json` records each shot's `pace` (missing:
+  100), `compare.py` uses pace-50 shots only unless `--pace` says otherwise, and the capture logs both deltas every 250
+  frames (`time:` lines in `refcap.log`).
 - Frame 0 is the first frame of `GameStartup`, as in Radical.
 - Input: the keys of Radical's input script (`down`/`up`/`tap`, `end` releases everything) are added to InControl
   (`UnityKeyboardProvider.GetKeyIsPressed`/`AnyKeyIsPressed`) and to uGUI through a `BaseInput` override on every
@@ -81,6 +88,10 @@ python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label
     --route <route.txt> [--pair <radical png>=<reference file>:<name>]
 ```
 
+- `tools/reference-capture/routes/` holds the reference routes for Radical at `RADICAL_FIXED_DT=50` (`r6.txt`,
+  `explore2.txt`): each key at the real game's offset after a scene load, placed after Radical's own loads. Older route
+  files timed for `RADICAL_FIXED_DT=1` put the Prologue walk ~970 frames late at `=50` (the Prologue then lasts ~6970
+  frames instead of ~6000), which looks like an engine regression and isn't.
 - The game comes from `--game`, else `RUBINITE_GAME`, else the game pack's `game.install`. The .NET SDK comes from
   `--dotnet`, else `RADICAL_DOTNET`, else vita-port-kit's `dotnet-*`, else `PATH`.
 - The reference folder defaults to `%LOCALAPPDATA%\radical\reference\rubinite`, outside every checkout, so all

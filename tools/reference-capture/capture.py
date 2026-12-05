@@ -351,7 +351,9 @@ def main():
     ap.add_argument("--landmarks", default="1,60,250", help="frames after each scene load to capture too")
     ap.add_argument("--extra", action="append", help="more shots: <scene>#<n>+<offset>:<name>")
     ap.add_argument("--fps", type=int, default=50, help="Time.captureFramerate (RADICAL_FIXED_DT: 50)")
-    ap.add_argument("--pace", type=int, default=100, help="wall-clock frame cap (GPU load)")
+    ap.add_argument("--pace", type=int, help="wall-clock frame cap (default: --fps). Time.captureFramerate fixes "
+                                         "deltaTime only: unscaledDeltaTime follows the wall clock, so anything on "
+                                         "unscaled time (menu fades, UI tweens) matches Radical only at pace = fps")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--max-frames", type=int, default=30000)
@@ -361,6 +363,11 @@ def main():
     ap.add_argument("--dotnet")
     ap.add_argument("--work", type=Path, default=REPO / "work" / "reference-capture")
     a = ap.parse_args()
+    if a.pace is None:
+        a.pace = a.fps
+    elif a.pace != a.fps:
+        print(f"warning: --pace {a.pace} != --fps {a.fps}: unscaled time runs at {a.fps / a.pace:.2f}x the game's "
+              "time, so fades and UI tweens on it won't line up with Radical", file=sys.stderr)
 
     game = game_dir(a.game)
     exe = game / "Rubinite.exe"
@@ -488,13 +495,15 @@ def main():
         copied += 1
         index["shots"][m["file"]] = dict(m, **taken[m["file"]], timestamp=now, run=f"runs/{stamp}",
                                          route=Path(a.route).name if a.route else None,
-                                         game_assembly_sha256=build_id,
+                                         game_assembly_sha256=build_id, pace=a.pace,
                                          how="real Rubinite (Steam build) via UnityDoorstop + RefCapture: scripted "
                                              "keys through InControl/uGUI, Time.captureFramerate "
-                                             f"{a.fps}, {a.width}x{a.height} windowed, fresh sandbox save")
+                                             f"{a.fps}, wall clock paced at {a.pace} fps, {a.width}x{a.height} "
+                                             "windowed, fresh sandbox save")
     index["runs"] = index.get("runs", {})
     index["runs"][stamp] = {"route": a.route and Path(a.route).name, "radical_scene_loads": loads,
-                            "unity_scene_loads": scenes, "exit_code": code, "seconds": round(time.time() - t0)}
+                            "unity_scene_loads": scenes, "exit_code": code, "seconds": round(time.time() - t0),
+                            "fps": a.fps, "pace": a.pace}
     index_path.write_text(json.dumps(index, indent=1, sort_keys=True), encoding="utf-8")
     missing = [m["file"] for m in meta if m["file"] not in taken]
     print(f"{copied} shot(s) into {a.out}; index {index_path}")

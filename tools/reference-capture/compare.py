@@ -41,6 +41,9 @@ def main():
     ap.add_argument("--label", required=True, help="output subfolder, e.g. radical-<sha>-r6")
     ap.add_argument("--ref", type=Path, default=default_out())
     ap.add_argument("--route", help="only reference shots taken on this route (file name)")
+    ap.add_argument("--pace", type=int, default=50,
+                    help="only reference shots captured at this wall-clock pace (default 50, = RADICAL_FIXED_DT=50; "
+                         "shots from before the index recorded it were paced at 100), 0 for any")
     ap.add_argument("--radical-log", help="the Radical run's radical.log: pair by scene load + offset (default: by "
                                           "the Radical frame recorded in the index)")
     ap.add_argument("--frames-only", action="store_true",
@@ -49,6 +52,8 @@ def main():
     a = ap.parse_args()
 
     index = json.loads((a.ref / "index.json").read_text(encoding="utf-8"))["shots"]
+    if a.pace:
+        index = {k: m for k, m in index.items() if m.get("pace", 100) == a.pace}
     loads = {}
     if a.radical_log:
         for lf, anchor, _, _ in Anchors(parse_radical_log(a.radical_log)).points:
