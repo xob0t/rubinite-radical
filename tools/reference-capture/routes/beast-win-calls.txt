@@ -1,0 +1,8 @@
+# TEST-ONLY: the beast-fight.txt route to a win. RubTrace every 3 frames, the warp to BeastLevel (build index 9), then,
+# once the fight has started, the player kept alive (God) and the boss's HP set to 3 (BossHp) through the game's own
+# fields, so the route's aimed attacks finish it and the victory sequence runs.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 9
+frame 2480 call RubCompat.RubTrace God 1
+frame 2600 call RubCompat.RubTrace BossHp 3

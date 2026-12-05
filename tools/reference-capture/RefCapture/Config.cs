@@ -42,6 +42,9 @@ namespace RefCapture
         public readonly List<Anchored> Shots = new List<Anchored>();
         public readonly List<Anchored> Quits = new List<Anchored>();
         public readonly List<Anchored> Loads = new List<Anchored>();
+        // TEST-ONLY fight hooks (the calls file's RubTrace.BossHp/God, as in Radical's runs): Verb = "bosshp"/"god",
+        // Key = the value.
+        public readonly List<Anchored> Hooks = new List<Anchored>();
         // Diagnostics: Behaviour types (class names) kept disabled every frame, to see the real game without a stage.
         public readonly List<string> Disable = new List<string>();
         // Diagnostics: RenderTextures (by name) saved next to every shot, as <shot>-rt-<name>.png.
@@ -79,6 +82,10 @@ namespace RefCapture
                     case "load":
                         Need(t, 4, n);
                         c.Loads.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Line = n });
+                        break;
+                    case "hook":
+                        Need(t, 5, n);
+                        c.Hooks.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Key = t[4], Line = n });
                         break;
                     case "quit":
                         Need(t, 3, n);

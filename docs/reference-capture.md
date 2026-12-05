@@ -133,6 +133,13 @@ Radical with the same stage off. Write these captures to their own `--out`, neve
 The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
 load+700), so a difference that survives one of these comparisons is Radical's.
 
+- `--keep-saves`: the run's sandbox saves are copied to `runs/<timestamp>/saves/` before the sandbox is removed, to
+  compare what the real game wrote with Radical's `<run>/sandbox/Cup Dog Games/Rubinite/Release/`. Both are `ENC1:`
+  (AES-256-CBC, `recovered/compat/RubSaveCrypto.cs`); compare `currentValue`s, as `lastUseTime` is a timestamp.
+- With `--calls`, the calls file's TEST-ONLY fight hooks `RubTrace.BossHp(<hp>)` and `RubTrace.God(<1|0>)`
+  (`recovered/compat/RubTrace.cs`) are applied in the real game too, through the same fields, so a win route
+  (`routes/beast-win.txt` with `routes/beast-win-calls.txt`) can be compared. `refcap.log` logs them (`hook`).
+
 ## Limits
 
 - Only keys and the mouse are replayed: an input script that uses pads, text, focus or close is refused.
