@@ -24,6 +24,7 @@ EXPECTED_CORE_PINS = {
 }
 
 REQUIRED_ACTIVE_ASSEMBLIES = {
+    "Unity.Postprocessing.Runtime",
     "RubCompat",
     "Coffee.UIParticle",
     "Assembly-CSharp",
@@ -55,7 +56,6 @@ MUST_BE_EXCLUDED = {
     "Unity.2D.PixelPerfect",
     "Unity.RenderPipelines.Core.Runtime",
     "Newtonsoft.Json",
-    "Unity.Postprocessing.Runtime",
     "Unity.Burst",
     "Unity.Collections",
     "Unity.Mathematics",
@@ -148,6 +148,14 @@ class GamePackTest(unittest.TestCase):
         self.assertFalse(uip.get("new_assembly", False))
         self.assertEqual(uip["sources"], ["compat/uiparticle/*.cs"])
         self.assertIn("Coffee.UIParticle", by_name["Assembly-CSharp"]["forbid"])
+
+        # Post Processing v2 is the port's replacement, bound by Assembly-CSharp, which may name it again
+        pp = by_name["Unity.Postprocessing.Runtime"]
+        self.assertEqual(pp["replacement"]["sources"], ["postprocessing/*.cs"])
+        self.assertEqual(pp["replacement"]["bound_by"], ["Assembly-CSharp"])
+        self.assertNotIn("new_assembly", pp["replacement"])
+        self.assertNotIn("Unity.Postprocessing.Runtime", by_name["Assembly-CSharp"]["forbid"])
+        self.assertIn("Unity.Postprocessing.Runtime.dll", compat["references"])
 
         # Verify Cinemachine strips optional Postprocessing + PixelPerfect refs
         cm = by_name["Cinemachine"]
