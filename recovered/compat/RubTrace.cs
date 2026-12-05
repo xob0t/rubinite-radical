@@ -4,7 +4,7 @@
 // (docs/run-harness.md in Radical), e.g. with scripts/input/trace-calls.txt:
 //   frame 1 call RubCompat.RubTrace Install 30
 // and RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i)". Every `interval` frames it logs one line,
-//   RUB_TRACE f=<frame> t=<time> scene=<active scene> app=<state> ctl=<controller>
+//   RUB_TRACE f=<frame> t=<time> rt=<realtimeSinceStartup> scene=<active scene> app=<state> ctl=<controller>
 //             player=(x,y) hp=<hp>/<max> st=<state> bottles=<n> cam=(x,y)
 //             boss=<name> (x,y) hp=<hp>/<max> dead=<bool>
 //             dummy=(x,y) hp=<hp> type=<training type> tut=<step type> nodes=<the tutorial tree's current nodes>
@@ -14,6 +14,14 @@
 // RubTrace.LoadLevel(<build index>) (allowlist "RubCompat.RubTrace.LoadLevel(i)") is the one call that does: it
 // loads a level through the game's own ApplicationCore.LoadLevel, as a scene warp for a test that skips the
 // scenes before it (the earlier port's -rub-scene). A route that uses it says so.
+//
+// Two more TEST-ONLY calls change the fight, through the game's own fields, so a scripted route can reach a boss's
+// win (its victory sequence, reward, save and return to the hub) without a bot that plays well. A route that uses
+// them says so:
+//   RubTrace.BossHp(<hp>)  (allowlist "RubCompat.RubTrace.BossHp(i)"): the level boss's HP (EnemyCoreBase.HP) set
+//                          once to <hp>, so the route's own hits finish it;
+//   RubTrace.God(<1|0>)    (allowlist "RubCompat.RubTrace.God(i)"): while on, the player's HP (PlayerCore.HP) goes
+//                          back to full whenever it falls under half.
 using System;
 using System.Text;
 using UnityEngine;
@@ -28,6 +36,8 @@ namespace RubCompat
         string lastScene = "";
         PlayerCore.State lastPlayerState;
         int nextLog;
+        static bool god;
+        static int godRefills;
 
         public static void Install(int interval)
         {
@@ -61,6 +71,40 @@ namespace RubCompat
             }
             Debug.Log("RUB_TRACE TEST-ONLY warp: ApplicationCore.LoadLevel(" + LevelNames[buildIndex] + ")");
             PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(LevelNames[buildIndex]);
+        }
+
+        public static void BossHp(int hp)
+        {
+            LevelManager level = null;
+            try { level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null; } catch (Exception) { }
+            if (level == null || level.boss == null)
+            {
+                Debug.Log("RUB_TRACE BossHp: no level boss");
+                return;
+            }
+            Debug.Log("RUB_TRACE TEST-ONLY boss hp: " + level.boss.name + " " + level.boss.HP.ToString("0.#") + " -> " + hp);
+            level.boss.HP = hp;
+        }
+
+        public static void God(int on)
+        {
+            god = on != 0;
+            Debug.Log("RUB_TRACE TEST-ONLY god " + (god ? "on" : "off"));
+        }
+
+        void Update()
+        {
+            if (!god) return;
+            PlayerCore player = null;
+            try { player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null; } catch (Exception) { }
+            if (player == null || player.Attr == null) return;
+            float max = player.Attr.maxHP;
+            if (max > 0 && player.HP > 0 && player.HP < max * 0.5f)
+            {
+                player.HP = max;
+                godRefills++;
+                Debug.Log("RUB_TRACE TEST-ONLY god refill " + godRefills + " at f=" + Time.frameCount);
+            }
         }
 
         void LateUpdate()
@@ -100,6 +144,7 @@ namespace RubCompat
         {
             var sb = new StringBuilder(256);
             sb.Append("RUB_TRACE f=").Append(Time.frameCount).Append(" t=").Append(Time.time.ToString("0.00"))
+              .Append(" rt=").Append(Time.realtimeSinceStartup.ToString("0.00"))
               .Append(" ts=").Append(Time.timeScale.ToString("0.##")).Append(" scene=").Append(scene);
             ApplicationCore app = null;
             try { app = PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance; } catch (Exception) { }

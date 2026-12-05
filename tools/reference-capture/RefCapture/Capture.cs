@@ -245,7 +245,7 @@ namespace RefCapture
 
         static void Resolve(string anchor, int frame)
         {
-            foreach (var list in new[] { Plan.Keys, Plan.Shots, Plan.Quits, Plan.Loads })
+            foreach (var list in new[] { Plan.Keys, Plan.Shots, Plan.Quits, Plan.Loads, Plan.Hooks })
                 foreach (Anchored a in list)
                     if (a.Frame < 0 && a.Anchor == anchor)
                         a.Frame = frame + a.Offset;
@@ -406,6 +406,9 @@ namespace RefCapture
                     if (m.inputOverride != input) { m.inputOverride = input; Capture.Log("input override on " + m.GetType().Name + " '" + m.name + "'"); }
             foreach (Anchored l in Capture.Plan.Loads)
                 if (l.Frame >= 0 && f >= l.Frame && l.Key == null) LoadLevel(l);
+            foreach (Anchored h in Capture.Plan.Hooks)
+                if (h.Frame >= 0 && f >= h.Frame && h.Line > 0) { Hook(h); h.Line = 0; }
+            if (god) KeepAlive();
             lastFrame = f;
             if (!quitting && f >= Capture.Plan.MaxFrames) Quit("max_frames " + Capture.Plan.MaxFrames);
             foreach (Anchored q in Capture.Plan.Quits)
@@ -420,6 +423,32 @@ namespace RefCapture
             foreach (Behaviour b in FindObjectsByType<Behaviour>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
                 if (b.enabled && Capture.Plan.Disable.Contains(b.GetType().Name)) { b.enabled = false; n++; }
             if (log || n > 0) Capture.Log("disable: " + n + " switched off (" + string.Join(",", Capture.Plan.Disable) + ")");
+        }
+
+        // TEST-ONLY fight hooks, the same as RubTrace.BossHp/God in Radical's runs: the level boss's HP set once, and the
+        // player's HP back to full under half while god is on.
+        static bool god;
+
+        static void Hook(Anchored h)
+        {
+            try
+            {
+                int v = int.Parse(h.Key, CultureInfo.InvariantCulture);
+                if (h.Verb == "god") { god = v != 0; Capture.Log("hook god " + (god ? "on" : "off")); return; }
+                LevelManager level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null;
+                if (level == null || level.boss == null) { Capture.Log("hook bosshp: no level boss"); return; }
+                Capture.Log("hook bosshp: " + level.boss.name + " " + level.boss.HP + " -> " + v);
+                level.boss.HP = v;
+            }
+            catch (Exception e) { Capture.Log("hook " + h.Verb + " failed: " + e); }
+        }
+
+        static void KeepAlive()
+        {
+            PlayerCore player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null;
+            if (player == null || player.Attr == null) return;
+            float max = player.Attr.maxHP;
+            if (max > 0 && player.HP > 0 && player.HP < max * 0.5f) { player.HP = max; Capture.Log("hook god refill"); }
         }
 
         // A route's level warp (Radical's RubTrace.LoadLevel): the game's own ApplicationCore.LoadLevel, as there.

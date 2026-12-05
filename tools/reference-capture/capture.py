@@ -127,6 +127,17 @@ def parse_calls(path):
     return loads
 
 
+def parse_hooks(path):
+    """The calls file's TEST-ONLY fight hooks, RubTrace.BossHp(<hp>) and RubTrace.God(<1|0>): [(frame, verb, value)].
+    The real game applies them through the same fields (RefCapture's Driver.Hook)."""
+    hooks = []
+    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+        t = raw.split("#", 1)[0].split()
+        if len(t) >= 6 and t[0] == "frame" and t[2] == "call" and t[3] == "RubCompat.RubTrace" and t[4] in ("BossHp", "God"):
+            hooks.append((int(t[1]), t[4].lower(), int(t[5])))
+    return hooks
+
+
 def parse_radical_log(path):
     """[(frame, scene)] for each scene Radical loaded, from its radical.log.
 
@@ -241,6 +252,9 @@ def make_plan(args, run_dir, sandbox):
         before = [p for p in anchors.points if p[0] < f and p[2] != level] or anchors.points[:1]
         lf, anchor = before[-1][0], before[-1][1]
         lines.append(f"load {anchor} {f - lf} {level}")
+    for f, verb, value in parse_hooks(args.calls) if args.calls else []:
+        lf, anchor, _, _ = anchors.of(f)
+        lines.append(f"hook {anchor} {f - lf} {verb} {value}")
     if end is not None:
         # Radical's `end` releases every key; the capture does the same.
         lf, anchor, _, _ = anchors.of(end)
@@ -419,6 +433,8 @@ def main():
                                          "unscaled time (menu fades, UI tweens) matches Radical only at pace = fps")
     ap.add_argument("--disable", help="diagnostics: Behaviour class names kept disabled every frame, comma-separated "
                     "(PostProcessLayer, AmplifyColorEffect): the real game without that stage")
+    ap.add_argument("--keep-saves", action="store_true", help="copy the run's sandbox saves to <run>/saves before "
+                    "they are removed (to compare what the real game wrote with Radical's)")
     ap.add_argument("--dump-rt", help="diagnostics: RenderTexture names saved beside every shot, comma-separated")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
@@ -579,6 +595,10 @@ def main():
     print(f"{copied} shot(s) into {a.out}; index {index_path}")
     if missing:
         print("not taken: " + ", ".join(missing))
+    if getattr(a, "keep_saves", False):
+        kept = run_dir / "saves"
+        shutil.copytree(sandbox, kept, dirs_exist_ok=True)
+        print(f"saves kept: {kept}")
     shutil.rmtree(sandbox, ignore_errors=True)
     return 0 if copied else 1
 
