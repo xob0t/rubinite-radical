@@ -400,6 +400,7 @@ namespace RefCapture
                 Capture.Log("time: deltaTime " + Time.deltaTime.ToString("F4") + ", unscaledDeltaTime " +
                             Time.unscaledDeltaTime.ToString("F4") + ", unscaledTime " + Time.unscaledTime.ToString("F2") +
                             ", time " + Time.time.ToString("F2"));
+            if (Capture.Plan.Disable.Count > 0) DisableStages(f != lastFrame && f % 250 == 0);
             if (f % 10 == 0)
                 foreach (BaseInputModule m in FindObjectsByType<BaseInputModule>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                     if (m.inputOverride != input) { m.inputOverride = input; Capture.Log("input override on " + m.GetType().Name + " '" + m.name + "'"); }
@@ -409,6 +410,16 @@ namespace RefCapture
             if (!quitting && f >= Capture.Plan.MaxFrames) Quit("max_frames " + Capture.Plan.MaxFrames);
             foreach (Anchored q in Capture.Plan.Quits)
                 if (!quitting && q.Frame >= 0 && f >= q.Frame) Quit("quit at " + q.Anchor + "+" + q.Offset);
+        }
+
+        // Diagnostics (`disable` in the plan): every enabled Behaviour of those types is switched off before the frame
+        // renders, so a shot shows the real game without that stage (PostProcessLayer, AmplifyColorEffect, ...).
+        static void DisableStages(bool log)
+        {
+            int n = 0;
+            foreach (Behaviour b in FindObjectsByType<Behaviour>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+                if (b.enabled && Capture.Plan.Disable.Contains(b.GetType().Name)) { b.enabled = false; n++; }
+            if (log || n > 0) Capture.Log("disable: " + n + " switched off (" + string.Join(",", Capture.Plan.Disable) + ")");
         }
 
         // A route's level warp (Radical's RubTrace.LoadLevel): the game's own ApplicationCore.LoadLevel, as there.
@@ -475,6 +486,7 @@ namespace RefCapture
                         Capture.Log("shot " + s.Verb + " (" + s.Anchor + "+" + s.Offset + ") " + tex.width + "x" + tex.height +
                                     " scene '" + SceneManager.GetActiveScene().name + "' drift " + drift + " total " + total);
                         Destroy(tex);
+                        foreach (string rtName in Capture.Plan.DumpRT) DumpRenderTexture(rtName, path);
                         taken++;
                     }
                     catch (Exception e) { Capture.Log("shot " + s.Verb + " failed: " + e); }
@@ -487,6 +499,27 @@ namespace RefCapture
                 if (!quitting && Capture.Plan.Quits.Count == 0 && !pending && Capture.Plan.Shots.Count > 0 && AllResolved())
                     Quit("all " + taken + " shots taken");
             }
+        }
+
+        // Diagnostics (`dumprt`): the named RenderTexture's contents as a PNG beside the shot (synchronous; slow).
+        static void DumpRenderTexture(string name, string shotPath)
+        {
+            foreach (RenderTexture rt in Resources.FindObjectsOfTypeAll<RenderTexture>())
+            {
+                if (rt.name != name || !rt.IsCreated()) continue;
+                RenderTexture prev = RenderTexture.active;
+                RenderTexture.active = rt;
+                var t = new Texture2D(rt.width, rt.height, TextureFormat.RGBA32, false, true);
+                t.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0, false);
+                t.Apply(false);
+                RenderTexture.active = prev;
+                string p = System.IO.Path.ChangeExtension(shotPath, null) + "-rt-" + name + ".png";
+                File.WriteAllBytes(p, t.EncodeToPNG());
+                Capture.Log("dumprt " + name + " " + rt.width + "x" + rt.height + " " + rt.graphicsFormat + " -> " + p);
+                Destroy(t);
+                return;
+            }
+            Capture.Log("dumprt " + name + ": not found");
         }
 
         static bool AllResolved()

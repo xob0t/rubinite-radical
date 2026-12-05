@@ -119,6 +119,20 @@ python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label
   `runs/<timestamp>/`.
 - A whole route to TutorialLevel and on takes about 3.5 minutes. Pillow is needed for `compare.py` only.
 
+### Diagnostics: the real game without a stage, and its render textures
+
+To find which stage of the pipeline makes a difference, capture the real game with that stage off and compare it with
+Radical with the same stage off. Write these captures to their own `--out`, never the shared reference folder.
+
+- `--disable PostProcessLayer,AmplifyColorEffect`: every enabled Behaviour of those class names is switched off each
+  frame, before it renders. `refcap.log` logs how many every 250 frames (`disable:`).
+- `--dump-rt LightingMap`: that RenderTexture is read back beside every shot as `<shot>-rt-<name>.png`. That's the
+  mask the game's light sprites draw, which `AmplifyColor_Dark` reads (Radical writes the same thing for its own camera
+  targets: `shot-<frame>-rt-<camera>.png`).
+
+The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
+load+700), so a difference that survives one of these comparisons is Radical's.
+
 ## Limits
 
 - Only keys and the mouse are replayed: an input script that uses pads, text, focus or close is refused.

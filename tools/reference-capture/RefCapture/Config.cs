@@ -42,6 +42,10 @@ namespace RefCapture
         public readonly List<Anchored> Shots = new List<Anchored>();
         public readonly List<Anchored> Quits = new List<Anchored>();
         public readonly List<Anchored> Loads = new List<Anchored>();
+        // Diagnostics: Behaviour types (class names) kept disabled every frame, to see the real game without a stage.
+        public readonly List<string> Disable = new List<string>();
+        // Diagnostics: RenderTextures (by name) saved next to every shot, as <shot>-rt-<name>.png.
+        public readonly List<string> DumpRT = new List<string>();
 
         public static Config Load(string path)
         {
@@ -62,6 +66,8 @@ namespace RefCapture
                     case "pace": c.Pace = Int(t, 1, n); break;
                     case "size": c.Width = Int(t, 1, n); c.Height = Int(t, 2, n); break;
                     case "max_frames": c.MaxFrames = Int(t, 1, n); break;
+                    case "disable": for (int i = 1; i < t.Length; i++) c.Disable.Add(t[i]); break;
+                    case "dumprt": for (int i = 1; i < t.Length; i++) c.DumpRT.Add(t[i]); break;
                     case "key":
                         Need(t, 5, n);
                         c.Keys.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Key = t[4], Line = n });
