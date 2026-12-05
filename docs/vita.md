@@ -5,6 +5,9 @@ AmplifyColor's darkness, the logo, the three menu buttons, the version text and 
 `work/vita/emu/20261204-040741-i44`, `shot-999-backbuffer.png`; `RESULT exit 0`, 1000 frames). It hasn't run on a
 console yet.
 
+Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget per scene and the cuts ranked:
+[vita-memory-budget.md](vita-memory-budget.md).
+
 ## Repeat it
 
 ```
