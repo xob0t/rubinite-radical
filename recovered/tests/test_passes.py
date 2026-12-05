@@ -308,7 +308,8 @@ class CecilPassesTest(unittest.TestCase):
             pp_dll = pp_dir / "Unity.Postprocessing.Runtime.dll"
             pp_cmd = [str(csc), "/nologo", "/nostdlib+", "/noconfig", "/target:library", "/langversion:5", "/optimize+",
                       "/warnaserror+", f"/r:{managed / 'mscorlib.dll'}", f"/r:{managed / 'netstandard.dll'}",
-                      f"/r:{managed / 'UnityEngine.CoreModule.dll'}", f"/r:{managed / 'UnityEngine.PhysicsModule.dll'}",
+                      f"/r:{managed / 'System.dll'}", f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
+                      f"/r:{managed / 'UnityEngine.PhysicsModule.dll'}",
                       f"/out:{pp_dll}"]
             pp_cmd += [str(f) for f in sorted((REPO / "recovered" / "postprocessing").glob("*.cs"))]
             pres = subprocess.run(pp_cmd, capture_output=True, text=True)

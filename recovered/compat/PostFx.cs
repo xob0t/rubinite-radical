@@ -2,8 +2,8 @@
 // game's own after-stack effects. PostFx.Install runs once at start (the RubiniteFixes pass calls it from
 // ApplicationCore.Awake).
 //   - On only on the PC (Radical.Runtime.Target() "pc"); off anywhere else, the PS Vita included, until measured there.
-//     RUBINITE_POSTFX=1 or 0 overrides it. Off, the layers add no image effect and the game's PPv2 drivers skip
-//     their work (the platform pass guards them).
+//     RUBINITE_POSTFX=1 or 0 overrides it (RUBINITE_POSTFX_ONLY and RUBINITE_POSTFX_TIMING=1 are diagnostics). Off, the
+//     layers add no image effect and the game's PPv2 drivers skip their work (the platform pass guards them).
 //   - EdgeDetectionRoberts (PugPostProcessing): the outline pass of the game over screen, of aiming and of the memory
 //     transitions, drawn with the game's Hidden/Pug-PostProcessing/EdgeDetectionRoberts shader.
 using System;
@@ -29,6 +29,7 @@ namespace RubCompat
             if (env == "0") on = false;
             else if (env == "1") on = true;
             PostFxEffects.only = Environment.GetEnvironmentVariable("RUBINITE_POSTFX_ONLY");
+            PostFxEffects.timing = Environment.GetEnvironmentVariable("RUBINITE_POSTFX_TIMING") == "1";
             if (on)
             {
                 PostFxEffects.Register(new EdgeDetectionRobertsEffect());
