@@ -1,4 +1,7 @@
 # TEST-ONLY regression route through TutorialLevel's first lessons (RADICAL_INPUT_SCRIPT), keyboard + mouse.
+# NOT a reference route: it's timed for RADICAL_FIXED_DT=1 (Rubinite's 0.016 s step), not the reference captures' 50 fps,
+# so it drifts under RADICAL_FIXED_DT=50 and against tools/reference-capture. It checks that Radical still reaches the
+# same lesson state.
 # Run with RADICAL_FIXED_DT=1, RADICAL_TEST_CALLS=tutorial-lessons-calls.txt and
 # RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i)": the calls file warps to
 # TutorialLevel at frame 900 through the game's own ApplicationCore.LoadLevel. Frames count from the run's start.

@@ -481,6 +481,9 @@ namespace RefCapture
                 }
                 bool pending = false;
                 foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > f) { pending = true; break; }
+                // A route's level warp still to run (or still unresolved) keeps the run going: the shots taken so far may
+                // all come before it, and the run is about what follows it.
+                foreach (Anchored l in Capture.Plan.Loads) if (l.Key == null) { pending = true; break; }
                 if (!quitting && Capture.Plan.Quits.Count == 0 && !pending && Capture.Plan.Shots.Count > 0 && AllResolved())
                     Quit("all " + taken + " shots taken");
             }
