@@ -65,6 +65,15 @@ static class RubiniteFixes
             errors.Add("CinemachineTimelineShots: CinemachineBrain.ManualUpdate not found");
             return 0;
         }
+        // Already there (the pass ran on this module before): nothing to add.
+        var head = update.Body.Instructions;
+        if (head.Count >= 2 && head[1].OpCode == OpCodes.Call && head[1].Operand is MethodReference &&
+            ((MethodReference)head[1].Operand).Name == "BrainUpdate" &&
+            ((MethodReference)head[1].Operand).DeclaringType.Name == "TimelineCameras")
+        {
+            log.Add("FIXES CinemachineTimelineShots: CinemachineBrain.ManualUpdate already calls TimelineCameras.BrainUpdate");
+            return 0;
+        }
         TypeReference cameras = FindOrMakeCompatType(module, "TimelineCameras");
         var step = new MethodReference("BrainUpdate", module.TypeSystem.Void, cameras) { HasThis = false };
         step.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
