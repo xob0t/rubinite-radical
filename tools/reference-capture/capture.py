@@ -130,6 +130,27 @@ def parse_radical_log(path):
     return loads
 
 
+SHOT_LINE = re.compile(r"\[(-?\d+)\] shot (\S+) \(.*\) (\d+)x(\d+) scene '([^']*)'"
+                       r"(?: drift (\S+) total (\S+))?")
+
+
+def parse_shot_line(line):
+    """A refcap.log shot line -> (file, fields for index.json), or None. `unscaled_drift_s`: how far the native wall
+    clock ran ahead of game time between two frames after the shot's anchor loaded and the shot (what an Animator or
+    ParticleSystem on unscaled time sees; the game's managed reads are frame-locked); `unscaled_drift_total_s`: the same
+    since the start. None when the log predates the measurement (or the shot came before its anchor's baseline)."""
+    m = SHOT_LINE.search(line)
+    if not m:
+        return None
+
+    def num(v):
+        return float(v) if v not in (None, "na") else None
+
+    return m.group(2), {"unity_frame": int(m.group(1)), "size": [int(m.group(3)), int(m.group(4))],
+                        "unity_active_scene": m.group(5), "unscaled_drift_s": num(m.group(6)),
+                        "unscaled_drift_total_s": num(m.group(7))}
+
+
 def parse_scene_frames(text):
     """'TitleMenu=670,Intro=1526' -> [(670, 'TitleMenu'), ...]"""
     out = []
@@ -470,11 +491,14 @@ def main():
     log_lines = (run_dir / "refcap.log").read_text(encoding="utf-8", errors="replace").splitlines() \
         if (run_dir / "refcap.log").is_file() else []
     taken = {}
+    locked = None
     for line in log_lines:
-        m = re.search(r"\[(-?\d+)\] shot (\S+) \(.*\) (\d+)x(\d+) scene '([^']*)'", line)
+        shot = parse_shot_line(line)
+        if shot:
+            taken[shot[0]] = shot[1]
+        m = re.search(r"unscaled lock: (\d+) method", line)
         if m:
-            taken[m.group(2)] = {"unity_frame": int(m.group(1)), "size": [int(m.group(3)), int(m.group(4))],
-                                 "unity_active_scene": m.group(5)}
+            locked = int(m.group(1))
     scenes = []
     if (run_dir / "scenes.tsv").is_file():
         for line in (run_dir / "scenes.tsv").read_text(encoding="utf-8").splitlines():
@@ -495,15 +519,16 @@ def main():
         copied += 1
         index["shots"][m["file"]] = dict(m, **taken[m["file"]], timestamp=now, run=f"runs/{stamp}",
                                          route=Path(a.route).name if a.route else None,
-                                         game_assembly_sha256=build_id, pace=a.pace,
+                                         game_assembly_sha256=build_id, fps=a.fps, pace=a.pace,
+                                         unscaled_locked_methods=locked,
                                          how="real Rubinite (Steam build) via UnityDoorstop + RefCapture: scripted "
                                              "keys through InControl/uGUI, Time.captureFramerate "
-                                             f"{a.fps}, wall clock paced at {a.pace} fps, {a.width}x{a.height} "
-                                             "windowed, fresh sandbox save")
+                                             f"{a.fps}, managed unscaled time frame-locked, wall clock paced at "
+                                             f"{a.pace} fps, {a.width}x{a.height} windowed, fresh sandbox save")
     index["runs"] = index.get("runs", {})
     index["runs"][stamp] = {"route": a.route and Path(a.route).name, "radical_scene_loads": loads,
                             "unity_scene_loads": scenes, "exit_code": code, "seconds": round(time.time() - t0),
-                            "fps": a.fps, "pace": a.pace}
+                            "fps": a.fps, "pace": a.pace, "unscaled_locked_methods": locked}
     index_path.write_text(json.dumps(index, indent=1, sort_keys=True), encoding="utf-8")
     missing = [m["file"] for m in meta if m["file"] not in taken]
     print(f"{copied} shot(s) into {a.out}; index {index_path}")

@@ -8,8 +8,10 @@
 //   - DataSaver.path_versionFolder -> the plan's sandbox: saves and settings never touch the player's real ones;
 //   - DataSaver.ApplyResolution -> windowed at the plan's size;
 //   - InControl's UnityKeyboardProvider.GetKeyIsPressed / AnyKeyIsPressed -> OR the scripted keys in.
-// The first sceneLoaded creates the Driver, which fixes time (Time.captureFramerate), keeps everything muted, feeds
-// uGUI through a BaseInput override, counts frames, takes the shots at the end of their frames and quits.
+// The first sceneLoaded frame-locks the managed reads of unscaled time (UnscaledLock.cs) and creates the Driver, which
+// fixes time (Time.captureFramerate), keeps everything muted, feeds uGUI through a BaseInput override, counts frames,
+// takes the shots at the end of their frames (with how far the native wall clock drifted from game time since the
+// shot's anchor), and quits once the shots are written.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -17,6 +19,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
 using InControl;
 using UnityEngine;
@@ -33,6 +36,10 @@ namespace RefCapture
         static readonly Dictionary<string, int> loads = new Dictionary<string, int>();
         static readonly Dictionary<string, bool> scriptedDown = new Dictionary<string, bool>();
         static bool driverMade;
+        // Wall clock minus game time (Time.unscaledTimeAsDouble - Time.timeAsDouble, the native values) two frames after
+        // each anchor's load, once that load's slow frame is behind: a shot's drift is its own value minus its anchor's.
+        internal static readonly Dictionary<string, double> AnchorBase = new Dictionary<string, double>();
+        internal static readonly List<KeyValuePair<string, int>> PendingBases = new List<KeyValuePair<string, int>>();
 
         public static void Boot()
         {
@@ -169,11 +176,14 @@ namespace RefCapture
                 driverMade = true;
                 BaseFrame = FrameCountNow();
                 PatchInput();
+                try { UnscaledLock.Patch(new Harmony("rubinite.refcap.time"), Plan.Fps); }
+                catch (Exception e) { Log("unscaled lock failed: " + e); }
                 var go = new GameObject("RefCapture");
                 UnityEngine.Object.DontDestroyOnLoad(go);
                 go.hideFlags = HideFlags.HideAndDontSave;
                 go.AddComponent<Driver>();
                 Resolve("start", 0);
+                PendingBases.Add(new KeyValuePair<string, int>("start", 0));
             }
             int frame = CurrentFrame();
             loads.TryGetValue(scene.name, out int count);
@@ -182,6 +192,21 @@ namespace RefCapture
             try { File.AppendAllText(System.IO.Path.Combine(Plan.Out, "scenes.tsv"), frame + "\t" + scene.name + "\t" + count + "\t" + mode + "\n"); }
             catch { }
             Resolve(scene.name + "#" + count, frame);
+            PendingBases.Add(new KeyValuePair<string, int>(scene.name + "#" + count, frame));
+        }
+
+        // Native wall clock minus game time; this assembly isn't rewritten by UnscaledLock, so these are the real values.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static double WallMinusGame() => Time.unscaledTimeAsDouble - Time.timeAsDouble;
+
+        internal static void TakeBases(int frame)
+        {
+            for (int i = PendingBases.Count - 1; i >= 0; i--)
+            {
+                if (frame < PendingBases[i].Value + 2) continue;
+                AnchorBase[PendingBases[i].Key] = WallMinusGame();
+                PendingBases.RemoveAt(i);
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -313,6 +338,8 @@ namespace RefCapture
             int f = Capture.CurrentFrame();
             Hold();
             Capture.UpdateKeys(f);
+            Capture.TakeBases(f);
+            DrainWriteErrors();
             if (f != lastFrame && f % 60 == 0) MuteFmod(f % 1200 == 0);
             // Time.captureFramerate fixes deltaTime only: unscaledDeltaTime and realtimeSinceStartup follow the wall
             // clock, which --pace holds near the capture rate. The log shows how near.
@@ -362,9 +389,24 @@ namespace RefCapture
                         Texture2D tex = ScreenCapture.CaptureScreenshotAsTexture();
                         string path = System.IO.Path.Combine(Capture.Plan.Out, s.Verb);
                         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
-                        File.WriteAllBytes(path, tex.EncodeToPNG());
+                        // Encoding a PNG takes ~100 ms: off the main thread, so shots slow the game (and drift the wall
+                        // clock) less. The game quits only once every file is written.
+                        byte[] raw = tex.GetRawTextureData();
+                        var format = tex.graphicsFormat;
+                        uint w = (uint)tex.width, hgt = (uint)tex.height;
+                        Interlocked.Increment(ref writing);
+                        ThreadPool.QueueUserWorkItem(_ =>
+                        {
+                            try { File.WriteAllBytes(path, ImageConversion.EncodeArrayToPNG(raw, format, w, hgt)); }
+                            catch (Exception e) { lock (writeErrors) writeErrors.Add(path + ": " + e.Message); }
+                            finally { Interlocked.Decrement(ref writing); }
+                        });
+                        string drift = Capture.AnchorBase.TryGetValue(s.Anchor, out double b)
+                            ? (Capture.WallMinusGame() - b).ToString("F4", CultureInfo.InvariantCulture) : "na";
+                        string total = Capture.AnchorBase.TryGetValue("start", out double b0)
+                            ? (Capture.WallMinusGame() - b0).ToString("F4", CultureInfo.InvariantCulture) : "na";
                         Capture.Log("shot " + s.Verb + " (" + s.Anchor + "+" + s.Offset + ") " + tex.width + "x" + tex.height +
-                                    " scene '" + SceneManager.GetActiveScene().name + "'");
+                                    " scene '" + SceneManager.GetActiveScene().name + "' drift " + drift + " total " + total);
                         Destroy(tex);
                         taken++;
                     }
@@ -383,9 +425,23 @@ namespace RefCapture
             return true;
         }
 
+        static int writing;
+        static readonly List<string> writeErrors = new List<string>();
+
+        static void DrainWriteErrors()
+        {
+            lock (writeErrors)
+            {
+                foreach (string e in writeErrors) Capture.Log("shot write failed: " + e);
+                writeErrors.Clear();
+            }
+        }
+
         void Quit(string why)
         {
             quitting = true;
+            for (int i = 0; i < 600 && Volatile.Read(ref writing) > 0; i++) Thread.Sleep(50);  // up to 30 s
+            DrainWriteErrors();
             Capture.Log("quit: " + why + "; " + taken + " shots");
             var missed = new List<string>();
             foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > Capture.CurrentFrame()) missed.Add(s.Verb + "@" + s.Anchor + "+" + s.Offset);

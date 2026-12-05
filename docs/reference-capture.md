@@ -47,14 +47,25 @@ path and patches `UnityKeyboardProvider` only after the first scene has loaded. 
 - `Time.captureFramerate = 50`: each frame advances game time by 0.02 s. Run Radical with `RADICAL_FIXED_DT=50`
   (1/50 s per frame) to match. `RADICAL_FIXED_DT=1` steps by `fixedDeltaTime` instead, which is 0.02 only until the game
   changes it: the Intro sets it to 0.016, so a `=1` run plays the Intro 25% slower than the capture.
-- `Time.captureFramerate` fixes `deltaTime` only. `unscaledDeltaTime`, `unscaledTime` and `realtimeSinceStartup`
-  follow the wall clock, so `--pace` (the wall-clock frame cap) has to equal the capture rate, and does by default
-  (`--pace` = `--fps`): then `unscaledDeltaTime` is 0.02 too, as in Radical, where `RADICAL_FIXED_DT` fixes both.
-  Shots taken before this was the default ran at pace 100: `unscaledDeltaTime` was 0.01, so everything on unscaled
-  time (the menus' fades and transitions, the game's own animation timers, UI tweens) took about twice as many frames
-  as in Radical; TitleMenu's "Select Mode" fade was ~20 frames late. `index.json` records each shot's `pace` (missing:
-  100), `compare.py` uses pace-50 shots only unless `--pace` says otherwise, and the capture logs both deltas every 250
-  frames (`time:` lines in `refcap.log`).
+- `Time.captureFramerate` fixes `deltaTime` only. `unscaledDeltaTime`, `unscaledTime(AsDouble)` and
+  `realtimeSinceStartup(AsDouble)` follow the wall clock, where Radical's `RADICAL_FIXED_DT` gives them its virtual
+  clock (frame N is N / fps seconds). Shots taken at the old default pace 100 ran unscaled time at half speed:
+  TitleMenu's "Select Mode" fade was ~20 frames late.
+  - **Managed reads are frame-locked.** Those properties are engine internal calls, which Harmony can't patch, but every
+    managed read of them is an IL call. Once the first scene has loaded, `RefCapture/UnscaledLock.cs` rewrites those
+    calls, in every loaded assembly but the runtime's, Harmony's, RefCapture's and `UnityEngine.CoreModule`, to frame
+    N / fps (116 methods on 2026-12-05: Assembly-CSharp 53 (its AnimatorController timers, menus), InControl 11,
+    UnityEngine.UI 11, Cinemachine, TextMeshPro, DOTween, Febucci TextAnimator, UIElements, IMGUI and others;
+    `unscaled lock:` in `refcap.log`). Generic methods are left on the wall clock (counted in that line).
+  - **Native reads aren't.** An Animator or ParticleSystem on unscaled time is updated by the engine with the wall
+    clock. `--pace` (the wall-clock frame cap) equals `--fps` by default, which keeps steady frames at 1 / fps, but slow
+    frames (scene loads and their streaming, shots) push the wall clock ahead: ~0.2 s in the first ~250 frames after
+    TitleMenu loads, for instance. Each shot records `unscaled_drift_s`, the native wall clock minus game time since
+    two frames after its anchor's load (`unscaled_drift_total_s` since the start), and `compare.py` warns at a shot
+    (stderr and caption) when it is over half a frame. Shots are PNG-encoded off the main thread to slow frames less.
+  - `index.json` records each shot's and run's `fps` and `pace` (missing: fps 50, pace 100) and the lock's method count.
+    `compare.py` uses shots with `--fps` (default 50) and `--pace` (default: `--fps`) only, so a capture at another
+    simulation rate never passes for `RADICAL_FIXED_DT=50`. The capture logs both deltas every 250 frames (`time:`).
 - Frame 0 is the first frame of `GameStartup`, as in Radical.
 - Input: the keys of Radical's input script (`down`/`up`/`tap`, `end` releases everything) are added to InControl
   (`UnityKeyboardProvider.GetKeyIsPressed`/`AnyKeyIsPressed`) and to uGUI through a `BaseInput` override on every
