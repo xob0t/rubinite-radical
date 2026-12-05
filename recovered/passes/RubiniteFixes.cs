@@ -49,7 +49,37 @@ static class RubiniteFixes
         sites += PlotWalkArrives(module, log, errors);
         sites += StripCinemachineOptional(module, log, errors);
         sites += CinemachineTimelineShots(module, log, errors);
+        sites += InstallPostFx(module, log, errors);
         return sites;
+    }
+
+    // Prepends RubCompat.PostFx.Install() to ApplicationCore.Awake: the post-processing replacement's platform switch
+    // and the game's own effects (recovered/compat/PostFx.cs), set before the first camera draws.
+    public static int InstallPostFx(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition core = module.GetType("ApplicationCore");
+        if (core == null) return 0;
+        MethodDefinition awake = core.Methods.SingleOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        if (awake == null)
+        {
+            errors.Add("InstallPostFx: ApplicationCore.Awake not found");
+            return 0;
+        }
+        var head = awake.Body.Instructions;
+        if (head.Count >= 1 && head[0].OpCode == OpCodes.Call && head[0].Operand is MethodReference &&
+            ((MethodReference)head[0].Operand).Name == "Install" &&
+            ((MethodReference)head[0].Operand).DeclaringType.Name == "PostFx")
+        {
+            log.Add("FIXES InstallPostFx: ApplicationCore.Awake already calls PostFx.Install");
+            return 0;
+        }
+        TypeReference postFx = FindOrMakeCompatType(module, "PostFx");
+        var install = new MethodReference("Install", module.TypeSystem.Void, postFx) { HasThis = false };
+        ExpandShortBranches(awake.Body);
+        ILProcessor il = awake.Body.GetILProcessor();
+        il.InsertBefore(awake.Body.Instructions[0], il.Create(OpCodes.Call, install));
+        log.Add("FIXES InstallPostFx: prepended PostFx.Install() to ApplicationCore.Awake");
+        return 1;
     }
 
     // Prepends RubCompat.TimelineCameras.BrainUpdate(this) to CinemachineBrain.ManualUpdate: Radical doesn't run

@@ -135,6 +135,23 @@
   },
   "assemblies": [
     {
+      "name": "Unity.Postprocessing.Runtime",
+      "replacement": {
+        "sources": [
+          "postprocessing/*.cs"
+        ],
+        "references": [
+          "mscorlib.dll",
+          "netstandard.dll",
+          "UnityEngine.CoreModule.dll",
+          "UnityEngine.PhysicsModule.dll"
+        ],
+        "bound_by": [
+          "Assembly-CSharp"
+        ]
+      }
+    },
+    {
       "name": "RubCompat",
       "replacement": {
         "sources": [
@@ -152,7 +169,8 @@
           "Assembly-CSharp.dll",
           "Cinemachine.dll",
           "Unity.Timeline.dll",
-          "UnityEngine.DirectorModule.dll"
+          "UnityEngine.DirectorModule.dll",
+          "Unity.Postprocessing.Runtime.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -169,7 +187,6 @@
         "com.rlabrecque.steamworks.net",
         "Mixpanel",
         "DiscordWebhook",
-        "Unity.Postprocessing.Runtime",
         "Coffee.UIParticle",
         "Unity.Burst",
         "Unity.Collections",
