@@ -101,8 +101,16 @@ def parse_route(path):
 
 
 # Build indices of RubTrace.LoadLevel (recovered/compat/RubTrace.cs).
-LEVEL_NAMES = ["GameStartup", "TitleMenu", "Intro", "Prologue", "NamelessChurch", "Corridor", "PrisonCell", "Map",
-               "TutorialLevel", "BeastLevel", "GuardianLevel"]
+LEVEL_NAMES = [
+    "GameStartup", "TitleMenu", "Intro", "Prologue", "NamelessChurch", "Corridor", "PrisonCell", "Map",
+    "TutorialLevel", "BeastLevel", "GuardianLevel", "ChallengeSetupGuardian", "ChallengeSetupBeast", "DemoEnd",
+    "MasterSceneCamp", "KingdomDoor", "TutorialSpecialAttackLevel", "TutorialShootLevel", "PlagueLevel",
+    "GhostLevel", "EyesTreeLevel", "MasterLevel", "NestlingLevel", "PlagueRootLevel", "CultLevel", "GuardianLevel2",
+    "QueenLevel", "WitchLevel", "Witch2Level", "Witch_FirstRunLevel", "Hall", "Garden", "Corridor2", "Corridor3",
+    "Library", "MirrorRoom", "BedRoom", "Office", "NunRoom", "WitchRoom", "Belfry", "FirstRunEnding",
+    "MasterMemoryAndExecution", "WhiteRoom", "DarkRubyLevel", "ChallengeArea", "BloodSea", "QueenSceneCamp",
+    "EndingSea", "BadWichiwi", "SceneTransition"
+]
 
 
 def parse_calls(path):

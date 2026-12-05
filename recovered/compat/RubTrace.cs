@@ -40,8 +40,17 @@ namespace RubCompat
                       + LayerMask.NameToLayer("InteractItem") + ", queriesHitTriggers " + Physics2D.queriesHitTriggers);
         }
 
-        static readonly string[] LevelNames = { "GameStartup", "TitleMenu", "Intro", "Prologue", "NamelessChurch",
-            "Corridor", "PrisonCell", "Map", "TutorialLevel", "BeastLevel", "GuardianLevel" };
+        // The build's scenes, by build index (EditorBuildSettings; Radical's log lists them as "settings scene N").
+        static readonly string[] LevelNames = {
+            "GameStartup", "TitleMenu", "Intro", "Prologue", "NamelessChurch", "Corridor", "PrisonCell", "Map",
+            "TutorialLevel", "BeastLevel", "GuardianLevel", "ChallengeSetupGuardian", "ChallengeSetupBeast",
+            "DemoEnd", "MasterSceneCamp", "KingdomDoor", "TutorialSpecialAttackLevel", "TutorialShootLevel",
+            "PlagueLevel", "GhostLevel", "EyesTreeLevel", "MasterLevel", "NestlingLevel", "PlagueRootLevel",
+            "CultLevel", "GuardianLevel2", "QueenLevel", "WitchLevel", "Witch2Level", "Witch_FirstRunLevel", "Hall",
+            "Garden", "Corridor2", "Corridor3", "Library", "MirrorRoom", "BedRoom", "Office", "NunRoom", "WitchRoom",
+            "Belfry", "FirstRunEnding", "MasterMemoryAndExecution", "WhiteRoom", "DarkRubyLevel", "ChallengeArea",
+            "BloodSea", "QueenSceneCamp", "EndingSea", "BadWichiwi", "SceneTransition"
+        };
 
         public static void LoadLevel(int buildIndex)
         {
