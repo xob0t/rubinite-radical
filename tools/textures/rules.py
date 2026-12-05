@@ -24,9 +24,9 @@ What differs, because this is substitution at run time and not a Unity project b
 - Fonts by language (rubinite-vita's font_rules: cut glyph sets, English only) change the TextMeshPro font assets'
   glyph tables, which a texture substitution can't: the atlases are scaled whole here, and their glyphs' UVs still
   hold.
-- Readable textures are substituted too: Radical keeps a readable texture's pixels on the CPU, and the stored texels
-  are dropped after the upload, which is where most of their memory went (BeastLevel's 168 MiB of readable sheets).
-  Radical has no GetPixels, so nothing read them on the CPU before either.
+- Readable textures are substituted only when tools/textures/readable_allowlist.json approves them (build_pack.py):
+  Radical then creates them not readable and drops the stored texels after the upload, where a readable texture's
+  pixels would stay on the CPU (BeastLevel's 168 MiB of readable sheets).
 """
 
 import math

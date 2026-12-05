@@ -22,10 +22,20 @@ must match a build it lists, by SHA-256. If it fails, nothing is read or sent. T
 
 The data is slim by default: the texture substitution pack tools/textures/build_pack.py made (--texture-pack, default
 work/textures/pack; Radical's docs/texture-subst.md) goes in as Data/radical-textures/, where Radical's Vita host
-opens it, and the stream files it stands in for stay out: those only listed textures read, which Radical never
-opens (staging.json "streams"), and those only VideoClips read ("video": Radical plays no video; this port's
-VideoPlayer shows stills). Data/radical-textures.required names the pack's manifest, so Radical runs that data only
-with that very pack.
+opens it, and the game's bytes it stands in for stay out:
+- the stream files only listed textures read, which Radical never opens (staging.json "streams"), and those only
+  VideoClips read ("video": Radical plays no video; this port's VideoPlayer shows stills);
+- the inline image data of listed textures (the readable ones tools/textures/readable_allowlist.json approves): the
+  serialized files that hold any go as the builder's copies with it cut out ("stripped",
+  tools/textures/strip_inline.py), each checked against the SHA-256 the builder recorded for it;
+- the video at the end of a stream file something else reads too: resources.resource goes as the builder's copy cut
+  after its last AudioClip ("trimmed"), checked the same way.
+Data/radical-textures.required names the pack's manifest, so Radical runs that data only with that very pack (and
+only then takes an inline texture of 0 bytes as the one the pack was made from).
+Slim data also leaves out the FMOD banks no clip of the events table it sends plays from (a clip's bankFile, else its
+bank and ".bank", as FmodRuntime opens it: Queen&King.bank and Master.strings.bank): the port's FMOD shim opens a
+bank file only to read a clip's subsound from it (Radical.Audio.CreateFsb5Clip), and answers loadBankFile by name from
+the table.
 Checked first: the pack (every stored range's SHA-256, the manifest's against staging.json, the build the identity
 check found), and every file right in Rubinite_Data against the size and SHA-256 the pack's builder recorded
 ("files"): the lists of what to leave out hold only for those files, so another file, a missing one or a changed one
@@ -388,8 +398,8 @@ def file_sha256(f):
 
 def slim(files, pack_dir, build_name):
     """`files` ([(file, name in the data)]) with the pack in and what it stands in for out (the docstring above):
-    (files, {"before", "after", "left_out", "pack", "textures"}). Stops if the pack isn't sound or isn't for this
-    build, or the data's files aren't the ones its builder recorded."""
+    (files, {"before", "after", "left_out", "stripped", "pack", "textures"}). Stops if the pack isn't sound or isn't
+    for this build, the data's files aren't the ones its builder recorded, or a cut copy isn't the one it wrote."""
     pack_dir = Path(pack_dir)
     try:
         staging = json.loads((pack_dir / "staging.json").read_text(encoding="utf-8"))
@@ -417,7 +427,27 @@ def slim(files, pack_dir, build_name):
     if changed:
         sys.exit(f"{', '.join(changed[:5])} changed since the texture pack was built: build the pack again")
     leave = set(staging["streams"]) | set(staging["video"])
-    out = [(f, name) for f, name in files if name.lower() not in leave]
+    stripped = {s["name"].lower(): ("stripped", s) for s in staging["stripped"]}
+    stripped.update({s["name"].lower(): ("trimmed", s) for s in staging["trimmed"]})
+    out, cut = [], 0
+    for f, name in files:
+        key = name.lower()
+        if key in leave:
+            continue
+        folder, s = stripped.pop(key, (None, None)) if "/" not in name else (None, None)
+        if s is None:
+            out.append((f, name))
+            continue
+        # The game's file was checked against "files" above; the cut copy must be the builder's.
+        if s["sha256"] != recorded[key]["sha256"]:
+            sys.exit(f"{name}: the builder cut another file than the one it recorded: build the pack again")
+        copy = pack_dir / folder / s["name"]
+        if not copy.is_file() or copy.stat().st_size != s["stripped_size"] or file_sha256(copy) != s["stripped_sha256"]:
+            sys.exit(f"{copy} isn't the copy the texture pack's builder cut: build the pack again")
+        cut += s["size"] - s["stripped_size"]
+        out.append((copy.resolve(strict=True), name))
+    if stripped:
+        sys.exit(f"the data has none of {sorted(stripped)[:3]}, which the texture pack's builder cut")
     left_out = sum(top[k].stat().st_size for k in leave)
     if any(n.lower().startswith(TEXTURES_DIR + "/") or n.lower() == subst.REQUIRED_NAME for _, n in files):
         sys.exit(f"the game's data already has a {TEXTURES_DIR} folder or {subst.REQUIRED_NAME}")
@@ -426,7 +456,7 @@ def slim(files, pack_dir, build_name):
     pack.append(((pack_dir / subst.REQUIRED_NAME).resolve(strict=True), subst.REQUIRED_NAME))
     out += pack
     size = lambda lst: sum(f.stat().st_size for f, _ in lst)  # noqa: E731
-    return out, {"before": size(files), "after": size(out), "left_out": left_out, "pack": size(pack),
+    return out, {"before": size(files), "after": size(out), "left_out": left_out, "stripped": cut, "pack": size(pack),
                  "textures": len(m.textures)}
 
 
@@ -546,6 +576,33 @@ def fmod_events(given, game):
     return Path(events)
 
 
+def clip_bank_file(clip):
+    """The bank file a clip of the events table plays from, as FmodRuntime.Clip opens it: its bankFile, else its bank
+    and ".bank"; None for a clip that names neither."""
+    name = clip.get("bankFile") or (clip["bank"] + ".bank" if clip.get("bank") else None)
+    return name.replace("\\", "/").lower() if name else None
+
+
+def unplayed_banks(files, events):
+    """`files` without the StreamingAssets/*.bank files no clip of the events table names (FmodRuntime opens a bank
+    file only for a clip's subsound), and the bytes left out."""
+    table = json.loads(Path(events).read_text(encoding="utf-8"))
+    named = {b for b in (clip_bank_file(c) for c in table["clips"]) if b}
+    if not named:
+        sys.exit(f"{events} names no bank file: an events table this stager doesn't know")
+    out, left_out = [], 0
+    for f, name in files:
+        folder, _, rest = name.partition("/")
+        if folder.lower() == "streamingassets" and rest.lower().endswith(".bank") and rest.lower() not in named:
+            left_out += f.stat().st_size
+            continue
+        out.append((f, name))
+    missing = named - {n.partition("/")[2].lower() for _, n in files if n.lower().startswith("streamingassets/")}
+    if missing:
+        sys.exit(f"the events table names banks the data hasn't: {sorted(missing)[:3]}")
+    return out, left_out
+
+
 def send(files, remote, key, dry_run, force=False):
     """Sends `files` to a temporary folder beside `remote` on the Vita host and verifies it there, unless a verified version
     of them is there already (and not --force). Returns the publish entry for them (None on --dry-run)."""
@@ -640,7 +697,10 @@ def main(argv=None):
     else:
         files, sizes = slim(files, a.texture_pack, build_name)
         print(f"slim data: {mib(sizes['after'])}, from {mib(sizes['before'])}: {mib(sizes['left_out'])} of stream "
-              f"files left out, the texture pack's {mib(sizes['pack'])} ({sizes['textures']} textures) in")
+              f"files left out, {mib(sizes['stripped'])} cut (inline image data, video at a stream file's end), the texture pack's "
+              f"{mib(sizes['pack'])} ({sizes['textures']} textures) in")
+        files, banks = unplayed_banks(files, events)
+        print(f"{mib(banks)} of FMOD banks no clip plays left out: {mib(sum(f.stat().st_size for f, _ in files))}")
 
     if a.local:
         write_local(files, a.local)
