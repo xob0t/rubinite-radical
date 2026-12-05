@@ -69,7 +69,7 @@ static class PassTestDriver
             int pSites = RunPass("Platform", mod, Platform.Run);
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
-            if (fSites != 3) throw new Exception("Expected 3 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
+            if (fSites != 4) throw new Exception("Expected 4 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
             mod.Write(outPath);
 
@@ -77,7 +77,7 @@ static class PassTestDriver
             ModuleDefinition check = ReadMod(outPath, managed);
             string[] forbidden = {
                 "Newtonsoft.Json", "com.rlabrecque.steamworks.net", "Mixpanel",
-                "DiscordWebhook", "Unity.Postprocessing.Runtime", "Coffee.UIParticle"
+                "DiscordWebhook", "Coffee.UIParticle"
             };
             foreach (string asm in forbidden)
             {
@@ -296,6 +296,17 @@ class CecilPassesTest(unittest.TestCase):
                     name = rel[len(managed_prefix):]
                     shutil.copy2(managed_src / name, managed / name)
 
+            # The port's Post Processing v2 replacement, which RubCompat and the kept PPv2 scripts bind to.
+            pp_dir = tmp_path / "pp"
+            pp_dir.mkdir()
+            pp_dll = pp_dir / "Unity.Postprocessing.Runtime.dll"
+            pp_cmd = [str(csc), "/nologo", "/nostdlib+", "/noconfig", "/target:library", "/langversion:5", "/optimize+",
+                      "/warnaserror+", f"/r:{managed / 'mscorlib.dll'}", f"/r:{managed / 'netstandard.dll'}",
+                      f"/r:{managed / 'UnityEngine.CoreModule.dll'}", f"/out:{pp_dll}"]
+            pp_cmd += [str(f) for f in sorted((REPO / "recovered" / "postprocessing").glob("*.cs"))]
+            pres = subprocess.run(pp_cmd, capture_output=True, text=True)
+            self.assertEqual(pres.returncode, 0, f"Unity.Postprocessing.Runtime csc failed:\n{pres.stdout}\n{pres.stderr}")
+
             compat_dir = REPO / "recovered" / "compat"
             compat_dll = tmp_path / "RubCompat.dll"
             compat_cmd = [
@@ -317,6 +328,7 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
                 f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
+                f"/r:{pp_dll}",
                 f"/out:{compat_dll}",
                 str(compat_dir / "RubJson.cs"),
                 str(compat_dir / "RubSaveCrypto.cs"),
@@ -326,6 +338,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "FmodNative.cs"),
                 str(compat_dir / "FmodRuntime.cs"),
                 str(compat_dir / "FmodInstance.cs"),
+                str(compat_dir / "PostFx.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")

@@ -8,8 +8,9 @@
 //     guarded helper), and removes the Steamworks assembly reference.
 //  3. Stubs Mixpanel (MixpanelManager) and removes the Mixpanel assembly reference.
 //  4. Stubs DiscordWebhook & BugReporter and removes the DiscordWebhook assembly reference.
-//  5. Stubs Unity.Postprocessing.Runtime (PPv2) while keeping UnityEngine.Component PPtr fields intact and removes
-//     the Unity.Postprocessing.Runtime assembly reference.
+//  5. Stubs what the game uses of Unity.Postprocessing.Runtime (PPv2) beyond the port's replacement of it
+//     (recovered/postprocessing): the scripts and effects in Pp2Kept keep their PPv2 code, bound to the replacement;
+//     every other one is stubbed as before, keeping UnityEngine.Component PPtr fields intact.
 //  6. Stubs Coffee.UIParticle calls while keeping UnityEngine.Component PPtr fields intact and removes
 //     the Coffee.UIParticle assembly reference.
 //  7. Rewires all 15 active Newtonsoft.Json.JsonConvert call sites in DataSaver and ChallengeSave (plus stubbed
@@ -33,19 +34,33 @@ static class Platform
         "Mixpanel",
         "DiscordWebhook",
         "Newtonsoft.Json",
-        "Unity.Postprocessing.Runtime",
         "Coffee.UIParticle",
     };
 
     static readonly string[] ForbiddenNative = { "kernel32", "steam_api", "InControlNative", "XInputInterface" };
 
+    // Kept on the port's PPv2 replacement: the effect settings it draws and the scripts that drive them.
+    static readonly string[] Pp2Kept =
+    {
+        "PugPostProcessing.EdgeDetectionRoberts",  // the game over / aiming outline effect's settings
+        "PugPostProcessingEdgeValueChange",        // sets its edge colour
+        "ScreenFX",                                // the hurt effect: vignette, colour filter and frame
+        "AimingEffectGate",                        // the aiming volume's weight (CheckMergeSupported stays stubbed)
+        "PostProcessingValueOnInspector",          // animated vignette / colour filter values (the hurt volumes)
+    };
+
+    static bool IsPp2Kept(TypeDefinition t)
+    {
+        for (TypeDefinition x = t; x != null; x = x.DeclaringType)
+            if (Pp2Kept.Contains(x.FullName)) return true;
+        return false;
+    }
+
     static readonly string[] Pp2StubWholeTypes =
     {
         "PlagueRootPostProcessSwitch",
         "PostProcessingValue_LensDistortion",
-        "PostProcessingValueOnInspector",
         "PostProcessingXPLValueController",
-        "PugPostProcessingEdgeValueChange",
         "SwitchBloomDisable",
         "SwitchBloomDualKawase",
         "SwitchDofCheapBlur",
@@ -67,6 +82,7 @@ static class Platform
         sites += StubBugReporterAndDiscord(module, log, errors);
         sites += StubSteamworks(module, log, errors);
         sites += StubPostProcessing(module, log, errors);
+        PruneDeadMetadataFor(module, "Unity.Postprocessing.Runtime", log, IsPp2Kept);
         sites += StubUiParticle(module, log, errors);
         sites += RewireNewtonsoftJson(module, log, errors);
         sites += RewireSaveCrypto(module, log, errors);
@@ -735,11 +751,7 @@ static class Platform
                 log.Add("PLATFORM stub PPv2 " + check.FullName);
                 count++;
             }
-            foreach (MethodDefinition m in aeg.Methods.Where(m => m.HasBody && MethodBodyNamesAssembly(m, Pp2)))
-            {
-                count += StripFieldWritesNaming(m, Pp2, log);
-            }
-            RewriteOrDropFields(aeg, Pp2, unityComponent, log);
+            // Its volume weight and camera switches run on the replacement.
         }
 
         // 5c. DistanceVignetteControler: stub Start and setPostVolumeVignette, strip m_vig check in Update.
@@ -762,33 +774,14 @@ static class Platform
             RewriteOrDropFields(dvc, Pp2, unityComponent, log);
         }
 
-        // 5d. ScreenFX: stub Start, keep InPostVolume.gameObject.SetActive (Component), stub PPv2 writes in AdjustValueToEffect.
-        TypeDefinition sfx = module.GetType("ScreenFX");
-        if (sfx != null)
-        {
-            MethodDefinition start = sfx.Methods.FirstOrDefault(m => m.Name == "Start" && m.HasBody);
-            if (start != null)
-            {
-                StubDefaultBody(start, module);
-                log.Add("PLATFORM stub PPv2 " + start.FullName);
-                count++;
-            }
-            MethodDefinition adjust = sfx.Methods.FirstOrDefault(m => m.Name == "AdjustValueToEffect" && m.HasBody);
-            if (adjust != null && MethodBodyNamesAssembly(adjust, Pp2))
-            {
-                // Keep the UI Image `frame` fade (before the first m_vig load) and return right before m_vig.
-                TruncateBeforeFirstAssemblyRef(adjust, Pp2, log);
-                count++;
-            }
-            RewriteOrDropFields(sfx, Pp2, unityComponent, log);
-        }
+        // 5d. ScreenFX runs on the replacement (Pp2Kept).
 
         // 5e. Rebase custom PPv2 effect/renderer/parameter types whose base type is in Unity.Postprocessing.Runtime
         // onto System.Object, stub their methods/ctors, and remove their PPv2 fields/attributes so any MonoBehaviour
         // field pointing at e.g. XPostProcessing.GlitchTileJitter stays type-valid with zero PPv2 dependency.
         foreach (TypeDefinition t in AllTypes(module.Types).ToList())
         {
-            if (t.BaseType == null || !NamesAssembly(t.BaseType, Pp2)) continue;
+            if (t.BaseType == null || !NamesAssembly(t.BaseType, Pp2) || IsPp2Kept(t)) continue;
             t.BaseType = module.TypeSystem.Object;
             RemoveCustomAttributesNaming(t, Pp2);
             foreach (MethodDefinition m in t.Methods.ToList())
@@ -813,9 +806,10 @@ static class Platform
             count++;
         }
 
-        // 5f. Catch any remaining PPv2 utility methods (e.g. XPostProcessingUtility).
+        // 5f. Catch any remaining PPv2 utility methods (e.g. XPostProcessingUtility), outside the kept types.
         foreach (TypeDefinition t in AllTypes(module.Types).ToList())
         {
+            if (IsPp2Kept(t)) continue;
             foreach (MethodDefinition m in t.Methods.ToList())
             {
                 if (NamesAssembly(m.ReturnType, Pp2) || m.Parameters.Any(p => NamesAssembly(p.ParameterType, Pp2)))
@@ -1320,6 +1314,12 @@ static class Platform
 
     static void PruneDeadMetadataFor(ModuleDefinition module, string assembly, List<string> log)
     {
+        PruneDeadMetadataFor(module, assembly, log, null);
+    }
+
+    // `keep`: types left alone (their metadata may be read by other assemblies, e.g. serialized fields).
+    static void PruneDeadMetadataFor(ModuleDefinition module, string assembly, List<string> log, Func<TypeDefinition, bool> keep)
+    {
         var usedFields = new HashSet<FieldDefinition>();
         var usedMethods = new HashSet<MethodDefinition>();
         foreach (TypeDefinition type in AllTypes(module.Types))
@@ -1339,6 +1339,7 @@ static class Platform
 
         foreach (TypeDefinition type in AllTypes(module.Types).ToList())
         {
+            if (keep != null && keep(type)) continue;
             RemoveCustomAttributesNaming(type, assembly);
             foreach (FieldDefinition f in type.Fields.ToList())
             {
