@@ -35,8 +35,20 @@ namespace UnityEngine.Rendering.PostProcessing
 
     public static class PostFxEffects
     {
-        // Off unless the port turns it on (fail closed): set before any scene with a layer loads.
+        // Off unless the port turns it on (fail closed) through Enable, which also catches up layers and volumes enabled
+        // before it ran.
         public static bool enabled;
+
+        // Turns post-processing on and runs the enable path of every layer and volume already enabled: those whose
+        // OnEnable ran while it was off (before the port's start-up hook) would otherwise never draw or register.
+        public static void Enable()
+        {
+            enabled = true;
+            foreach (PostProcessLayer layer in UnityEngine.Object.FindObjectsByType<PostProcessLayer>(FindObjectsSortMode.None))
+                if (layer.isActiveAndEnabled) layer.Attach();
+            foreach (PostProcessVolume volume in UnityEngine.Object.FindObjectsByType<PostProcessVolume>(FindObjectsSortMode.None))
+                if (volume.isActiveAndEnabled) volume.Register();
+        }
         // Diagnostics (set by the port from RUBINITE_POSTFX_ONLY): draw only the effects named here (settings class
         // names, comma-separated). Null: all.
         public static string only;
@@ -172,9 +184,11 @@ namespace UnityEngine.Rendering.PostProcessing
 
         // The image effect is a component of its own, added only while on: a camera counts its image effects by
         // their OnRenderImage, and one that never draws would still cost a full-size target and a blit every frame.
-        void OnEnable()
+        void OnEnable() { Attach(); }
+
+        internal void Attach()
         {
-            if (!PostFxEffects.enabled) return;
+            if (!PostFxEffects.enabled || m_Render != null) return;
             m_Render = gameObject.AddComponent<PostProcessRender>();
             m_Render.layer = this;
         }
@@ -243,8 +257,9 @@ namespace UnityEngine.Rendering.PostProcessing
         }
 
         // PPv2 3.4 (PostProcessManager.UpdateSettings): a local volume counts only with a trigger to measure from, by
-        // the distance from the trigger to the closest point of the volume's enabled colliders: fully inside them, 1;
-        // beyond blendDistance, 0; between, 1 - distance^2 / blendDistance^2.
+        // the distance from the trigger to the closest point of the volume's enabled colliders, halved as PPv2 halves
+        // it (d = ((closest - trigger) / 2)^2): fully inside them, 1; d beyond blendDistance^2, 0; between,
+        // 1 - d / blendDistance^2.
         float LocalFactor(PostProcessVolume v)
         {
             if (volumeTrigger == null) return 0f;
@@ -256,7 +271,7 @@ namespace UnityEngine.Rendering.PostProcessing
             {
                 Collider c = s_Colliders[i];
                 if (c == null || !c.enabled) continue;
-                float d = (c.ClosestPoint(trigger) - trigger).sqrMagnitude;
+                float d = ((c.ClosestPoint(trigger) - trigger) * 0.5f).sqrMagnitude;
                 if (d < closest) closest = d;
             }
             int found = s_Colliders.Count;

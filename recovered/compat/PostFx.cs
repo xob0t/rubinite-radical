@@ -28,9 +28,12 @@ namespace RubCompat
             string env = Environment.GetEnvironmentVariable("RUBINITE_POSTFX");
             if (env == "0") on = false;
             else if (env == "1") on = true;
-            PostFxEffects.enabled = on;
             PostFxEffects.only = Environment.GetEnvironmentVariable("RUBINITE_POSTFX_ONLY");
-            if (on) PostFxEffects.Register(new EdgeDetectionRobertsEffect());
+            if (on)
+            {
+                PostFxEffects.Register(new EdgeDetectionRobertsEffect());
+                PostFxEffects.Enable();  // also catches up layers and volumes enabled before this ran
+            }
             Debug.Log("RubCompat.PostFx: post-processing " + (on ? "on" : "off"));
         }
     }

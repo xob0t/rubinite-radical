@@ -212,15 +212,25 @@ namespace UnityEngine.Rendering.PostProcessing
 
         internal static readonly List<PostProcessVolume> s_Active = new List<PostProcessVolume>();
 
-        // As PPv2: the first read makes a private copy of the shared profile, which scripts then change without touching
-        // the asset (GhostLevel's volumes share GhostScream_Volume; the hurt profile is shared across scenes). An explicit
-        // copy of every settings object and its parameters, keeping asset references (textures, curves): Radical's
-        // Instantiate doesn't keep these values. A settings class the replacement can't enumerate stays shared.
+        // As PPv2: the first read makes a private copy of the shared profile (an empty profile without one), which scripts
+        // then change without touching the asset (GhostLevel's volumes share GhostScream_Volume; the hurt profile is
+        // shared across scenes). An explicit copy of every settings object and its parameters, keeping asset references
+        // (textures, curves): Radical's Instantiate doesn't keep these values. A settings class the replacement can't
+        // enumerate stays shared.
         public PostProcessProfile profile
         {
             get
             {
-                if (m_InternalProfile == null && sharedProfile != null) m_InternalProfile = PostProcessProfile.CopyOf(sharedProfile);
+                if (m_InternalProfile == null)
+                {
+                    if (sharedProfile != null) m_InternalProfile = PostProcessProfile.CopyOf(sharedProfile);
+                    else
+                    {
+                        // As PPv2: no shared profile, a new empty one.
+                        m_InternalProfile = ScriptableObject.CreateInstance<PostProcessProfile>();
+                        m_InternalProfile.settings = new List<PostProcessEffectSettings>();
+                    }
+                }
                 return m_InternalProfile;
             }
             set { m_InternalProfile = value; }
@@ -231,7 +241,9 @@ namespace UnityEngine.Rendering.PostProcessing
         public bool HasInstantiatedProfile() { return m_InternalProfile != null; }
 
         // Volumes register only while post-processing is on: off, nothing looks at them.
-        void OnEnable()
+        void OnEnable() { Register(); }
+
+        internal void Register()
         {
             if (PostFxEffects.enabled && !s_Active.Contains(this)) s_Active.Add(this);
         }
