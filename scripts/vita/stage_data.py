@@ -89,8 +89,15 @@ paths (ux0:radical-data/rubinite/Data and .../typetrees), sent over vitacompanio
   VPK's radical-game.txt and the typetrees folder beside the data), so a console has no stage request.
 - An interrupted upload resumes: the .tmp-console folder stays, and files already there at the right size aren't sent
   again (every file is hashed on the console anyway).
---console --dry-run checks and lists locally; with --probe it also asks the console, inside its lock, what is staged
-and how much room there is, and writes nothing.
+- Staging again: a destination whose record already names this version is checked before it counts as staged: every
+  file's size from the FTP listing, and the agent's hashes of radical-textures/ (the pack's manifest and textures.bin)
+  plus the radical-textures.required marker read over FTP (for the schemas, every file). One that doesn't check out is
+  staged again.
+- The console's paths come from the game pack's vita.data alone: console staging needs no Vita host in the local
+  config.
+--console --dry-run checks and lists locally; with --probe it also reads, inside the console's lock and over FTP
+only, what is staged (each file's size) and lists it. It writes nothing on the console: it doesn't ask the console
+agent (whose request is a file it writes) for the free space or the hashes, nor install it.
 
 Where it writes: only inside radical-data/rubinite/ on the Vita host or on the console. Nothing goes into a repository; the
 game folder is only read.
@@ -691,9 +698,18 @@ CONSOLE_OWNER = "rubinite-radical scripts/vita/stage_data.py"  # the stager mark
 LOCK_RECEIPTS = ("RADICAL_LOCKS", "RUB_LOCKS")  # the locks a process is inside: Radical's lock.py, a kit port's
 
 
-def console_path(remote):
-    """The console's path for a Vita host destination (checked_dest's): ux0:radical-data/..."""
-    return vita_path(remote)
+CONSOLE_PORT_DEST = "ux0:radical-data/rubinite"  # this port's subtree on a console, as PORT_DEST on the Vita host
+
+
+def console_destinations(pack):
+    """(data folder, schemas folder) on a console for the game pack's vita.data (ux0:...), read from the pack alone:
+    console staging needs no Vita host."""
+    data = pack.vita.data or ""
+    if not packs.VITA_DIR.fullmatch(data) or not data.startswith(CONSOLE_PORT_DEST + "/") or ".." in data.split("/"):
+        sys.exit(f"the pack's vita.data {data!r} is not a plain folder in {CONSOLE_PORT_DEST}/")
+    if not data.endswith("/Data"):
+        sys.exit(f"the pack's vita.data {data} doesn't end in /Data: the schemas go beside it")
+    return data, posixpath.dirname(data) + "/typetrees"
 
 
 @functools.lru_cache(maxsize=None)
@@ -789,11 +805,40 @@ def console_check(m, tree_hashes, manifest_bytes):
     return bad
 
 
-def console_send(c, files, remote, dry_run, force=False, keep=KEEP):
-    """Stages one destination on the console c. With dry_run it only says what would go there: with no c (--dry-run
-    without --probe) all locally; with c (--probe) it reads what is staged and asks for the free space."""
+def console_staged(c, dest, m, dry_run):
+    """Whether the version folder at dest on console c is the manifest m's: (True, "") or (False, why). Every file's
+    size from the FTP listing; then, unless dry_run (the agent writes its request on the console), the agent's
+    hashes of radical-textures/ and the marker read over FTP, or of every file when there is no pack."""
+    want = {e["name"]: e for e in m["files"]}
+    tree = console_tree(c, dest)
+    for own in (RECORD, MANIFEST, console_device().OWNER_FILE):
+        tree.pop(own, None)
+    differ = sorted(n for n in set(tree) | set(want) if tree.get(n) != (want[n]["size"] if n in want else None))
+    if differ:
+        return False, f"{len(differ)} files missing, extra or of another size ({', '.join(differ[:5])})"
+    if dry_run:
+        return True, ""
+    key = [n for n in want if n == subst.REQUIRED_NAME or n.startswith(TEXTURES_DIR + "/")]
+    if key:
+        hashes, _, _ = c.hash(f"{dest}/{TEXTURES_DIR}")
+        have = {f"{TEXTURES_DIR}/{n}": v for n, v in hashes.items()}
+        if subst.REQUIRED_NAME in want:
+            marker = c.get_or_none(f"{dest}/{subst.REQUIRED_NAME}") or b""
+            have[subst.REQUIRED_NAME] = (len(marker), hashlib.sha256(marker).hexdigest())
+    else:
+        have, _, _ = c.hash(dest)
+        key = list(want)
+    bad = sorted(n for n in key if have.get(n) != (want[n]["size"], want[n]["sha256"]))
+    if bad:
+        return False, f"{len(bad)} files' SHA-256 aren't the manifest's ({', '.join(bad[:5])})"
+    return True, ""
+
+
+def console_send(c, files, dest, dry_run, force=False, keep=KEEP):
+    """Stages one destination (a console path, console_destinations') on the console c. With dry_run it only says
+    what would go there: with no c (--dry-run without --probe) all locally; with c (--probe) it also reads what is
+    staged over FTP. A dry run writes nothing on the console."""
     device = console_device()
-    dest = console_path(checked_dest(remote))
     total = sum(f.stat().st_size for f, _ in files)
     print(f"hashing {len(files)} files, {total / 2**20:.1f} MiB ...", flush=True)
     m = manifest(files)
@@ -804,13 +849,23 @@ def console_send(c, files, remote, dry_run, force=False, keep=KEEP):
         return
     have = (c.get_or_none(f"{dest}/{RECORD}") or b"").decode("utf-8", "replace").strip()
     if have == want and not force:
-        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {c.host}:{dest} (sha256 {want[:16]})")
-        return
+        ok, why = console_staged(c, dest, m, dry_run)
+        if ok:
+            print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {c.host}:{dest} (sha256 {want[:16]}"
+                  f"{'; sizes only, a dry run asks the agent for no hashes' if dry_run else ', checked'})")
+            return
+        print(f"{c.host}:{dest} names this version but doesn't check out: {why}; it is staged again")
     tmp = f"{dest}.v-{want[:16]}.tmp-console"
     sizes = {e["name"]: e["size"] for e in m["files"]}
     there = console_tree(c, tmp)
     todo = [(f, n) for f, n in files if there.get(n) != sizes[n]]
     need = sum(sizes[n] for _, n in todo) + CONSOLE_CLUSTER * len(todo) + CONSOLE_MARGIN
+    if dry_run:
+        # The free space comes from the console agent, whose request is a file written on the console: not asked.
+        print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {c.host}:{dest} ({len(files) - len(todo)} already in "
+              f"{tmp}); this needs {need / 2**20:.0f} MiB of ux0:. Dry run: the free space isn't asked (the console "
+              "agent's request would be written on the console)")
+        return
     mx, free, how = c.df("ux0:")
     print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {c.host}:{dest} ({len(files) - len(todo)} already in "
           f"{tmp}); ux0: has {free / 2**20:.0f} MiB free of {mx / 2**30:.1f} GiB ({how}), this needs {need / 2**20:.0f}")
@@ -818,8 +873,6 @@ def console_send(c, files, remote, dry_run, force=False, keep=KEEP):
         sys.exit(f"not enough room on {c.host}'s ux0: {free / 2**20:.0f} MiB free, {need / 2**20:.0f} MiB needed "
                  f"(the upload, a {CONSOLE_CLUSTER >> 10} KiB cluster per file and {CONSOLE_MARGIN >> 20} MiB "
                  "spare); nothing was sent")
-    if dry_run:
-        return
     c.mkdirs(tmp)
     # The stager's marker first: an upload cut off here is this stager's, which pruning may remove (device.prune).
     c.put_bytes(device.owner_marker(CONSOLE_OWNER, want), f"{tmp}/{device.OWNER_FILE}")
@@ -884,7 +937,7 @@ def console_main(a, events):
 
 
 def console_stage(a, parts):
-    """Inside the lock (or a local dry run): stages each of parts ([(files, Vita host destination)]) on the console."""
+    """Inside the lock (or a local dry run): stages each of parts ([(files, console destination)]) on the console."""
     device = console_device()
     c = None
     if not a.dry_run or a.probe:
@@ -917,8 +970,8 @@ def main(argv=None):
                          "the console's lock")
     ap.add_argument("--only", choices=CONSOLE_PARTS, help=argparse.SUPPRESS)
     ap.add_argument("--probe", action="store_true",
-                    help="with --console --dry-run: inside the console's lock, read what is staged and ask the console "
-                         "agent how much of ux0: is free; nothing is written")
+                    help="with --console --dry-run: inside the console's lock, read what is staged over FTP; nothing is "
+                         "written on the console (the free space and hashes, which the console agent gives, aren't asked)")
     ap.add_argument("--game", help="the Rubinite install (default: the pack's game.install)")
     ap.add_argument("--schemas", help="Radical's type-tree schemas folder (default: <Radical>/work/typetrees)")
     ap.add_argument("--fmod-events",
@@ -944,7 +997,8 @@ def main(argv=None):
         console_lock_env(a.console)  # a host Radical's tools don't drive stops here, before anything is read
 
     pack = load_pack()
-    data_remote, schemas_remote = destinations(pack)
+    # The Vita host's destinations need its folder from the local config; a console's come from the pack alone.
+    data_remote, schemas_remote = console_destinations(pack) if a.console else destinations(pack)
 
     game = Path(a.game or port_build.load_manifest()["game"]["install"]).resolve(strict=True)
     try:

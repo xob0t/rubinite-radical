@@ -69,8 +69,12 @@ version, and a publish whose session drops while it checks a 3 GiB version under
 started with `device.wrapper_env(host)`), one at a time: the console agent says how much of `ux0:` is free first,
 the copy goes to `<dest>.v-<digest>.tmp-console`, the agent hashes every file there against the manifest, and
 Radical's `device.publish` renames it into place (a console has no links, so a run reads `Data` and `typetrees`
-themselves, with no stage request). An interrupted upload resumes. `--dry-run` stays local; `--dry-run --probe` asks
-the console what it has and how much room there is.
+themselves, with no stage request). An interrupted upload resumes. Staging again, a folder whose record already names
+the version counts as staged only if every file's size matches and the agent's hashes of `radical-textures/` and the
+marker do (for the schemas, every file); otherwise it is staged again. The console's paths come from the game pack's
+`vita.data` alone, so console staging needs no Vita host in the local config. `--dry-run` stays local;
+`--dry-run --probe` reads what the console has over FTP (each file's size) and writes nothing there: it doesn't ask
+the console agent, whose request is a file on the console, for the free space or for hashes.
 
 ```
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --console <host> --schemas <radical main checkout>/work/typetrees
