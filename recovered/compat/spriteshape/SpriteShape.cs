@@ -9,7 +9,8 @@
 // Rubinite's shapes (109, in six of the surveyed scenes; MirrorRoom's OutsideBlackBlock that hides the rooms'
 // surroundings among them) are closed, static, and drawn in flat colours over the default profile's white fill,
 // edge and corner sprites. So the generator does what that needs: on enable, the closed spline (linear points
-// straight, others as cubic Beziers in m_SplineDetail steps) filled by ear clipping, the fill's UVs tiling the fill
+// straight, others as cubic Beziers in m_SplineDetail steps) filled by ear clipping (an outline that crosses itself,
+// which ear clipping can't finish, by horizontal bands under the even-odd rule instead), the fill's UVs tiling the fill
 // texture at m_FillPixelPerUnit, and one band of the edge sprite along every side, its height the sprite's times the
 // point's, centred on the spline, with the convex corners' wedges filled. It writes them into the SpriteShapeRenderer
 // through the SpriteShapeModule's API (GetChannels, GetSegments, Prepare, SetLocalAABB); Radical draws segment 0
@@ -242,14 +243,25 @@ namespace UnityEngine.U2D
             {
                 float tw = fillTexture.width, th = fillTexture.height;
                 Matrix4x4 uvSpace = m_WorldSpaceUV ? transform.localToWorldMatrix : Matrix4x4.identity;
-                for (int i = 0; i < s_Outline.Count; i++)
+                float ppu = m_FillPixelPerUnit;
+                Action<Vector2> addFillVertex = p =>
                 {
-                    Vector2 p = s_Outline[i];
                     Vector3 w = uvSpace.MultiplyPoint3x4(p);
                     s_Pos.Add(new Vector3(p.x, p.y, 0f));
-                    s_Uv.Add(new Vector2(w.x * m_FillPixelPerUnit / tw, w.y * m_FillPixelPerUnit / th));
+                    s_Uv.Add(new Vector2(w.x * ppu / tw, w.y * ppu / th));
+                };
+                for (int i = 0; i < s_Outline.Count; i++)
+                    addFillVertex(s_Outline[i]);
+                if (!EarClip(s_Outline, s_Fill))
+                {
+                    // Not a simple polygon (Garden's "Black Outside" crosses itself):
+                    // ear clipping stops part way and left the rest unfilled. Unity's tessellator fills such an
+                    // outline; bands do the same here.
+                    s_Pos.Clear();
+                    s_Uv.Clear();
+                    s_Fill.Clear();
+                    BandFill(s_Outline, addFillVertex, s_Fill);
                 }
-                EarClip(s_Outline, s_Fill);
                 if (s_Fill.Count == 0)
                 {
                     s_Pos.Clear();
@@ -409,7 +421,8 @@ namespace UnityEngine.U2D
         }
 
         // Triangles of a simple counter-clockwise polygon by ear clipping, as indices into it.
-        static void EarClip(List<Vector2> p, List<int> tris)
+        // Ear clipping of a simple counter-clockwise polygon; false when it can't finish (the polygon isn't simple).
+        static bool EarClip(List<Vector2> p, List<int> tris)
         {
             List<int> v = new List<int>(p.Count);
             for (int i = 0; i < p.Count; i++)
@@ -442,7 +455,7 @@ namespace UnityEngine.U2D
                     break;
                 }
                 if (!clipped)
-                    break;  // not a simple polygon: what's left isn't filled
+                    return false;  // not a simple polygon
             }
             if (v.Count == 3)
             {
@@ -450,6 +463,79 @@ namespace UnityEngine.U2D
                 tris.Add(v[1]);
                 tris.Add(v[2]);
             }
+            return v.Count <= 3;
+        }
+
+        // Fills any closed outline, self-crossing ones included, under the even-odd rule: cut at every vertex's and
+        // every edge crossing's height, so no two edges cross inside a band, each band is the trapezoids between
+        // the 1st and 2nd, 3rd and 4th... edges across it, left to right. Adds the corners through addVertex.
+        static void BandFill(List<Vector2> p, Action<Vector2> addVertex, List<int> tris)
+        {
+            int n = p.Count;
+            var ys = new List<float>(n * 2);
+            for (int i = 0; i < n; i++)
+                ys.Add(p[i].y);
+            for (int i = 0; i < n; i++)
+                for (int j = i + 2; j < n; j++)
+                {
+                    if (i == 0 && j == n - 1)
+                        continue;  // neighbours through the closing edge
+                    float y;
+                    if (Crossing(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n], out y))
+                        ys.Add(y);
+                }
+            ys.Sort();
+            var xs = new List<KeyValuePair<float, int>>();
+            int vertex = 0;
+            for (int b = 0; b + 1 < ys.Count; b++)
+            {
+                float y0 = ys[b], y1 = ys[b + 1];
+                if (y1 - y0 <= 1e-5f)
+                    continue;
+                float ym = (y0 + y1) * 0.5f;
+                xs.Clear();
+                for (int i = 0; i < n; i++)
+                {
+                    Vector2 a = p[i], c = p[(i + 1) % n];
+                    if ((a.y <= ym) == (c.y <= ym))
+                        continue;  // doesn't span this band (horizontal edges never do)
+                    xs.Add(new KeyValuePair<float, int>(a.x + (ym - a.y) / (c.y - a.y) * (c.x - a.x), i));
+                }
+                xs.Sort((l, r) => l.Key.CompareTo(r.Key));
+                for (int k = 0; k + 1 < xs.Count; k += 2)
+                {
+                    int el = xs[k].Value, er = xs[k + 1].Value;
+                    addVertex(new Vector2(XAt(p, el, y0), y0));
+                    addVertex(new Vector2(XAt(p, er, y0), y0));
+                    addVertex(new Vector2(XAt(p, er, y1), y1));
+                    addVertex(new Vector2(XAt(p, el, y1), y1));
+                    tris.Add(vertex); tris.Add(vertex + 1); tris.Add(vertex + 2);
+                    tris.Add(vertex); tris.Add(vertex + 2); tris.Add(vertex + 3);
+                    vertex += 4;
+                }
+            }
+        }
+
+        // The x of edge i (p[i] to the next point) at height y.
+        static float XAt(List<Vector2> p, int i, float y)
+        {
+            Vector2 a = p[i], c = p[(i + 1) % p.Count];
+            return a.x + (y - a.y) / (c.y - a.y) * (c.x - a.x);
+        }
+
+        // Whether segments ab and cd cross at one point strictly inside both, and that point's height.
+        static bool Crossing(Vector2 a, Vector2 b, Vector2 c, Vector2 d, out float y)
+        {
+            y = 0f;
+            float den = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+            if (Mathf.Abs(den) < 1e-12f)
+                return false;
+            float t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / den;
+            float u = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / den;
+            if (t <= 0f || t >= 1f || u <= 0f || u >= 1f)
+                return false;
+            y = a.y + t * (b.y - a.y);
+            return true;
         }
 
         static float Cross(Vector2 a, Vector2 b, Vector2 c)
