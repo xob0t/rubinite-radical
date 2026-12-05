@@ -1,0 +1,159 @@
+// RubTrace: a read-only state trace for writing and checking input routes (scripts/input/*.txt).
+//
+// TEST-ONLY. Nothing calls it from the game: a run turns it on through Radical's RADICAL_TEST_CALLS harness
+// (docs/run-harness.md in Radical), e.g. with scripts/input/trace-calls.txt:
+//   frame 1 call RubCompat.RubTrace Install 30
+// and RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i)". Every `interval` frames it logs one line,
+//   RUB_TRACE f=<frame> t=<time> scene=<active scene> app=<state> ctl=<controller>
+//             player=(x,y) hp=<hp>/<max> st=<state> bottles=<n> cam=(x,y)
+//             boss=<name> (x,y) hp=<hp>/<max> dead=<bool>
+//             dummy=(x,y) hp=<hp> type=<training type> tut=<step type> nodes=<the tutorial tree's current nodes>
+//             dialogue=<state> cutscene=<playing controller>
+// and a line at each scene change. The trace changes nothing in the game.
+//
+// RubTrace.LoadLevel(<build index>) (allowlist "RubCompat.RubTrace.LoadLevel(i)") is the one call that does: it
+// loads a level through the game's own ApplicationCore.LoadLevel, as a scene warp for a test that skips the
+// scenes before it (the earlier port's -rub-scene). A route that uses it says so.
+using System;
+using System.Text;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace RubCompat
+{
+    public class RubTrace : MonoBehaviour
+    {
+        static RubTrace instance;
+        int interval = 30;
+        string lastScene = "";
+        PlayerCore.State lastPlayerState;
+        int nextLog;
+
+        public static void Install(int interval)
+        {
+            if (instance != null) return;
+            var go = new GameObject("RubTrace");
+            DontDestroyOnLoad(go);
+            instance = go.AddComponent<RubTrace>();
+            instance.interval = Math.Max(1, interval);
+            Debug.Log("RUB_TRACE installed, every " + instance.interval + " frames; layer InteractItem = "
+                      + LayerMask.NameToLayer("InteractItem") + ", queriesHitTriggers " + Physics2D.queriesHitTriggers);
+        }
+
+        static readonly string[] LevelNames = { "GameStartup", "TitleMenu", "Intro", "Prologue", "NamelessChurch",
+            "Corridor", "PrisonCell", "Map", "TutorialLevel", "BeastLevel", "GuardianLevel" };
+
+        public static void LoadLevel(int buildIndex)
+        {
+            if (buildIndex < 0 || buildIndex >= LevelNames.Length)
+            {
+                Debug.Log("RUB_TRACE LoadLevel: no level at build index " + buildIndex);
+                return;
+            }
+            Debug.Log("RUB_TRACE TEST-ONLY warp: ApplicationCore.LoadLevel(" + LevelNames[buildIndex] + ")");
+            PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(LevelNames[buildIndex]);
+        }
+
+        void LateUpdate()
+        {
+            string scene = SceneManager.GetActiveScene().name;
+            if (scene != lastScene)
+            {
+                Debug.Log("RUB_TRACE f=" + Time.frameCount + " scene " + lastScene + " -> " + scene);
+                lastScene = scene;
+            }
+            PlayerCore player = null;
+            try { player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null; } catch (Exception) { }
+            bool stateChanged = player != null && player.state != lastPlayerState;
+            if (player != null) lastPlayerState = player.state;
+            if (Time.frameCount < nextLog && !stateChanged) return;
+            if (Time.frameCount >= nextLog) nextLog = Time.frameCount + interval;
+            try { Debug.Log(Line(scene, player)); }
+            catch (Exception e) { Debug.Log("RUB_TRACE f=" + Time.frameCount + " failed: " + e.GetType().Name + " " + e.Message); }
+        }
+
+        // A lesson's counters and check boxes: "<count>/<needed>,..|<box states as 0/1>".
+        static void Counts(StringBuilder sb, string label, CheckCount[] counts, CheckBox[] boxes)
+        {
+            sb.Append(label);
+            if (counts != null)
+                foreach (var c in counts)
+                    if (c != null) sb.Append(c.count).Append('/').Append(c.requirableCount).Append(',');
+            sb.Append('|');
+            if (boxes != null)
+                foreach (var b in boxes)
+                    if (b != null) sb.Append(b.state ? '1' : '0');
+        }
+
+        static string V(Vector3 v) { return "(" + v.x.ToString("0.00") + "," + v.y.ToString("0.00") + ")"; }
+
+        static string Line(string scene, PlayerCore player)
+        {
+            var sb = new StringBuilder(256);
+            sb.Append("RUB_TRACE f=").Append(Time.frameCount).Append(" t=").Append(Time.time.ToString("0.00"))
+              .Append(" ts=").Append(Time.timeScale.ToString("0.##")).Append(" scene=").Append(scene);
+            ApplicationCore app = null;
+            try { app = PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance; } catch (Exception) { }
+            if (app != null) sb.Append(" app=").Append(app.currentState).Append(" ctl=").Append(app.controllerType);
+            if (player != null)
+            {
+                sb.Append(" player=").Append(V(player.transform.position))
+                  .Append(" hp=").Append(player.HP.ToString("0.#")).Append('/').Append(player.Attr != null ? player.Attr.maxHP : 0)
+                  .Append(" st=").Append(player.state).Append(" bottles=").Append(player.HPBottleCount)
+                  .Append(" center=").Append(V(player.center.position)).Append(" dir=").Append(V(player.currentDirection));
+                if (player.interactAction != null)
+                    sb.Append(" sel=").Append(player.interactAction.selection != null ? player.interactAction.selection.name : "-");
+            }
+            Camera cam = Camera.main;
+            if (cam != null) sb.Append(" cam=").Append(V(cam.transform.position));
+            LevelManager level = null;
+            try { level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null; } catch (Exception) { }
+            if (level != null && level.boss != null)
+            {
+                EnemyCoreBase b = level.boss;
+                sb.Append(" boss=").Append(b.name).Append(' ').Append(V(b.transform.position))
+                  .Append(" hp=").Append(b.HP.ToString("0.#"))
+                  .Append(" dead=").Append(b.isDead).Append(" active=").Append(b.gameObject.activeInHierarchy);
+            }
+            var tuts = FindObjectsByType<TutorialSystem>(FindObjectsSortMode.None); TutorialSystem tut = tuts.Length > 0 ? tuts[0] : null;
+            if (tut != null)
+            {
+                if (tut.trainingDummy != null)
+                    sb.Append(" dummy=").Append(V(tut.trainingDummy.transform.position)).Append(" hp=")
+                      .Append(tut.trainingDummy.HP.ToString("0.#")).Append(" type=").Append(tut.trainingDummy.trainingType);
+                sb.Append(" tut=").Append(tut.tutorialStepType).Append(" end=").Append(tut.isTutorialEnd);
+                var m = tut.masterDialogueItem;
+                if (m != null)
+                {
+                    sb.Append(" master=").Append(V(m.transform.position)).Append(m.gameObject.activeInHierarchy ? " on" : " off")
+                      .Append(" layer=").Append(m.gameObject.layer);
+                    if (!m.gameObject.activeInHierarchy)
+                    {
+                        sb.Append(" inactive:");
+                        for (Transform t = m.transform; t != null; t = t.parent)
+                            if (!t.gameObject.activeSelf) sb.Append(' ').Append(t.name);
+                    }
+                    foreach (var c in m.GetComponentsInChildren<Collider2D>(true))
+                        sb.Append(" col=").Append(c.name).Append('@').Append(c.gameObject.layer).Append(c.enabled ? "" : "(off)")
+                          .Append(c.isTrigger ? "(trig)" : "").Append(' ').Append(V(c.bounds.min)).Append('-').Append(V(c.bounds.max));
+                }
+                Counts(sb, " move=", tut.movementTutorialCheckCount, tut.movementTutorialCheckBox);
+                Counts(sb, " focus=", tut.focusTutorialCheckCount, tut.focusTutorialCheckBox);
+                Counts(sb, " dodge=", tut.perfectDodgeTutorialCheckCount, tut.perfectDodgeTutorialCheckBox);
+                Counts(sb, " bottle=", null, tut.useHPBottleCheckBox);
+                Counts(sb, " defeat=", null, tut.defeatDummyTutorialCheckBox);
+                var btc = tut.GetComponent<BehaviourTreeComponent>();
+                if (btc != null && btc.tree != null && btc.tree.CurrentNodes != null)
+                {
+                    sb.Append(" nodes=");
+                    foreach (var n in btc.tree.CurrentNodes) sb.Append(n != null ? n.GetType().Name : "null").Append(';');
+                }
+            }
+            foreach (var d in FindObjectsByType<DialogueSystem>(FindObjectsSortMode.None))
+                if (d.state != DialogueSystem.DialogueState.None) sb.Append(" dialogue=").Append(d.name).Append(':').Append(d.state);
+            foreach (var c in FindObjectsByType<CutSceneController>(FindObjectsSortMode.None))
+                if (c.isPlaying) sb.Append(" cutscene=").Append(c.name);
+            return sb.ToString();
+        }
+    }
+}

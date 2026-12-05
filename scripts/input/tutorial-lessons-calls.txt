@@ -1,0 +1,3 @@
+# TEST-ONLY: RubTrace every 3 frames, then the warp to TutorialLevel (build index 8) for tutorial-lessons.txt.
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 8

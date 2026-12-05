@@ -73,7 +73,8 @@ def find_dotnet(arg):
 
 
 def parse_route(path):
-    """Radical's input script (runtime/input/script.cpp): [(frame, 'down'|'up', key)], 'tap' expanded; the end frame."""
+    """Radical's input script (runtime/input/script.cpp): [(frame, 'down'|'up', key)], 'tap' expanded, mouse buttons as
+    keys Mouse<n> and mouse positions as (frame, 'pos', 'x,y'); the end frame."""
     events, end = [], None
     for n, raw in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
@@ -88,11 +89,34 @@ def parse_route(path):
             events += [(f, "down", t[3]), (f + hold, "up", t[3])]
         elif verb in ("down", "up"):
             events.append((f, verb, t[3]))
+        elif verb in ("mousedown", "mouseup"):
+            events.append((f, verb[5:], f"Mouse{int(t[3])}"))
+        elif verb == "mouse":
+            events.append((f, "pos", f"{float(t[3]):g},{float(t[4]):g}"))
         elif verb == "end":
             end = f
         else:
-            sys.exit(f"{path}:{n}: verb '{verb}' isn't supported by the reference capture (keys only)")
+            sys.exit(f"{path}:{n}: verb '{verb}' isn't supported by the reference capture (keys and mouse only)")
     return sorted(events), end
+
+
+# Build indices of RubTrace.LoadLevel (recovered/compat/RubTrace.cs).
+LEVEL_NAMES = ["GameStartup", "TitleMenu", "Intro", "Prologue", "NamelessChurch", "Corridor", "PrisonCell", "Map",
+               "TutorialLevel", "BeastLevel", "GuardianLevel"]
+
+
+def parse_calls(path):
+    """The run's RADICAL_TEST_CALLS file: [(frame, level name)] for its RubTrace.LoadLevel warps. Other calls (the
+    trace) don't change the game and are skipped."""
+    loads = []
+    for n, raw in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        t = raw.split("#", 1)[0].split()
+        if len(t) >= 6 and t[0] == "frame" and t[2] == "call" and t[3] == "RubCompat.RubTrace" and t[4] == "LoadLevel":
+            i = int(t[5])
+            if not 0 <= i < len(LEVEL_NAMES):
+                sys.exit(f"{path}:{n}: no level at build index {i}")
+            loads.append((int(t[1]), LEVEL_NAMES[i]))
+    return loads
 
 
 def parse_radical_log(path):
@@ -201,10 +225,16 @@ def make_plan(args, run_dir, sandbox):
     for f, verb, key in events:
         lf, anchor, _, _ = anchors.of(f)
         lines.append(f"key {anchor} {f - lf} {verb} {key}")
+    for f, level in parse_calls(args.calls) if args.calls else []:
+        # Anchored on a scene before the warp: the level's own load can't trigger it (a guessed load frame may even
+        # land on the call's frame).
+        before = [p for p in anchors.points if p[0] < f and p[2] != level] or anchors.points[:1]
+        lf, anchor = before[-1][0], before[-1][1]
+        lines.append(f"load {anchor} {f - lf} {level}")
     if end is not None:
         # Radical's `end` releases every key; the capture does the same.
         lf, anchor, _, _ = anchors.of(end)
-        for key in sorted({k for _, _, k in events}):
+        for key in sorted({k for _, v, k in events if v != "pos"}):
             lines.append(f"key {anchor} {end - lf} up {key}")
     meta = []
     for f in shots:
@@ -365,6 +395,8 @@ def main():
     ap.add_argument("--game", help="Rubinite install (default: RUBINITE_GAME, else the game pack's install)")
     ap.add_argument("--out", type=Path, default=default_out(), help="reference folder (default %(default)s)")
     ap.add_argument("--route", help="Radical input script the run used (RADICAL_INPUT_SCRIPT)")
+    ap.add_argument("--calls", help="the run's RADICAL_TEST_CALLS file: its RubTrace.LoadLevel warps load the same "
+                    "level through ApplicationCore.LoadLevel")
     ap.add_argument("--radical-log", help="that run's radical.log (scene-load frames)")
     ap.add_argument("--scene-frames", help="instead of --radical-log: 'TitleMenu=670,Intro=1526,...'")
     ap.add_argument("--shots", help="Radical frames to capture, comma-separated")
