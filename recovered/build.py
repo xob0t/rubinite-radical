@@ -114,6 +114,14 @@ def export_sprite_skins(game_dir):
     return skin_rules.export(Path(game_dir), locate.WORK / "spriteskin")
 
 
+def export_video_stills(game_dir):
+    """The VideoPlayer stand-in's table and stills into work/video (tools/video/video_rules.py). The table needs only
+    UnityPy; without ffmpeg the clips just have no stills."""
+    sys.path.insert(0, str(HERE.parent / "tools" / "video"))
+    import video_rules  # noqa: E402
+    return video_rules.export(Path(game_dir), locate.WORK / "video")["summary"]
+
+
 # The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). Rubinite's full game fills 192 MiB in
 # TitleMenu (dn2cpp's metadata and the asset database take 58 MiB before the first scene, TitleMenu's scene, UI and
 # decoded textures the rest: 180 MiB in use at frame 999 on Vita3K), and the extended memory mode leaves room for 256.
@@ -213,14 +221,22 @@ def main(argv=None):
         out_json = export_fmod_events(_game_dir_from_args(args))
         if out_json is not None:
             print(f"staged FMOD events table: {out_json} (pass RUBINITE_FMOD_EVENTS={out_json} or copy to StreamingAssets/FmodData/events.json)")
-        # The build is done by now: a failure here (no UnityPy, a sprite packing the tool doesn't handle) only costs
-        # the skins, which then draw undeformed.
+        # The build is done by now: a failure in these exports (no UnityPy, a sprite packing the skin tool doesn't
+        # handle) only costs that table, never the build.
         try:
             skins = export_sprite_skins(_game_dir_from_args(args))
             print(f"staged sprite skins: {locate.WORK / 'spriteskin'} ({skins['sprites']} sprites, {skins['bytes'] // 1024} KiB; "
                   f"pass RUBINITE_SPRITESKIN={locate.WORK / 'spriteskin'} or copy to StreamingAssets/RubSpriteSkin)")
         except Exception as e:  # noqa: BLE001
             print(f"sprite skins not exported ({type(e).__name__}: {e}): skinned sprites will draw undeformed")
+        try:
+            video = export_video_stills(_game_dir_from_args(args))
+            print(f"staged videos: {locate.WORK / 'video'} ({video['clips']} clips, {video['stills']} stills, "
+                  f"{video['bytes'] // 1024} KiB; pass RUBINITE_VIDEO={locate.WORK / 'video'} or copy to StreamingAssets/RubVideo)")
+            for problem in video["problems"]:
+                print(f"  {problem}")
+        except Exception as e:  # noqa: BLE001
+            print(f"videos not exported ({type(e).__name__}: {e}): VideoPlayers will have no clip lengths and draw nothing")
     sys.exit(rc)
 
 

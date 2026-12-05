@@ -198,6 +198,7 @@ SCHEMAS = ("6000.3.23f1",)
 LEFT_OUT = ("Managed", "Plugins")
 FMOD_EVENTS_NAME = "StreamingAssets/FmodData/events.json"
 SPRITE_SKINS_NAME = "StreamingAssets/RubSpriteSkin/skins.tsv"  # the SpriteSkin stand-in's skins (compat/spriteskin)
+VIDEO_STILLS_NAME = "StreamingAssets/RubVideo"  # the VideoPlayer stand-in's table and stills (compat/RubVideo.cs)
 KEEP = 2
 LOCK_NAME = "stage-rubinite"  # the port's staging lock, <root>/radical/locks/<LOCK_NAME>.lock (vita_emu.sh --stage-lock)
 
@@ -619,6 +620,19 @@ def sprite_skins(given):
     return [(table.resolve(strict=True), SPRITE_SKINS_NAME)]
 
 
+def video_stills(given):
+    """(file, name in the data) for the VideoPlayer stand-in's table and stills: `given`, else work/video (made by
+    recovered/build.py's package stage); empty, with a note, when there is no table (the players then have no clip
+    lengths and draw nothing)."""
+    folder = Path(given) if given else port_build.locate.WORK / "video"
+    if not (folder / "videos.tsv").is_file():
+        print(f"no videos.tsv in {folder} (recovered/build.py makes it): VideoPlayers have no clip lengths and draw "
+              "nothing")
+        return []
+    return [(f.resolve(strict=True), f"{VIDEO_STILLS_NAME}/{f.relative_to(folder).as_posix()}")
+            for f in sorted(folder.rglob("*")) if f.is_file() and f.suffix in (".tsv", ".jpg")]
+
+
 def clip_bank_file(clip):
     """The bank file a clip of the events table plays from, as FmodRuntime.Clip opens it: its bankFile, else its bank
     and ".bank"; None for a clip that names neither."""
@@ -989,6 +1003,8 @@ def main(argv=None):
                     help="an FMOD events table to send (default: made now from the install's banks, into "
                          "work/fmod/events.json)")
     ap.add_argument("--sprite-skins", help="the SpriteSkin stand-in's skins.tsv (default: work/spriteskin, from the build)")
+    ap.add_argument("--video-stills", help="the VideoPlayer stand-in's table and stills folder (default: work/video, from the "
+                                           "build)")
     ap.add_argument("--texture-pack", type=Path, default=TEXTURE_PACK,
                     help="the texture substitution pack folder build_pack.py wrote (default work/textures/pack)")
     ap.add_argument("--full", action="store_true", help="the game's data as it is, without a texture pack")
@@ -1033,6 +1049,12 @@ def main(argv=None):
         files.extend(skins)
         if skins:
             print(f"sprite skins: {skins[0][0]} ({skins[0][0].stat().st_size / 1024:.0f} KiB)")
+        stills = video_stills(a.video_stills)
+        if any(n.startswith(VIDEO_STILLS_NAME + "/") for _, n in files):
+            sys.exit(f"the game's data already has {VIDEO_STILLS_NAME}")
+        files.extend(stills)
+        if stills:
+            print(f"video stills: {len(stills) - 1} stills, {sum(f.stat().st_size for f, _ in stills) / 2**20:.1f} MiB")
     mib = lambda n: f"{n / 2**20:.1f} MiB"  # noqa: E731
     if files is None:
         pass

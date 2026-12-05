@@ -50,7 +50,37 @@ static class RubiniteFixes
         sites += StripCinemachineOptional(module, log, errors);
         sites += CinemachineTimelineShots(module, log, errors);
         sites += InstallPostFx(module, log, errors);
+        sites += InstallCompat(module, "RubVideo", log, errors);
         return sites;
+    }
+
+    // Prepends RubCompat.<type>.Install() to ApplicationCore.Awake (RubVideo: the VideoPlayer stand-in's stills table
+    // and driver, recovered/compat/RubVideo.cs).
+    public static int InstallCompat(ModuleDefinition module, string typeName, List<string> log, List<string> errors)
+    {
+        TypeDefinition core = module.GetType("ApplicationCore");
+        if (core == null) return 0;
+        MethodDefinition awake = core.Methods.SingleOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        if (awake == null)
+        {
+            errors.Add("InstallCompat: ApplicationCore.Awake not found");
+            return 0;
+        }
+        foreach (Instruction i in awake.Body.Instructions)
+        {
+            var mr = i.Operand as MethodReference;
+            if (i.OpCode == OpCodes.Call && mr != null && mr.Name == "Install" && mr.DeclaringType.Name == typeName)
+            {
+                log.Add("FIXES InstallCompat: ApplicationCore.Awake already calls " + typeName + ".Install");
+                return 0;
+            }
+        }
+        var install = new MethodReference("Install", module.TypeSystem.Void, FindOrMakeCompatType(module, typeName)) { HasThis = false };
+        ExpandShortBranches(awake.Body);
+        ILProcessor il = awake.Body.GetILProcessor();
+        il.InsertBefore(awake.Body.Instructions[0], il.Create(OpCodes.Call, install));
+        log.Add("FIXES InstallCompat: " + typeName + ".Install() prepended to ApplicationCore.Awake");
+        return 1;
     }
 
     // Prepends RubCompat.PostFx.Install() to ApplicationCore.Awake: the post-processing replacement's platform switch
