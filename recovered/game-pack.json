@@ -173,7 +173,9 @@
           "Cinemachine.dll",
           "Unity.Timeline.dll",
           "UnityEngine.DirectorModule.dll",
-          "Unity.Postprocessing.Runtime.dll"
+          "Unity.Postprocessing.Runtime.dll",
+          "UnityEngine.VideoModule.dll",
+          "UnityEngine.ImageConversionModule.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -227,7 +229,8 @@
       "name": "Assembly-CSharp",
       "passes": [
         "Platform",
-        "RubiniteFixes"
+        "RubiniteFixes",
+        "VideoRedirect"
       ],
       "forbid": [
         "Newtonsoft.Json",
@@ -253,7 +256,8 @@
     {
       "name": "Assembly-CSharp-firstpass",
       "passes": [
-        "Platform"
+        "Platform",
+        "VideoRedirect"
       ],
       "forbid_native": [
         "steam_api64",

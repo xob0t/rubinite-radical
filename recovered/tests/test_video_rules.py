@@ -1,0 +1,54 @@
+"""videos.tsv, as tools/video/video_rules.py writes it and recovered/compat/RubVideo.cs reads it."""
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "video"))
+import video_rules  # noqa: E402
+
+TABLE = {
+    "step": 2.0,
+    "clips": {
+        "Trailer": {"length": 90.0, "stills": ["Trailer/001.jpg", "Trailer/002.jpg"]},
+        "NoStills": {"length": 4.5, "stills": []},
+    },
+    "players": [
+        {"buildIndex": 13, "path": "VideoPlayer", "clip": "Trailer", "renderMode": 0, "targetCamera": "MainCamera",
+         "playOnAwake": False, "looping": False, "timeUpdateMode": 2, "playbackSpeed": 1.0},
+        {"buildIndex": -1, "path": "Window/Video", "renderMode": 2, "targetTexture": "FoucsTutorial",
+         "playOnAwake": True, "looping": True, "timeUpdateMode": 2, "playbackSpeed": 1.0},
+    ],
+}
+
+
+class VideosTsvTest(unittest.TestCase):
+    def setUp(self):
+        self.lines = [line.split("\t") for line in video_rules.tsv(TABLE).splitlines()]
+
+    def test_records(self):
+        self.assertEqual(self.lines[0], ["step", "2.0"])
+        clips = {f[1]: f for f in self.lines if f[0] == "clip"}
+        self.assertEqual(clips["Trailer"], ["clip", "Trailer", "90.0", "Trailer/001.jpg,Trailer/002.jpg"])
+        # A clip without stills (no ffmpeg) keeps its length: RubVideo's timing needs only that.
+        self.assertEqual(clips["NoStills"], ["clip", "NoStills", "4.5", ""])
+        players = [f for f in self.lines if f[0] == "player"]
+        self.assertEqual(players[0], ["player", "13", "VideoPlayer", "Trailer", "0", "-", "MainCamera", "0", "0", "2",
+                                      "1.0"])
+        self.assertEqual(players[1], ["player", "-1", "Window/Video", "-", "2", "FoucsTutorial", "-", "1", "1", "2",
+                                      "1.0"])
+
+    def test_field_counts_match_rubvideo(self):
+        """RubVideo.LoadTable reads a record only with at least as many fields as these."""
+        src = (REPO / "recovered" / "compat" / "RubVideo.cs").read_text(encoding="utf-8")
+        need = {kind: int(n) for n, kind in re.findall(r'f\.Length >= (\d+) && f\[0\] == "(\w+)"', src)}
+        self.assertEqual(set(need), {"step", "clip", "player"})
+        for f in self.lines:
+            self.assertGreaterEqual(len(f), need[f[0]], f)
+            self.assertEqual(len(f), {"step": 2, "clip": 4, "player": 11}[f[0]], f)
+
+
+if __name__ == "__main__":
+    unittest.main()

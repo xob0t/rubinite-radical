@@ -1,4 +1,4 @@
-"""End-to-end Cecil pass tests for recovered/passes/{Platform,RubiniteFixes,FmodRedirect,TextAnimatorEffects}.cs.
+"""End-to-end Cecil pass tests for recovered/passes/{Platform,RubiniteFixes,FmodRedirect,TextAnimatorEffects,VideoRedirect}.cs.
 
 Compiles all three passes with C# 5 (-langversion:5 -warnaserror+) against Mono.Cecil 0.10.0-beta6 and, when the
 Steam install and Mono.Cecil are present, executes them on copies of the real Rubinite build 26734516 assemblies:
@@ -6,6 +6,7 @@ Steam install and Mono.Cecil are present, executes them on copies of the real Ru
   - RubiniteFixes on UniTask.dll and PugTool.dll
   - FmodRedirect on FMODUnity.dll
   - TextAnimatorEffects on Febucci.TextAnimator.Runtime.dll
+  - VideoRedirect on Assembly-CSharp.dll and Assembly-CSharp-firstpass.dll
 Verifies zero errors, expected site counts, clean round-trip PE write/read, and zero forbidden references/ImplMaps.
 """
 
@@ -65,6 +66,15 @@ static class PassTestDriver
         return sites;
     }
 
+    // Calls left to these members of UnityEngine.Video.VideoPlayer / VideoClip.
+    static int VideoCalls(ModuleDefinition mod, params string[] names)
+    {
+        return mod.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+            .Count(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) && i.Operand is MethodReference &&
+                        names.Contains(((MethodReference)i.Operand).Name) &&
+                        ((MethodReference)i.Operand).DeclaringType.Namespace == "UnityEngine.Video");
+    }
+
     static int Main(string[] args)
     {
         string managed = args[0];
@@ -76,7 +86,12 @@ static class PassTestDriver
             int pSites = RunPass("Platform", mod, Platform.Run);
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
-            if (fSites != 4) throw new Exception("Expected 4 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
+            if (fSites != 5) throw new Exception("Expected 5 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
+            // VideoRedirect: DemoEnd's, the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
+            int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
+            if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
+            int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
+            if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
             mod.Write(outPath);
 
@@ -195,6 +210,9 @@ static class PassTestDriver
         {
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "Assembly-CSharp-firstpass.dll"), managed);
             RunPass("Platform(firstpass)", mod, Platform.Run);
+            int vSites = RunPass("VideoRedirect(firstpass)", mod, VideoRedirect.Run);
+            if (vSites != 3) throw new Exception("Expected 3 VideoRedirect sites on firstpass, got " + vSites);
+            if (VideoCalls(mod, "get_clip", "set_clip", "Play") != 0) throw new Exception("VideoRedirect left firstpass VideoPlayer calls");
             FieldDefinition state = mod.GetType("I2.Loc.TranslationJob").Fields.First(f => f.Name == "mJobState");
             int failed = Convert.ToInt32(state.FieldType.Resolve().Fields.First(f => f.Name == "Failed").Constant);
             Func<Instruction, bool> isFailed = i => i.OpCode == OpCodes.Ldc_I4 && (int)i.Operand == failed;
@@ -302,6 +320,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "RubiniteFixes.cs"),
                 str(PASSES / "FmodRedirect.cs"),
                 str(PASSES / "TextAnimatorEffects.cs"),
+                str(PASSES / "VideoRedirect.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
@@ -355,6 +374,8 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
                 f"/r:{managed / 'UnityEngine.AudioModule.dll'}",
                 f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
+                f"/r:{managed / 'UnityEngine.VideoModule.dll'}",
+                f"/r:{managed / 'UnityEngine.ImageConversionModule.dll'}",
                 f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/r:{pp_dll}",
@@ -369,6 +390,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "FmodInstance.cs"),
                 str(compat_dir / "PostFx.cs"),
                 str(compat_dir / "PostFxX.cs"),
+                str(compat_dir / "RubVideo.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")
