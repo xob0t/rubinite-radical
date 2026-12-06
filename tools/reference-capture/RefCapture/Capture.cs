@@ -477,10 +477,25 @@ namespace RefCapture
         {
             PlayerCore player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null;
             InteractItem exit = Exit();
-            if (player == null || exit == null || !exit.gameObject.activeInHierarchy) return;
+            if (player == null || exit == null) return;
             bool playing = false;
             foreach (CutSceneController c in FindObjectsByType<CutSceneController>(FindObjectsSortMode.None))
                 if (c.isPlaying) { playing = true; break; }
+            if (!exit.gameObject.activeInHierarchy)
+            {
+                var drops = GamePlayCore.Instance.dropItemManager != null ? GamePlayCore.Instance.dropItemManager.getableItems : null;
+                if (!playing && drops != null && drops.Count > 0 && drops[0] != null)
+                {
+                    Vector3 c = player.center != null ? player.center.position : player.transform.position;
+                    Vector2 gap = (Vector2)(drops[0].transform.position - c);
+                    if (gap.magnitude > 0.1f)
+                    {
+                        Capture.Log("hook toexit: the player put on drop " + drops[0].name + " (" + drops.Count + " left)");
+                        player.transform.position += new Vector3(gap.x, gap.y, 0f);
+                    }
+                }
+                return;
+            }
             if (playing) { if (toExitPlaced) { toExit = false; Capture.Log("hook toexit off: a cutscene plays"); } return; }
             Collider2D box = exit.GetComponent<Collider2D>();
             Vector3 p = box != null ? box.bounds.center : exit.transform.position;
