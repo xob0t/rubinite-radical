@@ -281,15 +281,19 @@ float4 main(float4 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
     float lum = saturate(dot(c.rgb, float3(0.3, 0.59, 0.11)) + _GreyscaleLuminosity);
     c.rgb = lerp(c.rgb, lum * _GreyscaleTintColor.rgb, _GreyscaleBlend);
 #endif
-#ifdef GLOW_ON
-    float3 emission = c.rgb * (c.a * c.a * _Glow * _GlowColor.rgb);
-    c.rgb = c.rgb * _GlowGlobal + emission;
-#endif
 #ifdef FADE_ON
-    float ft = tex2D(_FadeTex, texcoord.xy * _FadeTex_ST.xy + _FadeTex_ST.zw).r;
+    float2 fuv = uv * _FadeTex_ST.xy + _FadeTex_ST.zw;
+    float2 buv = uv * _FadeBurnTex_ST.xy + _FadeBurnTex_ST.zw;
+#ifdef ATLAS_ON
+    float2 atlasMin = float2(_MinXUV, _MinYUV);
+    float2 atlasInvSize = 1.0 / float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV);
+    fuv = (fuv - atlasMin) * atlasInvSize;
+    buv = (buv - atlasMin) * atlasInvSize;
+#endif
+    float ft = tex2D(_FadeTex, fuv).r;
     float bt0 = saturate((ft - (_FadeAmount - _FadeBurnWidth)) * 10.0);
     float bm = saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
-    float4 btex = tex2D(_FadeBurnTex, texcoord.xy * _FadeBurnTex_ST.xy + _FadeBurnTex_ST.zw) * bm;
+    float4 btex = tex2D(_FadeBurnTex, buv) * bm;
     float4 bcol = float4(btex.rgb * _FadeBurnColor.rgb * _FadeBurnGlow, btex.a * _FadeBurnColor.a) * raw.a;
     float ftr = max(_FadeBurnTransition - 0.01, 0.002);
     float ft1 = saturate((ft - (_FadeAmount + 0.01)) / ftr);
@@ -297,10 +301,11 @@ float4 main(float4 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
     float outA = c.a * fa;
     c = float4(c.rgb, outA) + bcol * (1.0 - outA);
 #endif
+#ifdef GLOW_ON
+    float3 emission = c.rgb * (c.a * c.a * _Glow * _GlowColor.rgb);
+    c.rgb = c.rgb * _GlowGlobal + emission;
+#endif
     c.a *= _Alpha;
     c *= _Color;
-#ifdef PREMULTIPLYALPHA_ON
-    c.rgb *= c.a;
-#endif
     return c;
 }

@@ -1,7 +1,32 @@
-// Shader Graphs/WaterShader vertex program (matches the game's DXBC): passes tile UV in TEXCOORD0
-// and world-space position in TEXCOORD1.
+// Shader Graphs/WaterShader vertex program (adapted from the game's DXBC for SGX543):
+// passes tile UV in TEXCOORD0 and (world.x, world.y, fader) in TEXCOORD1.
+// Fader noise (~5-unit cells on 1-unit tile quads) is evaluated per vertex using a periodic
+// pure-ALU value noise to keep the fullscreen water fragment program fast on Vita hardware.
+// The game's DXBC vertex stage does not reflect UnityPerMaterial, so _CausticFaderScale falls
+// back to 0.2 (matching 4 of 5 shipped water materials; 0.17 on TutorialLevel).
 uniform float4 unity_ObjectToWorld[4];
 uniform float4 unity_MatrixVP[4];
+#ifdef HAS__CausticFaderScale
+uniform float _CausticFaderScale;
+#else
+#define _CausticFaderScale 0.2
+#endif
+
+float vnoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float2 ix = frac((i.x + float2(0.0, 1.0)) * 0.00390625);
+    float2 iy = frac((i.y + float2(0.0, 1.0)) * 0.00390625);
+    float2 bx = frac(ix * 37.719 + 0.173);
+    float2 by = frac(iy * 59.371 + 0.317);
+    float4 x4 = bx.xyxy;
+    float4 y4 = by.xxyy;
+    float4 h = frac((x4 + y4) * (x4 * 19.31 + y4 * 31.73 + 11.17));
+    float2 r = lerp(h.xz, h.yw, u.x);
+    return lerp(r.x, r.y, u.y);
+}
+
 void main(float3 position : POSITION, float4 texcoord : TEXCOORD0,
           out float4 o_position : POSITION, out float4 o_texcoord : TEXCOORD0, out float3 o_world : TEXCOORD1) {
     float4 w = unity_ObjectToWorld[0] * position.x;
@@ -14,5 +39,5 @@ void main(float3 position : POSITION, float4 texcoord : TEXCOORD0,
     c = unity_MatrixVP[3] * w.w + c;
     o_position = c;
     o_texcoord = texcoord;
-    o_world = w.xyz;
+    o_world = float3(w.xy, vnoise(w.xy * _CausticFaderScale));
 }
