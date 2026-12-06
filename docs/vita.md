@@ -14,7 +14,7 @@ Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget
 # the user's data, the FMOD events table (made from the install's banks) and the 6000.3.23f1 schema to the Vita host
 # (build identity check first)
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
-# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 256 for armv7)
+# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
 # run on Vita3K (instance 44 by default), holding the Data and typetrees versions stage.request names
 RADICAL_ROOT=<radical> python -I scripts/vita/run.py --frames 1000 --seconds 420 \

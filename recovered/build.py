@@ -122,10 +122,14 @@ def export_video_stills(game_dir):
     return video_rules.export(Path(game_dir), locate.WORK / "video")["summary"]
 
 
-# The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). Rubinite's full game fills 192 MiB in
-# TitleMenu (dn2cpp's metadata and the asset database take 58 MiB before the first scene, TitleMenu's scene, UI and
-# decoded textures the rest: 180 MiB in use at frame 999 on Vita3K), and the extended memory mode leaves room for 256.
-VITA_HEAP_MB = 256
+# The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). After Radical's Round 1 & Round 2
+# memory cuts, keeping 256 MiB leaves ~187 MiB of C heap idle at TitleMenu while starving kernel user memory
+# (51 MiB free at start on console -> 0 MiB free and GXM LPDDR 0x80024302 OOM once GC + LPDDR allocate).
+# Measured across the four heaviest gameplay routes in Vita3K (3,500 frames each, 0 managed exceptions),
+# PlagueRootLevel (227,683 live objects) peaks at 84.6 MiB used / 101.8 MiB taken. 128 MiB leaves 26.2 MiB of
+# arena headroom (above ClipAudio's 16 MiB read-ahead reserve) and returns +128 MiB to kernel user memory
+# (~131 MiB console free at TitleMenu, ~109 MiB in PlagueRootLevel). See docs/vita-memory-budget.md.
+VITA_HEAP_MB = 128
 
 
 def with_vita_heap(args):
