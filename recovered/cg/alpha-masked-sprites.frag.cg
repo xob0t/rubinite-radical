@@ -1,0 +1,48 @@
+// Alpha Masked/Sprites Alpha Masked - World Coords fragment program (matches the game's DXBC).
+uniform sampler2D _MainTex;
+uniform sampler2D _AlphaTex;
+#ifdef HAS__ClampHoriz
+uniform float _ClampHoriz;
+#else
+#define _ClampHoriz 0.0
+#endif
+#ifdef HAS__ClampVert
+uniform float _ClampVert;
+#else
+#define _ClampVert 0.0
+#endif
+#ifdef HAS__UseAlphaChannel
+uniform float _UseAlphaChannel;
+#else
+#define _UseAlphaChannel 0.0
+#endif
+#ifdef HAS__ClampBorder
+uniform float _ClampBorder;
+#else
+#define _ClampBorder 0.0
+#endif
+#ifdef HAS__IsThisText
+uniform float _IsThisText;
+#else
+#define _IsThisText 0.0
+#endif
+#ifdef HAS__Enabled
+uniform float _Enabled;
+#else
+#define _Enabled 0.0
+#endif
+float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
+    float4 c = tex2D(_MainTex, uv.xy);
+    float a = c.a * color.a;
+    float3 rgb = saturate(c.rgb + _IsThisText) * color.rgb;
+    if (_Enabled > 0.0) {
+        float2 muv = uv.zw;
+        float lo = _ClampBorder;
+        float hi = 1.0 - _ClampBorder;
+        if (_ClampHoriz != 0.0) muv.x = clamp(muv.x, lo, hi);
+        if (_ClampVert != 0.0) muv.y = clamp(muv.y, lo, hi);
+        float4 m = tex2D(_AlphaTex, muv);
+        a *= (_UseAlphaChannel != 0.0) ? m.a : m.r;
+    }
+    return float4(rgb * a, a);
+}

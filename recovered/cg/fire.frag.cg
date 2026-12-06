@@ -1,0 +1,148 @@
+// Shader Graphs/Fire fragment program (adapted from the game's DXBC): procedural pixelized flame
+// with 3-octave periodic pure-ALU value noise, screen-position phase offset, ellipse + circle SDF
+// mask with analytic fwidth AA, 3-band brightness quantization, and linear-to-sRGB _Color.
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__ProjectionParams
+uniform float4 _ProjectionParams;
+#else
+#define _ProjectionParams float4(1.0, 0.3, 1000.0, 0.001)
+#endif
+#ifdef HAS__ScreenParams
+uniform float4 _ScreenParams;
+#else
+#define _ScreenParams float4(960.0, 544.0, 1.00104, 1.00184)
+#endif
+#ifdef HAS__NoiseScale
+uniform float2 _NoiseScale;
+#else
+#define _NoiseScale float2(1.0, 1.0)
+#endif
+#ifdef HAS__DistortionStrength
+uniform float _DistortionStrength;
+#else
+#define _DistortionStrength 0.25
+#endif
+#ifdef HAS__FireBottomOffset
+uniform float _FireBottomOffset;
+#else
+#define _FireBottomOffset 1.0
+#endif
+#ifdef HAS__YStretch
+uniform float _YStretch;
+#else
+#define _YStretch 1.0
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Seed
+uniform float _Seed;
+#else
+#define _Seed 0.0
+#endif
+#ifdef HAS__PixelateAmount
+uniform float _PixelateAmount;
+#else
+#define _PixelateAmount 32.0
+#endif
+#ifdef HAS__Angle
+uniform float _Angle;
+#else
+#define _Angle 0.0
+#endif
+#ifdef HAS__Size
+uniform float2 _Size;
+#else
+#define _Size float2(1.0, 1.0)
+#endif
+#ifdef HAS__Scale
+uniform float2 _Scale;
+#else
+#define _Scale float2(1.0, 1.0)
+#endif
+#ifdef HAS__Offset
+uniform float2 _Offset;
+#else
+#define _Offset float2(0.0, 0.0)
+#endif
+#ifdef HAS__CircleMaskOffset
+uniform float2 _CircleMaskOffset;
+#else
+#define _CircleMaskOffset float2(0.0, 0.0)
+#endif
+#ifdef HAS__ColorAdd
+uniform float _ColorAdd;
+#else
+#define _ColorAdd 0.0
+#endif
+
+// Periodic (period 256) pure-ALU value noise: zero sin/cos SFU ops and exact wrap across octaves.
+float vnoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float2 ix = frac((i.x + float2(0.0, 1.0)) * 0.00390625);
+    float2 iy = frac((i.y + float2(0.0, 1.0)) * 0.00390625);
+    float2 bx = frac(ix * 37.719 + 0.173);
+    float2 by = frac(iy * 59.371 + 0.317);
+    float4 x4 = bx.xyxy;
+    float4 y4 = by.xxyy;
+    float4 h = frac((x4 + y4) * (x4 * 19.31 + y4 * 31.73 + 11.17));
+    float2 r = lerp(h.xz, h.yw, u.x);
+    return lerp(r.x, r.y, u.y);
+}
+
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return float3(c.x <= 0.003131 ? lo.x : hi.x,
+                  c.y <= 0.003131 ? lo.y : hi.y,
+                  c.z <= 0.003131 ? lo.z : hi.z);
+}
+
+float4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, float4 color : COLOR0) : COLOR {
+    float2 invScale = 1.0 / max(_Scale, float2(0.0001, 0.0001));
+    float2 baseOff = (invScale - 1.0) * float2(-0.5, 2.0) + _Offset;
+    float2 uv = uv0.xy * invScale + baseOff;
+    float pix = max(_PixelateAmount, 1.0);
+    uv = floor(uv * pix) / pix;
+    float2 c = uv - float2(0.5, 0.5);
+    float rad = _Angle * 0.017444;
+    float s = sin(rad);
+    float cs = cos(rad);
+    uv = float2(c.x * cs + c.y * s, -c.x * s + c.y * cs) + float2(0.5, 0.5);
+
+    float sy = (_ProjectionParams.x < 0.0) ? (_ScreenParams.y - wpos.y) : wpos.y;
+    float2 sp = float2(wpos.x, sy) / max(_ScreenParams.xy, float2(1.0, 1.0));
+    float screenPhase = ((sp.x + (1.0 - sp.y)) * 1.111111 - 0.66) * 0.8;
+    float t = _Time.y + uv1.z + _Seed + color.x + screenPhase;
+    float tx = frac(_Time.y * -4.25 * 0.00390625) * 256.0;
+    float ty = frac(t * -4.25 * 0.00390625) * 256.0;
+    float2 np8 = uv * _NoiseScale * 8.5 + float2(tx, ty);
+    float n = vnoise(np8) * 0.5 + vnoise(np8 * 2.0) * 0.25 + vnoise(np8 * 4.0) * 0.125;
+    float dist = (n - 0.8) * _DistortionStrength * pow(max(uv.y, 0.0001), _FireBottomOffset);
+
+    float2 p = float2(uv.x, uv.y * _YStretch + dist);
+    float g = saturate(1.0 - p.y);
+    float band = floor((g * g + _ColorAdd) * 4.5) * 0.333333;
+
+    float2 ed = (float2(p.x, g * g) * 2.0 - 1.0) / max(_Size, float2(0.0001, 0.0001));
+    float el = length(ed);
+    float ew = max(abs(ddx(el)) + abs(ddy(el)), 0.0001);
+    float emask = saturate((1.0 - el) / ew);
+
+    float2 cd = (uv + _CircleMaskOffset) * 2.0 - 1.0;
+    float cl = length(cd * 0.5);
+    float cw = max(abs(ddx(cl)) + abs(ddy(cl)), 0.0001);
+    float cmask = saturate((1.0 - cl) / cw);
+
+    float fadeTop = 1.0 - uv0.y * uv0.y * uv0.y;
+    float alpha = saturate(emask * cmask * fadeTop) * color.a;
+    return float4(lin_to_srgb(_Color.rgb) * band, alpha);
+}
