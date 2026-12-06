@@ -36,11 +36,12 @@ class ParseCalls(unittest.TestCase):
             args = argparse.Namespace(route=None, calls=None, scene_frames="Hall=928", radical_log=None, shots="1628",
                                       prefix="lm", landmarks="", extra=None, fps=50, pace=50, width=1920, height=1080,
                                       max_frames=4000, hide=["Floor/light (3)/light_mask", "CharacterLightMask"],
-                                      probe=["camera:LightMaskCamera"])
+                                      probe=["camera:LightMaskCamera"], perf=500)
             lines = make_plan(args, d, d)[0].splitlines()
             self.assertIn("hide Floor/light (3)/light_mask", lines)
             self.assertIn("hide CharacterLightMask", lines)
             self.assertIn("probe camera:LightMaskCamera", lines)
+            self.assertIn("perf 500", lines)
 
 
 if __name__ == "__main__":

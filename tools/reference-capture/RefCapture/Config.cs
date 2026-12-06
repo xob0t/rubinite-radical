@@ -11,6 +11,8 @@
 //   dumprt <name>...                   diagnostics: RenderTextures saved beside every shot
 //   hide <path suffix>                 diagnostics: Renderers kept disabled (one per line; may hold spaces)
 //   probe <path suffix>|camera:<name> diagnostics: Renderers logged at every shot (one per line)
+//   perf <frames>                      diagnostics: at every shot, the process's memory and the last <frames> frames'
+//                                      wall times (refcap.log `perf` lines)
 //   key <anchor> <offset> down|up <KeyCode name>
 //   shot <anchor> <offset> <png path relative to out, no spaces>
 //   quit <anchor> <offset>
@@ -59,6 +61,8 @@ namespace RefCapture
         // Diagnostics: Renderers whose hierarchy path ends with one of these, logged at every shot (colour, material,
         // sorting, bounds). "camera:<name>" logs every enabled Renderer on a layer that camera draws.
         public readonly List<string> Probe = new List<string>();
+        // Diagnostics: frames in the window of the `perf` line at every shot (0: off).
+        public int Perf;
 
         public static Config Load(string path)
         {
@@ -84,6 +88,7 @@ namespace RefCapture
                     // Names may hold spaces ("light (3)"): one per line.
                     case "hide": c.Hide.Add(Rest(line)); break;
                     case "probe": c.Probe.Add(Rest(line)); break;
+                    case "perf": c.Perf = Int(t, 1, n); break;
                     case "key":
                         Need(t, 5, n);
                         c.Keys.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Key = t[4], Line = n });

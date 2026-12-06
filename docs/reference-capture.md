@@ -140,6 +140,10 @@ Radical with the same stage off. Write these captures to their own `--out`, neve
   path, whether it's on and visible, layer, sorting layer and order, SpriteRenderer colour (round-trip floats) and
   sprite, material, shader, queue, `_Color`, keywords and world bounds. `--probe camera:<name>` logs every enabled
   Renderer on a layer that camera draws (`camera:LightMaskCamera`: what the light mask is made of).
+- `--perf <frames>`: at every shot, `refcap.log` gets a `perf` line with Unity's own memory totals (the Profiler's
+  allocated and reserved, the Mono heap) and the last N frames' wall times (mean, p50, p99, max). The OS's figures
+  for the game's process (private bytes, working set, GPU memory) come from `tools/perf-vs-unity/sample.py`, run
+  beside the capture: inside the player, `Process` reads 0 under Unity's Mono. See `docs/perf-memory-vs-unity.md`.
 
 The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
 load+700), so a difference that survives one of these comparisons is Radical's.
