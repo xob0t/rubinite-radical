@@ -121,6 +121,7 @@ def collect(data_dir):
                 "looping": bool(d["m_Looping"]),
                 "timeUpdateMode": int(d["m_TimeUpdateMode"]),
                 "playbackSpeed": float(d["m_PlaybackSpeed"]),
+                "skipOnDrop": bool(d.get("m_SkipOnDrop", True)),
             }
             cfile, clip = files.resolve(name, d["m_VideoClip"])
             if clip is not None:
@@ -178,16 +179,18 @@ def main():
 def tsv(table):
     """The table as RubVideo reads it, one tab-separated record a line (names never hold tabs or newlines):
       step    <seconds between stills>
-      clip    <name> <length s> <still>,<still>,...
+      clip    <name> <length s> <still>,<still>,... <frame rate>
       player  <build index or -1> <GameObject path> <clip or -> <render mode> <target texture or -> <target camera
-              path or -> <play on awake 0/1> <looping 0/1> <time update mode> <playback speed>"""
+              path or -> <play on awake 0/1> <looping 0/1> <time update mode> <playback speed> <skip on drop 0/1>"""
     lines = [f"step\t{table['step']}"]
     for name, c in table["clips"].items():
-        lines.append("\t".join(["clip", name, repr(round(c["length"], 4)), ",".join(c["stills"])]))
+        lines.append("\t".join(["clip", name, repr(round(c["length"], 4)), ",".join(c["stills"]),
+                                repr(round(c.get("frameRate", 60.0), 4))]))
     for p in table["players"]:
         lines.append("\t".join(["player", str(p["buildIndex"]), p["path"], p.get("clip", "-"), str(p["renderMode"]),
                                 p.get("targetTexture", "-"), p.get("targetCamera", "-"), str(int(p["playOnAwake"])),
-                                str(int(p["looping"])), str(p["timeUpdateMode"]), repr(p["playbackSpeed"])]))
+                                str(int(p["looping"])), str(p["timeUpdateMode"]), repr(p["playbackSpeed"]),
+                                str(int(p.get("skipOnDrop", True)))]))
     return "\n".join(lines) + "\n"
 
 
