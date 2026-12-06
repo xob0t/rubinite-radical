@@ -95,15 +95,16 @@ Texture2Ds, 1770 of them, in about 60 s (3 to 8 minutes with `--jobs 2`):
 RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py      # into work/textures/pack
 ```
 
-What each becomes is `tools/textures/rules.py`, rubinite-vita's measured rules (MIT, its commit `ab4b882`): at most
-1024 on the longer side, 512 for the finishing moves and the water splash; Alpha8 font atlases at most 2048, SILVER at
-1024 and NotJamOldStyle11 and Butler_Black at 512 (48 texels to an em); `smooth_factor`'s round trip for fades, glows
-and gradients (2, 4 or 8 times smaller than the measured image, RGBA8 at 4 and 8); DXT1, DXT1 with one-bit alpha
-(rubinite-vita's `binary_alpha`) or DXT5 by the game's own alpha, at powers of two with the asset's mips. This port's
-own: colour-grading LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red` shifted every colour
-of the title), and RGBA8 for anything under 4 texels on a side (`White1px`, the 4x1 palettes; D3D11 makes block
-textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB, which no Vita texture can hold) is A8 at 2048,
-4 MiB.
+What each becomes is `tools/textures/rules.py`, adapted from rubinite-vita's measured rules (MIT, its commit `ab4b882`):
+at most 2048 on the longer side for point-filtered pixel-art sprites, cutscenes and UI (`VITA_MAX_POINT_TEXTURE`), at
+most 1024 for bilinear textures (`VITA_MAX_TEXTURE`), 1024 for the finishing moves and the water splash; Alpha8 font
+atlases at most 2048, SILVER at 1024 and NotJamOldStyle11 and Butler_Black at 512 (48 texels to an em); `smooth_factor`'s
+round trip for fades, glows and gradients (2, 4 or 8 times smaller than the measured image, RGBA8 at 4 and 8); DXT1,
+DXT1 with one-bit alpha (rubinite-vita's `binary_alpha`) or DXT5 by the game's own alpha, at powers of two with the
+asset's mips. This port's own: colour-grading LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red`
+shifted every colour of the title), and RGBA8 for anything under 4 texels on a side (`White1px`, the 4x1 palettes; D3D11
+makes block textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB, which no Vita texture can hold) is A8 at
+2048, 4 MiB.
 
 ### Readable textures
 
@@ -158,7 +159,7 @@ game's file). Radical takes such an asset as the pack's only in data bound to th
 
 ### What the stager stages
 
-The pack: 52.9 MiB stored (LZ4), 256.5 MiB of texels (DXT1A 105.8, DXT5 98.0, DXT1 36.7, A8 12.3, RGBA8 3.8).
+The pack: 78.6 MiB stored (LZ4), 454.1 MiB of texels (DXT1A 193.2, DXT5 171.5, DXT1 72.5, A8 12.3, RGBA8 4.6).
 The stager leaves out what it stands in for and writes `radical-textures.required` (the manifest's SHA-256), so
 Radical runs that data only with that very pack:
 
@@ -170,8 +171,8 @@ Radical runs that data only with that very pack:
 | the video at the end of `resources.resource`, after its two AudioClips (`staging.json` "trimmed") | -58.9 |
 | the approved readable textures' inline texels, cut from 4 serialized files ("stripped") | -5.4 |
 | the FMOD banks no clip of the events table names (`Queen&King.bank`, `Master.strings.bank`) | -2.4 |
-| the pack and its marker | +53.2 |
-| **staged** | **747.0** (812.8 before) |
+| the pack and its marker | +78.9 |
+| **staged** | **772.7** (747.0 at 1024 cap) |
 
 The builder writes the cut copies (`stripped/`, `trimmed/`) beside the pack, and the stager sends them in place of the
 game's files after checking both against the SHA-256s the builder recorded. The video cut works because Radical reads

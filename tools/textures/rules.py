@@ -2,8 +2,9 @@
 
 Reused, with their measurements, from the earlier Unity 2018.2 Vita port of the same game, xob0t/rubinite-vita (MIT,
 (c) 2026 xob0t; the files as of its commit ab4b882, before its builder moved out), whose console runs set them; its docs/performance.md, "Memory", has why each is there:
-- tools/downgrade/asset_rules.py: VITA_MAX_TEXTURE (1024 on the longer side), VITA_MAX_ALPHA8 (2048), the caps on
-  groups of textures (Ruby's finishing moves at 512, the witch's water splash at 512), and vita_texture()'s order;
+- tools/downgrade/asset_rules.py: VITA_MAX_TEXTURE (1024 on the longer side for bilinear textures),
+  VITA_MAX_POINT_TEXTURE (2048 for point-filtered pixel-art sprites, cutscenes and UI), VITA_MAX_ALPHA8 (2048), the
+  caps on groups of textures (Ruby's finishing moves and the witch's water splash at 1024), and vita_texture()'s order;
 - tools/builder/textures.py: target_size() (the aspect kept, then the nearest power of two on a log scale on each
   side when the texture is compressed) and resample() (Lanczos on premultiplied alpha);
 - tools/downgrade/perf_rules.py: smooth_factor() (each texture made 2, 4 and 8 times smaller and drawn back with its
@@ -34,12 +35,14 @@ import re
 
 import numpy as np
 
-# rubinite-vita asset_rules.py
+# rubinite-vita asset_rules.py (POINT sprite cap and group caps raised now that Vita heap/memory cuts leave >50 MiB
+# CDRAM and >100 MiB kernel user memory free: keeps pixel-art character, cutscene and UI sheets sharp).
 VITA_MAX_TEXTURE = 1024
+VITA_MAX_POINT_TEXTURE = 2048
 VITA_MAX_ALPHA8 = 2048
 VITA_TEXTURE_CAPS = [
-    ('execution', re.compile(r'execution', re.IGNORECASE), 512),
-    ('water-splash', re.compile(r'^T_Water_Splash_', re.IGNORECASE), 512),
+    ('execution', re.compile(r'execution', re.IGNORECASE), 1024),
+    ('water-splash', re.compile(r'^T_Water_Splash_', re.IGNORECASE), 1024),
 ]
 # rubinite-vita perf_rules.font_atlas_caps, as measured there (48 texels to the em of each font asset's point size)
 FONT_ATLAS_CAPS = [
@@ -141,11 +144,13 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
             why = 'alpha8-cap'
         fmt = 'A8' if texture_format == TF_ALPHA8 else 'R8'
         return fmt, w, h, _mips(w, h, mips_wanted), why
-    size, why = VITA_MAX_TEXTURE, None
+    cap_limit = VITA_MAX_POINT_TEXTURE if filter_mode == POINT else VITA_MAX_TEXTURE
+    size, why = cap_limit, None
     for cap_name, pattern, cap in VITA_TEXTURE_CAPS:
         if cap < size and pattern.search(name):
             size, why = cap, cap_name
             break
+    cap_limit = size
     # Measured at the Vita's size (rubinite-vita: the image scaled to the cap, then smooth_factor).
     mw, mh = fit(width, height, size)
     factor = smooth_factor(rgba_at(mw, mh), filter_mode == POINT) if rgba_at is not None else 1
@@ -156,13 +161,13 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
     if factor >= 4:
         # Stored uncompressed, sides as they come (rubinite-vita: 'raw').
         return 'RGBA8', w, h, _mips(w, h, mips_wanted), why
-    pw, ph = pot(w, h, size)
+    pw, ph = pot(w, h, cap_limit)
     if min(pw, ph) < 4:
         # Smaller than a 4x4 block on a side (White1px, palette strips): D3D11 makes block textures only of whole
         # blocks, and the bytes are few anyway.
         return 'RGBA8', w, h, _mips(w, h, mips_wanted), why or 'small'
     if (pw, ph) != (width, height) and why is None:
-        why = 'cap' if max(width, height) > VITA_MAX_TEXTURE else 'pot'
+        why = 'cap' if max(width, height) > cap_limit else 'pot'
     if texture_format == TF_RGB24:
         kind = 'opaque'
     else:
