@@ -20,8 +20,9 @@
 // them says so:
 //   RubTrace.BossHp(<hp>)  (allowlist "RubCompat.RubTrace.BossHp(i)"): the level boss's HP (EnemyCoreBase.HP) set
 //                          once to <hp>, so the route's own hits finish it;
-//   RubTrace.God(<1|0>)    (allowlist "RubCompat.RubTrace.God(i)"): while on, the player's HP (PlayerCore.HP) goes
-//                          back to full whenever it falls under half;
+//   RubTrace.God(<1|2|0>)  (allowlist "RubCompat.RubTrace.God(i)"): while on, the player's HP (PlayerCore.HP) goes
+//                          back to full whenever it falls under half (1) or below full (2: for bosses whose single
+//                          hits take more than half, like QueenLevel's King);
 //   RubTrace.NearBoss(1)   (allowlist "RubCompat.RubTrace.NearBoss(i)"): once the level boss is dead (now or later),
 //                          the player is kept at its ExecutionInteractItem (the player's transform) until a cutscene
 //                          plays (the execution), so Execute (E) reaches it wherever and whenever the fight ended (a long fight
@@ -50,6 +51,7 @@ namespace RubCompat
         PlayerCore.State lastPlayerState;
         int nextLog;
         static bool god, nearBoss, nearBossPlaced, toExit, toExitPlaced;
+        static float godBelow = 0.5f;
         static int godRefills;
 
         public static void Install(int interval)
@@ -142,7 +144,8 @@ namespace RubCompat
         public static void God(int on)
         {
             god = on != 0;
-            Debug.Log("RUB_TRACE TEST-ONLY god " + (god ? "on" : "off"));
+            godBelow = on == 2 ? 1f : 0.5f;
+            Debug.Log("RUB_TRACE TEST-ONLY god " + (god ? (on == 2 ? "on, below full" : "on") : "off"));
         }
 
         void Update()
@@ -219,7 +222,7 @@ namespace RubCompat
             }
             if (!god) return;
             float max = player.Attr.maxHP;
-            if (max > 0 && player.HP > 0 && player.HP < max * 0.5f)
+            if (max > 0 && player.HP > 0 && player.HP < max * godBelow)
             {
                 player.HP = max;
                 godRefills++;
