@@ -14,6 +14,13 @@ radical-cg-programs 1
 program	Sprites/SpriteHDR	0	-	sprite.vert.cg	sprite.frag.cg
 program	Shader Graphs/ColorGradient	0	-	shadergraph-unlit.vert.cg	color-gradient.frag.cg
 program	Shader Graphs/SecondMaskEmission	0	-	shadergraph-unlit.vert.cg	second-mask-emission.frag.cg
+program	Shader Graphs/WaterShader	0	-	water.vert.cg	water.frag.cg
+program	Shader Graphs/Fire	0	-	fire.vert.cg	fire.frag.cg
+program	Shader Graphs/SpriteBlur	0	-	shadergraph-unlit.vert.cg	sprite-blur.frag.cg
+program	2DxFX_Extra_Shaders/ColorOnly	0	-	color-only.vert.cg	color-only.frag.cg
+program	Alpha Masked/Sprites Alpha Masked - World Coords	0	-	alpha-masked-sprites.vert.cg	alpha-masked-sprites.frag.cg
+program	Alpha Masked/Unlit Alpha Masked - World Coords	0	-	alpha-masked-unlit.vert.cg	alpha-masked-unlit.frag.cg
+program	Particles/Standard Unlit	1	-	particles-unlit.vert.cg	particles-unlit.frag.cg
 program	AllIn1SpriteShader/AllIn1SpriteShader	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
 program	AllIn1SpriteShader/AllIn1SpriteShader	0	-	allin1.vert.cg	allin1-base.frag.cg
 program	BlendModes/SpriteDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg

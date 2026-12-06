@@ -1,0 +1,64 @@
+// Alpha Masked/Sprites Alpha Masked - World Coords vertex program (matches the game's DXBC).
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS__WorldToMask
+uniform float4 _WorldToMask[4];
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#else
+#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__AlphaTex_ST
+uniform float4 _AlphaTex_ST;
+#else
+#define _AlphaTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Enabled
+uniform float _Enabled;
+#else
+#define _Enabled 0.0
+#endif
+#ifdef HAS__PixelSnap
+uniform float _PixelSnap;
+#else
+#define _PixelSnap 0.0
+#endif
+#ifdef HAS__ScreenParams
+uniform float4 _ScreenParams;
+#endif
+void main(float4 position : POSITION, float4 color : COLOR, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float4 o_color : COLOR0, out float4 o_uv : TEXCOORD0) {
+    float4 w = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+#ifdef _SCREEN_SPACE_UI
+    float4 mp = position;
+#else
+    float4 mp = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+                unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3] * position.w;
+#endif
+    float4 c = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+               unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+#ifdef HAS__ScreenParams
+    if (_PixelSnap != 0.0) {
+        float2 hs = _ScreenParams.xy * 0.5;
+        c.xy = floor(c.xy / c.w * hs + 0.5) / hs * c.w;
+    }
+#endif
+    o_position = c;
+    o_color = color * _Color;
+    o_uv.xy = texcoord * _MainTex_ST.xy + _MainTex_ST.zw;
+#ifdef HAS__WorldToMask
+    float2 muv = (_WorldToMask[0].xy * mp.x + _WorldToMask[1].xy * mp.y +
+                  _WorldToMask[2].xy * mp.z + _WorldToMask[3].xy * mp.w) + float2(0.5, 0.5);
+    muv = muv * _AlphaTex_ST.xy + _AlphaTex_ST.zw;
+    o_uv.zw = (_Enabled == 1.0) ? muv : float2(0.0, 0.0);
+#else
+    o_uv.zw = float2(0.0, 0.0);
+#endif
+}
