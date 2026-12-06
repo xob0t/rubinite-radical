@@ -219,7 +219,22 @@ namespace RubFmod
                                 leafDb = data.instruments[ci].volume;
                         }
                     }
-                    float db = ev.volume + pl.volume + inst.volume + leafDb;
+                    float autoDb = 0f;
+                    if (pl.automation != null && ev.automation != null)
+                    {
+                        for (int a = 0; a < pl.automation.Length; a++)
+                        {
+                            int ai = pl.automation[a];
+                            if (ai < 0 || ai >= ev.automation.Length) continue;
+                            FmodAutomationData curve = ev.automation[ai];
+                            if (curve == null || curve.property != 0 || curve.y == null) continue;
+                            float curveMax = 0f;
+                            for (int y = 0; y < curve.y.Length; y++)
+                                if (curve.y[y] > curveMax) curveMax = curve.y[y];
+                            autoDb += curveMax;
+                        }
+                    }
+                    float db = ev.volume + pl.volume + inst.volume + leafDb + autoDb;
                     if (db > maxDb) maxDb = db;
                 }
             }
