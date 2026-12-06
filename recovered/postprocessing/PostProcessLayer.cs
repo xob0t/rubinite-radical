@@ -9,7 +9,11 @@
 //   - draws the stack's effects in one Uber pass with the game's Uber shader, as PPv2's builtin stack does: Lens
 //     Distortion, Bloom (its pyramid drawn first with the Bloom shader), Vignette, Grain (a lookup baked with
 //     GrainBaker) and ColorGrading (a strip LUT baked with Lut2DBaker when its parameters change); then the after-stack ones (registered by the port, PostFxEffects.Register), each a
-//     full-screen triangle into a temporary target, as BlitFullscreenTriangle does.
+//     full-screen triangle into a temporary target, as BlitFullscreenTriangle does;
+//   - dithers in the last pass, as PPv2 always does: the Uber pass (it runs every frame, effects or none) or, after
+//     after-stack effects, the game's FinalPass shader. The noise is +-1/255, so what it changes is how the camera's
+//     HDR buffer (R11G11B10 in Rubinite's graphics tier, rounded toward zero) stores the result: about a level darker
+//     from mid-grey up, and a white of 255 stored as 253 half the time.
 // Off (PostFxEffects.enabled false, the default until the port turns it on for the PC): the layer adds no image
 // effect to its camera and volumes don't register, so the camera renders as if there were no layer.
 using System;
@@ -211,6 +215,61 @@ namespace UnityEngine.Rendering.PostProcessing
             return s_Uber;
         }
 
+        // --- Dithering (PPv2's Dithering) ---------------------------------------------------------------------------
+        // PPv2 cycles through the 64 blue-noise textures of its resources. Those aren't loaded here (the layer's
+        // m_Resources isn't read), so the noise is the replacement's own: one 64x64 Alpha8 texture of uniform values
+        // from a fixed hash, which the game's shader shapes into the same triangular +-1/255 spread. Each render
+        // takes two Random.value for the offset, as PPv2's does, so the game's random sequence advances as in the
+        // real game.
+        static Texture2D s_Noise;
+
+        static Texture2D Noise()
+        {
+            if (s_Noise != null) return s_Noise;
+            const int size = 64;
+            var pixels = new Color32[size * size];
+            uint h = 0x9e3779b9u;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                h ^= h << 13;
+                h ^= h >> 17;
+                h ^= h << 5;
+                pixels[i] = new Color32(0, 0, 0, (byte)(h >> 24));
+            }
+            s_Noise = new Texture2D(size, size, TextureFormat.Alpha8, false);
+            s_Noise.filterMode = FilterMode.Point;
+            s_Noise.wrapMode = TextureWrapMode.Repeat;
+            s_Noise.SetPixels32(pixels);
+            s_Noise.Apply(false, true);
+            return s_Noise;
+        }
+
+        // The last pass's dithering: FINALPASS and the noise, for a width x height target.
+        internal static void SetupDithering(Material m, int width, int height)
+        {
+            Texture2D noise = Noise();
+            float x = UnityEngine.Random.value;
+            float y = UnityEngine.Random.value;
+            m.EnableKeyword("FINALPASS");
+            m.SetTexture("_DitheringTex", noise);
+            m.SetVector("_Dithering_Coords", new Vector4((float)width / noise.width, (float)height / noise.height, x, y));
+        }
+
+        static Material s_FinalPass;
+
+        // The game's FinalPass material (dithering after after-stack effects), or null.
+        internal static Material FinalPass()
+        {
+            if (s_FinalPass == null)
+            {
+                Shader shader = Shader.Find("Hidden/PostProcessing/FinalPass");
+                if (shader == null) return null;
+                s_FinalPass = new Material(shader);
+            }
+            s_FinalPass.SetVector("_UVTransform", SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
+            return s_FinalPass;
+        }
+
         static Mesh s_Triangle;
 
         // PPv2's BlitFullscreenTriangle: its shaders take clip-space positions from a triangle covering the screen.
@@ -251,6 +310,8 @@ namespace UnityEngine.Rendering.PostProcessing
         static readonly List<float> s_Weights = new List<float>();
         static readonly List<Collider> s_Colliders = new List<Collider>();
         static readonly List<RenderTexture> s_Temps = new List<RenderTexture>();
+        static readonly List<PostFxEffect> s_After = new List<PostFxEffect>();
+        static readonly List<PostProcessEffectSettings> s_AfterSettings = new List<PostProcessEffectSettings>();
 
         PostProcessRender m_Render;
         string m_LastDrawn = "";
@@ -279,35 +340,53 @@ namespace UnityEngine.Rendering.PostProcessing
             LogUndrawn();
             Texture current = src;
             string drawn = "";
-            // The Uber pass: every active effect of it sets the one material up, then a single draw.
-            Material uber = null;
-            for (int i = 0; i < PostFxEffects.list.Count; i++)
-            {
-                PostFxEffect effect = PostFxEffects.list[i];
-                if (!effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
-                PostProcessEffectSettings blended = Blend(effect);
-                if (blended == null || !effect.IsActive(blended)) continue;
-                if (uber == null && (uber = PostFxEffects.Uber()) == null) break;
-                drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
-                effect.SetupUber(blended, uber, src);
-            }
-            if (uber != null)
-            {
-                RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
-                s_Temps.Add(next);
-                PostFxEffects.BlitFullscreenTriangle(src, next, uber, 0);
-                current = next;
-            }
+            // The after-stack effects to draw: with any, the dithering moves from the Uber pass to a last FinalPass.
+            s_After.Clear();
+            s_AfterSettings.Clear();
             for (int i = 0; i < PostFxEffects.list.Count; i++)
             {
                 PostFxEffect effect = PostFxEffects.list[i];
                 if (effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
                 PostProcessEffectSettings blended = Blend(effect);
                 if (blended == null || !effect.IsActive(blended)) continue;
-                drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
+                s_After.Add(effect);
+                s_AfterSettings.Add(blended);
+            }
+            // The Uber pass, every frame as PPv2's: every active effect of it sets the one material up, then a single
+            // draw.
+            Material uber = PostFxEffects.Uber();
+            if (uber != null)
+            {
+                for (int i = 0; i < PostFxEffects.list.Count; i++)
+                {
+                    PostFxEffect effect = PostFxEffects.list[i];
+                    if (!effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
+                    PostProcessEffectSettings blended = Blend(effect);
+                    if (blended == null || !effect.IsActive(blended)) continue;
+                    drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
+                    effect.SetupUber(blended, uber, src);
+                }
+                if (s_After.Count == 0) PostFxEffects.SetupDithering(uber, src.width, src.height);
                 RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 s_Temps.Add(next);
-                effect.Render(blended, current as RenderTexture, next);
+                PostFxEffects.BlitFullscreenTriangle(src, next, uber, 0);
+                current = next;
+            }
+            for (int i = 0; i < s_After.Count; i++)
+            {
+                drawn += (drawn.Length > 0 ? ", " : "") + s_After[i].SettingsType.Name;
+                RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                s_Temps.Add(next);
+                s_After[i].Render(s_AfterSettings[i], current as RenderTexture, next);
+                current = next;
+            }
+            Material final = s_After.Count > 0 ? PostFxEffects.FinalPass() : null;
+            if (final != null)
+            {
+                PostFxEffects.SetupDithering(final, src.width, src.height);
+                RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                s_Temps.Add(next);
+                PostFxEffects.BlitFullscreenTriangle(current, next, final, 0);
                 current = next;
             }
             Graphics.Blit(current, dst);
