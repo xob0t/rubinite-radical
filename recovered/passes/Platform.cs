@@ -101,6 +101,7 @@ static class Platform
         sites += StubUiParticle(module, log, errors);
         sites += RewireNewtonsoftJson(module, log, errors);
         sites += RewireSaveCrypto(module, log, errors);
+        sites += CoalesceDataSaverWrites(module, log, errors);
 
         if (errors.Count > 0) return sites;
 
@@ -1055,6 +1056,125 @@ static class Platform
             sites++;
         }
         return sites;
+    }
+
+    // ---------------------------------------------------------------- 8b. DataSaver per-path write coalescing
+
+    static int CoalesceDataSaverWrites(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition ds = module.GetType("DataSaver");
+        if (ds == null)
+        {
+            errors.Add("platform save-coalesce: DataSaver not found");
+            return 0;
+        }
+        MethodDefinition writeEnc = ds.Methods.FirstOrDefault(x => x.Name == "WriteEncrypted" && x.Parameters.Count == 2 && x.HasBody);
+        MethodDefinition atomicWrite = ds.Methods.FirstOrDefault(x => x.Name == "AtomicWriteAllText" && x.Parameters.Count == 2 && x.HasBody);
+        MethodDefinition invPath = ds.Methods.FirstOrDefault(x => x.Name == "InvalidateFlagsBundleCache" && x.Parameters.Count == 1 && x.HasBody);
+        MethodDefinition invUnder = ds.Methods.FirstOrDefault(x => x.Name == "InvalidateFlagsBundleCacheUnder" && x.Parameters.Count == 1 && x.HasBody);
+        if (writeEnc == null || atomicWrite == null || invPath == null || invUnder == null)
+        {
+            errors.Add("platform save-coalesce: expected DataSaver write/invalidation methods not found");
+            return 0;
+        }
+
+        TypeReference rubCrypto = FindOrMakeCompatType(module, "RubSaveCrypto");
+        TypeReference strT = module.TypeSystem.String;
+        TypeReference boolT = module.TypeSystem.Boolean;
+        TypeReference voidT = module.TypeSystem.Void;
+
+        var trySkipEnc = new MethodReference("TrySkipEncryptedWrite", boolT, rubCrypto) { HasThis = false };
+        trySkipEnc.Parameters.Add(new ParameterDefinition(strT));
+        trySkipEnc.Parameters.Add(new ParameterDefinition(strT));
+
+        var encryptRef = new MethodReference("Encrypt", strT, rubCrypto) { HasThis = false };
+        encryptRef.Parameters.Add(new ParameterDefinition(strT));
+
+        var recordEnc = new MethodReference("RecordEncryptedWrite", voidT, rubCrypto) { HasThis = false };
+        recordEnc.Parameters.Add(new ParameterDefinition(strT));
+        recordEnc.Parameters.Add(new ParameterDefinition(strT));
+
+        var trySkipRaw = new MethodReference("TrySkipRawWrite", boolT, rubCrypto) { HasThis = false };
+        trySkipRaw.Parameters.Add(new ParameterDefinition(strT));
+        trySkipRaw.Parameters.Add(new ParameterDefinition(strT));
+
+        var recordRaw = new MethodReference("RecordRawWrite", voidT, rubCrypto) { HasThis = false };
+        recordRaw.Parameters.Add(new ParameterDefinition(strT));
+        recordRaw.Parameters.Add(new ParameterDefinition(strT));
+
+        var invalidatePath = new MethodReference("InvalidatePath", voidT, rubCrypto) { HasThis = false };
+        invalidatePath.Parameters.Add(new ParameterDefinition(strT));
+
+        var invalidateUnder = new MethodReference("InvalidateUnder", voidT, rubCrypto) { HasThis = false };
+        invalidateUnder.Parameters.Add(new ParameterDefinition(strT));
+
+        // 1. WriteEncrypted(path, content): skip if identical plaintext is already on disk; record after atomic write succeeds.
+        {
+            ILProcessor il = ResetBody(writeEnc);
+            Instruction doWrite = il.Create(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, trySkipEnc);
+            il.Emit(OpCodes.Brfalse, doWrite);
+            il.Emit(OpCodes.Ret);
+            il.Append(doWrite);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, encryptRef);
+            il.Emit(OpCodes.Call, atomicWrite);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, recordEnc);
+            il.Emit(OpCodes.Ret);
+            log.Add("PLATFORM save-coalesce " + writeEnc.FullName);
+        }
+
+        // 2. AtomicWriteAllText(path, content): skip identical unencrypted writes; record on clean return.
+        {
+            ExpandShortBranches(atomicWrite.Body);
+            ILProcessor il = atomicWrite.Body.GetILProcessor();
+            List<Instruction> origRets = atomicWrite.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+            Instruction firstOrig = atomicWrite.Body.Instructions[0];
+            il.InsertBefore(firstOrig, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(firstOrig, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(firstOrig, il.Create(OpCodes.Call, trySkipRaw));
+            il.InsertBefore(firstOrig, il.Create(OpCodes.Brfalse, firstOrig));
+            il.InsertBefore(firstOrig, il.Create(OpCodes.Ret));
+            foreach (Instruction retIns in origRets)
+            {
+                // Mutate ret in-place to ldarg.0 so every branch / leave / handler end targeting it stays valid.
+                retIns.OpCode = OpCodes.Ldarg_0;
+                retIns.Operand = null;
+                Instruction ld1 = il.Create(OpCodes.Ldarg_1);
+                Instruction callRec = il.Create(OpCodes.Call, recordRaw);
+                Instruction newRet = il.Create(OpCodes.Ret);
+                il.InsertAfter(retIns, ld1);
+                il.InsertAfter(ld1, callRec);
+                il.InsertAfter(callRec, newRet);
+            }
+            log.Add("PLATFORM save-coalesce " + atomicWrite.FullName + " (" + origRets.Count + " returns)");
+        }
+
+        // 3. InvalidateFlagsBundleCache(path) -> also invalidate write coalescer entry for path.
+        {
+            ExpandShortBranches(invPath.Body);
+            ILProcessor il = invPath.Body.GetILProcessor();
+            Instruction first = invPath.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, invalidatePath));
+            log.Add("PLATFORM save-coalesce " + invPath.FullName);
+        }
+
+        // 4. InvalidateFlagsBundleCacheUnder(prefix) -> also invalidate write coalescer entries under prefix.
+        {
+            ExpandShortBranches(invUnder.Body);
+            ILProcessor il = invUnder.Body.GetILProcessor();
+            Instruction first = invUnder.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, invalidateUnder));
+            log.Add("PLATFORM save-coalesce " + invUnder.FullName);
+        }
+
+        return 4;
     }
 
     // ---------------------------------------------------------------- IL helpers
