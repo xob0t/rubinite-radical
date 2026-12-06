@@ -88,6 +88,12 @@ namespace RubCompat
             PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(LevelNames[buildIndex]);
         }
 
+        // TEST-ONLY: plays one FMOD event by its events.json index (for offline real-FMOD parity checks).
+        public static void PlayFmodEvent(int eventIndex)
+        {
+            RubFmod.FmodNative.PlayOneShotIndex(eventIndex);
+        }
+
         public static void BossHp(int hp)
         {
             LevelManager level = null;

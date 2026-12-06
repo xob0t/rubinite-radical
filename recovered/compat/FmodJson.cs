@@ -36,7 +36,37 @@ namespace RubFmod
         public bool stream;
     }
 
-    [Serializable] public class FmodBusData { public string path; public int[] guid; public int parent; public float volume; }
+    [Serializable] public class FmodDynamicsData
+    {
+        public int kind; // 0 compressor, 1 limiter
+        public bool preFader;
+        public bool bypass;
+        public float threshold;
+        public float ratio;
+        public float attack;
+        public float release;
+        public float makeup;
+        public float ceiling;
+        public bool linked;
+        public bool useSidechain;
+        public int sidechainBus = -1;
+    }
+
+    [Serializable] public class FmodTrackDynamicsData
+    {
+        public FmodDynamicsData[] dynamics;
+    }
+
+    [Serializable] public class FmodBusData
+    {
+        public string path;
+        public int[] guid;
+        public int parent;
+        public float volume;
+        public float dryGainDb;
+        public FmodDynamicsData[] dynamics;
+        public bool sidechainSender;
+    }
 
     [Serializable] public class FmodVcaData { public string path; public int[] guid; public float volume; public int[] buses; }
 
@@ -102,6 +132,7 @@ namespace RubFmod
         public bool async;
         public bool sheet;
         public float volume;
+        public int trackDynamics = -1;
         public int[] automation;
         public int[] parameters;
         public float[] minimum;
@@ -158,6 +189,8 @@ namespace RubFmod
         public FmodTransitionData[] transitions;
         public FmodTempoData[] tempos;
         public FmodAutomationData[] automation;
+        public FmodDynamicsData[] dynamics;
+        public FmodTrackDynamicsData[] trackDynamics;
     }
 
     static class FmodJson
@@ -250,6 +283,17 @@ namespace RubFmod
                     if (au.y == null) au.y = new float[0];
                     if (au.step == null) au.step = new bool[0];
                 }
+                if (e.dynamics == null) e.dynamics = new FmodDynamicsData[0];
+                for (int j = 0; j < e.dynamics.Length; j++)
+                    if (e.dynamics[j] == null) e.dynamics[j] = new FmodDynamicsData();
+                if (e.trackDynamics == null) e.trackDynamics = new FmodTrackDynamicsData[0];
+                for (int j = 0; j < e.trackDynamics.Length; j++)
+                {
+                    FmodTrackDynamicsData td = e.trackDynamics[j] ?? (e.trackDynamics[j] = new FmodTrackDynamicsData());
+                    if (td.dynamics == null) td.dynamics = new FmodDynamicsData[0];
+                    for (int k = 0; k < td.dynamics.Length; k++)
+                        if (td.dynamics[k] == null) td.dynamics[k] = new FmodDynamicsData();
+                }
             }
             for (int i = 0; i < d.instruments.Length; i++)
             {
@@ -262,6 +306,9 @@ namespace RubFmod
                 FmodBusData b = d.buses[i] ?? (d.buses[i] = new FmodBusData());
                 if (b.path == null) b.path = "";
                 if (b.guid == null) b.guid = new int[4];
+                if (b.dynamics == null) b.dynamics = new FmodDynamicsData[0];
+                for (int j = 0; j < b.dynamics.Length; j++)
+                    if (b.dynamics[j] == null) b.dynamics[j] = new FmodDynamicsData();
             }
             for (int i = 0; i < d.vcas.Length; i++)
             {
@@ -402,10 +449,96 @@ namespace RubFmod
                     case "guid": b.guid = ReadIntArray(ref r); break;
                     case "parent": b.parent = r.ReadInt(); break;
                     case "volume": b.volume = r.ReadFloat(); break;
+                    case "dryGainDb": b.dryGainDb = r.ReadFloat(); break;
+                    case "dynamics": b.dynamics = ReadDynamicsArray(ref r); break;
+                    case "sidechainSender": b.sidechainSender = r.ReadBool(); break;
                     default: r.SkipValue(); break;
                 }
             }
             return b;
+        }
+
+        static FmodDynamicsData[] ReadDynamicsArray(ref Reader r)
+        {
+            if (r.TryNull()) return new FmodDynamicsData[0];
+            var list = new List<FmodDynamicsData>();
+            r.Expect('[');
+            bool first = true;
+            while (!r.TryClose(']'))
+            {
+                if (!first) r.Expect(',');
+                first = false;
+                list.Add(ReadDynamics(ref r));
+            }
+            return list.ToArray();
+        }
+
+        static FmodDynamicsData ReadDynamics(ref Reader r)
+        {
+            if (r.TryNull()) return new FmodDynamicsData();
+            var d = new FmodDynamicsData();
+            r.Expect('{');
+            bool first = true;
+            while (!r.TryClose('}'))
+            {
+                if (!first) r.Expect(',');
+                first = false;
+                string key = r.ReadString();
+                r.Expect(':');
+                switch (key)
+                {
+                    case "kind": d.kind = r.ReadInt(); break;
+                    case "preFader": d.preFader = r.ReadBool(); break;
+                    case "bypass": d.bypass = r.ReadBool(); break;
+                    case "threshold": d.threshold = r.ReadFloat(); break;
+                    case "ratio": d.ratio = r.ReadFloat(); break;
+                    case "attack": d.attack = r.ReadFloat(); break;
+                    case "release": d.release = r.ReadFloat(); break;
+                    case "makeup": d.makeup = r.ReadFloat(); break;
+                    case "ceiling": d.ceiling = r.ReadFloat(); break;
+                    case "linked": d.linked = r.ReadBool(); break;
+                    case "useSidechain": d.useSidechain = r.ReadBool(); break;
+                    case "sidechainBus": d.sidechainBus = r.ReadInt(); break;
+                    default: r.SkipValue(); break;
+                }
+            }
+            return d;
+        }
+
+        static FmodTrackDynamicsData[] ReadTrackDynamicsArray(ref Reader r)
+        {
+            if (r.TryNull()) return new FmodTrackDynamicsData[0];
+            var list = new List<FmodTrackDynamicsData>();
+            r.Expect('[');
+            bool first = true;
+            while (!r.TryClose(']'))
+            {
+                if (!first) r.Expect(',');
+                first = false;
+                list.Add(ReadTrackDynamics(ref r));
+            }
+            return list.ToArray();
+        }
+
+        static FmodTrackDynamicsData ReadTrackDynamics(ref Reader r)
+        {
+            if (r.TryNull()) return new FmodTrackDynamicsData();
+            var td = new FmodTrackDynamicsData();
+            r.Expect('{');
+            bool first = true;
+            while (!r.TryClose('}'))
+            {
+                if (!first) r.Expect(',');
+                first = false;
+                string key = r.ReadString();
+                r.Expect(':');
+                switch (key)
+                {
+                    case "dynamics": td.dynamics = ReadDynamicsArray(ref r); break;
+                    default: r.SkipValue(); break;
+                }
+            }
+            return td;
         }
 
         static FmodVcaData[] ReadVcaArray(ref Reader r)
@@ -649,6 +782,8 @@ namespace RubFmod
                     case "transitions": e.transitions = ReadTransitionArray(ref r); break;
                     case "tempos": e.tempos = ReadTempoArray(ref r); break;
                     case "automation": e.automation = ReadAutomationArray(ref r); break;
+                    case "dynamics": e.dynamics = ReadDynamicsArray(ref r); break;
+                    case "trackDynamics": e.trackDynamics = ReadTrackDynamicsArray(ref r); break;
                     default: r.SkipValue(); break;
                 }
             }
@@ -690,6 +825,7 @@ namespace RubFmod
                     case "async": p.async = r.ReadBool(); break;
                     case "sheet": p.sheet = r.ReadBool(); break;
                     case "volume": p.volume = r.ReadFloat(); break;
+                    case "trackDynamics": p.trackDynamics = r.ReadInt(); break;
                     case "automation": p.automation = ReadIntArray(ref r); break;
                     case "parameters": p.parameters = ReadIntArray(ref r); break;
                     case "minimum": p.minimum = ReadFloatArray(ref r); break;

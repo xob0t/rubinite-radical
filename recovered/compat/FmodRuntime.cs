@@ -18,6 +18,25 @@ namespace Radical
         // RIFF/FSB5 file (zero WAV transcode).
         [MethodImpl(MethodImplOptions.InternalCall)]
         public static extern AudioClip CreateFsb5Clip(string bankPath, int subsoundIndex, bool stream);
+
+        // Generic audio bus routing & dynamics icalls (busId 1..63; 0 = direct to master).
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern void SetBus(int busId, int parentBusId, float gain, float postGain);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern void ClearBusEffects(int busId, bool resetState);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern void AddBusCompressor(
+            int busId, float thresholdDb, float ratio, float attackMs, float releaseMs,
+            float makeupDb, bool linked, bool useSidechain, int sidechainBusId);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern void AddBusLimiter(
+            int busId, float releaseMs, float ceilingDb, float maximizerGainDb, bool linked);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern void SetSourceBus(AudioSource source, int busId, float inputScale);
     }
 
     public static class Runtime
@@ -38,8 +57,16 @@ namespace RubFmod
         internal float Vca = 1f;
         internal bool Paused, Muted;
         internal float SnapshotDb;
+        internal float OwnGain = 1f;
         internal float Gain;
         internal bool ChainPaused;
+        internal int MixerBusId;
+        internal FmodBus EffectiveMixerBus;
+        internal FmodBus ParentNativeBus;
+        internal float GainBelowNativeBus = 1f;
+        internal float GainToParentNative = 1f;
+        internal float LastNativeGain = -1f;
+        internal float LastNativePostGain = -1f;
     }
 
     sealed class FmodEvent
@@ -49,6 +76,7 @@ namespace RubFmod
         internal FmodBus Bus;
         internal float Gain;
         internal bool HasStopping;
+        internal bool HasActiveDynamics;
         internal bool Streams;
         internal int SampleRefs;
         internal int[] Clips;
@@ -61,6 +89,9 @@ namespace RubFmod
         internal AudioSource Source;
         internal FmodInstance Owner;
         internal int Placement;
+        internal int TrackDynamics = -1;
+        internal int BusId;
+        internal float BusInputScale = 1f;
         internal bool Stream;
         internal bool Sync;
         internal double StartDsp, EndDsp;
@@ -115,7 +146,112 @@ namespace RubFmod
         static AudioListener ownListener;
         static int lastUpdateFrame = -1;
         static bool isVita;
+        static bool busDspAvailable;
+        const int MaxNativeBusId = 63;
+        static readonly Stack<int> freeDynamicBuses = new Stack<int>();
+        internal static bool BusDspAvailable { get { return busDspAvailable; } }
         internal static bool Quitting;
+
+        static bool DetectBusDsp()
+        {
+            try { Radical.Audio.ClearBusEffects(0, false); return true; }
+            catch { return false; }
+        }
+
+        internal static bool HasActiveDynamics(FmodDynamicsData[] dynamics)
+        {
+            if (dynamics == null) return false;
+            for (int i = 0; i < dynamics.Length; i++)
+                if (dynamics[i] != null && !dynamics[i].bypass) return true;
+            return false;
+        }
+
+        static void ApplyDynamicsToBus(int busId, FmodDynamicsData[] dynamics)
+        {
+            if (!busDspAvailable || busId <= 0 || dynamics == null) return;
+            for (int i = 0; i < dynamics.Length; i++)
+            {
+                FmodDynamicsData d = dynamics[i];
+                if (d == null || d.bypass) continue;
+                if (d.kind == 0)
+                {
+                    int scBus = 0;
+                    if (d.useSidechain && d.sidechainBus >= 0 && d.sidechainBus < Buses.Length)
+                        scBus = Buses[d.sidechainBus].MixerBusId;
+                    Radical.Audio.AddBusCompressor(
+                        busId, d.threshold, d.ratio, d.attack, d.release, d.makeup, d.linked, d.useSidechain, scBus);
+                }
+                else if (d.kind == 1)
+                {
+                    Radical.Audio.AddBusLimiter(busId, d.release, d.ceiling, d.makeup, d.linked);
+                }
+            }
+        }
+
+        static void ConfigureMixerBuses()
+        {
+            freeDynamicBuses.Clear();
+            busDspAvailable = DetectBusDsp();
+            if (!busDspAvailable) return;
+            int nextId = 1;
+            for (int i = 0; i < Buses.Length; i++)
+            {
+                FmodBus b = Buses[i];
+                bool needsNative = HasActiveDynamics(b.Data.dynamics) || b.Data.sidechainSender || Math.Abs(b.Data.dryGainDb) > 1e-4f;
+                if (needsNative && nextId <= MaxNativeBusId) b.MixerBusId = nextId++;
+                if (b.Parent != null)
+                {
+                    b.ParentNativeBus = b.Parent.EffectiveMixerBus;
+                    b.EffectiveMixerBus = b.MixerBusId > 0 ? b : b.Parent.EffectiveMixerBus;
+                }
+                else
+                {
+                    b.ParentNativeBus = null;
+                    b.EffectiveMixerBus = b.MixerBusId > 0 ? b : null;
+                }
+            }
+            for (int id = MaxNativeBusId; id >= nextId; id--) freeDynamicBuses.Push(id);
+            for (int i = 0; i < Buses.Length; i++)
+            {
+                FmodBus b = Buses[i];
+                if (b.MixerBusId <= 0) continue;
+                Radical.Audio.ClearBusEffects(b.MixerBusId, true);
+                ApplyDynamicsToBus(b.MixerBusId, b.Data.dynamics);
+            }
+        }
+
+        internal static int AcquireDynamicBus(int parentBusId, float gain, float postGain, FmodDynamicsData[] dynamics)
+        {
+            if (!busDspAvailable || freeDynamicBuses.Count == 0) return 0;
+            int id = freeDynamicBuses.Pop();
+            Radical.Audio.ClearBusEffects(id, true);
+            Radical.Audio.SetBus(id, parentBusId, gain, postGain);
+            ApplyDynamicsToBus(id, dynamics);
+            return id;
+        }
+
+        internal static void UpdateDynamicBus(int busId, int parentBusId, float gain, float postGain)
+        {
+            if (!busDspAvailable || busId <= 0) return;
+            Radical.Audio.SetBus(busId, parentBusId, gain, postGain);
+        }
+
+        internal static void ReleaseDynamicBus(int busId)
+        {
+            if (!busDspAvailable || busId <= 0) return;
+            Radical.Audio.ClearBusEffects(busId, true);
+            Radical.Audio.SetBus(busId, 0, 1f, 0f);
+            freeDynamicBuses.Push(busId);
+        }
+
+        internal static void RouteVoice(FmodVoice voice, int busId, float inputScale)
+        {
+            if (!busDspAvailable || voice == null || voice.Source == null) return;
+            if (voice.BusId == busId && Math.Abs(voice.BusInputScale - inputScale) <= 1e-4f) return;
+            voice.BusId = busId;
+            voice.BusInputScale = inputScale;
+            Radical.Audio.SetSourceBus(voice.Source, busId, inputScale);
+        }
 
         static bool DetectVita()
         {
@@ -187,6 +323,7 @@ namespace RubFmod
             SceneManager.sceneLoaded += (scene, mode) => KeepOneListener();
             BuildPool();
             ConfigureOutputGain();
+            ConfigureMixerBuses();
             UpdateBuses();
             Debug.Log("RUB_FMOD " + Data.events.Length + " events, " + Data.snapshots.Length + " snapshots, " +
                       Data.clips.Length + " clips, " + MaxVoices + " voices (zero-transcode FSB5, gain " +
@@ -285,6 +422,7 @@ namespace RubFmod
             if (data.automation == null) data.automation = new FmodAutomationData[0];
             var ev = new FmodEvent { Data = data, Index = index, Gain = Decibels(data.volume) };
             ev.Bus = data.bus >= 0 && data.bus < Buses.Length ? Buses[data.bus] : null;
+            ev.HasActiveDynamics = HasActiveDynamics(data.dynamics);
             foreach (FmodTransitionData t in data.transitions) ev.HasStopping |= t.stopping;
             return ev;
         }
@@ -492,6 +630,8 @@ namespace RubFmod
         {
             if (!usedVoices.Remove(voice)) return;
             if (voice.Source != null) voice.Source.Stop();
+            RouteVoice(voice, 0, 1f);
+            voice.TrackDynamics = -1;
             if (voice.Stream) streams--;
             voice.Owner = null;
             freeVoices.Add(voice);
@@ -536,8 +676,35 @@ namespace RubFmod
             {
                 FmodBus bus = Buses[i];
                 float own = bus.Muted ? 0f : Decibels(bus.SnapshotDb) * bus.Fader * bus.Vca;
-                bus.Gain = (bus.Parent != null ? bus.Parent.Gain : 1f) * own;
+                float dryPost = Math.Abs(bus.Data.dryGainDb) > 1e-4f ? Decibels(bus.Data.dryGainDb) : 1f;
+                bus.OwnGain = own;
+                bus.Gain = (bus.Parent != null ? bus.Parent.Gain : 1f) * own * dryPost;
                 bus.ChainPaused = bus.Paused || (bus.Parent != null && bus.Parent.ChainPaused);
+                if (bus.MixerBusId > 0)
+                {
+                    bus.GainBelowNativeBus = 1f;
+                    bus.GainToParentNative = dryPost * (bus.Parent != null
+                        ? (bus.ParentNativeBus != null ? bus.Parent.GainBelowNativeBus : bus.Parent.Gain)
+                        : 1f);
+                    if (busDspAvailable)
+                    {
+                        float postGain = bus.ParentNativeBus != null
+                            ? bus.GainToParentNative
+                            : (VoiceHeadroom > 0f ? bus.GainToParentNative / VoiceHeadroom : 0f);
+                        if (Math.Abs(own - bus.LastNativeGain) > 1e-4f || Math.Abs(postGain - bus.LastNativePostGain) > 1e-4f)
+                        {
+                            bus.LastNativeGain = own;
+                            bus.LastNativePostGain = postGain;
+                            Radical.Audio.SetBus(bus.MixerBusId, bus.ParentNativeBus != null ? bus.ParentNativeBus.MixerBusId : 0, own, postGain);
+                        }
+                    }
+                }
+                else
+                {
+                    bus.GainBelowNativeBus = bus.Parent != null && bus.Parent.EffectiveMixerBus != null
+                        ? bus.Parent.GainBelowNativeBus * own
+                        : (bus.Parent != null ? bus.Parent.Gain * own : own);
+                }
             }
         }
 

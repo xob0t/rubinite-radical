@@ -34,6 +34,7 @@ EXPECTED = {
     "setup_crcs": 4,
 }
 KIND = {"single": 0, "multi": 1, "scatterer": 2, "event": 3, "snapshot": 4, "command": 5}
+DYN_KIND = {fb.DSP_COMPRESSOR: 0, fb.DSP_LIMITER: 1}
 PROP_USED = (fb.PROP_VOLUME, fb.PROP_PITCH, fb.PROP_INTENSITY, fb.PROP_FADE)
 PAN_PARAMS = {fb.DSP_PAN: (11, 12, 13, 23), fb.DSP_OBJECTPAN: (1, 2, 3, 10)}
 
@@ -62,6 +63,15 @@ class Builder:
         self.snapshots, self.snapshot_index = [], {}
         self.banks = [b.name for b in project.banks]
         self.notes = Counter()
+        self._snapshot_cache = {}
+        self.sidechain_sources = {}
+        for bus_guid, bus in project.buses.items():
+            for effect_guid in bus.effects:
+                effect = project.effects.get(effect_guid)
+                if effect and effect.kind == "sidechain":
+                    for target_guid in effect.sidechain_targets:
+                        self.sidechain_sources[target_guid] = bus_guid
+        self._bus_dyn_refs = []  # (dyn_dict, sender_bus_guid) resolved after all mixer buses exist
 
     def path(self, guid):
         return self.p.path(guid)
@@ -107,6 +117,58 @@ class Builder:
             })
         return self.param_index[guid]
 
+    def _dynamics_entry(self, effect: fb.Effect, pre_fader: bool):
+        if effect.dsp == fb.DSP_COMPRESSOR and len(effect.params) >= 7:
+            sc_raw = effect.params[5]
+            use_sc = bool(isinstance(sc_raw, (bytes, bytearray)) and len(sc_raw) >= 4 and struct.unpack_from("<I", sc_raw, 0)[0] != 0)
+            return {
+                "kind": DYN_KIND[fb.DSP_COMPRESSOR],
+                "preFader": pre_fader,
+                "bypass": effect.bypass,
+                "threshold": float(effect.params[0]),
+                "ratio": float(effect.params[1]),
+                "attack": float(effect.params[2]),
+                "release": float(effect.params[3]),
+                "makeup": float(effect.params[4]),
+                "ceiling": 0.0,
+                "linked": bool(effect.params[6]),
+                "useSidechain": use_sc,
+                "sidechainBus": -1,
+            }
+        if effect.dsp == fb.DSP_LIMITER and len(effect.params) >= 4:
+            return {
+                "kind": DYN_KIND[fb.DSP_LIMITER],
+                "preFader": pre_fader,
+                "bypass": effect.bypass,
+                "threshold": 0.0,
+                "ratio": 0.0,
+                "attack": 0.0,
+                "release": float(effect.params[0]),
+                "makeup": float(effect.params[2]),
+                "ceiling": float(effect.params[1]),
+                "linked": bool(effect.params[3]),
+                "useSidechain": False,
+                "sidechainBus": -1,
+            }
+        return None
+
+    def dynamics_for_bus(self, bus_guid, record_sidechain: bool = False):
+        bus = self.p.buses.get(bus_guid)
+        if bus is None:
+            return []
+        found = []
+        for idx, effect_guid in enumerate(bus.effects):
+            effect = self.p.effects.get(effect_guid)
+            if not effect or effect.kind != "dsp" or effect.dsp not in DYN_KIND:
+                continue
+            entry = self._dynamics_entry(effect, idx < bus.prefader)
+            if entry is None:
+                continue
+            if record_sidechain and entry["useSidechain"] and effect_guid in self.sidechain_sources:
+                self._bus_dyn_refs.append((entry, self.sidechain_sources[effect_guid]))
+            found.append(entry)
+        return found
+
     def mixer_bus(self, guid):
         if guid in self.bus_index:
             return self.bus_index[guid]
@@ -114,12 +176,29 @@ class Builder:
         parent = self.mixer_bus(bus.parent) if bus.parent != fb.ZERO and bus.parent in self.p.buses else -1
         for effect_guid in bus.effects:
             effect = self.p.effects.get(effect_guid)
-            if effect and effect.kind == "dsp" and effect.dsp not in (fb.DSP_PAN, fb.DSP_OBJECTPAN, 7):
+            if effect and effect.kind == "dsp" and effect.dsp not in (fb.DSP_PAN, fb.DSP_OBJECTPAN, 7, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
                 self.notes[f"mixer effect left out: {fb.DSP_NAMES.get(effect.dsp, effect.dsp)}"] += 1
             elif effect and effect.kind == "send":
                 self.notes["mixer send left out (reverb returns)"] += 1
+        dynamics = self.dynamics_for_bus(guid, record_sidechain=True)
+        # Non-return mixer buses with an inline SFX reverb (e.g. bus:/SFX/SFX_ExceptUI: dry=-4.5 dB,
+        # highCut=240 Hz, lowShelf=-19 dB) attenuate the dry path post-compressor via params[12] (DRYLEVEL).
+        dry_gain_db = 0.0
+        if bus.kind != "RBSB":
+            for effect_guid in bus.effects:
+                effect = self.p.effects.get(effect_guid)
+                if effect and effect.kind == "dsp" and effect.dsp == 19 and not effect.bypass and len(effect.params) >= 13:
+                    dry_gain_db += float(effect.params[12])
         self.bus_index[guid] = len(self.buses)
-        self.buses.append({"path": self.path(guid), "guid": fmod_guid(guid), "parent": parent, "volume": bus.volume})
+        self.buses.append({
+            "path": self.path(guid),
+            "guid": fmod_guid(guid),
+            "parent": parent,
+            "volume": bus.volume,
+            "dryGainDb": dry_gain_db,
+            "dynamics": dynamics,
+            "sidechainSender": False,
+        })
         return self.bus_index[guid]
 
     def prop(self, owner, index):
@@ -216,6 +295,50 @@ class Builder:
         inst = self.p.instruments[guid]
         return inst.kind in ("single", "multi") and inst.volume <= SILENT_DB and not self.has_volume_automation(guid)
 
+    def contains_snapshot(self, event_guid, visiting=None):
+        if event_guid in self._snapshot_cache:
+            return self._snapshot_cache[event_guid]
+        if visiting is None:
+            visiting = set()
+        if event_guid in visiting:
+            return False
+        ev = self.p.events.get(event_guid)
+        if ev is None:
+            return False
+        if ev.snapshot != fb.ZERO:
+            self._snapshot_cache[event_guid] = True
+            return True
+        visiting.add(event_guid)
+        try:
+            tl = self.p.timelines.get(ev.timeline)
+            inst_guids = [pl.instrument for pl in (tl.placements if tl else [])]
+            for lg in ev.layouts:
+                lo = self.p.layouts.get(lg)
+                if lo:
+                    inst_guids.extend(lo.instruments)
+            seen_insts = set()
+            stack = list(inst_guids)
+            while stack:
+                ig = stack.pop()
+                if ig in seen_insts:
+                    continue
+                seen_insts.add(ig)
+                sub = self.p.instruments.get(ig)
+                if sub is None:
+                    continue
+                if sub.kind == "event":
+                    if self.contains_snapshot(sub.event, visiting):
+                        self._snapshot_cache[event_guid] = True
+                        return True
+                elif sub.playlist:
+                    for child_guid, _ in sub.playlist:
+                        stack.append(child_guid)
+            if len(visiting) == 1:
+                self._snapshot_cache[event_guid] = False
+            return False
+        finally:
+            visiting.discard(event_guid)
+
     def chain(self, guid, stop):
         found = []
         while guid not in (stop, fb.ZERO) and len(found) < 16:
@@ -278,9 +401,17 @@ class Builder:
             bus = p.buses.get(bus_guid)
             for effect_guid in bus.effects if bus else []:
                 effect = p.effects.get(effect_guid)
-                if effect and effect.kind == "dsp" and effect.dsp not in (*PAN_PARAMS, 7):
+                if effect and effect.kind == "dsp" and effect.dsp not in (*PAN_PARAMS, 7, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
                     self.notes[f"event effect left out: {fb.DSP_NAMES.get(effect.dsp, effect.dsp)}"] += 1
             self.note_unread_modulators(bus_guid)
+
+        event_dynamics = self.dynamics_for_bus(e.master_bus)
+        track_dynamics, track_dyn_index = [], {}
+        for tg in e.tracks:
+            td = self.dynamics_for_bus(tg)
+            if td:
+                track_dyn_index[tg] = len(track_dynamics)
+                track_dynamics.append({"dynamics": td})
 
         attack, release = self.envelope(e.master_bus)
         ctrl_sources = [(c, -1) for c in (timeline.controllers if timeline else [])]
@@ -321,12 +452,13 @@ class Builder:
             if inst_guid in automated_vol_targets:
                 track_db -= inst.volume
             if (
-                inst.kind in ("single", "multi", "event")
+                (inst.kind in ("single", "multi") or (inst.kind == "event" and not self.contains_snapshot(inst.event)))
                 and track_db + inst.volume <= SILENT_DB
                 and not any(self.has_volume_automation(g) for g in [inst_guid, *tracks, e.master_bus, e.input_bus])
             ):
                 self.notes["instrument on a muted track left out"] += 1
                 continue
+            track_dyn = next((track_dyn_index[t] for t in tracks if t in track_dyn_index), -1)
             cparams, lows, highs, _ = self.conditions(inst.trigger, slots)
             placements.append({
                 "instrument": self.instrument(inst_guid),
@@ -335,6 +467,7 @@ class Builder:
                 "async": asynchronous or sheet,
                 "sheet": sheet,
                 "volume": track_db,
+                "trackDynamics": track_dyn,
                 "automation": [],
                 "parameters": cparams,
                 "minimum": lows,
@@ -444,6 +577,8 @@ class Builder:
             "transitions": transitions,
             "tempos": tempos,
             "automation": automation,
+            "dynamics": event_dynamics,
+            "trackDynamics": track_dynamics,
         }
 
     def snapshot(self, event: fb.Event):
@@ -475,6 +610,12 @@ class Builder:
         for guid, path in sorted(p.strings.items(), key=lambda kv: kv[1]):
             if path.startswith("bus:/") and guid in p.buses:
                 self.mixer_bus(guid)
+        for dyn_entry, sender_guid in self._bus_dyn_refs:
+            if sender_guid in self.p.buses:
+                sender_idx = self.mixer_bus(sender_guid)
+                dyn_entry["sidechainBus"] = sender_idx
+                if not dyn_entry["bypass"]:
+                    self.buses[sender_idx]["sidechainSender"] = True
         for guid, path in sorted(p.strings.items(), key=lambda kv: kv[1]):
             if guid in p.events and path.startswith(("event:/", "snapshot:/")):
                 index = self.event(guid)

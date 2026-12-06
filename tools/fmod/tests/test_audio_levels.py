@@ -2,8 +2,10 @@
 
 Verifies:
 1. Real-FMOD (`fmodstudio.dll` `WAVWRITER_NRT`) aligned per-event level parity for
-   `event:/2D/Music/TitleMenu` and `event:/2D/Music/Beast_LevelBGM` (overall RMS,
-   peak, and every aligned 1.0 s window RMS against real FMOD).
+   `event:/2D/Music/TitleMenu`, `event:/2D/Music/Beast_LevelBGM`, and a combat SFX
+   schedule exercising event/track limiters & compressors, `SFX_ExceptUI` dry gain,
+   and all three sidechain bus compressors (overall RMS, peak, and every aligned
+   1.0 s window RMS against real FMOD).
 2. Vita +10 dB makeup gain, dynamic voice headroom (`10.0x` including positive
    volume automation curves such as `PlasterStatue_Float`), `<= 0 dBFS` output
    safety, UI `OnSelect`, and `RUBINITE_FMOD_GAIN=0` digital silence.
@@ -265,6 +267,98 @@ def render_fmod_event_nrt(
     return out_wav
 
 
+def render_fmod_schedule_nrt(
+    game_dir: Path,
+    schedule: list[tuple[float, str]],
+    out_wav: Path,
+    duration_s: float,
+    vca_volumes: dict[str, float] | None = None,
+):
+    """Render a timed sequence of FMOD Studio events offline via fmodstudio.dll WAVWRITER_NRT."""
+    dll_path = game_dir / "Rubinite_Data" / "Plugins" / "x86_64" / "fmodstudio.dll"
+    banks_dir = game_dir / "Rubinite_Data" / "StreamingAssets"
+    if not dll_path.is_file():
+        raise FileNotFoundError(f"fmodstudio.dll not found at {dll_path}")
+
+    studio = ctypes.WinDLL(str(dll_path))
+    sys_p = ctypes.c_void_p()
+    created = False
+    for maj in (0x00020300, 0x00020200):
+        for patch in range(0x40):
+            if studio.FMOD_Studio_System_Create(ctypes.byref(sys_p), maj | patch) == 0:
+                created = True
+                break
+        if created:
+            break
+    if not created:
+        raise RuntimeError("FMOD_Studio_System_Create failed for 2.02/2.03 header versions")
+
+    try:
+        core_p = ctypes.c_void_p()
+        if studio.FMOD_Studio_System_GetCoreSystem(sys_p, ctypes.byref(core_p)) != 0:
+            raise RuntimeError("FMOD_Studio_System_GetCoreSystem failed")
+        if studio.FMOD_System_SetOutput(core_p, 5) != 0:
+            raise RuntimeError("FMOD_System_SetOutput(WAVWRITER_NRT) failed")
+        if studio.FMOD_System_SetSoftwareFormat(core_p, 48000, 3, 0) != 0:
+            raise RuntimeError("FMOD_System_SetSoftwareFormat(48000, STEREO) failed")
+        rc = studio.FMOD_Studio_System_Initialize(
+            sys_p, 512, 0x4, 0x1, ctypes.c_char_p(str(out_wav.resolve()).encode("utf-8"))
+        )
+        if rc != 0:
+            raise RuntimeError(f"FMOD_Studio_System_Initialize failed: {rc}")
+
+        loaded = set()
+        for name in ("Master.bank", "Master.strings.bank"):
+            bp = banks_dir / name
+            bptr = ctypes.c_void_p()
+            rc = studio.FMOD_Studio_System_LoadBankFile(sys_p, str(bp).encode("utf-8"), 0, ctypes.byref(bptr))
+            if rc != 0:
+                raise RuntimeError(f"LoadBankFile({name}) failed: {rc}")
+            loaded.add(name)
+        for bp in sorted(banks_dir.glob("*.bank")):
+            if bp.name in loaded:
+                continue
+            bptr = ctypes.c_void_p()
+            studio.FMOD_Studio_System_LoadBankFile(sys_p, str(bp).encode("utf-8"), 0, ctypes.byref(bptr))
+
+        for vca_path, vol in (vca_volumes or {}).items():
+            vp = ctypes.c_void_p()
+            if studio.FMOD_Studio_System_GetVCA(sys_p, vca_path.encode("utf-8"), ctypes.byref(vp)) == 0:
+                studio.FMOD_Studio_VCA_SetVolume(vp, ctypes.c_float(vol))
+
+        descs = {}
+        for _, event_path in schedule:
+            if event_path not in descs:
+                desc = ctypes.c_void_p()
+                rc = studio.FMOD_Studio_System_GetEvent(sys_p, event_path.encode("utf-8"), ctypes.byref(desc))
+                if rc != 0:
+                    raise RuntimeError(f"GetEvent({event_path}) failed: {rc}")
+                studio.FMOD_Studio_EventDescription_LoadSampleData(desc)
+                descs[event_path] = desc
+        studio.FMOD_Studio_System_FlushSampleLoading(sys_p)
+
+        ordered = sorted(schedule, key=lambda item: item[0])
+        sidx = 0
+        steps = int(math.ceil(duration_s * 48000 / 512))
+        for step in range(steps):
+            t_s = step * 512 / 48000.0
+            while sidx < len(ordered) and ordered[sidx][0] <= t_s:
+                _, event_path = ordered[sidx]
+                sidx += 1
+                inst = ctypes.c_void_p()
+                rc = studio.FMOD_Studio_EventDescription_CreateInstance(descs[event_path], ctypes.byref(inst))
+                if rc != 0:
+                    raise RuntimeError(f"CreateInstance({event_path}) failed: {rc}")
+                rc = studio.FMOD_Studio_EventInstance_Start(inst)
+                if rc != 0:
+                    raise RuntimeError(f"EventInstance_Start({event_path}) failed: {rc}")
+                studio.FMOD_Studio_EventInstance_Release(inst)
+            studio.FMOD_Studio_System_Update(sys_p)
+    finally:
+        studio.FMOD_Studio_System_Release(sys_p)
+    return out_wav
+
+
 def _envelope_db(vals, rate: int, ch: int, start_s: float, dur_s: float, hop_s: float = 0.05):
     step = int(round(hop_s * rate)) * ch
     i0 = max(0, int(round(start_s * rate)) * ch)
@@ -295,6 +389,7 @@ def align_and_compare_wavs(
     rad_search_after_s: float,
     compare_dur_s: float,
     max_lag_s: float = 2.0,
+    skip_after_onset_s: float = 1.0,
 ):
     """Align Radical's WAV to real FMOD's WAV via 50 ms RMS envelope L1 error and compare levels.
 
@@ -313,9 +408,9 @@ def align_and_compare_wavs(
 
     hop_s = 0.05
     pad_s = max_lag_s
-    # Start comparison 1.0 s past onset so initial fade-in / boot-frame jitter doesn't dominate.
-    ref_base = ref_onset + 1.0
-    rad_base = rad_onset + 1.0
+    # Start comparison skip_after_onset_s past onset (default 1.0 s for music fade-in / boot jitter).
+    ref_base = ref_onset + skip_after_onset_s
+    rad_base = rad_onset + skip_after_onset_s
     ref_env = _envelope_db(r_vals, r_rate, r_ch, ref_base, compare_dur_s, hop_s)
     rad_env = _envelope_db(a_vals, a_rate, a_ch, max(0.0, rad_base - pad_s), compare_dur_s + 2.0 * pad_s, hop_s)
     rad_env_origin = max(0.0, rad_base - pad_s)
@@ -497,6 +592,60 @@ def verify_levels(radical_exe: Path, game_dir: Path, ga: Path, events: Path, sch
             )
             assert abs(beast_cmp["max_win_delta_db"]) <= 1.5, (
                 f"Beast_LevelBGM worst 1s window delta {beast_cmp['max_win_delta_db']:+.2f} dB at +{beast_cmp['worst_win_s']:.0f}s "
+                f"exceeds +/-1.5 dB"
+            )
+
+            # 3. Combat SFX dynamics parity: exercises event master limiters/compressors, track limiters,
+            #    SFX_ExceptUI post-compressor dry gain, and all three sidechain bus compressors
+            #    (SkillHit -> Enemy, SkillHit -> Player, SFX_UI_Focus -> SFX_ExceptUI).
+            ev_data = json.loads(events.read_text(encoding="utf-8"))
+            idx_by_path = {e["path"]: i for i, e in enumerate(ev_data["events"]) if e.get("path")}
+            combat_schedule = [
+                (0.20, "event:/2D/SoundEvents/Enemy/PlagueBird/PlagueBird_Item_PustuleBomb_1"),
+                (1.20, "event:/2D/SoundEvents/Ruby/Attack/VitalStrike_StartUp"),
+                (2.20, "event:/2D/SoundEvents/Ruby/Attack/VitalStrike"),
+                (2.28, "event:/2D/SoundEvents/Enemy/Beast/BeastCore/BeastCore_Attack1"),
+                (3.40, "event:/2D/SoundEvents/Ruby/Attack/VitalStrike_StartUp"),
+                (3.48, "event:/2D/SoundEvents/Ruby/Attack/DetonatingStrike_Explode"),
+                (4.40, "event:/2D/SoundEvents/Ruby/Focus/FocusItem"),
+                (4.48, "event:/2D/SoundEvents/Enemy/Beast/BeastCore/BeastCore_Charge_1"),
+                (5.60, "event:/2D/SoundEvents/Ruby/Attack/VitalStrike_StartUp"),
+                (5.66, "event:/2D/SoundEvents/Enemy/Beast/BeastCore/BeastCore_Charge_3"),
+                (5.74, "event:/2D/SoundEvents/Ruby/Attack/DetonatingStrike_Explode"),
+            ]
+            base_frame = 200  # 4.0 s at RADICAL_FIXED_DT=50, well past TitleMenu startup click
+            sfx_calls = "\n".join(
+                f"frame {base_frame + int(round(t_s * 50))} call RubCompat.RubTrace PlayFmodEvent {idx_by_path[ep]}"
+                for t_s, ep in combat_schedule
+            ) + "\n"
+            sfx_allow = "RubCompat.RubTrace.PlayFmodEvent(i)"
+            rad_sfx, _ = run_radical_wav(
+                radical_exe, game_dir, ga, events, schemas, tmp_path / "combat-sfx", "combat-sfx.wav",
+                frames=660, settings=(1.0, 0.0, 1.0), gain_override=None,
+                test_calls=sfx_calls, test_calls_allow=sfx_allow,
+            )
+            ref_sfx = render_fmod_schedule_nrt(
+                game_dir,
+                combat_schedule,
+                tmp_path / "fmod-combat-sfx.wav",
+                duration_s=8.5,
+                vca_volumes={"vca:/Master": 1.0, "vca:/Music": 0.0, "vca:/Sfx": 1.0},
+            )
+            sfx_cmp = align_and_compare_wavs(
+                ref_sfx, rad_sfx, rad_search_after_s=3.5, compare_dur_s=7.0,
+                max_lag_s=0.5, skip_after_onset_s=0.0,
+            )
+            results["fmod_parity_combat_sfx"] = sfx_cmp
+            assert abs(sfx_cmp["rms_delta_db"]) <= 1.0, (
+                f"Combat SFX RMS delta vs real FMOD {sfx_cmp['rms_delta_db']:+.2f} dB exceeds +/-1.0 dB "
+                f"(ref={sfx_cmp['ref_rms_db']:+.2f}, rad={sfx_cmp['rad_rms_db']:+.2f})"
+            )
+            assert abs(sfx_cmp["peak_delta_db"]) <= 1.5, (
+                f"Combat SFX peak delta vs real FMOD {sfx_cmp['peak_delta_db']:+.2f} dB exceeds +/-1.5 dB "
+                f"(ref={sfx_cmp['ref_peak_db']:+.2f}, rad={sfx_cmp['rad_peak_db']:+.2f})"
+            )
+            assert abs(sfx_cmp["max_win_delta_db"]) <= 1.5, (
+                f"Combat SFX worst 1s window delta {sfx_cmp['max_win_delta_db']:+.2f} dB at +{sfx_cmp['worst_win_s']:.0f}s "
                 f"exceeds +/-1.5 dB"
             )
 

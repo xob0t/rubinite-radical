@@ -25,7 +25,7 @@ DSP_NAMES = {
     26: "highpass simple", 27: "panner", 28: "three-band EQ", 30: "loudness meter", 35: "object panner",
     36: "multiband EQ",
 }
-DSP_PAN, DSP_OBJECTPAN = 27, 35
+DSP_LIMITER, DSP_COMPRESSOR, DSP_PAN, DSP_OBJECTPAN = 11, 18, 27, 35
 PROP_VOLUME, PROP_PITCH, PROP_INTENSITY, PROP_FADE, PROP_START_OFFSET = 0, 1, 3, 4, 11
 PROP_EFFECT = 1000
 PROP_NAMES = {PROP_VOLUME: "volume (a send: level)", PROP_PITCH: "pitch"}
@@ -328,6 +328,8 @@ class Effect:
     params: list
     send_to: bytes = ZERO
     level: float = 0.0
+    bypass: bool = False
+    sidechain_targets: list = field(default_factory=list)
 
 
 @dataclass
@@ -466,8 +468,8 @@ def read_params(body: bytes):
             values.append(bool(r.take("B")))
         elif kind == 3:
             size = r.take("H")
+            values.append(bytes(r.data[r.at : r.at + size]))
             r.at += size
-            values.append(None)
         else:
             raise ValueError(f"PMEF: parameter type {kind}")
     return values
@@ -625,21 +627,31 @@ def read_bank(path: Path) -> Bank:
             bank.buses[guid] = Bus(guid, head.decode(), parent, channels, pre + post, len(pre), volume, pitch, vcas, raw)
             remember_props(guid, entry)
 
+    def eff_bypass(entry):
+        effb = entry.get(b"EFFB")
+        return bool(effb and len(effb) >= 4 and struct.unpack_from("<I", effb, 0)[0] != 0)
+
     for entry in items(b"BEFX", b"BEFF"):
         r = Reader(entry[b"BEFB"])
         guid = r.guid()
-        bank.effects[guid] = Effect(guid, "dsp", r.take("I"), read_params(entry[b"PMEF"]))
+        bank.effects[guid] = Effect(guid, "dsp", r.take("I"), read_params(entry[b"PMEF"]), bypass=eff_bypass(entry))
         remember_props(guid, entry)
 
     for entry in items(b"SEFX", b"SEFF"):
         r = Reader(entry[b"SEFB"])
         guid, send_to = r.guid(), r.guid()
-        bank.effects[guid] = Effect(guid, "send", -1, [], send_to, r.take("f"))
+        bank.effects[guid] = Effect(guid, "send", -1, [], send_to, r.take("f"), bypass=eff_bypass(entry))
         remember_props(guid, entry)
 
     for entry in items(b"SCFX", b"SCFF"):
-        guid = entry[b"SCEF"][:16]
-        bank.effects[guid] = Effect(guid, "sidechain", -2, [])
+        r = Reader(entry[b"SCEF"])
+        guid = r.guid()
+        enabled = bool(r.take("B")) if r.at < r.end else False
+        targets = r.array(lambda x: x.guid()) if r.at < r.end else []
+        bypass = eff_bypass(entry)
+        bank.effects[guid] = Effect(
+            guid, "sidechain", -2, [], bypass=bypass, sidechain_targets=targets if enabled and not bypass else []
+        )
 
     for entry in items(b"VCAS", b"VCA "):
         r = Reader(entry[b"VCAB"])
