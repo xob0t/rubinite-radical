@@ -548,6 +548,19 @@ namespace RefCapture
                 if (h.Verb == "nearboss") { nearBoss = v != 0; Capture.Log("hook nearboss " + (nearBoss ? "on" : "off")); return; }
                 LevelManager level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null;
                 if (level == null || level.boss == null) { Capture.Log("hook bosshp: no level boss"); return; }
+                if (level.boss is PlagueRootCore)
+                {
+                    int n = 0;
+                    foreach (var w in FindObjectsByType<PlagueRootBodyManager>(FindObjectsSortMode.None))
+                    {
+                        if (w.isDead) continue;
+                        Capture.Log("hook bosshp: " + w.name + " " + w.HP + " -> " + v);
+                        w.HP = v;
+                        n++;
+                    }
+                    if (n == 0) Capture.Log("hook bosshp: no active PlagueRootBodyManager");
+                    return;
+                }
                 Capture.Log("hook bosshp: " + level.boss.name + " " + level.boss.HP + " -> " + v);
                 level.boss.HP = v;
             }
@@ -637,6 +650,7 @@ namespace RefCapture
                 }
             }
             if (!god) return;
+            if (player.poison_Debuff != null) try { player.poison_Debuff.Clear(); } catch (Exception) { }
             float max = player.Attr.maxHP;
             if (max > 0 && player.HP > 0 && player.HP < max * godBelow) { player.HP = max; Capture.Log("hook god refill"); }
         }

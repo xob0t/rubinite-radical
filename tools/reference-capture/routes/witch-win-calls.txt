@@ -1,0 +1,12 @@
+# TEST-ONLY: the witch-win.txt route to a win. RubTrace every 3 frames, the warp to WitchLevel (build index 27), the
+# player kept at full HP (God 2) from 1000. After WitchAppearCutScene ends (~2837) and opening combat, the Witch's HP
+# is set to 200 at 3200 to trigger ChangePhase(2) and WitchFinalPhaseCutScene (~3500-5777), then to 1 at 5900 in the
+# final phase with NearBoss on: once she dies the player is kept at ExecutionInteractItem until ExecutionCutScene_SecondRun
+# plays.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 27
+frame 1000 call RubCompat.RubTrace God 2
+frame 3200 call RubCompat.RubTrace BossHp 200
+frame 5900 call RubCompat.RubTrace BossHp 1
+frame 5900 call RubCompat.RubTrace NearBoss 1
