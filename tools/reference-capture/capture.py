@@ -40,18 +40,74 @@ COMPANY, PRODUCT = "Cup Dog Games", "Rubinite"
 REG_KEY = rf"Software\{COMPANY}\{PRODUCT}"
 TRANSIENT_SCENES = ("SceneTransition",)
 FIRST_SCENE = "GameStartup"
+BOOT_WATCHDOG_S = 5.0
 MUTE_WATCHDOG_S = 15.0
+BOOT_PATCHED_RE = re.compile(r"patched \d+ of 7 methods at boot")
+BOOT_FAIL_PATTERNS = (
+    "boot failed",
+    "patch target missing for setoutput",
+)
+
+
+def _read_logs(*paths):
+    chunks = []
+    for p in paths:
+        if p.is_file():
+            chunks.append(p.read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(chunks)
+
+
+def boot_failure_reason(*paths):
+    """Return the first fatal RefCapture boot failure line found in logs, or None."""
+    for p in paths:
+        if not p.is_file():
+            continue
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            low = line.lower()
+            if any(pat in low for pat in BOOT_FAIL_PATTERNS):
+                return line.strip()
+    return None
+
+
+def has_boot_confirmation(*paths):
+    """True once RefCapture has logged both FMOD.System.setOutput prefix and boot patch count."""
+    text = _read_logs(*paths)
+    return "prefix FMOD.System.setOutput" in text and bool(BOOT_PATCHED_RE.search(text))
 
 
 def has_mute_confirmation(*paths):
     """True once RefCapture has logged FMOD NOSOUND or master-muted confirmation."""
-    for p in paths:
-        if not p.is_file():
-            continue
-        text = p.read_text(encoding="utf-8", errors="replace")
-        if ("FMOD setOutput" in text and "-> NOSOUND" in text) or "master muted" in text:
-            return True
-    return False
+    text = _read_logs(*paths)
+    return ("FMOD setOutput" in text and "-> NOSOUND" in text) or "master muted" in text
+
+
+def allocate_run_dir(out_dir, stamp):
+    """Create a fresh <out_dir>/runs/<stamp> folder without reusing an existing run directory."""
+    runs_root = Path(out_dir) / "runs"
+    runs_root.mkdir(parents=True, exist_ok=True)
+    candidate = stamp
+    suffix = 0
+    while True:
+        run_dir = (runs_root / candidate).resolve()
+        try:
+            run_dir.mkdir(exist_ok=False)
+            return run_dir, candidate
+        except FileExistsError:
+            suffix += 1
+            candidate = f"{stamp}-{suffix}"
+
+
+def clear_run_logs(run_dir):
+    """Remove any stale refcap.log or player.log before launching the game."""
+    for name in ("refcap.log", "player.log"):
+        p = Path(run_dir) / name
+        if p.exists():
+            p.unlink()
+
+
+def foreign_relaunch_detected(exit_code, foreign_pids):
+    """True when our Rubinite.exe exited and a different Rubinite.exe PID appeared (e.g. Steam relaunch)."""
+    return exit_code is not None and bool(foreign_pids)
 
 
 # ------------------------------------------------------------------------------------------------ inputs
@@ -508,8 +564,8 @@ def main():
     a.work.mkdir(parents=True, exist_ok=True)
     dll = build(find_dotnet(a.dotnet), managed, a.work)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_dir = (a.out / "runs" / stamp).resolve()
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir, stamp = allocate_run_dir(a.out, stamp)
+    clear_run_logs(run_dir)
     sandbox = (a.work / "sandbox" / stamp).resolve()
     plan, meta, loads = make_plan(a, run_dir, sandbox)
     (run_dir / "plan.txt").write_text(plan, encoding="utf-8")
@@ -537,6 +593,7 @@ def main():
     print(f"run: {run_dir}", flush=True)
     t0 = time.time()
     code = None
+    boot_failed = False
     mute_failed = False
     foreign, ours = set(), None
     try:
@@ -545,9 +602,10 @@ def main():
             print(f"Rubinite pid {proc.pid} on a hidden desktop", flush=True)
             log = (run_dir / "refcap.log").resolve()
             seen = 0
+            booted = False
             muted = False
             while code is None and time.time() - t0 < a.timeout:
-                code = proc.wait(0.5 if not muted else 5)
+                code = proc.wait(0.5 if not (booted and muted) else 5)
                 for pid in rubinite_pids():
                     if pid != proc.pid and pid not in foreign:
                         foreign.add(pid)
@@ -559,6 +617,21 @@ def main():
                         if " shot " in line or "scene loaded" in line or "quit" in line or "fail" in line:
                             print("  " + line, flush=True)
                     seen = len(lines)
+                fail_line = boot_failure_reason(log, player_log)
+                if fail_line:
+                    boot_failed = True
+                    print(f"ERROR: RefCapture reported boot/patch failure ({fail_line}): "
+                          f"killing Rubinite pid {proc.pid}", file=sys.stderr, flush=True)
+                    break
+                if not booted and has_boot_confirmation(log, player_log):
+                    booted = True
+                    print(f"  RefCapture boot patches confirmed after {time.time() - t0:.1f} s", flush=True)
+                if not booted and code is None and time.time() - t0 >= BOOT_WATCHDOG_S:
+                    boot_failed = True
+                    print(f"ERROR: RefCapture Doorstop boot lines ('prefix FMOD.System.setOutput' and "
+                          f"'patched N of 7 methods at boot') did not appear within {BOOT_WATCHDOG_S:.0f} s: "
+                          f"killing Rubinite pid {proc.pid}", file=sys.stderr, flush=True)
+                    break
                 if not muted and has_mute_confirmation(log, player_log):
                     muted = True
                     print(f"  RefCapture mute confirmed after {time.time() - t0:.1f} s", flush=True)
@@ -568,7 +641,7 @@ def main():
                           f"did not appear within {MUTE_WATCHDOG_S:.0f} s (RefCapture may have failed to load): "
                           f"killing Rubinite pid {proc.pid}", file=sys.stderr, flush=True)
                     break
-            if code is None and not mute_failed:
+            if code is None and not boot_failed and not mute_failed:
                 print(f"timeout after {a.timeout:.0f} s: killing the game", flush=True)
     finally:
         for pid in rubinite_pids():
@@ -651,8 +724,15 @@ def main():
         shutil.copytree(sandbox, kept, dirs_exist_ok=True)
         print(f"saves kept: {kept}")
     shutil.rmtree(sandbox, ignore_errors=True)
-    if mute_failed:
+    foreign_relaunch = foreign_relaunch_detected(code, foreign)
+    if foreign_relaunch:
+        print(f"ERROR: our Rubinite.exe (pid {ours}) exited with {code} while another Rubinite.exe "
+              f"(pid {', '.join(map(str, sorted(foreign)))}) appeared (possible unpatched Steam relaunch); "
+              f"leaving the foreign process untouched and failing this run", file=sys.stderr, flush=True)
+    if boot_failed or mute_failed:
         return 2
+    if foreign_relaunch:
+        return 3
     return 0 if copied else 1
 
 
