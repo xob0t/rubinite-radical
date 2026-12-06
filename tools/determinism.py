@@ -8,13 +8,16 @@ file) logs a RUB_DET line every FixedUpdate and frame: full-precision times, the
 and velocities, and a probe of UnityEngine.Random's state. The script compares those lines and prints the first one
 that differs, with the lines before it. Exit 0 when every run matches the first, 1 otherwise.
 
-The test-call allowlist is taken from the calls file's RADICAL_TEST_CALLS_ALLOW comment. The game assembly is this
-repo's work/recovered-build/x64-dn2cpp/GameAssembly.dll unless --game-assembly says otherwise.
+Each run gets an emptied folder, --work's run<i> (Radical saves into <folder>/sandbox, and a run that finds an earlier
+run's saves plays differently). The test-call allowlist is taken from the calls file's RADICAL_TEST_CALLS_ALLOW
+comment. The game assembly is this repo's work/recovered-build/x64-dn2cpp/GameAssembly.dll unless --game-assembly says
+otherwise.
 """
 import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -40,7 +43,9 @@ def allowlist(calls):
 
 def run(a, i):
     work = (a.work / f"run{i}").resolve()
-    work.mkdir(parents=True, exist_ok=True)
+    # Radical saves into <work>/sandbox: a run in a folder an earlier run used starts from that run's saves and settings.
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
     env = dict(os.environ, RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="50",
                RUBINITE_TRACE_EXACT="1", RADICAL_INPUT_SCRIPT=str(Path(a.route).resolve()),
                RADICAL_TEST_CALLS=str(Path(a.calls).resolve()), RADICAL_TEST_CALLS_ALLOW=allowlist(a.calls))
@@ -71,6 +76,8 @@ def main():
                     default=REPO / "work" / "recovered-build" / "x64-dn2cpp" / "GameAssembly.dll")
     ap.add_argument("--work", type=Path, default=REPO / "work" / "determinism")
     a = ap.parse_args()
+    # Radical runs in its run folder, so relative paths are taken against the directory the script started in.
+    a.radical, a.schemas, a.game_assembly = a.radical.resolve(), a.schemas.resolve(), a.game_assembly.resolve()
     first = run(a, 1)
     if not first:
         sys.exit("no RUB_DET lines: does the calls file install RubTrace?")
