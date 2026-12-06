@@ -1,4 +1,4 @@
-"""Tests for tools/reference-capture/capture.py's parse_calls: a route's RubTrace.LoadLevel warps."""
+"""Tests for tools/reference-capture/capture.py's parse_calls (a route's RubTrace.LoadLevel warps) and make_plan."""
 
 import sys
 import tempfile
@@ -29,6 +29,18 @@ class ParseCalls(unittest.TestCase):
                                       pace=50, width=1920, height=1080, max_frames=4000)
             text = make_plan(args, d, d)[0]
             self.assertIn("load TitleMenu#1 217 BeastLevel", text.splitlines())
+
+    def test_hide_and_probe_one_name_a_line(self):
+        # Names hold spaces ("light (3)"): each is a line of its own.
+        with tempfile.TemporaryDirectory() as d:
+            args = argparse.Namespace(route=None, calls=None, scene_frames="Hall=928", radical_log=None, shots="1628",
+                                      prefix="lm", landmarks="", extra=None, fps=50, pace=50, width=1920, height=1080,
+                                      max_frames=4000, hide=["Floor/light (3)/light_mask", "CharacterLightMask"],
+                                      probe=["camera:LightMaskCamera"])
+            lines = make_plan(args, d, d)[0].splitlines()
+            self.assertIn("hide Floor/light (3)/light_mask", lines)
+            self.assertIn("hide CharacterLightMask", lines)
+            self.assertIn("probe camera:LightMaskCamera", lines)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,10 @@
 //   pace <n>                           Application.targetFrameRate (wall-clock frames per second; GPU load)
 //   size <w> <h>                       the window's client size (the shots' size)
 //   max_frames <n>                     quit at this frame whatever happened
+//   disable <class>...                 diagnostics: Behaviour types kept disabled
+//   dumprt <name>...                   diagnostics: RenderTextures saved beside every shot
+//   hide <path suffix>                 diagnostics: Renderers kept disabled (one per line; may hold spaces)
+//   probe <path suffix>|camera:<name> diagnostics: Renderers logged at every shot (one per line)
 //   key <anchor> <offset> down|up <KeyCode name>
 //   shot <anchor> <offset> <png path relative to out, no spaces>
 //   quit <anchor> <offset>
@@ -49,6 +53,12 @@ namespace RefCapture
         public readonly List<string> Disable = new List<string>();
         // Diagnostics: RenderTextures (by name) saved next to every shot, as <shot>-rt-<name>.png.
         public readonly List<string> DumpRT = new List<string>();
+        // Diagnostics: Renderers whose hierarchy path ends with one of these (whole names: "Floor/light (3)/light_mask"
+        // or "light_mask") kept disabled every frame, to see the real game without single sprites.
+        public readonly List<string> Hide = new List<string>();
+        // Diagnostics: Renderers whose hierarchy path ends with one of these, logged at every shot (colour, material,
+        // sorting, bounds). "camera:<name>" logs every enabled Renderer on a layer that camera draws.
+        public readonly List<string> Probe = new List<string>();
 
         public static Config Load(string path)
         {
@@ -71,6 +81,9 @@ namespace RefCapture
                     case "max_frames": c.MaxFrames = Int(t, 1, n); break;
                     case "disable": for (int i = 1; i < t.Length; i++) c.Disable.Add(t[i]); break;
                     case "dumprt": for (int i = 1; i < t.Length; i++) c.DumpRT.Add(t[i]); break;
+                    // Names may hold spaces ("light (3)"): one per line.
+                    case "hide": c.Hide.Add(Rest(line)); break;
+                    case "probe": c.Probe.Add(Rest(line)); break;
                     case "key":
                         Need(t, 5, n);
                         c.Keys.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Key = t[4], Line = n });

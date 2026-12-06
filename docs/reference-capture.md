@@ -129,6 +129,14 @@ Radical with the same stage off. Write these captures to their own `--out`, neve
 - `--dump-rt LightingMap`: that RenderTexture is read back beside every shot as `<shot>-rt-<name>.png`. That's the
   mask the game's light sprites draw, which `AmplifyColor_Dark` reads (Radical writes the same thing for its own camera
   targets: `shot-<frame>-rt-<camera>.png`).
+- `--hide "<path suffix>"` (repeatable): every Renderer whose hierarchy path ends with that (whole names:
+  `"Floor/light (3)/light_mask"`, or just `CharacterLightMask`) is switched off each frame, before it renders. With
+  `--dump-rt`, that shows what single sprites add to a render texture. `refcap.log` logs how many every 250 frames
+  (`hide:`).
+- `--probe "<path suffix>"` (repeatable): at every shot, `refcap.log` gets a `probe` line for each matching Renderer: its
+  path, whether it's on and visible, layer, sorting layer and order, SpriteRenderer colour (round-trip floats) and
+  sprite, material, shader, queue, `_Color`, keywords and world bounds. `--probe camera:<name>` logs every enabled
+  Renderer on a layer that camera draws (`camera:LightMaskCamera`: what the light mask is made of).
 
 The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
 load+700), so a difference that survives one of these comparisons is Radical's.

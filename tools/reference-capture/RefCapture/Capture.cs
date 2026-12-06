@@ -401,6 +401,7 @@ namespace RefCapture
                             Time.unscaledDeltaTime.ToString("F4") + ", unscaledTime " + Time.unscaledTime.ToString("F2") +
                             ", time " + Time.time.ToString("F2"));
             if (Capture.Plan.Disable.Count > 0) DisableStages(f != lastFrame && f % 250 == 0);
+            if (Capture.Plan.Hide.Count > 0) HideRenderers(f != lastFrame && f % 250 == 0);
             if (f % 10 == 0)
                 foreach (BaseInputModule m in FindObjectsByType<BaseInputModule>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                     if (m.inputOverride != input) { m.inputOverride = input; Capture.Log("input override on " + m.GetType().Name + " '" + m.name + "'"); }
@@ -425,6 +426,69 @@ namespace RefCapture
             foreach (Behaviour b in FindObjectsByType<Behaviour>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
                 if (b.enabled && Capture.Plan.Disable.Contains(b.GetType().Name)) { b.enabled = false; n++; }
             if (log || n > 0) Capture.Log("disable: " + n + " switched off (" + string.Join(",", Capture.Plan.Disable) + ")");
+        }
+
+        // A Renderer's hierarchy path ("Hall/.../light (3)/light_mask") ends with one of the plan's names (whole names).
+        static bool PathMatches(Transform t, List<string> names)
+        {
+            string path = PathOf(t);
+            foreach (string n in names)
+                if (path == n || path.EndsWith("/" + n, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        static string PathOf(Transform t)
+        {
+            string path = t.name;
+            for (Transform p = t.parent; p != null; p = p.parent) path = p.name + "/" + path;
+            return path;
+        }
+
+        // Diagnostics (`hide`): the matching Renderers are switched off before the frame renders, so a shot (and a
+        // dumped render texture) shows the real game without those sprites.
+        static void HideRenderers(bool log)
+        {
+            int n = 0;
+            foreach (Renderer r in FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+                if (r.enabled && PathMatches(r.transform, Capture.Plan.Hide)) { r.enabled = false; n++; }
+            if (log || n > 0) Capture.Log("hide: " + n + " switched off");
+        }
+
+        // Diagnostics (`probe`): what the matching Renderers draw with at the shot.
+        static void ProbeRenderers(string shot)
+        {
+            var inv = CultureInfo.InvariantCulture;
+            // "camera:<name>": every enabled Renderer on a layer that camera draws.
+            int mask = 0;
+            foreach (string n in Capture.Plan.Probe)
+                if (n.StartsWith("camera:", StringComparison.Ordinal))
+                    foreach (Camera cam in Camera.allCameras)
+                        if (cam.name == n.Substring(7)) mask |= cam.cullingMask;
+            foreach (Renderer r in FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                bool seen = (mask & (1 << r.gameObject.layer)) != 0 && r.enabled && r.gameObject.activeInHierarchy;
+                if (!seen && !PathMatches(r.transform, Capture.Plan.Probe)) continue;
+                string line = "probe " + shot + " '" + PathOf(r.transform) + "' " + r.GetType().Name +
+                              (r.enabled && r.gameObject.activeInHierarchy ? "" : " (off)") + (r.isVisible ? " visible" : "") + " layer " + r.gameObject.layer +
+                              " sort " + r.sortingLayerName + "/" + r.sortingOrder;
+                if (r is SpriteRenderer sr)
+                {
+                    Color c = sr.color;
+                    line += " color (" + c.r.ToString("R", inv) + "," + c.g.ToString("R", inv) + "," + c.b.ToString("R", inv) + "," +
+                            c.a.ToString("R", inv) + ") sprite " + (sr.sprite != null ? sr.sprite.name : "null");
+                }
+                Material m = r.sharedMaterial;
+                if (m != null)
+                {
+                    line += " material '" + m.name + "' [" + (m.shader != null ? m.shader.name : "null") + "] queue " + m.renderQueue;
+                    if (m.HasProperty("_Color")) line += " _Color " + m.GetColor("_Color").ToString("R");
+                    if (m.shaderKeywords.Length > 0) line += " keywords " + string.Join(" ", m.shaderKeywords);
+                }
+                Bounds b = r.bounds;
+                line += " bounds c(" + b.center.x.ToString("F3", inv) + "," + b.center.y.ToString("F3", inv) + ") e(" +
+                        b.extents.x.ToString("F3", inv) + "," + b.extents.y.ToString("F3", inv) + ")";
+                Capture.Log(line);
+            }
         }
 
         // TEST-ONLY fight hooks, the same as RubTrace.BossHp/God in Radical's runs: the level boss's HP set once, and the
@@ -584,6 +648,7 @@ namespace RefCapture
                                     " scene '" + SceneManager.GetActiveScene().name + "' drift " + drift + " total " + total);
                         Destroy(tex);
                         foreach (string rtName in Capture.Plan.DumpRT) DumpRenderTexture(rtName, path);
+                        if (Capture.Plan.Probe.Count > 0) ProbeRenderers(s.Verb);
                         taken++;
                     }
                     catch (Exception e) { Capture.Log("shot " + s.Verb + " failed: " + e); }
