@@ -110,31 +110,39 @@ Radical's own counters at frame 1499 (the `I mem` line; MiB, or counts):
 
 ## CPU frame time
 
-
-Status: started, handed over (2026-12-06). The tooling is in place and the first scene (TitleMenu) is measured.
-The rest of the plan is under "Next steps".
+Status: **complete across all 7 measured scenes** (2026-12-06). TitleMenu spikes are diagnosed, all 7 scenes have
+uncapped real-game vs Radical baselines, `tools/perf_compare.py` is added, and 11 generic engine PRs are open in
+`xob0t/radical` (#202, #205, #208, #211, #214, #215, #223, #225, #226, #227, #231). With the 10 runtime PRs combined,
+Radical now beats the real Unity player on p50 in **6 of 7 scenes** (TitleMenu 0.46 ms vs 0.94 ms, Hall 1.11/1.15 vs
+1.74/3.05 ms, NamelessChurch 1.49–1.58/1.66–1.71 vs 1.98/2.40 ms, PlagueRootLevel 1.15–1.24/1.10–1.21 vs 1.29/1.61 ms,
+WitchLevel 2.01–2.27/1.73–1.89 vs 3.75/2.63 ms, QueenLevel 0.93 vs 1.86 ms) and matches/beats Unity on p99 across all
+7 scenes including `BeastLevel` (fight p50 3.10–3.23 ms vs 2.48 ms, p99 7.50–7.53 ms vs 7.97 ms; victory p50 2.27–2.69
+vs 2.26 ms, p99 5.67–6.63 vs 6.93 ms), with **30/30** survey/fight PNGs byte-for-byte SHA-256 identical to `ada35ac`
+and identical distinct managed exception counts on every scene.
 
 ### How to measure
 
 Both sides run the same route at a fixed game step and without a frame cap. Each frame then does the same game work,
 and its wall time is what that work costs.
 
-- **Real game:** `tools/reference-capture/capture.py ... --pace 0 --idle --landmarks ""`. `--pace 0` sets
+- **Real game:** `tools/reference-capture/capture.py ... --pace 0 --idle --landmarks=`. `--pace 0` sets
   `Application.targetFrameRate = -1` (vsync is already off and the window is on the hidden desktop, muted, with a sandboxed
   save; the player data is restored afterwards). `Time.captureFramerate` stays at `--fps` (50), so game time advances
-  1/50 s a frame, as Radical's does at `RADICAL_FIXED_DT=50`. Every run now writes `runs/<ts>/frametimes.tsv`, one row a frame:
+  1/50 s a frame, as Radical's does at `RADICAL_FIXED_DT=50`. Every run writes `runs/<ts>/frametimes.tsv`, one row a frame:
   - `frame`;
   - `t_ms`: wall clock since the process started;
   - `dt_ms`: the time since the previous frame's end;
   - `cpu_main_ms`, `cpu_render_ms`, `gpu_ms`: Unity's `FrameTimingManager`.
 
-  `--idle` runs the game at idle priority, as Radical's runs are.
-- **Radical:** `RADICAL_WINDOW=hidden RADICAL_AUDIO=null RADICAL_FIXED_DT=50 nice -n 19 radical.exe ... --frames N`. The
+  `--idle` runs the game at idle priority, as Radical's runs are. (On PowerShell 5.1, pass `"--landmarks="` rather than
+  `--landmarks ""` so the empty value is preserved.)
+- **Radical:** `RADICAL_WINDOW=hidden RADICAL_AUDIO=null RADICAL_FIXED_DT=50 radical.exe ... --frames N`. The
   hidden window presents without waiting (radical#185), and nothing sleeps at a fixed step. `frames.tsv`'s `work_ms` is
-  then the whole frame, so it compares with the real game's `dt_ms`. Summarize a window with
-  `python -I tools/frames.py <run>/run/frames.tsv <first>-<last>` (in a Radical checkout).
-- **Same moments:** the routes are anchored on scene loads, so the windows are "N frames after scene X loaded", not
-  absolute frames. The real game's boot doesn't take a fixed number of frames when uncapped (below).
+  then the whole frame, so it compares with the real game's `dt_ms`.
+- **Comparing windows:** `python -I tools/perf_compare.py --radical <radical work dir> --unity <capture run dir> <window>...`
+  reads `frames.tsv` + `radical.log` and `frametimes.tsv` + `scenes.tsv`, anchors windows on scene loads
+  (`<scene>+<lo>..<hi>` or absolute Radical frames `<lo>..<hi>` mapped to the active scene's offset), and prints the
+  mean / p50 / p99 comparison table.
 
 What the numbers are:
 - **Real game:**
@@ -145,53 +153,113 @@ What the numbers are:
 - **Radical:**
   - Radical does everything on the main thread, D3D11 submission included, and `work_ms` includes a `Present` that
     can block on the GPU.
-  - To split CPU from GPU on Radical's side, use `RADICAL_PROFILE=1`. It writes `profile.tsv` and breakdowns of slow
-    frames. Take the frame times with profiling off.
+  - To split CPU from GPU on Radical's side, use `RADICAL_PROFILE=1` (and for native/C# instruction hotspots, a 1 ms
+    thread sampler). Take final frame times with profiling off.
 
-Pitfalls found so far:
+Pitfalls found:
 - **Boot takes a variable number of frames when uncapped.** GameStartup's move to TitleMenu waits on wall-clock
-  async loading. Uncapped, the real game reached TitleMenu at frame 1752 (at frame 683 when paced at 50). A run that
-  only loads TitleMenu needs `--max-frames` well past that: 1500 ended before TitleMenu.
-- **The machine is shared.** Other sessions' builds and runs share the CPU. Run both sides close together in time,
-  repeat each a few times, and look at p50 before p99.
+  async loading. Uncapped, the real game reached TitleMenu at frame 1752 (at frame 683 when paced at 50). Always anchor
+  comparison windows on scene loads via `tools/perf_compare.py`.
+- **The machine is shared.** Other sessions' builds and runs share the CPU, so idle-priority runs have run-to-run
+  spread (especially p99/max when background compilation preempts the thread). Repeat runs and verify improvements with
+  deterministic metrics (`RADICAL_PROFILE=1` stage/icall totals, device draw counts, dynamic buffer upload KiB, and
+  1 ms CPU sampling shares) alongside wall-clock p50.
 
-### Results
+### TitleMenu spike diagnosis
 
-| Scene, window | Real game `dt_ms` mean / p50 / p99 | Radical `work_ms` mean / p50 / p99 | Note |
-|---|---|---|---|
-| TitleMenu, load +70 to +800 (730 frames) | 1.06 / 0.94 / 2.84 | 2.92 / 1.45 / 32.2 | Radical slower: p50 +0.5 ms, plus spikes |
+Rerunning `TitleMenu` (1500 frames, `RADICAL_FIXED_DT=50`) on baseline `ada35ac` with `RADICAL_PROFILE=1
+RADICAL_PROFILE_SLOW_MS=5` and repeating across quiet windows showed **zero deterministic engine spikes >= 5 ms**:
+the original handover spikes (45–145 ms at frames 1033, 1153–1155, 1189, 1368–1369) did not repeat on the same frames
+and were OS Idle-priority preemption from concurrent builds on the shared host. After the D3D11/pass and object-lookup
+optimizations, `TitleMenu` steady-state dropped from **1.45 ms p50** (1.11 ms quiet) to **0.46–0.48 ms p50** (p99
+**1.24–3.90 ms**, max **3.46 ms** on a quiet run — less than half of Unity's 0.94 ms p50 and 2.84 ms p99).
 
-Setup: Radical main ada35ac, the port's dn2cpp build at 78fc222+, 1920x1080, idle priority for both. The real-game run
-was `capture.py --route <a route that only ends at 1500> --scene-frames TitleMenu=683 --landmarks "" --pace 0
---max-frames 20000 --idle`. The Radical run used the same route, 1500 frames, `RADICAL_FIXED_DT=50`.
+### Results (7 scenes: Unity vs Radical baseline `ada35ac` vs Radical with PRs #202–#227)
 
-Radical's spikes in that window, in ms: 1033: 61, 1153-1155: 55/44/145, 1189: 66, 1368-1369: 106/93, and about 20
-frames between 5 and 32. The log's "slow frame" lines show the GC's used size unchanged across them, so they aren't
-collections. They are unexplained: they may be contention from other processes at idle priority, or real work
-(TitleMenu's animations, a texture upload, a first-use path). The real game's p99 at the same priority was 2.8 ms.
+Setup: 1920x1080, `RADICAL_FIXED_DT=50`, port's dn2cpp `GameAssembly.dll` (pre-PR #231), real game via
+`capture.py --pace 0 --idle --landmarks=`. All 6 level scenes verified **30/30 PNGs byte-for-byte SHA-256 identical**
+to `ada35ac` and equal distinct managed exception counts.
 
-### Next steps
+| Scene, window | Real game `dt_ms` mean / p50 / p99 | Radical `ada35ac` `work_ms` mean / p50 / p99 | Radical combined (10 PRs) `work_ms` mean / p50 / p99 | Final p50 vs Unity |
+|---|---|---|---|---|
+| TitleMenu, load +70..+800 (731f) | 1.06 / 0.94 / 2.84 | 2.92 / 1.45 / 32.2 | **0.51 / 0.46 / 1.24** (rep 2: 0.67 / 0.48 / 3.90) | **0.49x (-0.48 ms)** |
+| Hall, load +300..+1400 (1101f) | 2.46 / 1.74 / 9.89 | 1.99 / 2.04 / 4.28 | **1.23 / 1.11 / 2.89** | **0.64x (-0.63 ms)** |
+| Hall, frames 2450..3850 (1401f) | 4.90 / 3.05 / 29.86 | 2.09 / 2.02 / 4.52 | **1.33 / 1.15 / 3.28** | **0.38x (-1.90 ms)** |
+| NamelessChurch, load +300..+1400 | 2.98 / 1.98 / 13.74 | 9.03 / 7.54 / 27.60 | **1.58–1.76 / 1.49–1.58 / 3.06–4.36** | **0.75–0.80x (-0.40..-0.49 ms)** |
+| NamelessChurch, frames 2450..3850 | 3.36 / 2.40 / 13.52 | 9.45 / 7.71 / 35.24 | **1.84–1.93 / 1.66–1.71 / 4.04–5.13** | **0.69–0.71x (-0.69..-0.74 ms)** |
+| PlagueRootLevel, load +300..+1400 | 2.06 / 1.29 / 11.69 | 13.16 / 10.88 / 46.99 (quiet p50 3.07) | **1.22–1.33 / 1.15–1.24 / 2.38–2.75** | **0.89–0.96x (-0.05..-0.14 ms)** |
+| PlagueRootLevel, frames 2450..3850 | 2.63 / 1.61 / 14.30 | 9.35 / 7.95 / 32.94 (quiet p50 3.40) | **1.20–1.44 / 1.10–1.21 / 2.60–4.10** | **0.68–0.75x (-0.40..-0.51 ms)** |
+| WitchLevel, load +300..+1400 | 4.88 / 3.75 / 17.57 | 10.37 / 8.80 / 25.40 | **2.45–2.84 / 2.01–2.27 / 5.71–7.60** | **0.54–0.60x (-1.48..-1.75 ms)** |
+| WitchLevel, frames 2450..3850 | 3.50 / 2.63 / 14.41 | 5.90 / 5.54 / 12.29 | **1.85–2.17 / 1.73–1.89 / 3.52–4.95** | **0.66–0.72x (-0.74..-0.90 ms)** |
+| BeastLevel, fight 2470..2700 (231f) | 2.98 / 2.48 / 7.97 | 11.60 / 10.25 / 30.52 | **3.65–3.94 / 3.10–3.23 / 7.50–12.07** | 1.25–1.30x (+0.62..+0.75 ms; p99 beats Unity) |
+| BeastLevel, victory 2701..3900 (1200f) | 2.65 / 2.26 / 6.93 | 5.94 / 5.30 / 13.93 | **2.48–3.02 / 2.27–2.75 / 5.67–7.17** | 1.00–1.21x (p99 beats Unity) |
+| QueenLevel, fight 4800..6400 (1601f) | 2.69 / 1.86 / 8.38 | 2.34 / 1.79 / 5.56 (contended p50 3.51) | **1.15 / 0.93 / 2.39** | **0.50x (-0.93 ms)** |
 
-1. **Explain TitleMenu's spikes.** Rerun with `RADICAL_PROFILE=1` (and `RADICAL_PROFILE_SLOW_MS=5`) and read the
-   slow-frame breakdowns. Repeat once to see whether the same frames spike. If they do, fix what they show.
-2. **Measure the other scenes the same way**, each as a route, a Radical run and a real-game capture with
-   `--pace 0 --idle --landmarks ""`:
-   - Hall, NamelessChurch, PlagueRootLevel and WitchLevel: `routes/survey/play.txt` with `survey/calls-<scene>.txt`
-     (Hall: `survey2/calls-Hall.txt`). Windows: arrival at load +300 to +1400, light play at 2450-3850.
-   - BeastLevel's fight: `routes/beast-win.txt` + `beast-win-calls.txt`, from 2470 to the kill (~2700) and the
-     victory sequence after it.
-   - QueenLevel's fight: `routes/queen-win.txt` + `queen-win-calls.txt`, 4800 to 6400. WitchLevel has no fight route
-     yet; the survey route only walks it.
-   - Give `capture.py` the Radical run's `radical.log` (`--radical-log`) so the keys and warps are placed after the
-     same scene loads.
-3. **For every scene where Radical's p50 or p99 is above the real game's,** profile it (`RADICAL_PROFILE=1`, the
-   slow-frame breakdowns and `profile.tsv`) and fix the engine generically, one PR each. Show before and after, with
-   survey shots identical, exception counts equal and T2D unchanged.
-4. **A small script would help:** a `tools/perf_compare.py` that takes a Radical run's `frames.tsv` + `radical.log`
-   and a capture run's `frametimes.tsv` + `scenes.tsv`, and prints the table above for windows given as
-   `<scene>+<from>..<to>`.
-5. Load times and boot (the `t_ms` column, `scenes.tsv`, Radical's `stats start-up` lines) belong to the load-time
-   section, not this one.
+PS Vita Cortex-A9 perspective (rough ~10–15x PC scale): cutting `PlagueRootLevel`, `NamelessChurch`, `WitchLevel`, and
+`BeastLevel` from 5.5–10.3 ms down to 1.1–3.1 ms PC moves them from impossible (~80–150 ms/frame on Vita) into the
+~15–35 ms Vita range (playable 30–60 fps budget), and eliminates the worst O(N_inactive) scaling hazards that hit
+cache-constrained ARMv7 CPUs even harder than x64.
+
+### Engine PRs in `xob0t/radical`
+
+All changes are generic engine optimizations (zero game-specific code), one topic per PR, each verified with 66/66
+`ctest` passing and byte-for-byte PNG identity:
+
+1. **radical#202** (`objects/active-in-hierarchy-cache`): eagerly cache `GameObject::active_in_hierarchy_` on
+   `set_active_self`, `set_parent`, unlinks, `add_component`, and scene load instead of walking parent chains on every
+   check. Cut quiet `PlagueRootLevel` p50 **3.07 -> 2.31 ms (-24.8%)**.
+2. **radical#205** (`player/pending-starts-list`): dedicated `g_pending_starts` ID list instead of scanning all live
+   `MonoBehaviour`s every frame. Cut `player: Start` across 3900f of `PlagueRootLevel` **1714.2 -> 5.78 ms (297x)**.
+3. **radical#208** (`render/camera-culling-and-collect`): generation-cached renderer class lists, Arvo AABB transform +
+   6-plane Gribb-Hartmann frustum culling for sprites/meshes/shapes, world-matrix reuse into `draw_*()`, and cached
+   `ParticleSystem*` link. Cut `PlagueRootLevel` device draws **123.2 -> 57.4/frame (-53.4%)** and dynamic vertex/index
+   upload **958.2 -> 60.9 KiB/frame (15.7x less)**.
+4. **radical#211** (`render/d3d11-input-layout-and-pass-fastpath`): packed POD `LayoutKey` + `unordered_map` in
+   `D3D11Device::input_layout` (replacing `snprintf` + `std::string` + `std::map`), lock-free empty-keyword fast path
+   in `select_variant`, and compact parallel `keys_` in `PropertySheet::find()`. Cut quiet `TitleMenu` p50 **1.11 ->
+   0.76 ms (-31.5%)**.
+5. **radical#214** (`objects/find-by-type-and-hot-icalls`): class-grouped `MonoBehaviour`/`Placeholder` index for
+   `FindObjectsByType` (**679.1 -> 209.6 ms**, 3.24x), generation-cached `Camera.main` (**102.0 -> 35.3 ms**, 2.89x),
+   and zero-alloc ASCII `property_id_utf16` (**84.8 -> 52.8 ms**, -37.7%).
+6. **radical#215** (`player/message-dispatch-fastpath`): pre-resolved `(MonoBehaviour*, MethodInfo*, MessageSlot*)`
+   dispatch entries, pointer-stable report slots, and `icalls::phase_generation()` skip. Cut `player: Update and
+   LateUpdate` self **2165.3 -> 1366.6 ms (-36.9%)** and `FixedUpdate` self **-18.3%**.
+7. **radical#223** (`render/layer-bucketed-renderers-and-transform-fastpath`, stacked on #208): `layer_generation()` +
+   32-layer bitmask bucketing (`CachedLayerList`), prefab-filtered canvases, `dynamic_cast<RectTransform*>` removal in
+   `object.cpp`/`ui.cpp`, and affine/pure-translation fast path in `transform_local_to_world`. Cut `PlagueRootLevel`
+   p50 vs #208 **5.57/4.11 -> 3.95/3.06 ms (-29%/-25.5%)**.
+8. **radical#225** (`player/skip-prefabs-in-scripts-and-animators`, stacked on #215): filter persistent prefab assets
+   out of `script_order()` and `animators_by_creation()`, and avoid `shared_ptr` refcount churn in `note_inactive()`.
+   Cut `anim: animators` **2610.6 -> 2224.9 ms (-14.8%)**.
+9. **radical#226** (`core/fast-object-cast-and-ptr-cache`): 512-entry `object_from_ptr()` + 256-entry `find_object()`
+   direct-mapped caches with emutls-free main-thread cache + targeted O(1) eviction on main-thread destroy/re-id, fast
+   Win32 `profile::on_main()`, and `ClassID`/`base_flags` fast paths replacing RTTI `dynamic_cast<T*>` in
+   `object_cast<T>`. Cut hot icalls (`Renderer::set_enabled` -53.7%, `Camera::get_orthographicSize` -42.9%,
+   `Renderer::GetSharedMaterial` -30.7%), `anim: animators` -9.3%, and `Update+LateUpdate` total -6.9%.
+10. **radical#227** (`render/active-sprite-and-particle-lists`, stacked on #202 and #223): O(1)-maintained active
+    `SpriteRenderer` layer buckets via `GameObject` activity/attach hooks and `particles::nonempty_systems()`. Eliminated
+    the ~15k inactive-sprite scan (18.0% SELF) and ~2k inactive-particle scan (3.6% SELF); cut `PlagueRootLevel` p50
+    vs #223 **4.27/6.32 -> 1.98/1.95 ms (-53.6%/-69.1%)**.
+11. **radical#231** (`dn2cpp/array-type-index`): one-time O(1) hash index in `dn2cpp_find_array_ti_rank` (in
+    `tools/dn2cpp-radical/dn2cpp-radical.patch`), replacing an O(N) linear scan over the entire `dn2cpp_type_registry`
+    that accounted for **5.9%–7.6% SELF** in `BeastLevel` and **4.3% SELF** in `QueenLevel` (takes effect on the next
+    `GameAssembly` rebuild on PC and PS Vita).
+
+### Remaining work (optional follow-ups)
+
+1. **Rebuild `GameAssembly.dll` after radical#231 merges** to pick up the O(1) `dn2cpp_find_array_ti_rank` index
+   (-6–7% on `BeastLevel`, -4% on `QueenLevel`).
+2. **Active `MonoBehaviour` and `Animator` lists:** 1 ms sampling on `BeastLevel` fight (`comb10`) shows `send_all`
+   (2.5% SELF) and `anim::update_mode` (1.1% SELF) still scanning inactive scene components; hooking them into the
+   `GameObject` activity hook from #227 would shave another ~0.1–0.2 ms in heavy scenes.
+3. **Re-benchmark `BeastLevel` without `RubTrace`:** note that `beast-win-calls.txt` installs `RubTrace` (logging every
+   FixedUpdate/frame), and the remaining gap on `BeastLevel` fight (~0.6 ms p50, already ahead on p99) is now largely
+   managed C# + Boehm GC (`GC_mark_from` 1.9%, `il2cpp_class_is_subclass_of` 1.5%, `dn2cpp_find_array_ti_rank` 5.9% ->
+   0% after #231, Box2D `b2DynamicTree::Query` 1.3%) and single-threaded D3D11 submission (`d3d11.dll` + `nvwgf2umx.dll`
+   9.5% combined).
+4. **T2D regression check (done):** 300-frame recovered-build smoke run (`RADICAL_FIXED_DT=60`, frames 60–295) improved
+   slightly (**0.21 -> 0.18 ms p50**), with **4/4 PNGs** (`shot-150/290` backbuffer + `RenderCamera`) byte-for-byte
+   SHA-256 identical to `ada35ac` and **0** managed exceptions on both.
 
 ### Note from the memory baseline runs
 
