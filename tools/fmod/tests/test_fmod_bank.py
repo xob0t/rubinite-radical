@@ -98,10 +98,11 @@ class FmodBankExporterTest(unittest.TestCase):
             master_ph1 = by_path["event:/2D/Music/Master_LevelBGM/Master_LevelBGM_PH1"]
             self.assertEqual(master_ph1["volume"], 0.0)
             self.assertEqual(master_ph1["placements"][0]["volume"], 0.0)
-            # Unautomated muted nested tracks retain their static -80 dB volume.
+            # Unautomated muted nested tracks (-80 dB) are pruned during export like muted single/multi instruments.
             focus = by_path["event:/2D/SoundEvents/Ruby/Focus/FocusItem_start"]
+            self.assertEqual(len(focus["placements"]), 2)
             self.assertEqual(focus["placements"][0]["volume"], 0.0)
-            self.assertEqual(focus["placements"][2]["volume"], -80.0)
+            self.assertTrue(all(pl["volume"] > -79.5 for pl in focus["placements"]))
 
     def test_fmod_runtime_shim_compiles_csharp5(self):
         csc = find_csc()
