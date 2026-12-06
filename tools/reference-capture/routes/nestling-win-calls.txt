@@ -1,0 +1,12 @@
+# TEST-ONLY: the nestling-win.txt route to a win. RubTrace every 3 frames, the warp to NestlingLevel (build index 22),
+# the player kept at full HP (God 2) from 1000. Three Focus + Critical Strike pushes launch the shelled egg into the
+# north lava ring (~2522, ShieldModeHurt) to start the fight; BossHp 190 at 3800 triggers ToFinal (~3962), then BossHp 1
+# and NearBoss 1 at 4600 let the route finish NestlingCore and execute it (ExecutionCutScene, ~7439-7785, unlocking
+# IsNestlingDefeated + NoTalismanChallenge and saving).
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 22
+frame 1000 call RubCompat.RubTrace God 2
+frame 3800 call RubCompat.RubTrace BossHp 190
+frame 4600 call RubCompat.RubTrace BossHp 1
+frame 4600 call RubCompat.RubTrace NearBoss 1

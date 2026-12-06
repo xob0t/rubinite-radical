@@ -1,0 +1,26 @@
+// Hidden/Amplify Color/Mask, passes 0 and 2 (Standard quality, Gamma, masked, no tonemapping;
+// pass 2 adds _Exposure for allowHDR cameras; matches the game's DXBC): trilinear LUT lookup in
+// _RgbTex blended over the source by 1 - _MaskTex.r. Alpha stays the source's.
+uniform sampler2D _MainTex;
+uniform sampler2D _MaskTex;
+uniform sampler2D _RgbTex;
+#ifdef HAS__Exposure
+uniform float _Exposure;
+#else
+#define _Exposure 1.0
+#endif
+float4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    float mask = 1.0 - tex2D(_MaskTex, texcoord.zw).r;
+    float4 c = tex2D(_MainTex, texcoord.xy);
+    float3 s = saturate(c.rgb * _Exposure);
+    float b = s.b * 31.0;
+    float f = frac(b);
+    float slice = b - f;
+    float2 uv0 = float2(slice * (32.0 / 1024.0) + s.r * (31.0 / 1024.0) + 0.5 / 1024.0,
+                        s.g * (31.0 / 32.0) + 0.5 / 32.0);
+    float2 uv1 = uv0 + float2(32.0 / 1024.0, 0.0);
+    float3 g0 = tex2D(_RgbTex, uv0).rgb;
+    float3 g1 = tex2D(_RgbTex, uv1).rgb;
+    float3 graded = g0 + f * (g1 - g0);
+    return float4(s + mask * (graded - s), c.a);
+}

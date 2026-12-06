@@ -24,6 +24,71 @@ says how. Every other figure was measured.
 - **26 MiB of physically contiguous memory (`phycont`) stays unused for the whole run, and CDRAM has 74 MiB free at
   TitleMenu.** Both are headroom that main memory could use.
 
+## Update (2026-12-06, Round 3): Vita heap right-sizing (`256 → 128 MiB`), gameplay sweep, and headroom budgets
+
+### Why `VITA_HEAP_MB = 256` fails on real hardware
+
+On real PS Vita hardware (extended memory mode, Radical `main` + `#271`), keeping `VITA_HEAP_MB = 256` leaves **51.0 MiB** of kernel user memory free at `start` (`39.0 MiB` after `engine init`), while `TitleMenu` only uses **53.6 MiB** of the C heap (**69.3 MiB** peak taken, **~187 MiB idle**). Once Boehm GC (`39.7 MiB`: `20.0 MiB` in `phycont` + `19.7 MiB` in user memory) and GXM LPDDR allocate at `TitleMenu`, kernel user memory hits **0.0 MiB** and GXM fails with:
+
+```
+W gxm      LPDDR: sceKernelAllocMemBlock(8160 KiB) failed: 0x80024302
+E gxm      out of LPDDR memory for 8160 KiB
+```
+
+### Measured Vita3K heap-size sweep across the four heaviest gameplay routes
+
+Built from Radical Round 2 + `main` (`#228` lazy shader variants included, ARMv7 dn2cpp, `--dn2cpp-trim-reflection`, `-O2`, incremental GC 3 ms slices, `--vita-test-controls`) and executed in Vita3K (`RADICAL_MEM_LOG=1`, `RADICAL_FIXED_DT=50`, 3,500 frames per run) using the real gameplay routes (`RubCompat.RubTrace.LoadLevel` + `play.txt` / `beast-fight.txt`, not bare `load-scene`):
+
+| Heap (`--vita-heap-mb`) | Route (3,500 fr, 0 exc) | Live objects | Peak C heap used | Peak C heap taken | C-heap arena headroom | Peak GC heap | Peak CDRAM | Peak LPDDR | Min Vita3K kernel user free | Min CDRAM free | Min `phycont` free |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 192 | `PlagueRootLevel` (`play.txt`) | **227,683** | 85.5 | 101.5 | 90.5 | 47.7 | 42.2 | 29.9 | 97.3 | 58.0 | 6.0 |
+| 192 | `NamelessChurch` (`play.txt`) | 153,551 | 78.3 | 85.8 | 106.2 | 48.1 | 34.1 | 25.9 | 101.4 | 58.0 | 6.0 |
+| 192 | `MirrorRoom` (`play.txt`) | 145,445 | 71.0 | 85.7 | 106.3 | 48.1 | 34.0 | 24.9 | 101.4 | 42.0 | 6.0 |
+| 192 | `BeastLevel` (`beast-fight.txt`) | 103,137 | 67.7 | 71.1 | 120.9 | 48.1 | 36.2 | 25.9 | 101.4 | 58.0 | 6.0 |
+| 144 | `PlagueRootLevel` (`play.txt`) | 227,683 | 85.7 | 101.7 | 42.3 | 47.6 | 42.2 | 29.9 | 145.4 | 58.0 | 6.0 |
+| **128** | **`PlagueRootLevel` (`play.txt`)** | **227,683** | **84.6** | **101.8** | **26.2** | **47.6** | **42.2** | **29.9** | **161.4** | **58.0** | **6.0** |
+| **128** | **`NamelessChurch` (`play.txt`)** | **153,551** | **78.3** | **82.2** | **45.8** | **47.6** | **34.1** | **25.9** | **165.4** | **58.0** | **6.0** |
+| **128** | **`MirrorRoom` (`play.txt`)** | **145,445** | **71.0** | **84.2** | **43.8** | **48.1** | **34.0** | **24.9** | **165.4** | **42.0** | **6.0** |
+| **128** | **`BeastLevel` (`beast-fight.txt`)** | **103,137** | **67.7** | **71.8** | **56.2** | **47.6** | **36.2** | **25.9** | **165.4** | **58.0** | **6.0** |
+| 112 | `PlagueRootLevel` (`play.txt`) | 227,683 | 85.4 | 99.0 | **13.0** *(below 16 MiB audio reserve)* | 47.7 | 42.2 | 29.9 | 177.3 | 58.0 | 6.0 |
+
+### Chosen default: `VITA_HEAP_MB = 128` and subsystem headroom budgets
+
+- **Why `128 MiB` (and not `112` or `144`):**
+  - `ClipAudio` yields read-ahead priming when `c_heap_free_bytes()` (`heap_size - mallinfo.arena`) drops below its `16 MiB` reserve (`runtime/audio/clip.cpp`). At `112 MiB`, `PlagueRootLevel` leaves only `13.0 MiB` of arena headroom (and only `~5 MiB` when combined with `#271`'s `+8 MiB` block cache).
+  - At **`128 MiB`**, all four heaviest gameplay routes pass 3,500 frames with 0 managed exceptions, 0 dry audio grains, and 0 stop-the-world full GC pauses (`p90` stop `3.46 ms`). Even `PlagueRootLevel` (`227,683` live objects) retains **26.2 MiB** of arena headroom (**43.4 MiB** used headroom) — still above the `16 MiB` audio reserve even with `#271`'s `+8 MiB` block cache (`~18 MiB` arena headroom before Round 3 C-heap cuts land, and `~29–39 MiB` after).
+  - Lowering `VITA_HEAP_MB` from `256 → 128` returns **+128 MiB** straight to real-console kernel user memory (`51.0 → 179.0 MiB` free at `start`).
+- **Subsystem memory budgets on real PS Vita (`VITA_HEAP_MB = 128`, *est.* from console `51.0 MiB` free at `256`):**
+  - **C heap (`newlib`):** **128.0 MiB** reserved. Worst-case gameplay (`PlagueRootLevel`): `84.6 MiB` used / `101.8 MiB` taken (`26.2 MiB` arena headroom).
+  - **Boehm GC heap:** Peaks at **47.6–48.1 MiB** across all four heaviest routes (`20.0 MiB` in `phycont` keeping the `6.0 MiB` reserve, plus `27.6–28.1 MiB` in kernel user memory). **Budget: 64 MiB** (`20 MiB` `phycont` + `44 MiB` kernel user, giving `+16 MiB` growth margin).
+  - **GXM LPDDR:** Peaks at **29.9 MiB** in `PlagueRootLevel` (`24.9–25.9 MiB` in `BeastLevel`/`NamelessChurch`/`MirrorRoom`). **Budget: 40 MiB** (kernel user, giving `+10 MiB` margin).
+  - **GXM CDRAM:** Peaks at **42.2 MiB** in `PlagueRootLevel` (`58.0 MiB` free); `MirrorRoom` reaches the lowest CDRAM free at **42.0 MiB**. **Budget: 70 MiB** of `112 MiB` total (keeping `>= 42 MiB` free).
+  - **Real-console kernel user free (*est.*) at `VITA_HEAP_MB = 128`:**
+    - `start`: `51.0 + 128.0 =` **~179.0 MiB** free.
+    - `TitleMenu`: `179.0 - 12.0 (engine init) - 19.7 (GC user) - 16.0 (LPDDR) =` **~131 MiB** free (vs `0.0 MiB` OOM at `256 MiB`).
+    - `PlagueRootLevel`: `179.0 - 12.0 (engine init) - 27.6 (GC user) - 29.9 (LPDDR) =` **~109.5 MiB** free (and still **~83 MiB** free even if GC and LPDDR simultaneously hit their `44 + 40 MiB` headroom budgets).
+
+### Round 3 attribution: what remains in the C heap (`55.8 MiB` at `TitleMenu`) and GC heap (`41.9 MiB` live)
+
+1. **C heap at `TitleMenu` (Vita3K frame 899 post-`#228`: `55.8 MiB` used / `57.7 MiB` taken):**
+   - Already tracked by `stats.cpp` (`36.5 MiB`): `objects` **13.33 MiB** (84,672 objs), `asset_index` **11.11 MiB** (728,172 objs across 104 files — **9.43 MiB / 84.9% is 51 eagerly-opened `level*` scene files with 0 external references**), `read_caches` **4.00 MiB**, `assets_tables` **2.50 MiB**, `object_tables` **1.93 MiB**, `asset_types` **1.60 MiB** (**~1.2 MiB from eagerly-opened `level*` files**), `schemas` **1.20 MiB**, `audio` **0.55 MiB**, `wrappers` **0.12 MiB**.
+   - Previously unattributed delta (`~19.3 MiB` Vita3K, measured directly on PC and scaled to ARM32):
+     - `ShaderData` (`56` shaders, `8,432` variants, `7,770` deferred): **9.08 MiB** on PC (`~7.5–8.5 MiB` Vita3K) — `ProgramVariant` structs (`5.34 MiB`), per-variant `Deferred` structs (`1.30 MiB`) + per-variant copied `std::vector<std::string> keyword_names` (`1.97 MiB`), plus compressed `ShaderBlob`s.
+     - `dn2cpp_radical` bridge (`il2cpp_init`): **5.08 MiB** on PC (**3.50 MiB** measured on Vita3K) — `9,436` `Il2CppClass` x `264 B` (`2.52 MiB` PC; only `278` are dynamic yet all carry inline `dyn_*` strings), `g_name_to_class` (`1.11 MiB` incl. `0.46 MiB` copied `.rodata` names), `g_ti_to_class` + `g_td_to_type` + `Il2CppType` (`1.17 MiB`).
+     - `Tilemap` (`tiles` + `index` hash map): **2.36 MiB** on PC (`~1.8 MiB` Vita3K) at `TitleMenu`.
+     - `texture_pack` / `texture_subst` manifest: **0.80 MiB** measured on Vita3K.
+     - `AnimatorRuntime`: **0.72 MiB** PC (`1,080` runtimes at `TitleMenu`) / **1.84 MiB** PC (`2,609` runtimes in `PlagueRootLevel`).
+     - `managed_fields` `FieldPlan` + callback cache: **0.60 MiB** PC (`TitleMenu`) / **0.74 MiB** PC (`PlagueRootLevel`).
+2. **Boehm GC live-object census (post full `GC_gcollect()` on PC):**
+   - `TitleMenu`: `55.16 MiB` total (`32.35 MiB` live marked, `17.22 MiB` free HBLKs, `5.40 MiB` unmarked slots).
+   - `PlagueRootLevel`: `63.16 MiB` total (`41.89 MiB` live marked, `15.24 MiB` free HBLKs, `5.79 MiB` unmarked slots).
+   - Over **80% of live GC bytes** is genuine game UI/TextMeshPro/font data (`UnityEngine.UI.Image` `3.81 MiB` + `UnityEvent`/`InvokableCallList`/`PersistentCallGroup` `~6.2 MiB`, `TextMeshProUGUI`/`RubyTextMeshProUGUI` + per-instance TMP stacks + 20k font glyphs `~10.6 MiB`, vertex/color arrays `~3.8 MiB`). Zero engine wrapper leaks (`managed.cpp` keep-alive table = `0.54 MiB`).
+   - Top generic engine-side GC cuts identified:
+     1. **Empty + duplicate serialized strings:** `7,917` empty `System.String` objects (`0.24 MiB` headers + `PTRFREE` buffers) + `21,189` duplicate non-empty strings (`~2.24 MiB`, e.g., `"UnityEngine.Object, UnityEngine"` x1,715, `"SetActive"` x872, I2.Loc metadata, `"Master.bank"` x597).
+     2. **Empty `T[]` / `List<T>` arrays:** `30,334` 0-length arrays in `PlagueRootLevel` (`0.92 MiB`; `20,214` `PersistentCall[]`, `4,319` `Material[]`, `2,205` `ParamRef[]`).
+
+---
+
 ## Update (2026-12-06): after Radical Round 1 & Round 2 (measured ARMv7 eboot & Vita3K)
 
 Engine-side cuts from Radical Round 1 (`#199`–`#217`, merged to `main`) and Round 2 (`#232`, `#235`, `#239`, `#241`, `#243`, stacked on `main` `10d56a0`, top of stack `28eb6bd`) were built into a real ARMv7 Vita VPK (`RUBI00001`, `--dn2cpp-trim-reflection`, `--vita-heap-mb 192`, `-O2`, incremental GC 3 ms slices, `--vita-test-controls`) and measured in Vita3K (`RADICAL_MEM_LOG=1`, `RADICAL_FIXED_DT=50`). Every eboot, relocation, PC, and Vita3K figure below is **measured directly**; only the console-derived free-memory translation (and full-gameplay additive delta on `PlagueRootLevel`) is marked *est.*

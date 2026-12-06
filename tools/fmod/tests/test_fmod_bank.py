@@ -85,6 +85,25 @@ class FmodBankExporterTest(unittest.TestCase):
                 self.assertIn(clip["channels"], (1, 2))
                 self.assertIsInstance(clip["stream"], bool)
 
+            # Volume automation replaces the target's static volume (not added on top of it).
+            by_path = {e["path"]: e for e in parsed["events"] if e["path"]}
+            title = by_path["event:/2D/Music/TitleMenu"]
+            self.assertEqual(title["placements"][1]["volume"], 0.0)
+            self.assertTrue(title["placements"][1]["automation"])
+            beast = by_path["event:/2D/Music/Beast_LevelBGM"]
+            self.assertEqual(beast["placements"][0]["volume"], 0.0)
+            self.assertTrue(beast["placements"][0]["automation"])
+            fei = by_path["event:/2D/Music/Fei_LevelBGM"]
+            self.assertEqual(fei["placements"][0]["volume"], 0.0)
+            master_ph1 = by_path["event:/2D/Music/Master_LevelBGM/Master_LevelBGM_PH1"]
+            self.assertEqual(master_ph1["volume"], 0.0)
+            self.assertEqual(master_ph1["placements"][0]["volume"], 0.0)
+            # Unautomated muted nested tracks (-80 dB) are pruned during export like muted single/multi instruments.
+            focus = by_path["event:/2D/SoundEvents/Ruby/Focus/FocusItem_start"]
+            self.assertEqual(len(focus["placements"]), 2)
+            self.assertEqual(focus["placements"][0]["volume"], 0.0)
+            self.assertTrue(all(pl["volume"] > -79.5 for pl in focus["placements"]))
+
     def test_fmod_runtime_shim_compiles_csharp5(self):
         csc = find_csc()
         managed = self.game_dir / "Rubinite_Data" / "Managed"

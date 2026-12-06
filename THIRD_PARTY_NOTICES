@@ -33,19 +33,28 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
   - The 2D Animation SpriteSkin stand-in (tools/downgrade/standins/SpriteSkin.cs):
       recovered/compat/spriteskin/SpriteSkin.cs (the skin table it reads and tools/spriteskin/skin_rules.py,
       which writes it, are new);
+  - Pinned Steam store artwork hashes for LiveArea (`port.toml` `[livearea.sources]`):
+      recovered/livearea.json;
   Planned MIT reuse in later milestones:
   - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
   - Vita menu & perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,
-    `Perf3`/`Perf4`/`Perf9`, `compat/Render.cs`, `scene_rules.py`, `font_rules.py`),
-    and LiveArea recipe;
+    `Perf3`/`Perf4`/`Perf9`, `compat/Render.cs`, `scene_rules.py`, `font_rules.py`);
   - Fight autoplay & measurement harness (`Autoplay.cs` with `Diag` stripped,
     `MultiRun.cs`, `GameSpeed.cs`, `SpeedRef.cs`, `Phases.cs`, `FrameCosts.cs`,
     `docs/performance.md` measurement protocol).
 
 ==============================================================================
+Crow Country Vita (https://github.com/xob0t/crow-country-vita, MIT, (c) 2026 xob0t)
+  Adapted standalone MIT design & code:
+  - Declarative Steam-store LiveArea recipe (`port.toml` `[livearea]`) and k-means palette
+    refinement (`tools/downgrade/livearea.py`): recovered/livearea.json, tools/rubinite_livearea.py.
+
+==============================================================================
 Terminator 2D: NO FATE on Radical (https://github.com/xob0t/t2d-radical, MIT, (c) 2026 xob0t)
   Adapted standalone MIT components:
-  - recovered/build.py and recovered/passes/Platform.cs structure.
+  - recovered/build.py, recovered/passes/Platform.cs structure, and LiveArea pipeline
+    integration (`tools/t2d_livearea.py`, `scripts/vita/build.py` `--vita-livearea` wiring):
+    tools/rubinite_livearea.py, recovered/build.py.
   (scripts/locate.py now loads Radical's shared tools/port_locate.py, and the IL repair engine is Radical's
   built-in tools/recovered/engine; neither is copied here.)
 ==============================================================================

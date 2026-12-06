@@ -1,0 +1,14 @@
+// Hidden/Amplify Color/BlendCache, pass 0 (matches the game's DXBC): blends _RgbTex toward
+// _LerpRgbTex by _LerpAmount into the blend cache render texture.
+uniform sampler2D _RgbTex;
+uniform sampler2D _LerpRgbTex;
+#ifdef HAS__LerpAmount
+uniform float _LerpAmount;
+#else
+#define _LerpAmount 0.0
+#endif
+float4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    float4 a = tex2D(_RgbTex, texcoord.xy);
+    float4 b = tex2D(_LerpRgbTex, texcoord.xy);
+    return a + _LerpAmount * (b - a);
+}

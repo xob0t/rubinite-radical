@@ -1,0 +1,11 @@
+# TEST-ONLY: the eyes-tree-win.txt route to a win and exit. RubTrace every 3 frames, the warp to EyesTreeLevel
+# (build index 20), the player kept at full HP (God 2) from 1000. After EyesTreeAppearCutscene (~1755), aimed attacks
+# fight EyesTree; BossHp 175 at 2200 exercises the later phase (Attack3/Attack5/KernalOut/ShootLazer), and BossHp 1
+# with ToExit 1 at 2800 finishes the boss, collects its drops, and takes BackPoint out of the arena.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.ToExit(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 20
+frame 1000 call RubCompat.RubTrace God 2
+frame 2200 call RubCompat.RubTrace BossHp 175
+frame 2800 call RubCompat.RubTrace BossHp 1
+frame 2800 call RubCompat.RubTrace ToExit 1

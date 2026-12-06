@@ -90,6 +90,8 @@ static class PassTestDriver
             // VideoRedirect: the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
+            int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
+            if (viSites != 3) throw new Exception("Expected 3 VitaInput sites on Assembly-CSharp, got " + viSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
@@ -109,6 +111,8 @@ static class PassTestDriver
             var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
             if (pinvokes.Count > 0)
                 throw new Exception("Written Assembly-CSharp still has P/Invokes: " + string.Join(", ", pinvokes.Select(m => m.FullName)));
+            if (RunPass("VitaInput(Assembly-CSharp, again)", check, VitaInput.Run) != 0)
+                throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
         }
 
         // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82)
@@ -116,6 +120,11 @@ static class PassTestDriver
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "UniTask.dll"), managed);
             int sites = RunPass("RubiniteFixes(UniTask)", mod, RubiniteFixes.Run);
             if (sites != 88) throw new Exception("Expected 88 sites on UniTask, got " + sites);
+            var vitaLog = new List<string>();
+            var vitaErr = new List<string>();
+            VitaInput.Run(mod, vitaLog, vitaErr);
+            if (vitaErr.Count == 0)
+                throw new Exception("VitaInput must report an error on a module lacking InputManager and ApplicationCore");
             mod.Write(Path.Combine(outDir, "UniTask.dll"));
         }
 
@@ -195,6 +204,8 @@ static class PassTestDriver
             if (sites < 16) throw new Exception("Expected >= 16 InControl stub sites, got " + sites);
             int fixSites = RunPass("RubiniteFixes(InControl)", mod, RubiniteFixes.Run);
             if (fixSites < 4) throw new Exception("Expected >= 4 lock elisions on InControl, got " + fixSites);
+            int vitaSites = RunPass("VitaInput(InControl)", mod, VitaInput.Run);
+            if (vitaSites != 4) throw new Exception("Expected 4 VitaInput sites on InControl, got " + vitaSites);
             string outPath = Path.Combine(outDir, "InControl.dll");
             mod.Write(outPath);
 
@@ -202,6 +213,11 @@ static class PassTestDriver
             var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
             if (pinvokes.Count > 0)
                 throw new Exception("Written InControl still has P/Invokes: " + pinvokes.Count);
+            TypeDefinition vitaDev = check.GetType("InControl.RubVitaInputDevice");
+            if (vitaDev == null || vitaDev.Methods.Count(m => m.Name == "Setup" || m.Name == "Update") != 2)
+                throw new Exception("Written InControl missing RubVitaInputDevice.Setup/Update");
+            if (RunPass("VitaInput(InControl, again)", check, VitaInput.Run) != 0)
+                throw new Exception("VitaInput on InControl must be idempotent");
         }
 
         // 5c. Assembly-CSharp-firstpass: Platform. I2.Loc's HTTP translation jobs are born Failed and
@@ -321,6 +337,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "FmodRedirect.cs"),
                 str(PASSES / "TextAnimatorEffects.cs"),
                 str(PASSES / "VideoRedirect.cs"),
+                str(PASSES / "VitaInput.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
@@ -376,6 +393,7 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
                 f"/r:{managed / 'UnityEngine.VideoModule.dll'}",
                 f"/r:{managed / 'UnityEngine.ImageConversionModule.dll'}",
+                f"/r:{managed / 'UnityEngine.InputLegacyModule.dll'}",
                 f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/r:{pp_dll}",
@@ -391,6 +409,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "PostFx.cs"),
                 str(compat_dir / "PostFxX.cs"),
                 str(compat_dir / "RubVideo.cs"),
+                str(compat_dir / "Pad.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")

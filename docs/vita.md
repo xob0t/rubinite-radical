@@ -14,8 +14,10 @@ Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget
 # the user's data, the FMOD events table (made from the install's banks) and the 6000.3.23f1 schema to the Vita host
 # (build identity check first)
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
-# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 256 for armv7)
+# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 and generates LiveArea art for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
+# standalone LiveArea generation or injection into an already-built VPK:
+RADICAL_ROOT=<radical> python -I tools/rubinite_livearea.py [--pack-vpk work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk]
 # run on Vita3K (instance 44 by default), holding the Data and typetrees versions stage.request names
 RADICAL_ROOT=<radical> python -I scripts/vita/run.py --frames 1000 --seconds 420 \
     --env RADICAL_RENDER_SHOT=700,850,999 --env RADICAL_FIXED_DT=1 --clear-saves
@@ -95,15 +97,16 @@ Texture2Ds, 1770 of them, in about 60 s (3 to 8 minutes with `--jobs 2`):
 RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py      # into work/textures/pack
 ```
 
-What each becomes is `tools/textures/rules.py`, rubinite-vita's measured rules (MIT, its commit `ab4b882`): at most
-1024 on the longer side, 512 for the finishing moves and the water splash; Alpha8 font atlases at most 2048, SILVER at
-1024 and NotJamOldStyle11 and Butler_Black at 512 (48 texels to an em); `smooth_factor`'s round trip for fades, glows
-and gradients (2, 4 or 8 times smaller than the measured image, RGBA8 at 4 and 8); DXT1, DXT1 with one-bit alpha
-(rubinite-vita's `binary_alpha`) or DXT5 by the game's own alpha, at powers of two with the asset's mips. This port's
-own: colour-grading LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red` shifted every colour
-of the title), and RGBA8 for anything under 4 texels on a side (`White1px`, the 4x1 palettes; D3D11 makes block
-textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB, which no Vita texture can hold) is A8 at 2048,
-4 MiB.
+What each becomes is `tools/textures/rules.py`, adapted from rubinite-vita's measured rules (MIT, its commit `ab4b882`):
+at most 2048 on the longer side for point-filtered pixel-art sprites, cutscenes and UI (`VITA_MAX_POINT_TEXTURE`), at
+most 1024 for bilinear textures (`VITA_MAX_TEXTURE`), 1024 for the finishing moves and the water splash; Alpha8 font
+atlases at most 2048, SILVER at 1024 and NotJamOldStyle11 and Butler_Black at 512 (48 texels to an em); `smooth_factor`'s
+round trip for fades, glows and gradients (2, 4 or 8 times smaller than the measured image, RGBA8 at 4 and 8); DXT1,
+DXT1 with one-bit alpha (rubinite-vita's `binary_alpha`) or DXT5 by the game's own alpha, at powers of two with the
+asset's mips. This port's own: colour-grading LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red`
+shifted every colour of the title), and RGBA8 for anything under 4 texels on a side (`White1px`, the 4x1 palettes; D3D11
+makes block textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB, which no Vita texture can hold) is A8 at
+2048, 4 MiB.
 
 ### Readable textures
 
@@ -158,7 +161,7 @@ game's file). Radical takes such an asset as the pack's only in data bound to th
 
 ### What the stager stages
 
-The pack: 52.9 MiB stored (LZ4), 256.5 MiB of texels (DXT1A 105.8, DXT5 98.0, DXT1 36.7, A8 12.3, RGBA8 3.8).
+The pack: 78.6 MiB stored (LZ4), 454.1 MiB of texels (DXT1A 193.2, DXT5 171.5, DXT1 72.5, A8 12.3, RGBA8 4.6).
 The stager leaves out what it stands in for and writes `radical-textures.required` (the manifest's SHA-256), so
 Radical runs that data only with that very pack:
 
@@ -170,8 +173,8 @@ Radical runs that data only with that very pack:
 | the video at the end of `resources.resource`, after its two AudioClips (`staging.json` "trimmed") | -58.9 |
 | the approved readable textures' inline texels, cut from 4 serialized files ("stripped") | -5.4 |
 | the FMOD banks no clip of the events table names (`Queen&King.bank`, `Master.strings.bank`) | -2.4 |
-| the pack and its marker | +53.2 |
-| **staged** | **747.0** (812.8 before) |
+| the pack and its marker | +78.9 |
+| **staged** | **772.7** (747.0 at 1024 cap) |
 
 The builder writes the cut copies (`stripped/`, `trimmed/`) beside the pack, and the stager sends them in place of the
 game's files after checking both against the SHA-256s the builder recorded. The video cut works because Radical reads
@@ -223,13 +226,17 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Shader Graphs/SecondMaskEmission` | `_Color` (linear to sRGB) times `_EmissionTex`, plus `_ThirdColor` times `_ThirdEmissionTex` when `_SecondTex` is on |
 | `AllIn1SpriteShader` `DISTORT_ON` (`ATLAS_ON`) | the distortion texture scrolled by `_Time`, offsetting the sprite's UV |
 | `BlendModes/SpriteDefault/Grab` pass 1 `BMDarken` | black at the sprite's alpha: Radical has no GrabPass, so on PC the DXBC reads `_GrabTexture` as 0 too |
-| `Hidden/Amplify Color/Mask` pass 18 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap) |
+| `Hidden/Amplify Color/Mask` passes 0, 2, 18, 20 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap), Standard (trilinear blue slice) and Mobile, with `_Exposure` on HDR passes 2/20 |
+| `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), Standard and Mobile |
 
-Stand-ins for the long tail, which the log names per variant: AllIn1's other effects draw the base sprite,
-BlendModes' other modes a normal blend, and Amplify Color's other passes copy the source. Not ported yet (no program:
-they draw nothing, one warning each at load): `UI/Fire`, `Shader Graphs/Fire`, `WaterCaustic`, `SpriteDissolve`,
-`SpriteBlur`, `SliceScreenFX`, the 2DxFX shaders, `TextMeshPro/Bitmap`, Amplify Color's other shaders, and the shader
-graphs' ShadowCaster passes (which Radical's UI draws on PC).
+Stand-ins for the long tail, which the log names per variant: AllIn1's other effects draw the base sprite (with
+`GRADIENT_ON` / `GRADIENT2COL_ON` / `RADIALGRADIENT_ON` implemented), BlendModes' other modes a normal blend, and
+`Hidden/Amplify Color/Mask`'s unused linear/dither/tonemapping passes (odd passes, 6–17, and 24–35) fall back to
+copying the source (`amplify-copy.frag.cg`); `Base`/`Blend`/`MaskBlend`/`ProcessOnly` implement Gamma passes 0, 2, 18,
+and 20 only (dither and tonemapping passes 6+ / 24+ are unused by Rubinite and not compiled). Not ported yet (no
+program: they draw nothing, one warning each at load): `UI/Fire`, `Shader Graphs/Fire`, `WaterCaustic`,
+`WaterShader`, `SpriteDissolve`, `SpriteBlur`, `SliceScreenFX`, the 2DxFX shaders, `TextMeshPro/Bitmap`,
+`DepthMask`/`DepthMaskBlend`, and the shader graphs' ShadowCaster passes (which Radical's UI draws on PC).
 
 ## Memory
 
@@ -245,3 +252,40 @@ RGBA8 at upload (GXM has no BC7, and its block formats need power-of-two sides),
 Vita3K on the Vita host (dynarmic JIT, lavapipe), `RADICAL_FIXED_DT=1`: frame 0 ends 57 s after the process starts, 37 s of it
 compiling 457 GXP programs with an empty shader cache (each run clears it by default), GameStartup's intro 44 ms p50 / 62 ms p99, TitleMenu (frames
 700-999) 132 ms p50 / 165 ms p99 of work. Console numbers will differ.
+
+## Input
+
+InControl has no Windows-platform profile for Radical's `"PS Vita"` joystick (its built-in Vita profile only loads on
+`PSM` / `PSP2OS`, and omits triggers), so without port wiring it falls back to `UnknownDevice` where holding any button
+flips `ApplicationCore` into dead `JoyStick` mode and breaks D-pad navigation.
+
+`recovered/passes/VitaInput.cs` and `recovered/compat/Pad.cs` attach a native `InControl.RubVitaInputDevice`
+(`PlayStationVita` style, 14 button controls with L/R mapped to both bumpers and triggers as `"L1"`/`"R1"` and Select as
+`"Share"`, plus left and right sticks) and disable `ApplicationCore`'s touch-to-keyboard switching while starting in
+`JoyStick` mode:
+
+- Active automatically on PS Vita (`Radical.Runtime.Target() == "vita"`), and on PC when joystick 1 is named `"PS Vita"`
+  before `InControlManager.OnEnable` (e.g. `frame -1 connect joystick1 "PS Vita"` in
+  `tools/reference-capture/routes/vita-pad-prologue.txt`).
+- `RUBINITE_VITA_PAD=1` or `0` forces the native Vita pad device on or off. The choice is evaluated once at InControl
+  startup.
+
+## LiveArea
+
+The PS Vita bubble icon, LiveArea background, start gate, and launch splash are declared in `recovered/livearea.json`
+and generated at build time by `tools/rubinite_livearea.py` from Rubinite's SHA-256-pinned Steam store artwork
+(app `1845250`: `library_600x900_2x.jpg`, `library_hero.jpg`, `logo_2x.png`, `capsule_616x353.jpg`, cached under
+`work/livearea-store/` and never committed). Outputs are quantized to 8-bit indexed PNGs with k-means palette refinement
+(`kmeans = 8`) and validated against Radical's `tools/web-builder/livearea.py`:
+
+- `sce_sys/icon0.png` (128x128 opaque): Ruby crop `[0, 255, 405, 660]` from `library.jpg`.
+- `sce_sys/livearea/contents/bg0.png` (840x500 opaque): crop `[700, 0, 1742, 620]` from `hero.jpg` (frames Ruby to the left of the centered start gate).
+- `sce_sys/livearea/contents/startup.png` (280x158 transparent `tRNS`): shadowed `logo_2x.png` at 0.92 scale.
+- `sce_sys/pic0.png` (960x544 opaque): cover crop from `capsule.jpg`.
+- `sce_sys/livearea/contents/template.xml`: Radical's `style="a1"` template.
+- `sce_sys/param.sfo`: `TITLE_ID=RUBI00001`, `TITLE=Rubinite`, `STITLE=Rubinite` (from `recovered/game-pack.json`'s
+  `vita` section).
+
+`recovered/build.py --arch armv7` generates `work/livearea/` and passes `--vita-livearea` automatically when building
+the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). For an already-built VPK,
+`python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates and injects the validated LiveArea set atomically.

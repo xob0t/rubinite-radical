@@ -3,9 +3,13 @@
 Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) recovered/build.py.
 
     python -I recovered/build.py --check-pins [--game <install>]
-    python -I recovered/build.py [options or stages forwarded to Radical's tools/recovered/build.py]
+    python -I recovered/build.py --export-livearea
+    python -I recovered/build.py [--no-livearea] [options or stages forwarded to Radical's tools/recovered/build.py]
 
 --pack and --work are owned by this wrapper (recovered/, work/) and refused if passed directly.
+For PS Vita VPK builds (--arch armv7 running the vpk stage), this wrapper automatically generates
+verified LiveArea artwork in work/livearea/ from recovered/livearea.json (tools/rubinite_livearea.py)
+and passes --vita-livearea unless --no-livearea or an explicit --vita-livearea is given.
 Before invoking Radical's pipeline, this wrapper verifies Radical's API via scripts/locate.py and records
 work/recovered/sources.json.
 """
@@ -23,6 +27,62 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 import locate  # noqa: E402
 
 RESERVED = ("pack", "work")
+LIVEAREA_DIR = locate.WORK / "livearea"
+KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
+_VALUE_OPTS = frozenset({
+    "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
+    "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
+    "--recovered", "--vita-host", "--vita-jobs", "--vita-heap-mb", "--vita-opt",
+    "--vita-gc-time-slice-ms", "--vita-livearea", "--vita-trophy", "--vita-shader-cache",
+})
+
+
+def _head(args):
+    return args[:args.index("--")] if "--" in args else args
+
+
+def _is_armv7(args):
+    head = _head(args)
+    return "--arch=armv7" in head or any(
+        a == "--arch" and i + 1 < len(head) and head[i + 1] == "armv7" for i, a in enumerate(head)
+    )
+
+
+def _has_opt(args, name):
+    flag = f"--{name}"
+    prefix = f"--{name}="
+    return any(a == flag or a.startswith(prefix) for a in _head(args))
+
+
+def _strip_flag(args, name):
+    flag = f"--{name}"
+    out = []
+    for i, a in enumerate(args):
+        if a == "--":
+            out.extend(args[i:])
+            break
+        if a == flag:
+            continue
+        out.append(a)
+    return out
+
+
+def _stages_in(args):
+    head = _head(args)
+    return [
+        a for i, a in enumerate(head)
+        if a in KNOWN_STAGES and (i == 0 or head[i - 1] not in _VALUE_OPTS)
+    ]
+
+
+def want_livearea(args):
+    """Whether this invocation should auto-generate and inject PS Vita LiveArea art."""
+    if not _is_armv7(args):
+        return False
+    if _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
+        return False
+    stages = _stages_in(args)
+    return (not stages) or ("vpk" in stages)
 
 
 def reserved(args):
@@ -41,10 +101,14 @@ def reserved(args):
 
 def needs(args):
     """The Radical APIs a build with these arguments uses: pipeline; port_helpers, since the pack names no
-    toolchain.engine and so gets Radical's built-in repair engine; vita_target for the PS Vita (--arch armv7)."""
-    own = args[:args.index("--")] if "--" in args else args
-    vita = "--arch=armv7" in own or any(a == "--arch" and b == "armv7" for a, b in zip(own, own[1:]))
-    return ("pipeline", "port_helpers") + (("vita_target",) if vita else ())
+    toolchain.engine and so gets Radical's built-in repair engine; vita_target for the PS Vita (--arch armv7);
+    web_builder when generating LiveArea art for a VPK."""
+    apis = ["pipeline", "port_helpers"]
+    if _is_armv7(args):
+        apis.append("vita_target")
+    if want_livearea(args):
+        apis.append("web_builder")
+    return tuple(apis)
 
 
 def load_manifest():
@@ -122,10 +186,24 @@ def export_video_stills(game_dir):
     return video_rules.export(Path(game_dir), locate.WORK / "video")["summary"]
 
 
-# The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). Rubinite's full game fills 192 MiB in
-# TitleMenu (dn2cpp's metadata and the asset database take 58 MiB before the first scene, TitleMenu's scene, UI and
-# decoded textures the rest: 180 MiB in use at frame 999 on Vita3K), and the extended memory mode leaves room for 256.
-VITA_HEAP_MB = 256
+def export_livearea(radical_root, out_dir=LIVEAREA_DIR, *, force=False):
+    """Generates verified PS Vita LiveArea art in `out_dir` from recovered/livearea.json."""
+    for p in (str(Path(radical_root) / "tools" / "web-builder"), str(HERE.parent / "tools")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import rubinite_livearea  # noqa: E402
+    rubinite_livearea.build_livearea(out_dir=Path(out_dir), force=force)
+    return Path(out_dir)
+
+
+# The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). After Radical's Round 1 & Round 2
+# memory cuts, keeping 256 MiB leaves ~187 MiB of C heap idle at TitleMenu while starving kernel user memory
+# (51 MiB free at start on console -> 0 MiB free and GXM LPDDR 0x80024302 OOM once GC + LPDDR allocate).
+# Measured across the four heaviest gameplay routes in Vita3K (3,500 frames each, 0 managed exceptions),
+# PlagueRootLevel (227,683 live objects) peaks at 84.6 MiB used / 101.8 MiB taken. 128 MiB leaves 26.2 MiB of
+# arena headroom (above ClipAudio's 16 MiB read-ahead reserve) and returns +128 MiB to kernel user memory
+# (~131 MiB console free at TitleMenu, ~109 MiB in PlagueRootLevel). See docs/vita-memory-budget.md.
+VITA_HEAP_MB = 128
 
 
 def with_vita_heap(args):
@@ -207,8 +285,22 @@ def main(argv=None):
         if not args:
             return
 
+    if "--export-livearea" in _head(args):
+        args = _strip_flag(args, "export-livearea")
+        radical_root = locate.radical(needs=("web_builder", "port_helpers"), exe=False)
+        out_dir = export_livearea(radical_root)
+        print(f"exported LiveArea art: {out_dir}")
+        if not args:
+            return
+
+    do_livearea = want_livearea(args)
+    api_needs = needs(args)
+    args = _strip_flag(args, "no-livearea")
     args = with_vita_heap(args)
-    radical_root = locate.radical(needs=needs(args), exe=False)
+    radical_root = locate.radical(needs=api_needs, exe=False)
+    if do_livearea:
+        la_dir = export_livearea(radical_root)
+        args = ["--vita-livearea", str(la_dir)] + args
     env = dict(os.environ)
     p = locate.port(required=False)
     if p is not None:

@@ -1,0 +1,4 @@
+# TEST-ONLY calls for vita-pad-prologue.txt: installs RubTrace every 30 frames to log scene, controller type,
+# player position, and pause timeScale.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i)"
+frame 2 call RubCompat.RubTrace Install 30
