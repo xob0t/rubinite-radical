@@ -224,13 +224,17 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Shader Graphs/SecondMaskEmission` | `_Color` (linear to sRGB) times `_EmissionTex`, plus `_ThirdColor` times `_ThirdEmissionTex` when `_SecondTex` is on |
 | `AllIn1SpriteShader` `DISTORT_ON` (`ATLAS_ON`) | the distortion texture scrolled by `_Time`, offsetting the sprite's UV |
 | `BlendModes/SpriteDefault/Grab` pass 1 `BMDarken` | black at the sprite's alpha: Radical has no GrabPass, so on PC the DXBC reads `_GrabTexture` as 0 too |
-| `Hidden/Amplify Color/Mask` pass 18 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap) |
+| `Hidden/Amplify Color/Mask` passes 0, 2, 18, 20 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap), Standard (trilinear blue slice) and Mobile, with `_Exposure` on HDR passes 2/20 |
+| `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), Standard and Mobile |
 
-Stand-ins for the long tail, which the log names per variant: AllIn1's other effects draw the base sprite,
-BlendModes' other modes a normal blend, and Amplify Color's other passes copy the source. Not ported yet (no program:
-they draw nothing, one warning each at load): `UI/Fire`, `Shader Graphs/Fire`, `WaterCaustic`, `SpriteDissolve`,
-`SpriteBlur`, `SliceScreenFX`, the 2DxFX shaders, `TextMeshPro/Bitmap`, Amplify Color's other shaders, and the shader
-graphs' ShadowCaster passes (which Radical's UI draws on PC).
+Stand-ins for the long tail, which the log names per variant: AllIn1's other effects draw the base sprite (with
+`GRADIENT_ON` / `GRADIENT2COL_ON` / `RADIALGRADIENT_ON` implemented), BlendModes' other modes a normal blend, and
+`Hidden/Amplify Color/Mask`'s unused linear/dither/tonemapping passes (odd passes, 6–17, and 24–35) fall back to
+copying the source (`amplify-copy.frag.cg`); `Base`/`Blend`/`MaskBlend`/`ProcessOnly` implement Gamma passes 0, 2, 18,
+and 20 only (dither and tonemapping passes 6+ / 24+ are unused by Rubinite and not compiled). Not ported yet (no
+program: they draw nothing, one warning each at load): `UI/Fire`, `Shader Graphs/Fire`, `WaterCaustic`,
+`WaterShader`, `SpriteDissolve`, `SpriteBlur`, `SliceScreenFX`, the 2DxFX shaders, `TextMeshPro/Bitmap`,
+`DepthMask`/`DepthMaskBlend`, and the shader graphs' ShadowCaster passes (which Radical's UI draws on PC).
 
 ## Memory
 
