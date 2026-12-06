@@ -1,0 +1,4 @@
+# TEST-ONLY: story-tutorial.txt's state trace. RubTrace every 15 frames (RUB_TRACE lines: the tutorial step, its
+# counters, the dialogue and cutscene); no warp and no fight hooks.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i)"
+frame 2 call RubCompat.RubTrace Install 15
