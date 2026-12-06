@@ -1,0 +1,84 @@
+// TextMeshPro/Bitmap vertex program (from the game's DXBC): pixel-snapped bitmap glyph quads
+// with vertex offset, _FaceColor tint, _FaceTex_ST, and soft-clip mask rect for UNITY_UI_CLIP_RECT.
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS_glstate_matrix_projection
+uniform float4 glstate_matrix_projection[4];
+#endif
+#ifdef HAS__ScreenParams
+uniform float4 _ScreenParams;
+#else
+#define _ScreenParams float4(960.0, 544.0, 1.00104, 1.00184)
+#endif
+#ifdef HAS__FaceTex_ST
+uniform float4 _FaceTex_ST;
+#else
+#define _FaceTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__FaceColor
+uniform float4 _FaceColor;
+#else
+#define _FaceColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__VertexOffsetX
+uniform float _VertexOffsetX;
+#else
+#define _VertexOffsetX 0.0
+#endif
+#ifdef HAS__VertexOffsetY
+uniform float _VertexOffsetY;
+#else
+#define _VertexOffsetY 0.0
+#endif
+#ifdef HAS__ClipRect
+uniform float4 _ClipRect;
+#else
+#define _ClipRect float4(-32767.0, -32767.0, 32767.0, 32767.0)
+#endif
+#ifdef HAS__MaskSoftnessX
+uniform float _MaskSoftnessX;
+#else
+#define _MaskSoftnessX 0.0
+#endif
+#ifdef HAS__MaskSoftnessY
+uniform float _MaskSoftnessY;
+#else
+#define _MaskSoftnessY 0.0
+#endif
+#ifdef HAS__UIMaskSoftnessX
+uniform float _UIMaskSoftnessX;
+#else
+#define _UIMaskSoftnessX 0.0
+#endif
+#ifdef HAS__UIMaskSoftnessY
+uniform float _UIMaskSoftnessY;
+#else
+#define _UIMaskSoftnessY 0.0
+#endif
+
+void main(float4 position : POSITION, float4 color : COLOR, float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
+          out float4 o_position : POSITION, out float4 o_color : COLOR0, out float4 o_uv : TEXCOORD0,
+          out float4 o_mask : TEXCOORD1) {
+    float2 screen = max(_ScreenParams.xy, float2(1.0, 1.0));
+    float2 vert = position.xy + float2(_VertexOffsetX, _VertexOffsetY) + (position.w * 0.5) / screen;
+    float4 w = unity_ObjectToWorld[0] * vert.x + unity_ObjectToWorld[1] * vert.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+               unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    float2 halfScreen = screen * 0.5;
+    c.xy = round((c.xy / c.w) * halfScreen) / halfScreen * c.w;
+    o_position = c;
+    o_color = color * _FaceColor;
+    o_uv = float4(uv0, uv1 * _FaceTex_ST.xy + _FaceTex_ST.zw);
+
+    float4 cr = clamp(_ClipRect, -2e10, 2e10);
+    o_mask.xy = vert * 2.0 - cr.xy - cr.zw;
+#ifdef HAS_glstate_matrix_projection
+    float2 projScale = abs(screen * float2(glstate_matrix_projection[0].x, glstate_matrix_projection[1].y));
+#else
+    float2 projScale = screen;
+#endif
+    float2 pixSize = c.w / max(projScale, float2(1e-5, 1e-5));
+    float2 soft = max(float2(_MaskSoftnessX, _MaskSoftnessY), float2(_UIMaskSoftnessX, _UIMaskSoftnessY));
+    o_mask.zw = 0.25 / max(soft * 0.25 + abs(pixSize), float2(1e-5, 1e-5));
+}

@@ -1,0 +1,88 @@
+// Hovl/Particles/AddTrail fragment program (from the game's DXBC): gradient-coloured ribbon trail
+// eroded by scrolling _Noise and _MainTexture with optional _Usedark colour modulation.
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__StartColor
+uniform float4 _StartColor;
+#else
+#define _StartColor float4(1.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__EndColor
+uniform float4 _EndColor;
+#else
+#define _EndColor float4(1.0, 1.0, 0.0, 1.0)
+#endif
+#ifdef HAS__Colorrange
+uniform float _Colorrange;
+#else
+#define _Colorrange 1.0
+#endif
+#ifdef HAS__Colorpower
+uniform float _Colorpower;
+#else
+#define _Colorpower 1.0
+#endif
+#ifdef HAS__Emission
+uniform float _Emission;
+#else
+#define _Emission 2.0
+#endif
+#ifdef HAS__Usedark
+uniform float _Usedark;
+#else
+#define _Usedark 1.0
+#endif
+#ifdef HAS__SpeedMainTexUVNoiseZW
+uniform float4 _SpeedMainTexUVNoiseZW;
+#else
+#define _SpeedMainTexUVNoiseZW float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__MainTexture_ST
+uniform float4 _MainTexture_ST;
+#else
+#define _MainTexture_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Noise_ST
+uniform float4 _Noise_ST;
+#else
+#define _Noise_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Mask
+uniform float _Mask;
+#else
+#define _Mask 0.0
+#endif
+#ifdef HAS__Maskpower
+uniform float _Maskpower;
+#else
+#define _Maskpower 10.0
+#endif
+uniform sampler2D _MainTexture;
+uniform sampler2D _Noise;
+
+float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
+    float tCol = min(pow(max(uv.x * _Colorrange, 1e-5), _Colorpower), 1.0);
+    float3 rgb = lerp(_StartColor.rgb, _EndColor.rgb, tCol) * color.rgb * _Emission;
+
+    float2 uvNoise = uv.xy * _Noise_ST.xy + _Noise_ST.zw + _SpeedMainTexUVNoiseZW.zw * _Time.y;
+    float3 noise = tex2D(_Noise, uvNoise).rgb;
+
+    float omx = 1.0 - uv.x;
+    float omy = 1.0 - uv.y;
+    float edge = clamp(pow(max(omx, 1e-5), 0.8), 0.2, 0.6);
+    float3 n = saturate(noise + edge - uv.x);
+
+    float2 uvMain = uv.xy * _MainTexture_ST.xy + _MainTexture_ST.zw + _SpeedMainTexUVNoiseZW.xy * _Time.y + uv.z;
+    float3 mainTex = tex2D(_MainTexture, uvMain).rgb * color.a;
+    float3 m = n * mainTex;
+
+    float maskY = omy * omx * uv.y * 6.0;
+    float maskX = 1.0 + _Mask * (uv.x * _Maskpower - 1.0);
+    float maskVal = saturate(maskX * maskY);
+
+    float3 modRgb = lerp(float3(1.0, 1.0, 1.0), m * maskVal, _Usedark);
+    return float4(rgb * modRgb, maskVal * m.r);
+}

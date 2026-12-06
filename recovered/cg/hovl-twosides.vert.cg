@@ -1,0 +1,33 @@
+// Hovl/Particles/Blend_TwoSides pass 0 vertex program (from the game's DXBC): transforms
+// position, world normal, world position, dual ST UVs, and vertex colour.
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_WorldToObject[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS__texcoord_ST
+uniform float4 _texcoord_ST;
+#else
+#define _texcoord_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__tex4coord_ST
+uniform float4 _tex4coord_ST;
+#else
+#define _tex4coord_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+
+void main(float4 position : POSITION, float3 normal : NORMAL, float4 texcoord : TEXCOORD0, float4 color : COLOR,
+          out float4 o_position : POSITION, out float2 o_uv0 : TEXCOORD0, out float4 o_uv1 : TEXCOORD1,
+          out float3 o_normal : TEXCOORD2, out float3 o_wpos : TEXCOORD3, out float4 o_color : COLOR0) {
+    float4 w = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+    o_position = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+                 unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    o_wpos = unity_ObjectToWorld[0].xyz * position.x + unity_ObjectToWorld[1].xyz * position.y +
+             unity_ObjectToWorld[2].xyz * position.z + unity_ObjectToWorld[3].xyz * position.w;
+    o_uv0 = texcoord.xy * _texcoord_ST.xy + _texcoord_ST.zw;
+    o_uv1 = float4(texcoord.xy * _tex4coord_ST.xy + _tex4coord_ST.zw, texcoord.zw);
+    float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
+                       dot(normal, unity_WorldToObject[1].xyz),
+                       dot(normal, unity_WorldToObject[2].xyz));
+    o_normal = normalize(wn);
+    o_color = color;
+}

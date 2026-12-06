@@ -1,0 +1,16 @@
+// Shader Graphs/ShadowInWaterShader fragment program (from the game's DXBC): _Tex tinted by
+// _Color and masked by _MaskTex.r * _Tex.a.
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+uniform sampler2D _Tex;
+uniform sampler2D _MaskTex;
+
+float4 main(float4 uv : TEXCOORD0) : COLOR {
+    float4 m = tex2D(_MaskTex, uv.xy);
+    float4 t = tex2D(_Tex, uv.xy);
+    float4 tc = t * _Color;
+    return float4(tc.rgb, m.r * t.a * tc.a);
+}

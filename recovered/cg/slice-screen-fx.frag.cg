@@ -1,0 +1,33 @@
+// Shader Graphs/SliceScreenFX pass 0 fragment program (matches the game's DXBC):
+// scales UV around 0.5 by 1/_Scale plus _Offset, samples _MainTex, tints RGB by lin->sRGB _Color.
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Scale
+uniform float2 _Scale;
+#else
+#define _Scale float2(1.54, 1.0)
+#endif
+#ifdef HAS__Offset
+uniform float2 _Offset;
+#else
+#define _Offset float2(0.0, 0.0)
+#endif
+
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return float3(c.x <= 0.003131 ? lo.x : hi.x,
+                  c.y <= 0.003131 ? lo.y : hi.y,
+                  c.z <= 0.003131 ? lo.z : hi.z);
+}
+
+float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+    float2 invS = 1.0 / max(abs(_Scale), float2(1e-4, 1e-4)) * float2(_Scale.x < 0.0 ? -1.0 : 1.0, _Scale.y < 0.0 ? -1.0 : 1.0);
+    float2 uv = texcoord.xy * invS + (invS - 1.0) * -0.5 + _Offset;
+    float4 t = tex2D(_MainTex, uv);
+    return float4(lin_to_srgb(_Color.rgb) * t.rgb, t.a);
+}

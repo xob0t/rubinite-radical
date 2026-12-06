@@ -1,0 +1,34 @@
+// Shader Graphs/MaskEmission fragment program (from the game's DXBC): _MainTex plus
+// _EmissionTex.r * lin_to_srgb(_Color) * _EmissionValue, alpha scaled by _Opacity.
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(0.8019, 0.3762, 0.087, 0.0)
+#endif
+#ifdef HAS__Opacity
+uniform float _Opacity;
+#else
+#define _Opacity 1.0
+#endif
+#ifdef HAS__EmissionValue
+uniform float _EmissionValue;
+#else
+#define _EmissionValue 0.0
+#endif
+uniform sampler2D _MainTex;
+uniform sampler2D _EmissionTex;
+
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return float3(c.x <= 0.003131 ? lo.x : hi.x,
+                  c.y <= 0.003131 ? lo.y : hi.y,
+                  c.z <= 0.003131 ? lo.z : hi.z);
+}
+
+float4 main(float4 uv : TEXCOORD0) : COLOR {
+    float em = tex2D(_EmissionTex, uv.xy).r;
+    float4 t = tex2D(_MainTex, uv.xy);
+    float3 rgb = lin_to_srgb(_Color.rgb) * em * _EmissionValue + t.rgb;
+    return float4(rgb, t.a * _Opacity);
+}

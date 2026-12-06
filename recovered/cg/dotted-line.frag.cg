@@ -1,0 +1,71 @@
+// Shader Graphs/DottedLine fragment program (from the game's DXBC): animated dashed/dotted bar
+// with SDF rectangle mask and analytic fwidth anti-aliasing.
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__BackgroundColor
+uniform float4 _BackgroundColor;
+#else
+#define _BackgroundColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Amount
+uniform float _Amount;
+#else
+#define _Amount 1.0
+#endif
+#ifdef HAS__BackGroundFillAlpha
+uniform float _BackGroundFillAlpha;
+#else
+#define _BackGroundFillAlpha 0.0
+#endif
+#ifdef HAS__FillAlpha
+uniform float _FillAlpha;
+#else
+#define _FillAlpha 0.0
+#endif
+#ifdef HAS__Mask
+uniform float _Mask;
+#else
+#define _Mask 0.0
+#endif
+#ifdef HAS__LineLength
+uniform float _LineLength;
+#else
+#define _LineLength 1.0
+#endif
+#ifdef HAS__Width
+uniform float _Width;
+#else
+#define _Width 0.2
+#endif
+#ifdef HAS__MoveBool
+uniform float _MoveBool;
+#else
+#define _MoveBool 0.0
+#endif
+
+float4 main(float4 uv : TEXCOORD0) : COLOR {
+    float2 p = uv.xy + float2((1.0 - _Mask) * _LineLength * 0.5, 0.0);
+    p = p * 2.0 - 1.0;
+    float2 d = abs(p) - float2(_LineLength, 1.0);
+    float2 fw = max(abs(ddx(d)) + abs(ddy(d)), float2(1e-5, 1e-5));
+    float2 rect = saturate(1.0 - d / fw);
+    float rectMask = min(rect.x, rect.y);
+
+    float t = (_MoveBool != 0.0) ? _Time.y : 0.0;
+    float dash = abs(frac(-_Amount * uv.x + t) * 2.0 - 1.0) - _Width;
+    float dfw = max(abs(ddx(dash)) + abs(ddy(dash)), 1e-5);
+    float dashMask = saturate(1.0 - dash / dfw);
+
+    float fg = saturate(dashMask - _FillAlpha);
+    float bg = saturate(1.0 - dashMask + _FillAlpha);
+    float4 col = float4(fg * _Color.rgb, fg * _BackGroundFillAlpha) + _BackgroundColor * bg;
+    return col * rectMask;
+}

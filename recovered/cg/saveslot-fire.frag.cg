@@ -1,0 +1,168 @@
+// Shader Graphs/SaveSlot_FrameEffect_NGPlus pass 0 fragment program (SGX543-friendly adaptation of DXBC):
+// procedural pixel-art flame for NG+ save slot frames, with 3-octave periodic pure-ALU value noise,
+// alpha clip at 0.5, optional UNITY_UI_CLIP_RECT, and premultiplied UI output.
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__ProjectionParams
+uniform float4 _ProjectionParams;
+#else
+#define _ProjectionParams float4(1.0, 0.3, 1000.0, 0.001)
+#endif
+#ifdef HAS__ScreenParams
+uniform float4 _ScreenParams;
+#else
+#define _ScreenParams float4(960.0, 544.0, 1.00104, 1.00184)
+#endif
+#ifdef HAS__NoiseScale
+uniform float2 _NoiseScale;
+#else
+#define _NoiseScale float2(1.0, 1.0)
+#endif
+#ifdef HAS__DistortionStrength
+uniform float _DistortionStrength;
+#else
+#define _DistortionStrength 1.0
+#endif
+#ifdef HAS__FireBottomOffset
+uniform float _FireBottomOffset;
+#else
+#define _FireBottomOffset 1.3
+#endif
+#ifdef HAS__YStretch
+uniform float _YStretch;
+#else
+#define _YStretch 1.0
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 0.6115, 0.0, 1.0)
+#endif
+#ifdef HAS__Seed
+uniform float _Seed;
+#else
+#define _Seed 100.0
+#endif
+#ifdef HAS__PixelateAmount
+uniform float _PixelateAmount;
+#else
+#define _PixelateAmount 50.0
+#endif
+#ifdef HAS__Angle
+uniform float _Angle;
+#else
+#define _Angle 0.0
+#endif
+#ifdef HAS__Size
+uniform float2 _Size;
+#else
+#define _Size float2(0.55, 0.8)
+#endif
+#ifdef HAS__Scale
+uniform float2 _Scale;
+#else
+#define _Scale float2(1.0, 1.0)
+#endif
+#ifdef HAS__Offset
+uniform float2 _Offset;
+#else
+#define _Offset float2(0.0, 0.0)
+#endif
+#ifdef HAS__CircleMaskOffset
+uniform float2 _CircleMaskOffset;
+#else
+#define _CircleMaskOffset float2(0.0, 0.0)
+#endif
+#ifdef HAS__Speed
+uniform float _Speed;
+#else
+#define _Speed -0.5
+#endif
+#ifdef UNITY_UI_CLIP_RECT
+#ifdef HAS__ClipRect
+uniform float4 _ClipRect;
+#else
+#define _ClipRect float4(-32767.0, -32767.0, 32767.0, 32767.0)
+#endif
+#endif
+
+float vnoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float2 ix = frac((i.x + float2(0.0, 1.0)) * 0.00390625);
+    float2 iy = frac((i.y + float2(0.0, 1.0)) * 0.00390625);
+    float2 bx = frac(ix * 37.719 + 0.173);
+    float2 by = frac(iy * 59.371 + 0.317);
+    float4 x4 = bx.xyxy;
+    float4 y4 = by.xxyy;
+    float4 h = frac((x4 + y4) * (x4 * 19.31 + y4 * 31.73 + 11.17));
+    float2 r = lerp(h.xz, h.yw, u.x);
+    return lerp(r.x, r.y, u.y);
+}
+
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return float3(c.x <= 0.003131 ? lo.x : hi.x,
+                  c.y <= 0.003131 ? lo.y : hi.y,
+                  c.z <= 0.003131 ? lo.z : hi.z);
+}
+
+float4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, float4 color : COLOR0) : COLOR {
+    float2 invScale = 1.0 / max(_Scale, float2(0.0001, 0.0001));
+    float2 baseOff = (invScale - 1.0) * float2(-0.5, 2.0) + _Offset;
+    float2 uv = uv0.xy * invScale + baseOff;
+    float pix = max(_PixelateAmount, 1.0);
+    uv = floor(uv * pix) / pix;
+    float2 c = uv - float2(0.5, 0.5);
+    float rad = _Angle * 0.017444;
+    float s = sin(rad);
+    float cs = cos(rad);
+    uv = float2(c.x * cs + c.y * s, -c.x * s + c.y * cs) + float2(0.5, 0.5);
+
+    float sy = (_ProjectionParams.x < 0.0) ? (_ScreenParams.y - wpos.y) : wpos.y;
+    float2 sp = float2(wpos.x, sy) / max(_ScreenParams.xy, float2(1.0, 1.0));
+    float screenPhase = (((sp.x - sp.y) + 1.0) * 1.111111 - 0.66) * 0.8;
+    float seedZ = 0.0;
+#ifndef UNITY_UI_CLIP_RECT
+    seedZ = uv1.z;
+#endif
+    float t = _Time.y + seedZ + _Seed + color.x + screenPhase;
+    float tx = frac(_Time.y * _Speed * 8.5 * 0.00390625) * 256.0;
+    float ty = frac(t * -4.25 * 0.00390625) * 256.0;
+    float2 np8 = uv * _NoiseScale * 8.5 + float2(tx, ty);
+    float n = vnoise(np8) * 0.5 + vnoise(np8 * 2.0) * 0.25 + vnoise(np8 * 4.0) * 0.125;
+    float dist = (n - 0.8) * _DistortionStrength * pow(max(uv.y, 0.0001), _FireBottomOffset);
+
+    float2 p = float2(uv.x, uv.y * _YStretch + dist);
+    float g = saturate(1.0 - p.y);
+    float g2 = g * g;
+    float band = floor(g2 * 4.5) * 0.333333;
+
+    float2 ed = (float2(p.x, g2) * 2.0 - 1.0) / max(_Size, float2(0.0001, 0.0001));
+    float el = length(ed);
+    float ew = max(abs(ddx(el)) + abs(ddy(el)), 0.0001);
+    float emask = saturate((1.0 - el) / ew);
+
+    float2 cd = (uv + _CircleMaskOffset) * 2.0 - 1.0;
+    float cl = length(cd * 0.5);
+    float cw = max(abs(ddx(cl)) + abs(ddy(cl)), 0.0001);
+    float cmask = saturate((1.0 - cl) / cw);
+
+    float fadeTop = 1.0 - pow(max(uv0.y, 0.0001), 3.03);
+    float alpha = emask * cmask * fadeTop;
+    if (alpha < 0.5) discard;
+
+    float va = floor(color.a * 255.0 + 0.5) / 255.0;
+    float4 outC = float4(lin_to_srgb(_Color.rgb) * band, alpha) * float4(color.rgb, va);
+#ifdef UNITY_UI_CLIP_RECT
+    float4 cr = clamp(_ClipRect, float4(-2e10, -2e10, -2e10, -2e10), float4(2e10, 2e10, 2e10, 2e10));
+    float2 m = saturate((cr.zw - cr.xy - abs(uv1.xy)) * uv1.zw);
+    outC.a *= m.x * m.y;
+#endif
+    return float4(outC.rgb * outC.a, outC.a);
+}

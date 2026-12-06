@@ -1,0 +1,7 @@
+// Focus/Particles/Alpha Blended (Instanced) fragment program (from the game's DXBC):
+// simple textured alpha-blended particle tinted by vertex colour.
+uniform sampler2D _MainTex;
+
+float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0) : COLOR {
+    return tex2D(_MainTex, texcoord) * color;
+}
