@@ -222,19 +222,26 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Sprites/SpriteHDR` | Sprites/Default's behaviour (the DXBC is the same) |
 | `Shader Graphs/ColorGradient` | the gradient along `_Direction`, `_Tilling`/1000, `_Offset`, `_PixelStep` steps (the light shafts) |
 | `Shader Graphs/SecondMaskEmission` | `_Color` (linear to sRGB) times `_EmissionTex`, plus `_ThirdColor` times `_ThirdEmissionTex` when `_SecondTex` is on |
-| `AllIn1SpriteShader` `DISTORT_ON` (`ATLAS_ON`) | the distortion texture scrolled by `_Time`, offsetting the sprite's UV |
+| `AllIn1SpriteShader` `DISTORT_ON` (`ATLAS_ON`) | the distortion texture scrolled by `_Time`, offsetting the sprite's UV, plus `GREYSCALE_ON`, `HITEFFECT_ON`, `OUTBASE_ON`/`ONLYOUTLINE_ON`, `GLOW_ON`, `FADE_ON`, `PREMULTIPLYALPHA_ON` |
 | `BlendModes/SpriteDefault/Grab` pass 1 `BMDarken` | black at the sprite's alpha: Radical has no GrabPass, so on PC the DXBC reads `_GrabTexture` as 0 too |
 | `Hidden/Amplify Color/Mask` passes 0, 2, 18, 20 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap), Standard (trilinear blue slice) and Mobile, with `_Exposure` on HDR passes 2/20 |
 | `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), Standard and Mobile |
+| `Shader Graphs/WaterShader` pass 0 | SGX543-friendly procedural caustics + `_MainColour` + shoreline foam over `_MainTex` tile mask |
+| `Shader Graphs/Fire` pass 0 | procedural pixel-art campfire flame (3-octave float noise, ellipse+circle SDF, 3-band brightness, linear-to-sRGB `_Color`) |
+| `2DxFX_Extra_Shaders/ColorOnly` pass 0 | solid `_Color` masked by `_MainTex` alpha (character silhouettes for `LightMaskCamera` / `MaskCamera`) |
+| `Alpha Masked/Sprites Alpha Masked - World Coords`, `Unlit Alpha Masked - World Coords` pass 0 | world-space `_AlphaTex` mask clip/multiply for `ToJ.Mask` FocusAiming cone |
+| `Particles/Standard Unlit` pass 1 | vertex-colored unlit particle shader with alpha clip / premultiply / soft-add modes |
+| `Shader Graphs/SpriteBlur` pass 0 | 5-tap separable-style sprite blur |
 
 Stand-ins for the long tail, which the log names per variant: AllIn1's other effects draw the base sprite (with
-`GRADIENT_ON` / `GRADIENT2COL_ON` / `RADIALGRADIENT_ON` implemented), BlendModes' other modes a normal blend, and
+`GRADIENT_ON` / `GRADIENT2COL_ON` / `RADIALGRADIENT_ON`, `GREYSCALE_ON`, `HITEFFECT_ON`, `OUTBASE_ON` /
+`ONLYOUTLINE_ON`, `GLOW_ON`, `FADE_ON`, and `PREMULTIPLYALPHA_ON` implemented), BlendModes' other modes a normal blend, and
 `Hidden/Amplify Color/Mask`'s unused linear/dither/tonemapping passes (odd passes, 6–17, and 24–35) fall back to
 copying the source (`amplify-copy.frag.cg`); `Base`/`Blend`/`MaskBlend`/`ProcessOnly` implement Gamma passes 0, 2, 18,
 and 20 only (dither and tonemapping passes 6+ / 24+ are unused by Rubinite and not compiled). Not ported yet (no
-program: they draw nothing, one warning each at load): `UI/Fire`, `Shader Graphs/Fire`, `WaterCaustic`,
-`WaterShader`, `SpriteDissolve`, `SpriteBlur`, `SliceScreenFX`, the 2DxFX shaders, `TextMeshPro/Bitmap`,
-`DepthMask`/`DepthMaskBlend`, and the shader graphs' ShadowCaster passes (which Radical's UI draws on PC).
+program: they draw nothing, one warning each at load): `UI/Fire`, `WaterCaustic`,
+`SpriteDissolve`, `SliceScreenFX`, other 2DxFX shaders (`AL/Color`, `Brightness`, `Distortion`, `DoodleDraw`, `LiquidWave`), `TextMeshPro/Bitmap`,
+`DepthMask`/`DepthMaskBlend`, `TrailShader`, `Particles/Standard Surface`, and the shader graphs' ShadowCaster passes (which Radical's UI draws on PC).
 
 ## Memory
 
