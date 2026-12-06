@@ -1,0 +1,306 @@
+# TEST-ONLY story route (RADICAL_INPUT_SCRIPT), with story-calls.txt: New Game from the TitleMenu through Intro and
+# Prologue into TutorialLevel, then its lessons as far as they're scripted. Run with RADICAL_FIXED_DT=50, a fresh run
+# folder each time (a run folder keeps its save). Built on tutorial-start.txt (its keys up to 16185 are that route's).
+#   683     TitleMenu; Return at 1000/1250/1500: Start Game, the empty slot, Normal Mode
+#   1528    Intro (cutscene), 5402 Prologue (walk), 11405 TutorialLevel
+#   ~13800  Roy's first dialogue (E next to him, E pages), the "open training area" cutscene, S and D into the area
+#   ~16300  lesson 1 (TutorialMovement): eight attacks aimed at the dummy (attack 5/5), then a dash every 28 frames
+#           beside it, alternating left and right, so dashes land in its attack windows: a dodge counts only while the
+#           dummy attacks and the player is dashing (dodge 3/3 by ~17600)
+#   ~18000  back to Roy (A, W, a short A tap to face him, E), his lines paged with E; then D, S, D into the area again
+#   ~19000  lesson 2 (TutorialFocus): its pages paged with E; Focus (right mouse) held on the dummy, step 1 ticked
+#           (~20100). The route stops there: the next step ("approach the enemy to reveal the Critical Strike
+#           Indicator") isn't scripted yet (walking D/W past the dummy reset the lesson's flags).
+frame 1000 down Return
+frame 1003 up Return
+frame 1250 down Return
+frame 1253 up Return
+frame 1500 down Return
+frame 1503 up Return
+frame 8634 down A
+frame 9234 up A
+frame 9334 down W
+frame 11799 up W
+frame 11899 down Return
+frame 11902 up Return
+frame 12049 down Return
+frame 12052 up Return
+frame 12199 down Return
+frame 12202 up Return
+frame 12349 down Return
+frame 12352 up Return
+frame 12499 down Return
+frame 12502 up Return
+frame 12649 down Return
+frame 12652 up Return
+frame 12799 down Return
+frame 12802 up Return
+frame 12949 down Return
+frame 12952 up Return
+frame 13099 down Return
+frame 13102 up Return
+frame 13249 down Return
+frame 13252 up Return
+frame 13399 down Return
+frame 13402 up Return
+frame 13549 down Return
+frame 13552 up Return
+frame 13699 down Return
+frame 13702 up Return
+frame 13805 down D
+frame 13807 up D
+frame 13835 down E
+frame 13838 up E
+frame 13865 down D
+frame 13867 up D
+frame 13895 down E
+frame 13898 up E
+frame 13925 down D
+frame 13927 up D
+frame 13955 down E
+frame 13958 up E
+frame 13985 down D
+frame 13987 up D
+frame 14015 down E
+frame 14018 up E
+frame 14045 down D
+frame 14047 up D
+frame 14075 down E
+frame 14078 up E
+frame 14105 down D
+frame 14107 up D
+frame 14135 down E
+frame 14138 up E
+frame 14165 down D
+frame 14167 up D
+frame 14195 down E
+frame 14198 up E
+frame 14225 down D
+frame 14227 up D
+frame 14255 down E
+frame 14258 up E
+frame 14285 down D
+frame 14287 up D
+frame 14315 down E
+frame 14318 up E
+frame 14345 down D
+frame 14347 up D
+frame 14375 down E
+frame 14378 up E
+frame 14405 down D
+frame 14407 up D
+frame 14435 down E
+frame 14438 up E
+frame 14465 down D
+frame 14467 up D
+frame 14495 down E
+frame 14498 up E
+frame 14525 down D
+frame 14527 up D
+frame 14555 down E
+frame 14558 up E
+frame 14585 down D
+frame 14587 up D
+frame 14615 down E
+frame 14618 up E
+frame 14645 down D
+frame 14647 up D
+frame 14675 down E
+frame 14678 up E
+frame 14705 down D
+frame 14707 up D
+frame 14735 down E
+frame 14738 up E
+frame 14765 down D
+frame 14767 up D
+frame 14795 down E
+frame 14798 up E
+frame 14825 down D
+frame 14827 up D
+frame 14855 down E
+frame 14858 up E
+frame 14885 down D
+frame 14887 up D
+frame 14915 down E
+frame 14918 up E
+frame 14945 down D
+frame 14947 up D
+frame 14975 down E
+frame 14978 up E
+frame 16005 down S
+frame 16035 up S
+frame 16040 down D
+frame 16185 up D
+frame 16400 mouse 869 588
+frame 16420 mousedown 0
+frame 16423 mouseup 0
+frame 16450 mousedown 0
+frame 16453 mouseup 0
+frame 16480 mousedown 0
+frame 16483 mouseup 0
+frame 16510 mousedown 0
+frame 16513 mouseup 0
+frame 16540 mousedown 0
+frame 16543 mouseup 0
+frame 16570 mousedown 0
+frame 16573 mouseup 0
+frame 16600 mousedown 0
+frame 16603 mouseup 0
+frame 16630 mousedown 0
+frame 16633 mouseup 0
+frame 16700 down D
+frame 16702 tap Space 3
+frame 16712 up D
+frame 16728 down A
+frame 16730 tap Space 3
+frame 16740 up A
+frame 16756 down D
+frame 16758 tap Space 3
+frame 16768 up D
+frame 16784 down A
+frame 16786 tap Space 3
+frame 16796 up A
+frame 16812 down D
+frame 16814 tap Space 3
+frame 16824 up D
+frame 16840 down A
+frame 16842 tap Space 3
+frame 16852 up A
+frame 16868 down D
+frame 16870 tap Space 3
+frame 16880 up D
+frame 16896 down A
+frame 16898 tap Space 3
+frame 16908 up A
+frame 16924 down D
+frame 16926 tap Space 3
+frame 16936 up D
+frame 16952 down A
+frame 16954 tap Space 3
+frame 16964 up A
+frame 16980 down D
+frame 16982 tap Space 3
+frame 16992 up D
+frame 17008 down A
+frame 17010 tap Space 3
+frame 17020 up A
+frame 17036 down D
+frame 17038 tap Space 3
+frame 17048 up D
+frame 17064 down A
+frame 17066 tap Space 3
+frame 17076 up A
+frame 17092 down D
+frame 17094 tap Space 3
+frame 17104 up D
+frame 17120 down A
+frame 17122 tap Space 3
+frame 17132 up A
+frame 17148 down D
+frame 17150 tap Space 3
+frame 17160 up D
+frame 17176 down A
+frame 17178 tap Space 3
+frame 17188 up A
+frame 17204 down D
+frame 17206 tap Space 3
+frame 17216 up D
+frame 17232 down A
+frame 17234 tap Space 3
+frame 17244 up A
+frame 17260 down D
+frame 17262 tap Space 3
+frame 17272 up D
+frame 17288 down A
+frame 17290 tap Space 3
+frame 17300 up A
+frame 17316 down D
+frame 17318 tap Space 3
+frame 17328 up D
+frame 17344 down A
+frame 17346 tap Space 3
+frame 17356 up A
+frame 17372 down D
+frame 17374 tap Space 3
+frame 17384 up D
+frame 17400 down A
+frame 17402 tap Space 3
+frame 17412 up A
+frame 17428 down D
+frame 17430 tap Space 3
+frame 17440 up D
+frame 17456 down A
+frame 17458 tap Space 3
+frame 17468 up A
+frame 17484 down D
+frame 17486 tap Space 3
+frame 17496 up D
+frame 17512 down A
+frame 17514 tap Space 3
+frame 17524 up A
+frame 17540 down D
+frame 17542 tap Space 3
+frame 17552 up D
+frame 17568 down A
+frame 17570 tap Space 3
+frame 17580 up A
+frame 17596 down D
+frame 17598 tap Space 3
+frame 17608 up D
+frame 17624 down A
+frame 17626 tap Space 3
+frame 17636 up A
+frame 17652 down D
+frame 17654 tap Space 3
+frame 17664 up D
+frame 17680 down A
+frame 17682 tap Space 3
+frame 17692 up A
+frame 17708 down D
+frame 17710 tap Space 3
+frame 17720 up D
+frame 17736 down A
+frame 17738 tap Space 3
+frame 17748 up A
+frame 17764 down D
+frame 17766 tap Space 3
+frame 17776 up D
+frame 17792 down A
+frame 17794 tap Space 3
+frame 17804 up A
+frame 18000 down A
+frame 18094 up A
+frame 18110 down W
+frame 18145 up W
+frame 18160 down A
+frame 18162 up A
+frame 18190 tap E 3
+frame 18340 tap E 3
+frame 18490 tap E 3
+frame 18640 tap E 3
+frame 18790 tap E 3
+frame 18940 tap E 3
+frame 19090 tap E 3
+frame 19240 tap E 3
+frame 19390 tap E 3
+frame 19540 tap E 3
+frame 19690 tap E 3
+frame 18700 down D
+frame 18722 up D
+frame 18730 down S
+frame 18760 up S
+frame 18770 down D
+frame 18920 up D
+frame 19700 mouse 1660 760
+frame 19720 mousedown 1
+frame 19820 mouseup 1
+frame 19860 mousedown 1
+frame 19960 mouseup 1
+frame 20000 mousedown 1
+frame 20100 mouseup 1
+frame 20140 mousedown 1
+frame 20240 mouseup 1
+frame 20280 mousedown 1
+frame 20380 mouseup 1
+frame 20420 mousedown 1
+frame 20520 mouseup 1
