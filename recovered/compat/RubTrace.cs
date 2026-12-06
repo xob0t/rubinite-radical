@@ -26,9 +26,11 @@
 //                          the player is kept at its ExecutionInteractItem (the player's transform) until a cutscene
 //                          plays (the execution), so Execute (E) reaches it wherever and whenever the fight ended (a long fight
 //                          doesn't replay to the frame);
-//   RubTrace.ToExit(1)     (allowlist "RubCompat.RubTrace.ToExit(i)"): once the level's exit after a boss fight (the
-//                          BackPoint InteractItem) is active and no cutscene plays, the player is put at it until a
-//                          cutscene plays (the way out), so Interact (E) reaches it wherever the fight ended.
+//   RubTrace.ToExit(1)     (allowlist "RubCompat.RubTrace.ToExit(i)"): leaves the arena after a boss fight. While
+//                          drops are on the ground (DropItemManager.getableItems, which the exit waits for), the
+//                          player's center is put on the first one (where it is taken); once the level's exit (the BackPoint InteractItem) is
+//                          active and no cutscene plays, at the exit, until a cutscene plays (the way out), so Interact
+//                          (E) reaches it wherever the fight ended.
 // The trace line says whether that exit is on (exit=on|off) when the level has one.
 //
 // RUBINITE_TRACE_EXACT=1 adds a RUB_DET line every FixedUpdate and frame: full-precision times, positions, velocities
@@ -150,6 +152,20 @@ namespace RubCompat
                 PlayerCore pl = null;
                 try { pl = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null; } catch (Exception) { }
                 InteractItem exit = Exit();
+                var drops = GamePlayCore.Instance != null && GamePlayCore.Instance.dropItemManager != null
+                    ? GamePlayCore.Instance.dropItemManager.getableItems : null;
+                if (pl != null && exit != null && !exit.gameObject.activeInHierarchy && drops != null && drops.Count > 0 &&
+                    drops[0] != null && !CutscenePlaying())
+                {
+                    // A drop is taken within 0.2 of the player's center (IGetableItem.Process): put the center on it.
+                    Vector3 c = pl.center != null ? pl.center.position : pl.transform.position;
+                    Vector2 gap = (Vector2)(drops[0].transform.position - c);
+                    if (gap.magnitude > 0.1f)
+                    {
+                        Debug.Log("RUB_TRACE TEST-ONLY to exit: the player put on drop " + drops[0].name + " (" + drops.Count + " left) at f=" + Time.frameCount);
+                        pl.transform.position += new Vector3(gap.x, gap.y, 0f);
+                    }
+                }
                 if (pl != null && exit != null && exit.gameObject.activeInHierarchy)
                 {
                     if (CutscenePlaying())
