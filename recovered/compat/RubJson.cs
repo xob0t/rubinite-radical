@@ -8,12 +8,16 @@
 //   6. GameFlagBase<float>.Data
 //   7. GameFlagBase<string>.Data
 //
+// Serializes directly into a pooled char[] buffer (zero intermediate StringBuilder/Stack/Int32.ToString garbage)
+// and parses fixed property keys & integers in-place without Substring allocations.
+//
 // Copyright (c) 2026 xob0t (MIT License).
 
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Threading;
 
 namespace RubCompat
 {
@@ -22,6 +26,11 @@ namespace RubCompat
         // Matches Newtonsoft.Json.Formatting underlying int values (None = 0, Indented = 1).
         public const int FormattingNone = 0;
         public const int FormattingIndented = 1;
+
+        const int MaxPooledChars = 512 * 1024;
+        const string HexDigits = "0123456789abcdef";
+
+        static char[] s_pooledChars;
 
         // ---------------------------------------------------------------- public entry points
 
@@ -49,51 +58,80 @@ namespace RubCompat
 
         public static string SerializeGameData(GameData value, bool indented = true)
         {
-            var w = new Writer(indented);
-            WriteGameData(w, value);
-            return w.ToString();
+            var w = new Writer(indented, 256);
+            try
+            {
+                WriteGameData(ref w, value);
+                return w.Finish();
+            }
+            finally { w.Dispose(); }
         }
 
         public static string SerializeSettingData(SettingData value, bool indented = true)
         {
-            var w = new Writer(indented);
-            WriteSettingData(w, value);
-            return w.ToString();
+            var w = new Writer(indented, 2048);
+            try
+            {
+                WriteSettingData(ref w, value);
+                return w.Finish();
+            }
+            finally { w.Dispose(); }
         }
 
         public static string SerializeFlagsBundle(DataSaver.FlagsBundle value, bool indented = true)
         {
-            var w = new Writer(indented);
-            WriteFlagsBundle(w, value);
-            return w.ToString();
+            // A 495-flag bundle serializes to ~56 KiB; start at 64 KiB chars so it never reallocates.
+            var w = new Writer(indented, 65536);
+            try
+            {
+                WriteFlagsBundle(ref w, value);
+                return w.Finish();
+            }
+            finally { w.Dispose(); }
         }
 
         public static string SerializeBoolFlagData(GameFlagBase<bool>.Data value, bool indented = true)
         {
-            var w = new Writer(indented);
-            WriteBoolFlagData(w, value);
-            return w.ToString();
+            var w = new Writer(indented, 256);
+            try
+            {
+                WriteBoolFlagData(ref w, value);
+                return w.Finish();
+            }
+            finally { w.Dispose(); }
         }
 
         public static string SerializeIntFlagData(GameFlagBase<int>.Data value, bool indented = true)
         {
-            var w = new Writer(indented);
-            WriteIntFlagData(w, value);
-            return w.ToString();
+            var w = new Writer(indented, 256);
+            try
+            {
+                WriteIntFlagData(ref w, value);
+                return w.Finish();
+            }
+            finally { w.Dispose(); }
         }
 
         public static string SerializeFloatFlagData(GameFlagBase<float>.Data value, bool indented = true)
         {
-            var w = new Writer(indented);
-            WriteFloatFlagData(w, value);
-            return w.ToString();
+            var w = new Writer(indented, 256);
+            try
+            {
+                WriteFloatFlagData(ref w, value);
+                return w.Finish();
+            }
+            finally { w.Dispose(); }
         }
 
         public static string SerializeStringFlagData(GameFlagBase<string>.Data value, bool indented = true)
         {
-            var w = new Writer(indented);
-            WriteStringFlagData(w, value);
-            return w.ToString();
+            var w = new Writer(indented, 256);
+            try
+            {
+                WriteStringFlagData(ref w, value);
+                return w.Finish();
+            }
+            finally { w.Dispose(); }
         }
 
         public static GameData DeserializeGameData(string json)
@@ -182,7 +220,7 @@ namespace RubCompat
 
         // ---------------------------------------------------------------- DTO writers
 
-        static void WriteGameData(Writer w, GameData d)
+        static void WriteGameData(ref Writer w, GameData d)
         {
             if (d == null) { w.Null(); return; }
             w.BeginObject();
@@ -191,20 +229,20 @@ namespace RubCompat
             w.EndObject();
         }
 
-        static void WriteSettingData(Writer w, SettingData d)
+        static void WriteSettingData(ref Writer w, SettingData d)
         {
             if (d == null) { w.Null(); return; }
             w.BeginObject();
             w.Prop("lastSaveNumber"); w.Int(d.lastSaveNumber);
-            w.Prop("audioSetting"); WriteAudioSettingData(w, d.audioSetting);
-            w.Prop("gameSettingData"); WriteGameSettingData(w);
-            w.Prop("controllerRebindData"); WriteControllerRebindData(w, d.controllerRebindData);
-            w.Prop("graphicData"); WriteGraphicData(w, d.graphicData);
+            w.Prop("audioSetting"); WriteAudioSettingData(ref w, d.audioSetting);
+            w.Prop("gameSettingData"); WriteGameSettingData(ref w);
+            w.Prop("controllerRebindData"); WriteControllerRebindData(ref w, d.controllerRebindData);
+            w.Prop("graphicData"); WriteGraphicData(ref w, d.graphicData);
             w.Prop("personalBestRecords"); w.String(d.personalBestRecords);
             w.EndObject();
         }
 
-        static void WriteAudioSettingData(Writer w, AudioSettingData a)
+        static void WriteAudioSettingData(ref Writer w, AudioSettingData a)
         {
             w.BeginObject();
             w.Prop("masterVolume"); w.Float(a.masterVolume);
@@ -213,13 +251,13 @@ namespace RubCompat
             w.EndObject();
         }
 
-        static void WriteGameSettingData(Writer w)
+        static void WriteGameSettingData(ref Writer w)
         {
             w.BeginObject();
             w.EndObject();
         }
 
-        static void WriteControllerRebindData(Writer w, ControllerRebindData c)
+        static void WriteControllerRebindData(ref Writer w, ControllerRebindData c)
         {
             w.BeginObject();
             w.Prop("controlBindingData_Joystick"); w.String(c.controlBindingData_Joystick);
@@ -229,7 +267,7 @@ namespace RubCompat
             w.EndObject();
         }
 
-        static void WriteGraphicData(Writer w, GraphicData g)
+        static void WriteGraphicData(ref Writer w, GraphicData g)
         {
             w.BeginObject();
             w.Prop("isFullScreen"); w.Bool(g.isFullScreen);
@@ -245,7 +283,7 @@ namespace RubCompat
             w.EndObject();
         }
 
-        static void WriteFlagsBundle(Writer w, DataSaver.FlagsBundle b)
+        static void WriteFlagsBundle(ref Writer w, DataSaver.FlagsBundle b)
         {
             if (b == null) { w.Null(); return; }
             w.BeginObject();
@@ -259,7 +297,7 @@ namespace RubCompat
                 foreach (KeyValuePair<string, GameFlagBase<bool>.Data> kv in b.bools)
                 {
                     w.Prop(kv.Key);
-                    WriteBoolFlagData(w, kv.Value);
+                    WriteBoolFlagData(ref w, kv.Value);
                 }
                 w.EndObject();
             }
@@ -272,7 +310,7 @@ namespace RubCompat
                 foreach (KeyValuePair<string, GameFlagBase<int>.Data> kv in b.ints)
                 {
                     w.Prop(kv.Key);
-                    WriteIntFlagData(w, kv.Value);
+                    WriteIntFlagData(ref w, kv.Value);
                 }
                 w.EndObject();
             }
@@ -285,7 +323,7 @@ namespace RubCompat
                 foreach (KeyValuePair<string, GameFlagBase<float>.Data> kv in b.floats)
                 {
                     w.Prop(kv.Key);
-                    WriteFloatFlagData(w, kv.Value);
+                    WriteFloatFlagData(ref w, kv.Value);
                 }
                 w.EndObject();
             }
@@ -298,7 +336,7 @@ namespace RubCompat
                 foreach (KeyValuePair<string, GameFlagBase<string>.Data> kv in b.strings)
                 {
                     w.Prop(kv.Key);
-                    WriteStringFlagData(w, kv.Value);
+                    WriteStringFlagData(ref w, kv.Value);
                 }
                 w.EndObject();
             }
@@ -306,7 +344,7 @@ namespace RubCompat
             w.EndObject();
         }
 
-        static void WriteBoolFlagData(Writer w, GameFlagBase<bool>.Data d)
+        static void WriteBoolFlagData(ref Writer w, GameFlagBase<bool>.Data d)
         {
             w.BeginObject();
             w.Prop("currentValue"); w.Bool(d.currentValue);
@@ -314,7 +352,7 @@ namespace RubCompat
             w.EndObject();
         }
 
-        static void WriteIntFlagData(Writer w, GameFlagBase<int>.Data d)
+        static void WriteIntFlagData(ref Writer w, GameFlagBase<int>.Data d)
         {
             w.BeginObject();
             w.Prop("currentValue"); w.Int(d.currentValue);
@@ -322,7 +360,7 @@ namespace RubCompat
             w.EndObject();
         }
 
-        static void WriteFloatFlagData(Writer w, GameFlagBase<float>.Data d)
+        static void WriteFloatFlagData(ref Writer w, GameFlagBase<float>.Data d)
         {
             w.BeginObject();
             w.Prop("currentValue"); w.Float(d.currentValue);
@@ -330,7 +368,7 @@ namespace RubCompat
             w.EndObject();
         }
 
-        static void WriteStringFlagData(Writer w, GameFlagBase<string>.Data d)
+        static void WriteStringFlagData(ref Writer w, GameFlagBase<string>.Data d)
         {
             w.BeginObject();
             w.Prop("currentValue"); w.String(d.currentValue);
@@ -349,10 +387,11 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "saveNumber")) d.saveNumber = r.ReadInt();
-                else if (Eq(key, "playtime")) d.playtime = r.ReadInt();
+                if (r.KeyEquals(ks, kl, ke, "saveNumber")) d.saveNumber = r.ReadInt();
+                else if (r.KeyEquals(ks, kl, ke, "playtime")) d.playtime = r.ReadInt();
                 else r.SkipValue();
             }
             return d;
@@ -367,14 +406,15 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "lastSaveNumber")) d.lastSaveNumber = r.ReadInt();
-                else if (Eq(key, "audioSetting")) d.audioSetting = r.TryNull() ? default(AudioSettingData) : ReadAudioSettingData(ref r);
-                else if (Eq(key, "gameSettingData")) { if (!r.TryNull()) r.SkipValue(); d.gameSettingData = default(GameSettingData); }
-                else if (Eq(key, "controllerRebindData")) d.controllerRebindData = r.TryNull() ? default(ControllerRebindData) : ReadControllerRebindData(ref r);
-                else if (Eq(key, "graphicData")) d.graphicData = r.TryNull() ? default(GraphicData) : ReadGraphicData(ref r);
-                else if (Eq(key, "personalBestRecords")) d.personalBestRecords = r.ReadNullableString();
+                if (r.KeyEquals(ks, kl, ke, "lastSaveNumber")) d.lastSaveNumber = r.ReadInt();
+                else if (r.KeyEquals(ks, kl, ke, "audioSetting")) d.audioSetting = r.TryNull() ? default(AudioSettingData) : ReadAudioSettingData(ref r);
+                else if (r.KeyEquals(ks, kl, ke, "gameSettingData")) { if (!r.TryNull()) r.SkipValue(); d.gameSettingData = default(GameSettingData); }
+                else if (r.KeyEquals(ks, kl, ke, "controllerRebindData")) d.controllerRebindData = r.TryNull() ? default(ControllerRebindData) : ReadControllerRebindData(ref r);
+                else if (r.KeyEquals(ks, kl, ke, "graphicData")) d.graphicData = r.TryNull() ? default(GraphicData) : ReadGraphicData(ref r);
+                else if (r.KeyEquals(ks, kl, ke, "personalBestRecords")) d.personalBestRecords = r.ReadNullableString();
                 else r.SkipValue();
             }
             return d;
@@ -389,11 +429,12 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "masterVolume")) a.masterVolume = r.ReadFloat();
-                else if (Eq(key, "BGMVolume")) a.BGMVolume = r.ReadFloat();
-                else if (Eq(key, "SEVolume")) a.SEVolume = r.ReadFloat();
+                if (r.KeyEquals(ks, kl, ke, "masterVolume")) a.masterVolume = r.ReadFloat();
+                else if (r.KeyEquals(ks, kl, ke, "BGMVolume")) a.BGMVolume = r.ReadFloat();
+                else if (r.KeyEquals(ks, kl, ke, "SEVolume")) a.SEVolume = r.ReadFloat();
                 else r.SkipValue();
             }
             return a;
@@ -408,12 +449,13 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "controlBindingData_Joystick")) c.controlBindingData_Joystick = r.ReadNullableString();
-                else if (Eq(key, "controlBindingData_Keyboard")) c.controlBindingData_Keyboard = r.ReadNullableString();
-                else if (Eq(key, "controlBindingData_Unknown")) c.controlBindingData_Unknown = r.ReadNullableString();
-                else if (Eq(key, "enableVibration")) c.enableVibration = r.ReadBool();
+                if (r.KeyEquals(ks, kl, ke, "controlBindingData_Joystick")) c.controlBindingData_Joystick = r.ReadNullableString();
+                else if (r.KeyEquals(ks, kl, ke, "controlBindingData_Keyboard")) c.controlBindingData_Keyboard = r.ReadNullableString();
+                else if (r.KeyEquals(ks, kl, ke, "controlBindingData_Unknown")) c.controlBindingData_Unknown = r.ReadNullableString();
+                else if (r.KeyEquals(ks, kl, ke, "enableVibration")) c.enableVibration = r.ReadBool();
                 else r.SkipValue();
             }
             return c;
@@ -430,15 +472,16 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "isFullScreen")) g.isFullScreen = r.ReadBool();
-                else if (Eq(key, "resolutionIndex")) g.resolutionIndex = r.ReadInt();
-                else if (Eq(key, "deckResolutionIndex")) g.deckResolutionIndex = r.ReadNullableInt();
-                else if (Eq(key, "vSyncEnable")) g.vSyncEnable = r.ReadBool();
-                else if (Eq(key, "frameRateMode")) g.frameRateMode = ReadNullableFrameRateMode(ref r);
-                else if (Eq(key, "showTalismanIcon")) g.showTalismanIcon = r.ReadBool();
-                else if (Eq(key, "graphicQuality")) g.graphicQuality = ReadNullableGraphicQuality(ref r);
+                if (r.KeyEquals(ks, kl, ke, "isFullScreen")) g.isFullScreen = r.ReadBool();
+                else if (r.KeyEquals(ks, kl, ke, "resolutionIndex")) g.resolutionIndex = r.ReadInt();
+                else if (r.KeyEquals(ks, kl, ke, "deckResolutionIndex")) g.deckResolutionIndex = r.ReadNullableInt();
+                else if (r.KeyEquals(ks, kl, ke, "vSyncEnable")) g.vSyncEnable = r.ReadBool();
+                else if (r.KeyEquals(ks, kl, ke, "frameRateMode")) g.frameRateMode = ReadNullableFrameRateMode(ref r);
+                else if (r.KeyEquals(ks, kl, ke, "showTalismanIcon")) g.showTalismanIcon = r.ReadBool();
+                else if (r.KeyEquals(ks, kl, ke, "graphicQuality")) g.graphicQuality = ReadNullableGraphicQuality(ref r);
                 else r.SkipValue();
             }
             return g;
@@ -486,29 +529,31 @@ namespace RubCompat
         {
             r.Expect('{');
             var b = new DataSaver.FlagsBundle();
+            bool large = r.Length > 4096;
             bool first = true;
             while (!r.TryClose('}'))
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "version")) b.version = r.ReadInt();
-                else if (Eq(key, "bools")) b.bools = ReadBoolFlagDict(ref r);
-                else if (Eq(key, "ints")) b.ints = ReadIntFlagDict(ref r);
-                else if (Eq(key, "floats")) b.floats = ReadFloatFlagDict(ref r);
-                else if (Eq(key, "strings")) b.strings = ReadStringFlagDict(ref r);
+                if (r.KeyEquals(ks, kl, ke, "version")) b.version = r.ReadInt();
+                else if (r.KeyEquals(ks, kl, ke, "bools")) b.bools = ReadBoolFlagDict(ref r, large ? 256 : 8);
+                else if (r.KeyEquals(ks, kl, ke, "ints")) b.ints = ReadIntFlagDict(ref r, large ? 128 : 8);
+                else if (r.KeyEquals(ks, kl, ke, "floats")) b.floats = ReadFloatFlagDict(ref r, large ? 16 : 4);
+                else if (r.KeyEquals(ks, kl, ke, "strings")) b.strings = ReadStringFlagDict(ref r, large ? 128 : 8);
                 else r.SkipValue();
             }
             return b;
         }
 
-        static Dictionary<string, GameFlagBase<bool>.Data> ReadBoolFlagDict(ref Reader r)
+        static Dictionary<string, GameFlagBase<bool>.Data> ReadBoolFlagDict(ref Reader r, int capacity)
         {
             r.SkipWs();
             if (r.TryNull()) return null;
             r.Expect('{');
-            var dict = new Dictionary<string, GameFlagBase<bool>.Data>();
+            var dict = new Dictionary<string, GameFlagBase<bool>.Data>(capacity);
             bool first = true;
             while (!r.TryClose('}'))
             {
@@ -521,12 +566,12 @@ namespace RubCompat
             return dict;
         }
 
-        static Dictionary<string, GameFlagBase<int>.Data> ReadIntFlagDict(ref Reader r)
+        static Dictionary<string, GameFlagBase<int>.Data> ReadIntFlagDict(ref Reader r, int capacity)
         {
             r.SkipWs();
             if (r.TryNull()) return null;
             r.Expect('{');
-            var dict = new Dictionary<string, GameFlagBase<int>.Data>();
+            var dict = new Dictionary<string, GameFlagBase<int>.Data>(capacity);
             bool first = true;
             while (!r.TryClose('}'))
             {
@@ -539,12 +584,12 @@ namespace RubCompat
             return dict;
         }
 
-        static Dictionary<string, GameFlagBase<float>.Data> ReadFloatFlagDict(ref Reader r)
+        static Dictionary<string, GameFlagBase<float>.Data> ReadFloatFlagDict(ref Reader r, int capacity)
         {
             r.SkipWs();
             if (r.TryNull()) return null;
             r.Expect('{');
-            var dict = new Dictionary<string, GameFlagBase<float>.Data>();
+            var dict = new Dictionary<string, GameFlagBase<float>.Data>(capacity);
             bool first = true;
             while (!r.TryClose('}'))
             {
@@ -557,12 +602,12 @@ namespace RubCompat
             return dict;
         }
 
-        static Dictionary<string, GameFlagBase<string>.Data> ReadStringFlagDict(ref Reader r)
+        static Dictionary<string, GameFlagBase<string>.Data> ReadStringFlagDict(ref Reader r, int capacity)
         {
             r.SkipWs();
             if (r.TryNull()) return null;
             r.Expect('{');
-            var dict = new Dictionary<string, GameFlagBase<string>.Data>();
+            var dict = new Dictionary<string, GameFlagBase<string>.Data>(capacity);
             bool first = true;
             while (!r.TryClose('}'))
             {
@@ -584,10 +629,11 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "currentValue")) d.currentValue = r.ReadBool();
-                else if (Eq(key, "lastUseTime")) d.lastUseTime = r.ReadNullableString();
+                if (r.KeyEquals(ks, kl, ke, "currentValue")) d.currentValue = r.ReadBool();
+                else if (r.KeyEquals(ks, kl, ke, "lastUseTime")) d.lastUseTime = r.ReadNullableCachedString();
                 else r.SkipValue();
             }
             return d;
@@ -602,10 +648,11 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "currentValue")) d.currentValue = r.ReadInt();
-                else if (Eq(key, "lastUseTime")) d.lastUseTime = r.ReadNullableString();
+                if (r.KeyEquals(ks, kl, ke, "currentValue")) d.currentValue = r.ReadInt();
+                else if (r.KeyEquals(ks, kl, ke, "lastUseTime")) d.lastUseTime = r.ReadNullableCachedString();
                 else r.SkipValue();
             }
             return d;
@@ -620,10 +667,11 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "currentValue")) d.currentValue = r.ReadFloat();
-                else if (Eq(key, "lastUseTime")) d.lastUseTime = r.ReadNullableString();
+                if (r.KeyEquals(ks, kl, ke, "currentValue")) d.currentValue = r.ReadFloat();
+                else if (r.KeyEquals(ks, kl, ke, "lastUseTime")) d.lastUseTime = r.ReadNullableCachedString();
                 else r.SkipValue();
             }
             return d;
@@ -638,10 +686,11 @@ namespace RubCompat
             {
                 if (!first) r.Expect(',');
                 first = false;
-                string key = r.ReadString();
+                int ks, kl; string ke;
+                r.ReadKeySpan(out ks, out kl, out ke);
                 r.Expect(':');
-                if (Eq(key, "currentValue")) d.currentValue = r.ReadNullableString();
-                else if (Eq(key, "lastUseTime")) d.lastUseTime = r.ReadNullableString();
+                if (r.KeyEquals(ks, kl, ke, "currentValue")) d.currentValue = r.ReadNullableCachedString();
+                else if (r.KeyEquals(ks, kl, ke, "lastUseTime")) d.lastUseTime = r.ReadNullableCachedString();
                 else r.SkipValue();
             }
             return d;
@@ -652,105 +701,271 @@ namespace RubCompat
             return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
-        // ---------------------------------------------------------------- JSON writer
-
-        sealed class Writer
+        static char[] RentChars(int minCapacity)
         {
-            readonly StringBuilder sb = new StringBuilder(256);
+            char[] buf = Interlocked.Exchange(ref s_pooledChars, null);
+            if (buf != null && buf.Length >= minCapacity) return buf;
+            return new char[minCapacity];
+        }
+
+        static void ReturnChars(char[] buf)
+        {
+            if (buf != null && buf.Length <= MaxPooledChars)
+                Interlocked.Exchange(ref s_pooledChars, buf);
+        }
+
+        // ---------------------------------------------------------------- JSON writer (pooled char[])
+
+        struct Writer
+        {
+            char[] buf;
+            int pos;
             readonly bool indented;
-            readonly Stack<bool> hasItems = new Stack<bool>();
+            uint hasItemsMask;
             int depth;
 
-            public Writer(bool indented)
+            public Writer(bool indented, int initialCapacity)
             {
                 this.indented = indented;
+                buf = RentChars(initialCapacity);
+                pos = 0;
+                hasItemsMask = 0;
+                depth = 0;
+            }
+
+            public void Dispose()
+            {
+                char[] b = buf;
+                buf = null;
+                ReturnChars(b);
+            }
+
+            void Grow(int extra)
+            {
+                int need = pos + extra;
+                int nextCap = buf.Length * 2;
+                if (nextCap < need) nextCap = need;
+                char[] next = new char[nextCap];
+                Array.Copy(buf, 0, next, 0, pos);
+                buf = next;
             }
 
             public void BeginObject()
             {
-                sb.Append('{');
+                if (pos >= buf.Length) Grow(1);
+                buf[pos++] = '{';
+                hasItemsMask &= ~(1u << depth);
                 depth++;
-                hasItems.Push(false);
             }
 
             public void EndObject()
             {
-                bool nonEmpty = hasItems.Pop();
                 depth--;
+                bool nonEmpty = (hasItemsMask & (1u << depth)) != 0;
                 if (indented && nonEmpty) NewLine();
-                sb.Append('}');
+                if (pos >= buf.Length) Grow(1);
+                buf[pos++] = '}';
             }
 
             public void Prop(string name)
             {
-                bool nonEmpty = hasItems.Pop();
-                if (nonEmpty) sb.Append(',');
-                hasItems.Push(true);
+                uint bit = 1u << (depth - 1);
+                if ((hasItemsMask & bit) != 0)
+                {
+                    if (pos >= buf.Length) Grow(1);
+                    buf[pos++] = ',';
+                }
+                else
+                {
+                    hasItemsMask |= bit;
+                }
                 if (indented) NewLine();
                 WriteEscaped(name ?? "");
-                sb.Append(indented ? ": " : ":");
+                if (indented)
+                {
+                    if (pos + 2 > buf.Length) Grow(2);
+                    buf[pos++] = ':';
+                    buf[pos++] = ' ';
+                }
+                else
+                {
+                    if (pos >= buf.Length) Grow(1);
+                    buf[pos++] = ':';
+                }
             }
 
-            public void Null() { sb.Append("null"); }
+            public void Null()
+            {
+                if (pos + 4 > buf.Length) Grow(4);
+                buf[pos++] = 'n'; buf[pos++] = 'u'; buf[pos++] = 'l'; buf[pos++] = 'l';
+            }
 
-            public void Bool(bool v) { sb.Append(v ? "true" : "false"); }
+            public void Bool(bool v)
+            {
+                if (v)
+                {
+                    if (pos + 4 > buf.Length) Grow(4);
+                    buf[pos++] = 't'; buf[pos++] = 'r'; buf[pos++] = 'u'; buf[pos++] = 'e';
+                }
+                else
+                {
+                    if (pos + 5 > buf.Length) Grow(5);
+                    buf[pos++] = 'f'; buf[pos++] = 'a'; buf[pos++] = 'l'; buf[pos++] = 's'; buf[pos++] = 'e';
+                }
+            }
 
-            public void Int(int v) { sb.Append(v.ToString(CultureInfo.InvariantCulture)); }
+            public void Int(int v)
+            {
+                if (pos + 11 > buf.Length) Grow(11);
+                if (v == 0)
+                {
+                    buf[pos++] = '0';
+                    return;
+                }
+                uint uv;
+                if (v < 0)
+                {
+                    buf[pos++] = '-';
+                    uv = (uint)(-(long)v);
+                }
+                else
+                {
+                    uv = (uint)v;
+                }
+                int start = pos;
+                while (uv != 0)
+                {
+                    uint q = uv / 10u;
+                    buf[pos++] = (char)('0' + (uv - q * 10u));
+                    uv = q;
+                }
+                // Reverse digits in-place
+                int lo = start, hi = pos - 1;
+                while (lo < hi)
+                {
+                    char tmp = buf[lo];
+                    buf[lo++] = buf[hi];
+                    buf[hi--] = tmp;
+                }
+            }
 
             public void Float(float v)
             {
-                if (float.IsNaN(v)) { sb.Append("\"NaN\""); return; }
-                if (float.IsPositiveInfinity(v)) { sb.Append("\"Infinity\""); return; }
-                if (float.IsNegativeInfinity(v)) { sb.Append("\"-Infinity\""); return; }
+                if (float.IsNaN(v)) { WriteRaw("\"NaN\""); return; }
+                if (float.IsPositiveInfinity(v)) { WriteRaw("\"Infinity\""); return; }
+                if (float.IsNegativeInfinity(v)) { WriteRaw("\"-Infinity\""); return; }
                 string s = v.ToString("R", CultureInfo.InvariantCulture);
-                if (s.IndexOf('.') < 0 && s.IndexOf('E') < 0 && s.IndexOf('e') < 0) s += ".0";
-                sb.Append(s);
+                int slen = s.Length;
+                if (pos + slen + 2 > buf.Length) Grow(slen + 2);
+                s.CopyTo(0, buf, pos, slen);
+                pos += slen;
+                bool hasDec = false;
+                for (int i = 0; i < slen; i++)
+                {
+                    char c = s[i];
+                    if (c == '.' || c == 'E' || c == 'e') { hasDec = true; break; }
+                }
+                if (!hasDec)
+                {
+                    buf[pos++] = '.';
+                    buf[pos++] = '0';
+                }
             }
 
             public void String(string v)
             {
-                if (v == null) { sb.Append("null"); return; }
+                if (v == null) { Null(); return; }
                 WriteEscaped(v);
+            }
+
+            void WriteRaw(string s)
+            {
+                int slen = s.Length;
+                if (pos + slen > buf.Length) Grow(slen);
+                s.CopyTo(0, buf, pos, slen);
+                pos += slen;
             }
 
             void NewLine()
             {
-                sb.Append('\n');
-                for (int i = 0; i < depth; i++) sb.Append("  ");
+                int spaces = depth * 2;
+                if (pos + 1 + spaces > buf.Length) Grow(1 + spaces);
+                buf[pos++] = '\n';
+                for (int i = 0; i < spaces; i++) buf[pos++] = ' ';
             }
 
             void WriteEscaped(string s)
             {
-                sb.Append('"');
-                for (int i = 0; i < s.Length; i++)
+                int len = s.Length;
+                int firstEsc = -1;
+                for (int i = 0; i < len; i++)
+                {
+                    char c = s[i];
+                    if (c < 0x20 || c == '"' || c == '\\' || c == '\u0085' || c == '\u2028' || c == '\u2029')
+                    {
+                        firstEsc = i;
+                        break;
+                    }
+                }
+                if (firstEsc < 0)
+                {
+                    if (pos + len + 2 > buf.Length) Grow(len + 2);
+                    buf[pos++] = '"';
+                    if (len > 0)
+                    {
+                        s.CopyTo(0, buf, pos, len);
+                        pos += len;
+                    }
+                    buf[pos++] = '"';
+                    return;
+                }
+
+                // Worst case: 6 chars per escaped char + 2 quotes.
+                if (pos + len * 6 + 2 > buf.Length) Grow(len * 6 + 2);
+                buf[pos++] = '"';
+                if (firstEsc > 0)
+                {
+                    s.CopyTo(0, buf, pos, firstEsc);
+                    pos += firstEsc;
+                }
+                for (int i = firstEsc; i < len; i++)
                 {
                     char c = s[i];
                     switch (c)
                     {
-                        case '"': sb.Append("\\\""); break;
-                        case '\\': sb.Append("\\\\"); break;
-                        case '\b': sb.Append("\\b"); break;
-                        case '\f': sb.Append("\\f"); break;
-                        case '\n': sb.Append("\\n"); break;
-                        case '\r': sb.Append("\\r"); break;
-                        case '\t': sb.Append("\\t"); break;
-                        case '\u0085': sb.Append("\\u0085"); break;
-                        case '\u2028': sb.Append("\\u2028"); break;
-                        case '\u2029': sb.Append("\\u2029"); break;
+                        case '"': buf[pos++] = '\\'; buf[pos++] = '"'; break;
+                        case '\\': buf[pos++] = '\\'; buf[pos++] = '\\'; break;
+                        case '\b': buf[pos++] = '\\'; buf[pos++] = 'b'; break;
+                        case '\f': buf[pos++] = '\\'; buf[pos++] = 'f'; break;
+                        case '\n': buf[pos++] = '\\'; buf[pos++] = 'n'; break;
+                        case '\r': buf[pos++] = '\\'; buf[pos++] = 'r'; break;
+                        case '\t': buf[pos++] = '\\'; buf[pos++] = 't'; break;
+                        case '\u0085': WriteHexEscape(0x0085); break;
+                        case '\u2028': WriteHexEscape(0x2028); break;
+                        case '\u2029': WriteHexEscape(0x2029); break;
                         default:
-                            if (c < 0x20)
-                            {
-                                sb.Append("\\u");
-                                sb.Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
-                            }
-                            else sb.Append(c);
+                            if (c < 0x20) WriteHexEscape(c);
+                            else buf[pos++] = c;
                             break;
                     }
                 }
-                sb.Append('"');
+                buf[pos++] = '"';
             }
 
-            public override string ToString() { return sb.ToString(); }
+            void WriteHexEscape(int code)
+            {
+                buf[pos++] = '\\';
+                buf[pos++] = 'u';
+                buf[pos++] = HexDigits[(code >> 12) & 0xf];
+                buf[pos++] = HexDigits[(code >> 8) & 0xf];
+                buf[pos++] = HexDigits[(code >> 4) & 0xf];
+                buf[pos++] = HexDigits[code & 0xf];
+            }
+
+            public string Finish()
+            {
+                return new string(buf, 0, pos);
+            }
         }
 
         // ---------------------------------------------------------------- JSON reader
@@ -759,14 +974,19 @@ namespace RubCompat
         {
             readonly string s;
             int pos;
+            string cached0;
+            string cached1;
 
             public Reader(string s)
             {
                 this.s = s;
                 pos = 0;
+                cached0 = null;
+                cached1 = null;
                 if (s.Length > 0 && s[0] == '\uFEFF') pos = 1; // skip UTF-8 BOM if present
             }
 
+            public int Length { get { return s.Length; } }
             public bool AtEnd { get { return pos >= s.Length; } }
 
             public void ExpectEnd()
@@ -842,11 +1062,53 @@ namespace RubCompat
 
             public int ReadInt()
             {
-                string tok = ReadNumberToken();
-                int v;
-                if (int.TryParse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) return v;
-                double d = double.Parse(tok, NumberStyles.Float, CultureInfo.InvariantCulture);
-                return (int)d;
+                SkipWs();
+                int start = pos;
+                bool neg = false;
+                if (pos < s.Length && s[pos] == '-')
+                {
+                    neg = true;
+                    pos++;
+                }
+                int digitStart = pos;
+                long acc = 0;
+                bool overflow = false;
+                while (pos < s.Length)
+                {
+                    char c = s[pos];
+                    if (c >= '0' && c <= '9')
+                    {
+                        if (!overflow)
+                        {
+                            acc = acc * 10 + (c - '0');
+                            if (acc > 2147483648L) overflow = true;
+                        }
+                        pos++;
+                    }
+                    else break;
+                }
+                // Fall back to double.Parse for fractional/scientific notation or out-of-range tokens.
+                if (pos == digitStart || overflow || (pos < s.Length && (s[pos] == '.' || s[pos] == 'e' || s[pos] == 'E' || s[pos] == '+' || s[pos] == '-')))
+                {
+                    pos = start;
+                    string tok = ReadNumberToken();
+                    int v;
+                    if (int.TryParse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) return v;
+                    double d = double.Parse(tok, NumberStyles.Float, CultureInfo.InvariantCulture);
+                    return (int)d;
+                }
+                if (neg)
+                {
+                    if (acc == 2147483648L) return int.MinValue;
+                    return (int)(-acc);
+                }
+                if (acc > int.MaxValue)
+                {
+                    pos = start;
+                    string tok = ReadNumberToken();
+                    return (int)double.Parse(tok, NumberStyles.Float, CultureInfo.InvariantCulture);
+                }
+                return (int)acc;
             }
 
             public int? ReadNullableInt()
@@ -885,10 +1147,116 @@ namespace RubCompat
                 return s.Substring(start, pos - start);
             }
 
+            // Reads a JSON property key without allocating a string when it contains no backslash escapes.
+            public void ReadKeySpan(out int start, out int len, out string escaped)
+            {
+                SkipWs();
+                if (pos >= s.Length || s[pos] != '"')
+                    throw new FormatException("Expected string at position " + pos);
+                int openQuote = pos;
+                pos++;
+                int st = pos;
+                while (pos < s.Length)
+                {
+                    char c = s[pos];
+                    if (c == '"')
+                    {
+                        start = st;
+                        len = pos - st;
+                        escaped = null;
+                        pos++;
+                        return;
+                    }
+                    if (c == '\\')
+                    {
+                        pos = openQuote;
+                        start = 0;
+                        len = 0;
+                        escaped = ReadString();
+                        return;
+                    }
+                    pos++;
+                }
+                throw new FormatException("Unterminated JSON string");
+            }
+
+            public bool KeyEquals(int start, int len, string escaped, string literal)
+            {
+                if (escaped != null) return string.Equals(escaped, literal, StringComparison.OrdinalIgnoreCase);
+                if (len != literal.Length) return false;
+                for (int i = 0; i < len; i++)
+                {
+                    char a = s[start + i];
+                    char b = literal[i];
+                    if (a == b) continue;
+                    if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+                    if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+                    if (a != b) return false;
+                }
+                return true;
+            }
+
             public string ReadNullableString()
             {
                 if (TryNull()) return null;
                 return ReadString();
+            }
+
+            // Like ReadNullableString, but deduplicates repeated short values (such as flag lastUseTime timestamps).
+            public string ReadNullableCachedString()
+            {
+                if (TryNull()) return null;
+                return ReadCachedString();
+            }
+
+            string ReadCachedString()
+            {
+                SkipWs();
+                if (pos >= s.Length || s[pos] != '"')
+                    throw new FormatException("Expected string at position " + pos);
+                int openQuote = pos;
+                pos++;
+                int start = pos;
+                while (pos < s.Length)
+                {
+                    char c = s[pos];
+                    if (c == '"')
+                    {
+                        int len = pos - start;
+                        pos++;
+                        if (len == 0) return "";
+                        if (SliceEquals(start, len, cached0)) return cached0;
+                        if (SliceEquals(start, len, cached1))
+                        {
+                            string hit = cached1;
+                            cached1 = cached0;
+                            cached0 = hit;
+                            return hit;
+                        }
+                        string created = s.Substring(start, len);
+                        if (len <= 32)
+                        {
+                            cached1 = cached0;
+                            cached0 = created;
+                        }
+                        return created;
+                    }
+                    if (c == '\\')
+                    {
+                        pos = openQuote;
+                        return ReadString();
+                    }
+                    pos++;
+                }
+                throw new FormatException("Unterminated JSON string");
+            }
+
+            bool SliceEquals(int start, int len, string candidate)
+            {
+                if (candidate == null || candidate.Length != len) return false;
+                for (int i = 0; i < len; i++)
+                    if (s[start + i] != candidate[i]) return false;
+                return true;
             }
 
             public string ReadString()
@@ -904,9 +1272,9 @@ namespace RubCompat
                     char c = s[pos];
                     if (c == '"')
                     {
-                        string plain = s.Substring(start, pos - start);
+                        int len = pos - start;
                         pos++;
-                        return plain;
+                        return len == 0 ? "" : s.Substring(start, len);
                     }
                     if (c == '\\') break;
                     pos++;
@@ -978,7 +1346,8 @@ namespace RubCompat
                     {
                         if (!first) Expect(',');
                         first = false;
-                        ReadString();
+                        int ks, kl; string ke;
+                        ReadKeySpan(out ks, out kl, out ke);
                         Expect(':');
                         SkipValue();
                     }
@@ -994,7 +1363,11 @@ namespace RubCompat
                         SkipValue();
                     }
                 }
-                else if (c == '"') ReadString();
+                else if (c == '"')
+                {
+                    int ks, kl; string ke;
+                    ReadKeySpan(out ks, out kl, out ke);
+                }
                 else if (c == 't' || c == 'f') ReadBool();
                 else if (c == 'n')
                 {

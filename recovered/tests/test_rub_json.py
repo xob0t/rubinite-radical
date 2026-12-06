@@ -7,8 +7,11 @@ and verifies:
   - forward-compat saves with unknown fields / nested objects / arrays;
   - escaping, Unicode/CJK strings, control characters, UTF-8 BOM, enum strings & ints;
   - FIPS-197 Appendix C.3 AES-256 test vector;
+  - NIST SP 800-38A F.2.5/F.2.6 AES-256-CBC 4-block test vectors;
   - byte-for-byte compatibility of RubSaveCrypto ENC1: encrypt/decrypt with .NET System.Security.Cryptography.Aes
-    using Rubinite's exact 32-byte key;
+    using Rubinite's exact 32-byte key (including block-boundary lengths, Unicode, and a 495-flag bundle);
+  - invalid Base64 and invalid PKCS7 rejection;
+  - per-path write coalescing safety (skip unchanged, rewrite on change/invalidation/external delete);
   - plaintext pass-through on Decrypt.
 """
 
@@ -324,6 +327,182 @@ static class Harness
         Assert(RubSaveCrypto.Decrypt(gdJson) == gdJson, "plaintext passthrough");
         Assert(RubSaveCrypto.Decrypt("") == "", "empty passthrough");
         Assert(RubSaveCrypto.Decrypt(null) == null, "null passthrough");
+
+        // 10. NIST SP 800-38A Section F.2.5 / F.2.6 CBC-AES256 4-block test vector
+        {
+            byte[] nistKey = FromHex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+            byte[] nistIv = FromHex("000102030405060708090a0b0c0d0e0f");
+            byte[] nistPlain = FromHex(
+                "6bc1bee22e409f96e93d7e117393172a" +
+                "ae2d8a571e03ac9c9eb76fac45af8e51" +
+                "30c81c46a35ce411e5fbc1191a0a52ef" +
+                "f69f2445df4f9b17ad2b417be66c3710");
+            string nistExpected64 =
+                "f58c4c04d6e5f1ba779eabfb5f7bfbd6" +
+                "9cfc4e967edb808d679f777bc6702c7d" +
+                "39f23369a9d9bacfa530e26304231461" +
+                "b2eb05e2c39be9fcda6c19078c6a9d1b";
+            byte[] nistRk = RubSaveCrypto.ExpandKey256(nistKey);
+            byte[] nistCt = RubSaveCrypto.EncryptCbc(nistPlain, nistRk, nistIv);
+            Assert(nistCt.Length == 80, "NIST CBC PKCS7 length");
+            Assert(Hex(nistCt).Substring(0, 128) == nistExpected64, "NIST SP 800-38A F.2.5 CBC-AES256 mismatch: " + Hex(nistCt));
+            byte[] nistDec = RubSaveCrypto.DecryptCbc(nistCt, 0, nistCt.Length, nistRk, nistIv);
+            Assert(Hex(nistDec) == Hex(nistPlain), "NIST SP 800-38A F.2.6 CBC-AES256 decrypt mismatch");
+
+            // Cross-verify full 80 bytes (including PKCS7 padding block) against .NET Aes
+            using (Aes aes = Aes.Create())
+            {
+                aes.Key = nistKey;
+                aes.IV = nistIv;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                using (ICryptoTransform enc = aes.CreateEncryptor())
+                {
+                    byte[] dotnetCt = enc.TransformFinalBlock(nistPlain, 0, nistPlain.Length);
+                    Assert(Hex(nistCt) == Hex(dotnetCt), "NIST CBC + PKCS7 mismatch vs .NET Aes");
+                }
+            }
+        }
+
+        // 11. Block-boundary lengths (1..65 bytes) vs .NET Aes + Base64 whitespace + invalid inputs
+        {
+            for (int len = 1; len <= 65; len++)
+            {
+                string s = new string((char)('a' + (len % 26)), len);
+                string ours = RubSaveCrypto.EncryptWithIv(s, fixedIv);
+                string dotnet;
+                using (Aes aes = Aes.Create())
+                {
+                    aes.Key = rubKey;
+                    aes.IV = fixedIv;
+                    using (ICryptoTransform enc = aes.CreateEncryptor())
+                    {
+                        byte[] pt = Encoding.UTF8.GetBytes(s);
+                        byte[] ct = enc.TransformFinalBlock(pt, 0, pt.Length);
+                        byte[] combined = new byte[16 + ct.Length];
+                        Buffer.BlockCopy(fixedIv, 0, combined, 0, 16);
+                        Buffer.BlockCopy(ct, 0, combined, 16, ct.Length);
+                        dotnet = "ENC1:" + Convert.ToBase64String(combined);
+                    }
+                }
+                Assert(ours == dotnet, "ENC1 boundary mismatch at len=" + len);
+                Assert(RubSaveCrypto.Decrypt(ours) == s, "ENC1 boundary decrypt mismatch at len=" + len);
+            }
+
+            // Base64 whitespace tolerance
+            string validEnc = RubSaveCrypto.EncryptWithIv("hello world 12345", fixedIv);
+            string withWs = validEnc.Insert(13, "\r\n ").Insert(25, "\t");
+            Assert(RubSaveCrypto.Decrypt(withWs) == "hello world 12345", "Base64 whitespace decrypt");
+
+            // Invalid Base64 and truncated/bad padding must throw FormatException
+            expectFormatErr(() => RubSaveCrypto.Decrypt("ENC1:!!!notbase64!!!"), "bad base64");
+            expectFormatErr(() => RubSaveCrypto.Decrypt("ENC1:AAAA"), "short ENC1 payload");
+            expectFormatErr(() => RubSaveCrypto.Decrypt("ENC1:AAA"), "truncated base64");
+            expectFormatErr(() => RubSaveCrypto.Decrypt("ENC1:AA=A"), "base64 data after =");
+            // Corrupt last ciphertext byte to trigger bad PKCS7 padding
+            byte[] rawPayload = Convert.FromBase64String(validEnc.Substring(5));
+            rawPayload[rawPayload.Length - 1] ^= 0xFF;
+            string badPad = "ENC1:" + Convert.ToBase64String(rawPayload);
+            expectFormatErr(() => RubSaveCrypto.Decrypt(badPad), "corrupted PKCS7 padding");
+        }
+
+        // 12. Realistic 495-flag FlagsBundle + int/float edge cases round-trip (JSON + ENC1 + .NET Aes)
+        {
+            var big = new DataSaver.FlagsBundle { version = 2 };
+            for (int i = 0; i < 251; i++)
+                big.bools["BoolFlag_" + i] = new GameFlagBase<bool>.Data { currentValue = (i & 1) == 0, lastUseTime = (i % 5 == 0) ? "202607012225" : "202606290256" };
+            int[] edgeInts = { 0, 1, -1, int.MinValue, int.MaxValue, -123456789, 42 };
+            for (int i = 0; i < 105; i++)
+                big.ints["IntFlag_" + i] = new GameFlagBase<int>.Data { currentValue = edgeInts[i % edgeInts.Length], lastUseTime = "202607012225" };
+            float[] edgeFloats = { 0f, -0.5f, 1.25f, 100f, float.NaN, float.PositiveInfinity, float.NegativeInfinity };
+            for (int i = 0; i < 14; i++)
+                big.floats["FloatFlag_" + i] = new GameFlagBase<float>.Data { currentValue = edgeFloats[i % edgeFloats.Length], lastUseTime = "" };
+            for (int i = 0; i < 125; i++)
+                big.strings["StringFlag_" + i] = new GameFlagBase<string>.Data { currentValue = (i % 3 == 0) ? null : ("Val_" + i + "\"\\中文"), lastUseTime = "202607012225" };
+
+            string bigJson = RubJson.SerializeObject(big, RubJson.FormattingIndented);
+            string bigEnc = RubSaveCrypto.EncryptWithIv(bigJson, fixedIv);
+            using (Aes aes = Aes.Create())
+            {
+                aes.Key = rubKey;
+                aes.IV = fixedIv;
+                using (ICryptoTransform dec = aes.CreateDecryptor())
+                {
+                    byte[] payload = Convert.FromBase64String(bigEnc.Substring(5));
+                    byte[] pt = dec.TransformFinalBlock(payload, 16, payload.Length - 16);
+                    string dotnetDec = Encoding.UTF8.GetString(pt);
+                    Assert(dotnetDec == bigJson, "495-flag ENC1 decrypt by .NET Aes mismatch");
+                }
+            }
+            string ourDec = RubSaveCrypto.Decrypt(bigEnc);
+            Assert(ourDec == bigJson, "495-flag ENC1 decrypt mismatch");
+            DataSaver.FlagsBundle big2 = RubJson.DeserializeFlagsBundle(ourDec);
+            Assert(big2.bools.Count == 251 && big2.ints.Count == 105 && big2.floats.Count == 14 && big2.strings.Count == 125, "495-flag counts");
+            Assert(big2.ints["IntFlag_3"].currentValue == int.MinValue, "int.MinValue round-trip");
+            Assert(big2.ints["IntFlag_4"].currentValue == int.MaxValue, "int.MaxValue round-trip");
+            Assert(float.IsNaN(big2.floats["FloatFlag_4"].currentValue), "float.NaN round-trip");
+            Assert(float.IsPositiveInfinity(big2.floats["FloatFlag_5"].currentValue), "float.+Inf round-trip");
+            Assert(float.IsNegativeInfinity(big2.floats["FloatFlag_6"].currentValue), "float.-Inf round-trip");
+            Assert(RubJson.SerializeObject(big2, RubJson.FormattingIndented) == bigJson, "495-flag re-serialize exact match");
+
+            // Scientific notation int fallback in Reader.ReadInt
+            GameData sciGd = RubJson.DeserializeGameData("{\"saveNumber\":1e2,\"playtime\":-2147483648}");
+            Assert(sciGd.saveNumber == 100 && sciGd.playtime == int.MinValue, "ReadInt scientific & MinValue");
+        }
+
+        // 13. Per-path write coalescing safety tests
+        {
+            RubSaveCrypto.ResetWriteCache();
+            string p1 = outDir + "/coalesce_save1/Flags.json";
+            string p2 = outDir + "/coalesce_backup/Flags.json";
+            string pRaw = outDir + "/coalesce_save1/SettingData.json";
+            System.IO.Directory.CreateDirectory(outDir + "/coalesce_save1");
+            System.IO.Directory.CreateDirectory(outDir + "/coalesce_backup");
+
+            // First write: never skipped
+            Assert(!RubSaveCrypto.TrySkipEncryptedWrite(p1, "{\"v\":1}"), "first enc write must not skip");
+            System.IO.File.WriteAllText(p1, RubSaveCrypto.Encrypt("{\"v\":1}"), utf8NoBom);
+            RubSaveCrypto.RecordEncryptedWrite(p1, "{\"v\":1}");
+
+            // Identical write to same path while file exists: skipped
+            Assert(RubSaveCrypto.TrySkipEncryptedWrite(p1, "{\"v\":1}"), "identical enc write should skip");
+            Assert(RubSaveCrypto.CoalescedEncryptedWrites == 1, "coalesced enc count == 1");
+
+            // Identical content to a DIFFERENT path: must NOT skip
+            Assert(!RubSaveCrypto.TrySkipEncryptedWrite(p2, "{\"v\":1}"), "different path must not skip");
+            System.IO.File.WriteAllText(p2, RubSaveCrypto.Encrypt("{\"v\":1}"), utf8NoBom);
+            RubSaveCrypto.RecordEncryptedWrite(p2, "{\"v\":1}");
+            Assert(RubSaveCrypto.TrySkipEncryptedWrite(p2, "{\"v\":1}"), "backup identical write should skip");
+
+            // Changed content to p1: must NOT skip
+            Assert(!RubSaveCrypto.TrySkipEncryptedWrite(p1, "{\"v\":2}"), "changed content must not skip");
+
+            // External file deletion on disk: must NOT skip even though cache had p1
+            System.IO.File.Delete(p1);
+            Assert(!RubSaveCrypto.TrySkipEncryptedWrite(p1, "{\"v\":1}"), "deleted file must not skip");
+
+            // Re-record p1 then test InvalidatePath and InvalidateUnder
+            System.IO.File.WriteAllText(p1, RubSaveCrypto.Encrypt("{\"v\":1}"), utf8NoBom);
+            RubSaveCrypto.RecordEncryptedWrite(p1, "{\"v\":1}");
+            RubSaveCrypto.InvalidatePath(p1);
+            Assert(!RubSaveCrypto.TrySkipEncryptedWrite(p1, "{\"v\":1}"), "InvalidatePath must clear cache");
+
+            RubSaveCrypto.RecordEncryptedWrite(p1, "{\"v\":1}");
+            RubSaveCrypto.InvalidateUnder(outDir + "/coalesce_save1");
+            Assert(!RubSaveCrypto.TrySkipEncryptedWrite(p1, "{\"v\":1}"), "InvalidateUnder must clear cache");
+            Assert(RubSaveCrypto.TrySkipEncryptedWrite(p2, "{\"v\":1}"), "InvalidateUnder must not affect sibling dir");
+
+            // Raw write coalescing (plain JSON) + ENC1 exclusion
+            Assert(!RubSaveCrypto.TrySkipRawWrite(pRaw, "{\"a\":1}"), "first raw write must not skip");
+            System.IO.File.WriteAllText(pRaw, "{\"a\":1}", utf8NoBom);
+            RubSaveCrypto.RecordRawWrite(pRaw, "{\"a\":1}");
+            Assert(RubSaveCrypto.TrySkipRawWrite(pRaw, "{\"a\":1}"), "identical raw write should skip");
+            Assert(RubSaveCrypto.CoalescedRawWrites == 1, "coalesced raw count == 1");
+            Assert(!RubSaveCrypto.TrySkipRawWrite(pRaw, "{\"a\":2}"), "changed raw write must not skip");
+            RubSaveCrypto.RecordRawWrite(pRaw, "ENC1:fake");
+            Assert(!RubSaveCrypto.TrySkipRawWrite(pRaw, "ENC1:fake"), "ENC1 payload must never coalesce as raw");
+            RubSaveCrypto.ResetWriteCache();
+        }
 
         Console.WriteLine("ALL_OK");
         return 0;
