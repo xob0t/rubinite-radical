@@ -1,0 +1,40 @@
+# TEST-ONLY PS Vita pad route (RADICAL_INPUT_SCRIPT), paired with vita-pad-prologue-calls.txt:
+# Proves RubCompat.Pad + InControl.RubVitaInputDevice work end-to-end with PS Vita joystick 1 layout:
+#   - TitleMenu: D-pad Down (button 10 / axis 6 -1) then D-pad Up (button 8 / axis 6 +1), simulated
+#     front-touch mouse move (must stay in JoyStick mode), then 5-frame Cross presses (button 0) to
+#     navigate Start Game -> empty slot -> Normal Mode -> Intro -> Prologue.
+#   - Prologue: smooth Left Stick ramp left (0.15/frame, axis 0 -> -1.0) and up (axis 1 -> -1.0),
+#     simulated front-touch mouse move, then Start (button 7) to open the pause menu.
+# Run with RADICAL_FIXED_DT=50 and a fresh --work folder.
+frame -1 connect joystick1 "PS Vita"
+frame 900 button joystick1 10 down
+frame 900 axis joystick1 6 -1.0
+frame 905 button joystick1 10 up
+frame 905 axis joystick1 6 0.0
+frame 930 button joystick1 8 down
+frame 930 axis joystick1 6 1.0
+frame 935 button joystick1 8 up
+frame 935 axis joystick1 6 0.0
+frame 960 mouse 400 300
+frame 1000 button joystick1 0 down
+frame 1005 button joystick1 0 up
+frame 1250 button joystick1 0 down
+frame 1255 button joystick1 0 up
+frame 1500 button joystick1 0 down
+frame 1505 button joystick1 0 up
+frame 8650 axis joystick1 0 -0.15
+frame 8651 axis joystick1 0 -0.30
+frame 8652 axis joystick1 0 -0.45
+frame 8653 axis joystick1 0 -0.60
+frame 8654 axis joystick1 0 -0.75
+frame 8655 axis joystick1 0 -0.90
+frame 8656 axis joystick1 0 -1.0
+frame 8800 axis joystick1 0 0.0
+frame 8830 axis joystick1 1 -0.25
+frame 8832 axis joystick1 1 -0.50
+frame 8834 axis joystick1 1 -0.75
+frame 8836 axis joystick1 1 -1.0
+frame 9050 axis joystick1 1 0.0
+frame 9080 mouse 200 200
+frame 9100 button joystick1 7 down
+frame 9105 button joystick1 7 up

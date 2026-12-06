@@ -175,7 +175,8 @@
           "UnityEngine.DirectorModule.dll",
           "Unity.Postprocessing.Runtime.dll",
           "UnityEngine.VideoModule.dll",
-          "UnityEngine.ImageConversionModule.dll"
+          "UnityEngine.ImageConversionModule.dll",
+          "UnityEngine.InputLegacyModule.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -230,7 +231,8 @@
       "passes": [
         "Platform",
         "RubiniteFixes",
-        "VideoRedirect"
+        "VideoRedirect",
+        "VitaInput"
       ],
       "forbid": [
         "Newtonsoft.Json",
@@ -316,7 +318,8 @@
       "name": "InControl",
       "passes": [
         "Platform",
-        "RubiniteFixes"
+        "RubiniteFixes",
+        "VitaInput"
       ],
       "forbid_native": [
         "InControlNative",
