@@ -76,37 +76,78 @@ Radical's own counters at frame 1499 (the `I mem` line; MiB, or counts):
 | PlagueRootLevel | 227,700 | 59.5 (53.1) | 5.6 | 160.4 | 127.9 | 14.81 |
 | NamelessChurch | 153,260 | 59.5 (59.1) | 4.9 | 139.9 | 79.2 | 12.66 |
 
-### What isn't broken down yet (handover)
+### Engine subsystem breakdown and cuts (2026-12-06, radical#199-#217)
 
-- **The rest of Radical's private bytes**, about 1.0-1.2 GiB, isn't attributed. Known pieces, from code reading:
-  - **The asset index.** Each object of the 104 data files gets a 32-byte `ObjectInfo` in
-    `SerializedFile::objects_`. `by_path_id_` adds an `unordered_map<int64, uint32>` node (about 48-56 bytes on
-    x64 with the allocator's header). For the 728k objects that is *est.* 60-65 MiB on x64 (about 50 on the Vita,
-    per `docs/vita-memory-budget.md`).
-    - The cheap cut: Unity writes the object table sorted by path id. Where it is sorted, `find()` can binary-search
-      `objects_` and drop the map; otherwise keep a sorted `uint32` index, 4 bytes an object.
-    - `ObjectInfo` can be 24 bytes: the offset relative to the data offset in 32 bits, the type and script indices
-      in 16. Uses of `offset` are few: `asset_objects.cpp`, `asset_db.cpp`, `serialized_file.cpp`.
-  - **The per-object cost of loaded scene objects:** 750-840 bytes each on the Vita.
-  - Type trees and schemas; serialized data kept after load; dn2cpp's metadata (the mapped GameAssembly's relocated
-    pages count as private); and the allocator's overhead.
-- **Unity's private bytes include its commit reservations,** so private bytes alone flatter neither side. Working
-  set and Unity's "allocated" are the other two views. A like-for-like target needs one agreed metric. Suggestion:
-  private bytes for the PC, with working set reported beside it.
-- **Recheck PlagueRootLevel's real GPU figure** (192 MiB, against 568-791 in the other scenes). The single sample may
-  have caught a moment mid-load.
-- **Radical's GPU samples** want a run that holds at the shot frame, or a denser sampler. The DXGI
-  `QueryVideoMemoryInfo` from inside Radical would also give a per-frame figure without the 1 s counter query.
+Eight stacked generic engine PRs in `xob0t/radical` added per-subsystem/per-class attribution and then cut the largest
+native consumers, keeping **13/13** survey backbuffer and render-target screenshots byte-for-byte SHA-256 identical and
+**0** managed exceptions across all five scenes (all 65 PC unit tests passing on every PR):
 
-### Next steps (as planned before the handover)
+| PR | Branch | What changed | PlagueRootLevel accounted delta |
+|---|---|---|---|
+| `radical#199` | `memory/breakdown-stats` | Per-subsystem (`I mem ... breakdown:`) and per-class (`I mem ... classes:`) attribution in `RADICAL_MEM_LOG=1` (zero gameplay overhead) | Baseline (`282.5 MiB`: `223.0` native + `59.5` GC) |
+| `radical#200` | `serialize/compact-asset-index` | `ObjectInfo` 32 -> 16 B + binary search on sorted `objects_` (drop `by_path_id_` hash map) | **-39.1 MiB** (`asset_index` `50.23 -> 11.11 MiB` every scene) |
+| `radical#203` | `serialize/drop-cached-blobs` | Uncached `AssetDatabase::load<T>()` for one-shot factories (drop staging structs + `MonoBehaviour::raw` blobs), gate `g_field_results` to `--probe` only, drop duplicate `g_execution_order`, trim `AssetDatabase::scratch_` > 64 KiB, shared 4-slot 256 KiB LRU read cache, drop `TypeTree::string_index_` after `finish()` | **-58.2 MiB** (`243.4 -> 185.2 MiB`; `-64.8 MiB` on `BeastLevel`) |
+| `radical#207` | `core/compact-object-tables` | 2-level sparse paged instance-ID tables (8 KiB pages, reclaimed when empty) + open-addressed 24 B/slot persistent asset tables; scene origins scoped to `SceneLoadScope`; `from_scene_file` / `asset_finished` packed into `Object` padding | **-15.5 MiB** (`assets_tables` `14.09 -> 3.50`, `moved` `6.22 -> 1.36 MiB`) |
+| `radical#210` | `particles/compact-system-config` | Deep-copying 8-byte `OptionalBox<T>` for `MinMaxCurve` (`144 -> 24 B`), `MinMaxGradient` (`496 -> 48 B`), and 13 optional `SystemConfig` modules | **-12.0 MiB** (`ParticleSystem` `15.97 -> 4.03 MiB`) |
+| `radical#213` | `core/compact-scene-objects` | Pack `Object` (`104 -> 88 B`), delegate `Component::effective_name()` to `GameObject::name`, intern `GameObject::tag` as `uint16_t tag_id`, box cold `CanvasRenderer::Data` and `Renderer::Rare` | **-12.5 MiB** (`objects` `67.74 -> 55.26 MiB`, `312 -> 254 B/obj`) |
+| `radical#216` | `player/split-probes-lib` | Move ~6,060 lines of `--probe` / `RADICAL_RENDER_PROBE` into optional `radical_probes` static lib (`set_probe_runner` / `set_render_probe_hooks`), omitted from Vita game eboots (keeps `RADICAL_RENDER_SHOT`) | **-0.81 MiB** binary size on x64 non-probe targets (`libradical_probes.a` 1.01 MiB / 619 KiB `.text`); ARMv7 eboot delta to verify on Vita host |
+| `radical#217` | `dn2cpp/vita-phycont-gc-arena` | Prefer Vita `SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW` for 1 MiB-aligned GC arena chunks before falling back to `USER_RW` (PC unit-tested via `vita_gc_test`) | Reclaims **+24 MiB** of Vita's 26 MiB unused phycont pool (leaving 2 MiB free); to verify on Vita host / console |
 
-1. A per-subsystem private-bytes breakdown in the `I mem` line: the asset index (objects, map, type trees), live
-   objects' native size by class, serialized blobs kept, CPU copies of textures, meshes and audio, the GC heap
-   (reserved vs used), dn2cpp metadata, and the allocator's totals (`_heapwalk`, or a counting allocator hook).
-2. The asset-index cut above (map out, 24-byte `ObjectInfo`), as the first engine PR: before/after private bytes on
-   these five scenes, survey shots pixel-identical, exception counts equal, T2D unchanged.
-3. Then, ranked by the breakdown: per-object structs (cold fields out), freeing CPU texture and mesh copies after
-   upload where not readable, dropping serialized blobs after deserialisation, type-tree sharing.
+#### Running table across PRs (frame 1499, MiB)
+
+All Radical runs used `RADICAL_WINDOW=hidden RADICAL_AUDIO=null RADICAL_FIXED_DT=50 RADICAL_MEM_LOG=1` with the same
+x64 dn2cpp `GameAssembly.dll` against the five survey routes (`Acct` = accounted native C++ + GC heap; `Priv` = OS
+private bytes; `WS` = OS working set):
+
+| Scene | Real Unity Priv / WS | Base (`#199`) Acct / Priv / WS | `#200` Acct / Priv / WS | `#203` Acct / Priv / WS | `#207` Acct / Priv / WS | `#210` Acct / Priv / WS | `#213` Acct / Priv / WS | Total delta (`#199 -> #213`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| TitleMenu | 1298.5 / 683.0 | 185.5 / 1036.4 / 933.3 | 146.2 / 1007.8 / 901.7 | 114.0 / 972.8 / 868.7 | 108.4 / 966.8 / 867.6 | 104.4 / 955.7 / 855.5 | **99.8 / 954.0 / 855.6** | **-85.7 Acct / -82.4 Priv / -77.7 WS** |
+| Hall | 1447.3 / 770.0 | 203.5 / 1076.8 / 932.7 | 164.3 / 1047.0 / 900.2 | 128.3 / 999.5 / 860.4 | 123.0 / 1031.7 / 892.0 | 119.7 / 990.8 / 847.5 | **114.4 / 983.1 / 845.9** | **-89.1 Acct / -93.7 Priv / -86.8 WS** |
+| BeastLevel | 1664.7 / 906.3 | 269.2 / 1207.0 / 1038.5 | 230.0 / 1166.0 / 1003.8 | 165.2 / 1105.5 / 934.3 | 159.7 / 1103.2 / 939.0 | 155.1 / 1087.0 / 920.2 | **149.6 / 1081.0 / 912.4** | **-119.6 Acct / -126.0 Priv / -126.1 WS** |
+| NamelessChurch | 1621.3 / 803.7 | 244.9 / 1113.2 / 958.8 | 205.7 / 1079.9 / 922.2 | 159.7 / 1026.6 / 872.2 | 151.5 / 1018.9 / 865.1 | 146.9 / 1035.3 / 886.4 | **139.0 / 1009.6 / 853.0** | **-105.9 Acct / -103.6 Priv / -105.8 WS** |
+| PlagueRootLevel | 1372.2 / 805.0 | 282.5 / 1214.3 / 1025.0 | 243.4 / 1185.2 / 992.0 | 185.2 / 1127.4 / 930.6 | 169.7 / 1126.3 / 929.1 | 157.7 / 1135.6 / 913.8 | **145.2 / 1094.6 / 902.3** | **-137.3 Acct / -119.7 Priv / -122.7 WS** |
+
+- **Vs real Unity on PC:**
+  - **Private bytes:** Radical is now **20-38% below** the real game across all five scenes (`954-1095 MiB` vs `1299-1665 MiB`).
+  - **Accounted runtime + GC vs Unity Profiler allocated:** Radical's total accounted memory (`99.8-149.6 MiB`) is **52-65% below** Unity's own reported allocated total (`207.3-431.7 MiB`), and its GC heap (`51.5-67.4 MiB`) is **36-47% below** Unity's Mono heap (`95.6-113.5 MiB`).
+  - **Working set:** Cut by **78-126 MiB** across every scene (`BeastLevel` is now `912.4 MiB`, within 6 MiB of real Unity's `906.3 MiB`). The remaining ~850-950 MiB gap between accounted (`100-150 MiB`) and OS private/working set on PC comes from D3D11 driver/VRAM backing (~182-273 MiB textures + render targets + shader blobs), the x64 `GameAssembly.dll` mapped image (~166 MiB), and Windows/UCRT heap and module pages.
+
+#### PlagueRootLevel subsystem breakdown (`#199 -> #213`, MiB)
+
+| Subsystem | `#199` Baseline | `#213` After | Delta |
+|---|---:|---:|---:|
+| `asset_index` (728,172 objects in 104 files) | 50.23 | 11.11 | -39.12 |
+| `asset_types` + `db_scratch` | 6.12 | 2.16 | -3.96 |
+| `read_caches` | 6.26 | 1.13 | -5.13 |
+| `schemas` | 1.56 | 1.26 | -0.30 |
+| `db_cache_structs` | 26.89 | 0.03 | -26.86 |
+| `db_cache_raw` | 7.62 | 0.00 | -7.62 |
+| `assets_tables` | 15.34 | 3.50 | -11.84 |
+| `field_results` | 13.06 | 0.00 | -13.06 |
+| `object_tables` | 14.81 | 9.94 | -4.87 |
+| `objects` (227,700 live objects) | 79.81 | 55.26 | -24.55 |
+| `programs` + `resource_idx` + `mesh_blobs` + `audio` + `wrappers` | 1.33 | 1.33 | 0.00 |
+| **Native C++ subtotal** | **223.03** | **85.72** | **-137.31 (-61.6%)** |
+| GC heap reserved (used) | 59.51 (52.67) | 59.51 (52.81) | 0.00 |
+| **Accounted total** | **282.54** | **145.23** | **-137.31 (-48.6%)** |
+
+#### Projected PS Vita RAM impact (vs `docs/vita-memory-budget.md`)
+
+On the 365 MiB extended-memory Vita budget (`eboot + process ~86 MiB`, boot `-19 MiB`, leaving ~260 MiB for C heap + GC + GXM LPDDR):
+
+- **Before (`docs/vita-memory-budget.md`):** `PlagueRootLevel` needed an *est.* **210-250 MiB** C heap alone and overflowed a 192 MiB heap even before GC (~50 MiB) and GXM LPDDR (~16 MiB) — it did not fit without port-side scene cuts (`P2`).
+- **After `radical#200-#217`:**
+  - `PlagueRootLevel` native C++ on x64 dropped **223.0 -> 85.7 MiB** (-137.3 MiB). On 32-bit ARMv7 (smaller pointers and `std::string`/vector headers), the C heap demand is *est.* **~75-90 MiB** (vs 210-250 MiB previously), allowing `RADICAL_VITA_HEAP_MB` to drop from `192` to **128-144 MiB** with **35-55 MiB** free inside the C heap.
+  - `radical#217` shifts the first **24 MiB** of Boehm GC chunks into the unused 26 MiB `phycont` pool, cutting GC's draw on `USER_RW` main memory from *est.* ~50 MiB to **~26 MiB**.
+  - `radical#216` removes ~6,060 lines of diagnostic probe code from `radical_vita_game`'s eboot image.
+  - **Projected `PlagueRootLevel` Vita `USER_RW` usage (without scene cuts):** `86` (eboot/process) + `19` (boot) + `128` (right-sized C heap) + `26` (GC in `USER_RW` beyond 24 MiB phycont) + `16` (GXM LPDDR) = **~275 MiB** of 365 MiB -> **~90 MiB main memory headroom** (or **~26 MiB** headroom even keeping the current 192 MiB C heap)!
+
+### Remaining opportunities
+
+- **ARMv7 console/host verification:** Build and measure `radical#216` (exact ARMv7 eboot delta) and `radical#217` (`kernel free: phycont` `26 -> 2 MiB`, `+24 MiB` `USER_RW` free) on the Vita build host / console, then right-size `VITA_HEAP_MB` in the port (`P1`).
+- **BeastLevel readable textures (port-side `P8`):** `37.4 MiB` of `Texture2D` CPU copies stay resident in `BeastLevel` because the game's particle shape sheets are marked `m_IsReadable=1` (`Combustion_Debuff` / `ShapeTextureFollowSprite`).
+- **GPU sampling / PlagueRootLevel real-game GPU recheck:** Still open from the baseline handover (`192.1 MiB` single sample vs `568-791 MiB` in other scenes; DXGI `QueryVideoMemoryInfo` per-frame counter).
+- **Further eboot shrinkage (`P4`/`P5`/`E6`/`E7`):** 74.5 MiB eboot is 91% dn2cpp output; UI Toolkit trimming, `--no-root-all`, and index-encoded metadata remain the largest Vita-side levers beyond Radical's native heap.
 
 ## CPU frame time
 
