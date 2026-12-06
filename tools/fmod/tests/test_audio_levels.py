@@ -97,6 +97,7 @@ def run_titlemenu_wav(
     work_dir: Path,
     max_volume: bool,
     frames: int = 1500,
+    gain_override: str | None = None,
 ):
     work_dir.mkdir(parents=True, exist_ok=True)
     if max_volume:
@@ -109,6 +110,10 @@ def run_titlemenu_wav(
     env["RADICAL_AUDIO"] = f"wav:{wav_path}"
     env["RADICAL_FIXED_DT"] = "0.02"
     env["RUBINITE_FMOD_EVENTS"] = str(events_json.resolve())
+    if gain_override is None:
+        env.pop("RUBINITE_FMOD_GAIN", None)
+    else:
+        env["RUBINITE_FMOD_GAIN"] = gain_override
     for k in ("RADICAL_TEST_CALLS", "RADICAL_TEST_CALLS_ALLOW", "RADICAL_RENDER_SHOT"):
         env.pop(k, None)
     cmd = [
@@ -124,7 +129,14 @@ def run_titlemenu_wav(
         "--frames",
         str(frames),
     ]
-    res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
+    res = subprocess.run(
+        cmd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        creationflags=getattr(subprocess, "IDLE_PRIORITY_CLASS", 0),
+    )
     if res.returncode != 0:
         raise RuntimeError(f"radical exited {res.returncode}:\n{res.stderr[-2000:]}")
     log_text = (work_dir / "run" / "radical.log").read_text(encoding="utf-8", errors="replace")
@@ -154,29 +166,50 @@ def _resolve_paths():
 def verify_levels(radical_exe: Path, game_dir: Path, ga: Path, events: Path, schemas: Path):
     with tempfile.TemporaryDirectory(prefix="rub-audio-levels-") as tmp:
         tmp_path = Path(tmp)
-        def_wav, def_log = run_titlemenu_wav(radical_exe, game_dir, ga, events, schemas, tmp_path / "def", False)
-        max_wav, max_log = run_titlemenu_wav(radical_exe, game_dir, ga, events, schemas, tmp_path / "max", True)
+        pc_def_wav, pc_def_log = run_titlemenu_wav(
+            radical_exe, game_dir, ga, events, schemas, tmp_path / "pc-def", False, gain_override=None
+        )
+        vita_def_wav, vita_def_log = run_titlemenu_wav(
+            radical_exe, game_dir, ga, events, schemas, tmp_path / "vita-def", False, gain_override="3.1622777"
+        )
+        vita_max_wav, vita_max_log = run_titlemenu_wav(
+            radical_exe, game_dir, ga, events, schemas, tmp_path / "vita-max", True, gain_override="3.1622777"
+        )
+        mute_wav, mute_log = run_titlemenu_wav(
+            radical_exe, game_dir, ga, events, schemas, tmp_path / "mute", True, frames=300, gain_override="0"
+        )
 
-        if "gain 3.16x, headroom 2.0x" not in def_log:
-            raise AssertionError("RUB_FMOD did not confirm +10 dB makeup gain with 2.0x headroom in radical.log")
+        if "gain 1.00x, headroom 5.0x" not in pc_def_log:
+            raise AssertionError("PC default did not confirm 1.00x gain with dynamic 5.0x headroom in radical.log")
+        if "gain 3.16x, headroom 5.0x" not in vita_def_log:
+            raise AssertionError("Vita override did not confirm +10 dB (3.16x) gain with 5.0x headroom in radical.log")
+        if "gain 0.00x, headroom 1.0x" not in mute_log:
+            raise AssertionError("RUBINITE_FMOD_GAIN=0 did not confirm 0.00x silence in radical.log")
 
-        def_title = read_float32_wav_stats(def_wav, 15.0, 29.9)
-        max_title = read_float32_wav_stats(max_wav, 15.0, 29.9)
-        max_click = read_float32_wav_stats(max_wav, 0.0, 1.0)
+        pc_def_title = read_float32_wav_stats(pc_def_wav, 15.0, 29.9)
+        vita_def_title = read_float32_wav_stats(vita_def_wav, 15.0, 29.9)
+        vita_max_title = read_float32_wav_stats(vita_max_wav, 15.0, 29.9)
+        vita_max_click = read_float32_wav_stats(vita_max_wav, 0.0, 1.0)
+        mute_stats = read_float32_wav_stats(mute_wav, 0.1, 6.0)
 
         results = {
-            "default_title": def_title,
-            "max_title": max_title,
-            "max_onselect": max_click,
+            "pc_default_title": pc_def_title,
+            "vita_default_title": vita_def_title,
+            "vita_max_title": vita_max_title,
+            "vita_max_onselect": vita_max_click,
+            "mute_gain_zero": mute_stats,
         }
-        # TitleMenu at default 0.5/0.5/0.5: ~-10.6 dBFS peak, ~-27.4 dBFS RMS (+10 dB above raw -20.6/-37.4)
-        assert -13.0 <= def_title[2] <= -8.0, f"default TitleMenu peak {def_title[2]:.2f} dBFS out of [-13, -8]"
-        assert -30.0 <= def_title[3] <= -24.5, f"default TitleMenu RMS {def_title[3]:.2f} dBFS out of [-30, -24.5]"
-        # TitleMenu at max 1.0/1.0/1.0: ~+0.75 dBFS float peak (0 dBFS clamped), ~-15.65 dBFS RMS
-        assert -2.0 <= max_title[2] <= 3.0, f"max TitleMenu peak {max_title[2]:.2f} dBFS out of [-2, +3]"
-        assert -18.5 <= max_title[3] <= -13.0, f"max TitleMenu RMS {max_title[3]:.2f} dBFS out of [-18.5, -13]"
-        # UI OnSelect (+2.5 dB event) at max 1.0/1.0/1.0: ~-13.55 dBFS peak (+10 dB makeup + 2.5 dB unclamped)
-        assert -15.5 <= max_click[2] <= -11.5, f"max OnSelect peak {max_click[2]:.2f} dBFS out of [-15.5, -11.5]"
+        # Vita +10 dB makeup boosts default TitleMenu by ~+10 dB over PC 1.0x without clipping.
+        delta_rms = vita_def_title[3] - pc_def_title[3]
+        assert 9.0 <= delta_rms <= 11.0, f"Vita +10 dB RMS delta {delta_rms:+.2f} dB out of [9.0, 11.0]"
+        assert vita_def_title[2] <= 0.0, f"Vita default TitleMenu clipped: peak {vita_def_title[2]:+.2f} dBFS > 0"
+        # Vita max 1.0/1.0/1.0 must stay <= 0 dBFS (protected by Radical's -1 dBFS output peak limiter).
+        assert -8.0 <= vita_max_title[2] <= 0.0, f"Vita max TitleMenu peak {vita_max_title[2]:+.2f} dBFS out of [-8.0, 0.0]"
+        assert -22.0 <= vita_max_title[3] <= -13.0, f"Vita max TitleMenu RMS {vita_max_title[3]:+.2f} dBFS out of [-22.0, -13.0]"
+        # UI OnSelect (+2.5 dB event) at Vita max: unclamped by dynamic 5.0x voice headroom.
+        assert -15.5 <= vita_max_click[2] <= -11.5, f"Vita max OnSelect peak {vita_max_click[2]:+.2f} dBFS out of [-15.5, -11.5]"
+        # RUBINITE_FMOD_GAIN=0 must produce digital silence.
+        assert mute_stats[2] <= -100.0, f"RUBINITE_FMOD_GAIN=0 not silent: peak {mute_stats[2]:+.2f} dBFS"
         return results
 
 
