@@ -1,6 +1,6 @@
 // Routes the game's VideoPlayer and VideoClip calls to the port's stand-in, RubCompat.RubVideo (C# 5 + Mono.Cecil
 // 0.10.0-beta6). Radical has no video decoder and its VideoPlayer icalls are stubs: isPlaying is always false, so
-// DemoEnd's WaitTrailerEnd never sees its trailer end and the scene stays black.
+// VideoPlayer-driven tutorials and intro clips would never advance or display stills without redirection.
 //
 // Every call or callvirt to a member of UnityEngine.Video.VideoPlayer or VideoClip that RubVideo implements becomes a
 // call to RubVideo.<Type>_<member>(instance, arguments...), same return type, so the stack is unchanged. Members

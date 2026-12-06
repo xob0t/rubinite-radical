@@ -8,5 +8,4 @@ frame 2400 call RubCompat.RubTrace LoadLevel 6  # PrisonCell
 frame 3900 call RubCompat.RubTrace LoadLevel 7  # Map
 frame 5400 call RubCompat.RubTrace LoadLevel 11  # ChallengeSetupGuardian
 frame 6900 call RubCompat.RubTrace LoadLevel 12  # ChallengeSetupBeast
-frame 8400 call RubCompat.RubTrace LoadLevel 13  # DemoEnd
-frame 9900 call RubCompat.RubTrace LoadLevel 14  # MasterSceneCamp
+frame 8400 call RubCompat.RubTrace LoadLevel 14  # MasterSceneCamp
