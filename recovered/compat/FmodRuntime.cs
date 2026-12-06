@@ -83,6 +83,14 @@ namespace RubFmod
         internal const double Lookahead = 0.12;
         internal const double StreamLookahead = 0.5;
         const float PanWidth = 0.75f;
+        // Rubinite's FMOD mix is mastered 10-20 dB below typical console loudness (-26..-35 dBFS RMS at 100%
+        // sliders, -35..-47 dBFS at default 50%/50% sliders). Applying +10 dB makeup gain via AudioListener.volume
+        // brings max-slider RMS to ~-15.6 dBFS while preserving relative BGM/SFX balance. Dividing per-voice
+        // AudioSource.volume by PositiveGainHeadroom (2x, +6 dB) and compensating in AudioListener.volume also
+        // prevents Unity's [0, 1] AudioSource.volume clamp from clipping Rubinite's positive-dB SFX placements.
+        internal const float DefaultMakeupGain = 3.1622777f; // +10 dB
+        const float PositiveGainHeadroom = 2f;               // +6 dB per-voice headroom above 0 dB
+        internal static float VoiceHeadroom = 1f;
 
         internal static bool IsVita { get { return isVita; } }
         internal static int MaxVoices { get { return isVita ? 28 : 32; } }
@@ -178,10 +186,39 @@ namespace RubFmod
             SceneManager.sceneUnloaded += scene => SweepClips();
             SceneManager.sceneLoaded += (scene, mode) => KeepOneListener();
             BuildPool();
+            ConfigureOutputGain();
             UpdateBuses();
             Debug.Log("RUB_FMOD " + Data.events.Length + " events, " + Data.snapshots.Length + " snapshots, " +
-                      Data.clips.Length + " clips, " + MaxVoices + " voices (zero-transcode FSB5)");
+                      Data.clips.Length + " clips, " + MaxVoices + " voices (zero-transcode FSB5, gain " +
+                      (AudioListener.volume / VoiceHeadroom).ToString("F2", System.Globalization.CultureInfo.InvariantCulture) +
+                      "x, headroom " + VoiceHeadroom.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + "x)");
             return Data.events.Length > 0;
+        }
+
+        static void ConfigureOutputGain()
+        {
+            float makeup = DefaultMakeupGain;
+            string envGain = Environment.GetEnvironmentVariable("RUBINITE_FMOD_GAIN");
+            if (!string.IsNullOrEmpty(envGain))
+            {
+                float parsed;
+                if (float.TryParse(envGain, System.Globalization.NumberStyles.Float,
+                                   System.Globalization.CultureInfo.InvariantCulture, out parsed) && parsed >= 0f)
+                    makeup = parsed;
+            }
+            float target = makeup * PositiveGainHeadroom;
+            AudioListener.volume = target;
+            // Only divide per-voice gains when the host implements AudioListener.volume (older builds stub it
+            // and read back 0 or 1, which would attenuate voices by -6 dB).
+            if (target > 0f && Mathf.Abs(AudioListener.volume - target) < 0.01f)
+            {
+                VoiceHeadroom = PositiveGainHeadroom;
+            }
+            else
+            {
+                VoiceHeadroom = 1f;
+                AudioListener.volume = 1f;
+            }
         }
 
         static FmodEvent MakeEvent(FmodEventData data, int index)
