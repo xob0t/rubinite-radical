@@ -33,6 +33,8 @@ namespace RubCompat
         {
             get
             {
+                // Decided once at InControl startup (RubVitaInputDevice.Setup) and cached for the process lifetime:
+                // on PC, a "PS Vita" joystick must be connected before InControlManager.OnEnable (e.g. `frame -1 connect`).
                 if (!s_Checked)
                 {
                     s_Checked = true;
