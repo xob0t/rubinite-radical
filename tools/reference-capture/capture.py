@@ -241,6 +241,8 @@ def make_plan(args, run_dir, sandbox):
         f"size {args.width} {args.height}",
         *([f"disable {' '.join(getattr(args, 'disable').split(','))}"] if getattr(args, "disable", None) else []),
         *([f"dumprt {' '.join(getattr(args, 'dump_rt').split(','))}"] if getattr(args, "dump_rt", None) else []),
+        *[f"hide {h}" for h in getattr(args, "hide", None) or []],
+        *[f"probe {h}" for h in getattr(args, "probe", None) or []],
         f"max_frames {args.max_frames}",
     ]
     for f, verb, key in events:
@@ -436,6 +438,11 @@ def main():
     ap.add_argument("--keep-saves", action="store_true", help="copy the run's sandbox saves to <run>/saves before "
                     "they are removed (to compare what the real game wrote with Radical's)")
     ap.add_argument("--dump-rt", help="diagnostics: RenderTexture names saved beside every shot, comma-separated")
+    ap.add_argument("--hide", action="append", help="diagnostics: Renderers whose hierarchy path ends with this (whole "
+                    "names, e.g. 'Floor/light (3)/light_mask') kept disabled every frame; repeatable")
+    ap.add_argument("--probe", action="append", help="diagnostics: Renderers whose hierarchy path ends with this, logged "
+                    "at every shot to refcap.log (colour, material, sorting, bounds); 'camera:<name>' logs every enabled Renderer "
+                    "on a layer that camera draws; repeatable")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--max-frames", type=int, default=30000)
