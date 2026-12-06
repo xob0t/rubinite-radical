@@ -176,7 +176,11 @@
           "Unity.Postprocessing.Runtime.dll",
           "UnityEngine.VideoModule.dll",
           "UnityEngine.ImageConversionModule.dll",
-          "UnityEngine.InputLegacyModule.dll"
+          "UnityEngine.InputLegacyModule.dll",
+          "UnityEngine.AnimationModule.dll",
+          "UnityEngine.UIModule.dll",
+          "UnityEngine.UI.dll",
+          "InControl.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -232,7 +236,8 @@
         "Platform",
         "RubiniteFixes",
         "VideoRedirect",
-        "VitaInput"
+        "VitaInput",
+        "VitaPerf"
       ],
       "forbid": [
         "Newtonsoft.Json",
@@ -292,7 +297,8 @@
     {
       "name": "UniTask",
       "passes": [
-        "RubiniteFixes"
+        "RubiniteFixes",
+        "VitaPerf"
       ]
     },
     {
