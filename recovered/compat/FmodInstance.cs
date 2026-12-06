@@ -414,7 +414,7 @@ namespace RubFmod
             if (Parent != null)
             {
                 g *= Parent.ChildAudibleGain;
-                if (ParentPlacement >= 0) g *= Parent.PlacementGain(ParentPlacement, now);
+                if (ParentPlacement >= 0) g *= Parent.PlacementGain(ParentPlacement, Math.Max(now, startDsp));
                 parentEnvelope = Parent.ChildAudibleGain > 0f ? Parent.ChildGain / Parent.ChildAudibleGain : 0f;
                 pan = Parent.ChildPan;
             }
@@ -577,7 +577,10 @@ namespace RubFmod
                     FmodInstrumentData instrument = Instrument(i);
                     if (instrument.kind == 3)
                     {
-                        if (inside) SeekChildren(i, jumpDsp, destination - p.start);
+                        if (inside)
+                        {
+                            if (!p.async) SeekChildren(i, jumpDsp, destination - p.start);
+                        }
                         else EndPlacement(i, jumpDsp, fadeOut);
                         continue;
                     }
@@ -785,7 +788,7 @@ namespace RubFmod
                     spawnAt[placement] = dsp;
                     return;
                 case 3:
-                    StartChild(placement, instrument, dsp, offset);
+                    StartChild(placement, instrument, dsp, where.async || where.sheet ? 0 : offset);
                     return;
                 case 4:
                     if (snapshotUses[placement] == null && instrument.snapshot >= 0)

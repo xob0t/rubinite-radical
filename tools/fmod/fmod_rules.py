@@ -321,9 +321,9 @@ class Builder:
             if inst_guid in automated_vol_targets:
                 track_db -= inst.volume
             if (
-                inst.kind in ("single", "multi")
+                inst.kind in ("single", "multi", "event")
                 and track_db + inst.volume <= SILENT_DB
-                and not any(self.has_volume_automation(g) for g in [inst_guid, *tracks])
+                and not any(self.has_volume_automation(g) for g in [inst_guid, *tracks, e.master_bus, e.input_bus])
             ):
                 self.notes["instrument on a muted track left out"] += 1
                 continue
