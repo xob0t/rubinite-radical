@@ -241,14 +241,15 @@ hitches) measures the cap, not the frame cost. A run at `--pace 1000` gives the 
 
 ## GPU and load times
 
-Status: baseline measured across six scenes (`TitleMenu`, `Hall`, `NamelessChurch`, `BeastLevel` fight,
-`PlagueRootLevel`, `WitchLevel`), instrumentation and four optimization PRs opened (`radical#224`, `radical#228`,
-`radical#234`, `radical#236`, `radical#237`).
+Status: GPU baseline and fixes verified across six scenes (`TitleMenu`, `Hall`, `NamelessChurch`, `BeastLevel` fight,
+`PlagueRootLevel`, `WitchLevel`); 7-scene load-time benchmark vs real Unity completed (adding `QueenLevel`).
+Merged on `radical` `main`: `radical#224`, `radical#234`, `radical#236`.
+Open & updated: `radical#228`, `radical#237`, `radical#245`, `radical#247`, `radical#250`, `radical#255`.
 
 ### How to measure
 
 Both sides run at 1920x1080, idle priority, hidden window/desktop, muted/null audio, `RADICAL_FIXED_DT=50` /
-`capture.py --pace 0 --idle --landmarks ""`.
+`capture.py --pace 0 --idle --landmarks "" --perf 50`.
 
 - **GPU time (apple-to-apple across both players):** Unity's shipped player has Frame Timing Stats off, so
   `FrameTimingManager` reports 0. To compare GPU work directly on the same metric for both players, sample the
@@ -263,10 +264,13 @@ Both sides run at 1920x1080, idle priority, hidden window/desktop, muted/null au
   time between `End(q_start)` and `End(q_end)`, so under idle-priority CPU preemption it includes CPU submission
   bubbles; `ts min` reflects unbubbled GPU work while `p50` includes submission gaps.
 - **Load times:**
-  - **Real game:** `t_ms` of frame 0/1 in `frametimes.tsv` for boot; `load_dt` (and `SceneTransition` -> target
-    scene span) from `scenes.tsv` + `frametimes.tsv` for scene loads.
+  - **Real game:** `t_ms` of frame 1 in `frametimes.tsv` for boot (note: `refcap.log` shows ~2,837 ms of
+    RefCapture Harmony IL-patching inside that boot total — 704 ms boot patch + 2,133 ms `UnscaledLock` patching
+    116 methods at `GameStartup` — so raw Unity boot is ~4.7–5.0 s; after `GameStartup`, RefCapture does zero
+    patching, so all scene-load figures are pure real Unity). For scene loads we record `OnSceneLoaded` `dt_ms`,
+    the multi-frame spike sum (`f..f+2` frames `>= 20 ms`), and the full `SceneTransition -> target scene` span.
   - **Radical:** `I stats start-up: frame 0 ended <N> ms after the process started` for boot; `work_ms` of the
-    `LoadScene` frame logged in `radical.log` for each scene load.
+    `LoadScene` frame logged in `radical.log` (plus `f+1` `Start`/first-tick work) for each scene load.
 
 ### Baseline GPU time (Radical `origin/main` + `radical#224` vs real Unity)
 
@@ -294,64 +298,106 @@ Two clear GPU/render bottlenecks stood out in the baseline:
    `Map(WRITE_DISCARD)` constant-buffer uploads per draw (~3,800 state changes and ~1,200 CB uploads for ~300
    draws), plus `set_render_target()` unconditionally clearing all 32 VS+PS SRV slots.
 
-### Baseline load times (Radical `origin/main` vs real Unity)
+### 7-scene load times: Radical (`main 10d56a0`, post-`#234`) vs real Unity
 
-| Phase / Scene | Objects (GOs) | Real Unity (quiet / contended) | Radical `origin/main` (quiet) | Main Radical hotspots |
-|---|---:|---:|---:|---|
-| **Boot -> frame 0/1** | — | 5,130 ms (5.1–10.4 s) | 5,663–6,466 ms (avg ~8.0 s) | `Resources`/asset discovery, `il2cpp_init`, verbose boot field logs (6.3 MB) |
-| **TitleMenu** | 5,614 | 354 ms (1,486 ms cont.) | 2,491–2,592 ms | `load Shader` (1.1–3.7 s eager reflection/compile), `load MonoBehaviour` |
-| **Hall** | 1,904 | 327 ms (653 ms span) | 560–686 ms | `load Shader`, `load MonoBehaviour` |
-| **NamelessChurch** | 19,031 | 787 ms (1,807 ms span) | 4,173 ms | `load MonoBehaviour` (15,578 scripts), double reads, 18.8 MB log |
-| **BeastLevel** | — | 243 ms (476 ms span) | 603 ms | `load Shader`, `load MonoBehaviour` |
-| **PlagueRootLevel** | 34,864 | 900 ms (2,261 ms span) | 5,881–6,321 ms | `load MonoBehaviour` (17,841 scripts), 1-slot read-cache thrash, 19.6 MB log |
-| **WitchLevel** | 7,140 | 513 ms (1,415 ms span) | 9,912 ms | `load Shader`, `load MonoBehaviour` |
+Measured interleaved across all 7 scenes at 1920x1080, idle priority, hidden window/desktop, muted/null audio
+(both sides ran under concurrent background build slots on the PC, so absolute times reflect shared-host contention
+equally on both sides):
+
+| Scene | Radical `10d56a0` boot | Real Unity boot (incl. ~2.84 s RefCapture/Harmony) | Radical `LoadScene` frame (`+ f+1`) | Real Unity `OnSceneLoaded` `dt_ms` | Real Unity spike sum (`f..f+2 >= 20 ms`) | Real Unity `SceneTransition -> scene` span |
+|---|---:|---:|---:|---:|---:|---:|
+| **TitleMenu** | 6,851 ms | 14,890 ms (cold 1st run) | 2,812.6 ms (+36.5) | 1,234.1 ms | 1,307.1 ms | 1,610.3 ms |
+| **Hall** | 6,394 ms | 7,754 ms | 487.5 ms (+243.1) | 292.9 ms | 447.2 ms | 524.6 ms |
+| **NamelessChurch** | 6,977 ms | 7,644 ms | 3,394.6 ms (+161.1) | 571.5 ms | 704.6 ms | 1,320.4 ms |
+| **PlagueRootLevel** | 6,842 ms | 7,522 ms | 2,859.0 ms (+556.1) | 364.6 ms | 737.5 ms | 1,159.3 ms |
+| **WitchLevel** | 6,881 ms | 7,846 ms | 1,033.3 ms (+345.1) | 321.2 ms | 541.2 ms | 979.8 ms |
+| **QueenLevel** | 6,578 ms | 7,171 ms | 428.3 ms (+233.4) | 297.9 ms | 519.7 ms | 599.6 ms |
+| **BeastLevel** | 7,530 ms | 7,981 ms | 623.0 ms (+257.3) | 298.6 ms | 535.6 ms | 626.5 ms |
+
+`RADICAL_PROFILE=1` breakdown on `10d56a0` identified six clear eager load-time hotspots:
+1. **Boot `GameAssembly.dll` manifest SHA-256 (software loop):** 1,440–1,825 ms on the 305.9 MiB DLL before `il2cpp_init` (`radical#245`).
+2. **Eager shader variant reflection/compile in `load_shader()`:** 607 ms boot, 2.2–3.3 s on `TitleMenu`/levels (`radical#228`).
+3. **`ParticleSystem` + `ParticleSystemRenderer` (`db().walk()` ~2,000-node heap tree):** 432–636 ms + 46–66 ms on `PlagueRootLevel` (`radical#255`).
+4. **`SpriteRenderer` + `Sprite` + `MeshRenderer` (`db().walk()` heap trees):** 249–335 ms + 64–106 ms on `PlagueRootLevel`/`NamelessChurch` (`radical#250`).
+5. **`render::find_shader()` linear scan over `SerializedFile` objects:** 60–142 ms (`radical#247`).
+6. **`load MonoBehaviour` + `Internal_CloneSingle*`:** Boehm GC allocation, C# `.ctor()`, and `SerializedFile` random-access read-cache misses (addressed separately in `block_cache.cpp`).
 
 ### Engine fixes and per-PR interleaved A/B verification
 
-Each PR was verified against `origin/main` (`f6714fc`) with interleaved A/B runs, identical exception counts,
-bit-exact backbuffer screenshots (`max_ch = 0`, `mean = 0.000000`), and `ctest` (69/70, with only the unrelated
-local `native_invokers` baseline check failing):
+Each PR was verified against `origin/main` with interleaved A/B runs, identical exception counts, bit-exact
+backbuffer screenshots (`max_ch = 0`, `mean = 0.000000`), and `ctest`:
 
-- **`radical#224` (`render/gpu-profile-timestamps`):** Adds `RADICAL_GPU_PROFILE=1` D3D11 timestamp queries and
-  per-frame render counters (`rt_switches`, `state_changes`, `texture_binds`, `cb_uploads`, `copies`).
-- **`radical#228` (`render/lazy-shader-variants`):** Defers shader variant reflection, SHA-256, DXBC batchability
-  scan, Cg lookup, and D3D11 shader creation from `load_shader()` until first selection in `select_variant()` /
-  `pair_programs()`, replaces O(N^2) dedup with `std::set`, and parses `m_CommonParameters` once per stage.
-  - Interleaved A/B `load Shader` self time: **1,134–3,703 ms -> 71–99 ms** (11x–45x faster) on `TitleMenu`
-    (55 shaders), **1,196 ms -> 87–89 ms** (13.4x faster) on `Hall` (58 shaders). Bit-exact on `TitleMenu@1000`
-    and `Hall@1628`.
-- **`radical#234` (`assets/fast-scene-and-fields-load`):** Skips redundant `db().object_name(h)` re-reads in
-  `assets::finish()` for `MonoBehaviour`, `GameObject`, `MonoScript`, and `Component` objects; caches
+- **`radical#224` (`render/gpu-profile-timestamps`, merged):** Adds `RADICAL_GPU_PROFILE=1` D3D11 timestamp
+  queries and per-frame render counters (`rt_switches`, `state_changes`, `texture_binds`, `cb_uploads`, `copies`),
+  counting only actual D3D11 state/resource/CB calls after `#236`.
+- **`radical#234` (`assets/fast-scene-and-fields-load`, merged):** Skips redundant `db().object_name(h)` re-reads
+  in `assets::finish()` for `MonoBehaviour`, `GameObject`, `MonoScript`, and `Component` objects; caches
   `ISerializationCallbackReceiver`, `.ctor`, and `ScriptClassMeta` per `Il2CppClass*`; replaces per-field heap
   `std::string` path allocations with a `PathSeg` stack; skips summary formatting and gates verbose per-object
-  `RLOG("fields", ...)` / `RLOG("scene", ...)` dumps behind `RADICAL_LOG_FIELDS=1` / `RADICAL_LOG_SCENE_DUMP=1`;
-  switches `SerializedFile::read_range()` to true 4-way LRU across the existing 4 x 256 KiB pool (keeping the
-  1 MiB cap); caches `AssetDatabase::external()`.
-  - Interleaved A/B (quiet): `PlagueRootLevel` `LoadScene` **5,881–6,321 ms -> 3,540–3,708 ms** (-40%, process
-    CPU **23.7–25.0 s -> 17.4–19.1 s**, log **19.6 MB -> 179 KB**); `NamelessChurch` **4,173 -> 3,382 ms** (-19%,
-    log **18.8 MB -> 183 KB**); `TitleMenu` **2,491–2,592 -> 1,862–1,956 ms** (-25%, orthogonal to `#228`);
-    boot `--frames 1` **5,663–6,466 -> 4,910–5,858 ms** (log **6.3 MB -> 89 KB**). Bit-exact on `TitleMenu@1000`,
+  `RLOG("fields", ...)` / `RLOG("scene", ...)` dumps behind `RADICAL_LOG_FIELDS=1` / `RADICAL_LOG_SCENE_DUMP=1`
+  (documented in `#242`); caches `AssetDatabase::external()`.
+  - Gain vs post-`#126` `main`: ~−15 to −18% on large scene loads (measured −40% before `#126`), log size
+    **19.6 MB -> 179 KB** (`PlagueRootLevel`), **6.3 MB -> 89 KB** (boot). Bit-exact on `TitleMenu@1000`,
     `PlagueRootLevel@1628`, `NamelessChurch@1628`.
-- **`radical#236` (`gfx/d3d11-state-cache`):** Adds redundant-bind filtering in `D3D11Device` (monotonic resource
-  IDs, input layout, VBs, topology, VS/PS, blend/DS+ref/rasterizer, IB, viewport/scissor, surgical SRV unbinding
-  on RT switch, SRV/sampler cache, `unordered_map` samplers, and constant-buffer byte shadow skipping unchanged
-  `Map(WRITE_DISCARD)` + `VS/PSSetConstantBuffers`).
+- **`radical#236` (`gfx/d3d11-state-cache`, merged):** Adds redundant-bind filtering in `D3D11Device` (monotonic
+  resource IDs, input layout, VBs, topology, VS/PS, blend/DS+ref/rasterizer, IB, viewport/scissor, surgical SRV
+  unbinding on RT switch, SRV/sampler cache, `unordered_map` samplers, and constant-buffer byte shadow skipping
+  unchanged `Map(WRITE_DISCARD)` + `VS/PSSetConstantBuffers`).
   - Interleaved A/B: `WitchLevel` `player: render` self time **14,716 ms (6.69 ms/f) -> 7,886 ms (3.59 ms/f)**
     (-46%), `work_ms` mean **12.5–19.1 -> 7.4–11.0 ms**; `BeastLevel` quiet pair `work_ms` p50 **7.20 -> 5.90 ms**,
     mean **8.50 -> 6.59 ms** (-22%). Bit-exact on `WitchLevel@1800`, `BeastLevel@2600`, `Hall@1628`.
-- **`radical#237` (`render/camera-frustum-culling`):** Adds 6-plane Gribb-Hartmann frustum culling in
-  `render_camera_scene_components()` for `SpriteRenderer`, `MeshRenderer`, `SpriteShapeRenderer`, `LineRenderer`,
-  `TrailRenderer`, and `ParticleSystemRenderer` (with conservative world-space particle bounds), plus Arvo's
-  exact affine AABB transform in `Renderer::compute_world_bounds()`.
-  - Interleaved A/B across all 6 scenes (all 6 bit-exact `max_ch=0` with identical exception counts):
-    - `NamelessChurch`: draws **317.8 -> 102.3 (-68%)**, `work_ms` p50 **9.27 -> 4.19 ms (-55%)**
-    - `PlagueRootLevel`: draws **123.2 -> 50.5 (-59%)**, `work_ms` p50 **11.13 -> 7.15 ms (-36%)**
-    - `WitchLevel`: draws **427.1 -> 280.4 (-34%)**, `work_ms` p50 **8.90 -> 5.73 ms (-36%)**
-    - `Hall`: draws **91.0 -> 70.9 (-22%)**, `work_ms` p50 **3.20 -> 2.78 ms (-13%)**
-    - `BeastLevel`: draws **317.6 -> 305.0 (-4%)**
-    - `TitleMenu`: draws **14.0 -> 13.0 (-7%)**, `work_ms` p50 **1.37 -> 1.29 ms**
+- **`radical#228` (`render/lazy-shader-variants`, open `9cd9f61`):** Defers unused shader variant reflection,
+  SHA-256, DXBC batchability scan, Cg lookup, and GPU program creation out of `load_shader()`, then warms up and
+  pairs (`pair_programs`) all live material variants eagerly at scene load and once post-`Start` (before first
+  render) using a bounded single-segment decompression cache (peak **0.51–0.65 MiB**, freed between shaders).
+  - Interleaved A/B vs `main` (`10d56a0`): `TitleMenu` load **1,835 -> 1,136 ms** (end-of-run private memory
+    **886.5 -> 519.4 MiB**, **−367.1 MiB**; working set **830.5 -> 475.0 MiB**); `Hall` **1,149 -> 494 ms**;
+    `NamelessChurch` **2,774 -> 2,584 ms** (post-`Start` warm-up catches 40 script-created materials / 24 new
+    variants in `2.6 ms`). 3/3 shots byte-exact (`TitleMenu@1000`, `Hall@1628`, `NamelessChurch@1628`).
+- **`radical#237` (`render/camera-frustum-culling`, open `3544608`):** Follow-up on top of `#208`'s camera
+  `Frustum` (`main c6ba0b2`) adding line, trail, and particle culling; exact analytic cubic Hermite overshoot in
+  `LineParameters::max_half_width()` and world-space width + miter padding in `line_world_bounds()` /
+  `trail_world_bounds()`; `particles::renderer_world_bounds()` accounting for renderer `pivot`, sprite-sheet
+  `pivot_norm` + aspect ratio, stretched billboards, and a frame-stamped per-renderer bounds cache; plus the
+  `RADICAL_FRUSTUM_CULL=0` switch and unit tests. 4/4 shots byte-exact (`TitleMenu@1000`, `Hall@1628`,
+  `NamelessChurch@1628`, `PlagueRootLevel@1628`).
+- **`radical#245` (`host/cng-manifest-sha256`, open `23b8027`):** Uses Windows CNG `BCryptHashData` in 4 MiB
+  `FILE_FLAG_SEQUENTIAL_SCAN` chunks for `sha256_file()` on the PC host (with software fallback).
+  - 3-pair interleaved A/B (`--frames 1`, 305.9 MiB `GameAssembly.dll`): pre-profile manifest check
+    **1,440/1,825/1,467 ms -> 276/267/247 ms** (median **1,467 -> 267 ms**, **5.5x faster**); total boot
+    **5,683/6,208/4,895 ms -> 3,944/4,057/3,639 ms** (**−1.25 to −2.15 s**).
+- **`radical#247` (`render/shader-find-index`, open `a7b3b4d`):** Caches a per-`SerializedFile` `name -> ObjectHandle`
+  index of `ClassID::Shader` (48) objects in `render::find_shader()`.
+  - Interleaved A/B vs `main` (`10d56a0`): `FindShaderByName` self **142.1 -> 16.4 ms** (**8.7x faster**) on
+    `NamelessChurch`, **59.6 -> 9.9 ms** (**6.0x faster**) on `TitleMenu`. 2/2 shots byte-exact.
+- **`radical#250` (`render/compiled-renderer-loaders`, open `4bcfe5d`):** Replaces `assets::db().walk()` with
+  compiled `serialize::FieldTable` read programs (`db().load_into()`) for `Sprite`, `SpriteRenderer`,
+  `MeshFilter`, `MeshRenderer`, `SpriteShapeRenderer`, and `SpriteMask` in `runtime/render/sprite.cpp`.
+  - Interleaved A/B vs `main` (`10d56a0`):
+    - `PlagueRootLevel` (17,567 `SpriteRenderer`, 1,921 `Sprite`): `load class 212` **249.3 -> 69.7 ms** (**3.6x**),
+      `load class 213` **64.4 -> 25.2 ms** (**2.6x**).
+    - `NamelessChurch` (7,952 `SpriteRenderer`, 2,239 `Sprite`, 530 `MeshRenderer`): `load class 212`
+      **157.5 -> 44.1 ms** (**3.6x**), `load class 213` **97.0 -> 33.8 ms** (**2.9x**), `load class 23`
+      **11.0 ms -> below top-N**, `LoadScene` **2,789 -> 2,077 ms**.
+    - `TitleMenu` (2,080 `SpriteRenderer`, 1,642 `Sprite`): `load class 212` **32.8 -> 8.2 ms** (**4.0x**),
+      `load class 213` **77.2 -> 27.3 ms** (**2.8x**).
+    - 3/3 shots byte-exact (`TitleMenu@1000`, `NamelessChurch@1628`, `PlagueRootLevel@1628`).
+- **`radical#255` (`particles/compiled-loaders`, open `573e20f`):** Replaces `assets::db().walk()` with compiled
+  `serialize::FieldTable` read programs (`db().load_into()`) for `ParticleSystem` (ClassID 198) and
+  `ParticleSystemRenderer` (ClassID 199) in `runtime/particles/load.cpp`, skipping ~1,500+ unused module fields
+  in bulk without allocating a `serialize::Value` tree.
+  - Interleaved A/B vs `main` (`10d56a0`):
+    - `PlagueRootLevel` (1,707 systems): `load class 198` **431.8 -> 67.2 ms** (**6.4x**), `load class 199`
+      **46.0 -> 13.0 ms** (**3.5x**), `LoadScene` **2,002 -> 1,538 ms** (−464 ms, −23%).
+    - `NamelessChurch` (796 systems): `load class 198` **162.3 -> 29.6 ms** (**5.5x**), `load class 199`
+      **18.3 -> 6.0 ms** (**3.1x**), `LoadScene` **2,202 -> 1,791 ms** (−411 ms, −19%).
+    - `WitchLevel` (773 systems): `load class 198` **133.9 -> 28.0 ms** (**4.8x**), `load class 199`
+      **13.7 ms -> below top-N**, `LoadScene` **653 -> 521 ms** (−132 ms, −20%).
+    - `TitleMenu` (493 systems): `load class 198` **91.2 -> 19.5 ms** (**4.7x**), `load class 199`
+      **9.2 -> 3.0 ms** (**3.1x**).
+    - 4/4 shots byte-exact (`TitleMenu@1000`, `NamelessChurch@1628`, `PlagueRootLevel@1628`, `WitchLevel@1800`).
 
-### Combined result (`#228 + #234 + #236 + #237` vs `origin/main` vs real Unity)
+### Combined GPU result (`#228 + #234 + #236 + #237` vs `origin/main` vs real Unity)
 
 Interleaved 6-scene A/B (`origin/main` `f6714fc` vs local merge of `#228 + #234 + #236 + #237`, RTX 5070 Ti,
 1920x1080, idle priority; all 6 backbuffer shots bit-exact `max_ch = 0`, equal exception counts):
@@ -365,23 +411,15 @@ Interleaved 6-scene A/B (`origin/main` `f6714fc` vs local merge of `#228 + #234 
 | **PlagueRootLevel** | 0.770 ms | 0.310 ms | **0.158 ms** | 123.2 -> 50.5 (-59%) | **4.9x faster** |
 | **WitchLevel** | 0.639 ms | 1.253 ms | **0.560 ms** | 402.1 -> 254.9 (-37%) | **1.14x faster** (-55% vs main) |
 
-Scene load times in the same combined run (note: background idle-priority contention inflated both sides equally):
-- `TitleMenu`: **3,962–12,606 ms -> 1,840–3,761 ms** (~2–3.4x faster)
-- `BeastLevel`: **2,223 ms -> 615 ms** (-72%)
-- `WitchLevel`: **11,617 ms -> 4,433 ms** (-62%)
-- `NamelessChurch`: **37,009 ms -> 7,663 ms** (-79% under contention; quiet `4,173 -> 3,382 ms` from `#234` alone)
-- `PlagueRootLevel`: **41,119 ms -> 18,621 ms** (-55% under contention; quiet `5,881–6,321 -> 3,540–3,708 ms` from `#234` alone)
-
 ### What remains
 
 - **GPU (`BeastLevel`):** `BeastLevel` is ~0.04 ms above real Unity (`0.673` vs `0.633 ms`) because the compact
   arena keeps most of its ~306 draws and ~22–28 unnamed `GrabPass` copies inside the camera frustum. Further GPU
   wins there would come from dynamic sprite batching across shared materials or reducing redundant unnamed
   `GrabPass` copies when nothing drew into the target between consecutive grab objects.
-- **Load times (large scenes & boot):** Even after `#228` and `#234`, large scenes (`NamelessChurch` ~3.4 s,
-  `PlagueRootLevel` ~3.5–3.7 s quiet) are still ~3–4x slower than real Unity (`0.79–0.90 s`). Remaining cost is
-  split between `SerializedFile` random-access OS reads across 20–50 MB scene files (the 4 x 256 KiB = 1 MiB
-  read cache still misses frequently on large scenes, causing ~3.4 s of Windows kernel time on `PlagueRootLevel`;
-  a scene-scoped transient read buffer freed when `SceneLoadScope` exits or loading scene objects in file-offset
-  order before wiring PPtrs would eliminate most of that I/O) and per-object `il2cpp_object_new` / `.ctor`
-  invocation overhead across 15k–18k scripts.
+- **Load times (large scenes & boot):** After `#228`, `#245`, `#247`, `#250`, and `#255`, boot drops by
+  ~1.3–2.1 s (into the ~3.6–4.1 s range, below raw Unity's ~4.7–5.0 s), and `PlagueRootLevel` / `NamelessChurch`
+  shed ~600–750 ms of eager deserialization + shader lookup/compile cost (bringing `PlagueRootLevel` under ~1.4 s
+  and `NamelessChurch` under ~1.6 s quiet vs Unity's 0.74–1.32 s span). The remaining gap on the two largest scenes
+  is concentrated in `SerializedFile` random-access read-cache misses (`block_cache.cpp`, owned separately) and
+  per-object Boehm GC allocation + C# `.ctor()` invocation across 15k–19k `MonoBehaviour` instances per scene.
