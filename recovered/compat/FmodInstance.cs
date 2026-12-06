@@ -31,6 +31,7 @@ namespace RubFmod
         float gain = 1f, audibleGain = 1f, pan, distance;
         float localGain = 1f, routedLocalGain = 1f, effectiveBusGain = 1f, effectiveBelowBusGain = 1f;
         int effectiveMixerBusId, eventBusId;
+        bool eventBusTried;
         int[] trackBusIds;
         float lastEventBusGain = -1f, lastEventBusPost = -1f;
         float[] lastTrackBusPost;
@@ -119,6 +120,7 @@ namespace RubFmod
                 FmodRuntime.ReleaseDynamicBus(eventBusId);
                 eventBusId = 0;
             }
+            eventBusTried = false;
             lastEventBusGain = lastEventBusPost = -1f;
         }
 
@@ -508,9 +510,13 @@ namespace RubFmod
                     : (FmodRuntime.VoiceHeadroom > 0f ? effectiveBusGain / FmodRuntime.VoiceHeadroom : 0f);
                 if (eventBusId <= 0)
                 {
-                    eventBusId = FmodRuntime.AcquireDynamicBus(effectiveMixerBusId, pre, post, Event.Data.dynamics);
-                    lastEventBusGain = pre;
-                    lastEventBusPost = post;
+                    if (!eventBusTried && voices.Count == 0)
+                    {
+                        eventBusTried = true;
+                        eventBusId = FmodRuntime.AcquireDynamicBus(effectiveMixerBusId, pre, post, Event.Data.dynamics);
+                        lastEventBusGain = pre;
+                        lastEventBusPost = post;
+                    }
                 }
                 else if (Math.Abs(pre - lastEventBusGain) > 1e-4f || Math.Abs(post - lastEventBusPost) > 1e-4f)
                 {
@@ -624,7 +630,10 @@ namespace RubFmod
                 fade *= Mathf.Clamp01((float)((voice.FadeOutEnd - now) / Math.Max(1e-4, voice.FadeOutEnd - voice.FadeOutStart)));
             float baseGain;
             if (voice.BusId <= 0) baseGain = gain;
-            else if (voice.TrackDynamics >= 0 || eventBusId > 0) baseGain = 1f;
+            else if ((voice.TrackDynamics >= 0 && trackBusIds != null && voice.TrackDynamics < trackBusIds.Length
+                      && voice.BusId == trackBusIds[voice.TrackDynamics])
+                     || (eventBusId > 0 && voice.BusId == eventBusId))
+                baseGain = 1f;
             else baseGain = routedLocalGain;
             float volume = Mathf.Min(1f, baseGain * fade * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom);
             if (Math.Abs(volume - voice.Volume) > 0.002f / FmodRuntime.VoiceHeadroom) voice.Source.volume = voice.Volume = volume;

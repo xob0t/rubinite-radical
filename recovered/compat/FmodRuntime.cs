@@ -147,6 +147,7 @@ namespace RubFmod
         static int lastUpdateFrame = -1;
         static bool isVita;
         static bool busDspAvailable;
+        static bool dynamicBusPoolExhaustedLogged;
         const int MaxNativeBusId = 63;
         static readonly Stack<int> freeDynamicBuses = new Stack<int>();
         internal static bool BusDspAvailable { get { return busDspAvailable; } }
@@ -191,6 +192,7 @@ namespace RubFmod
         static void ConfigureMixerBuses()
         {
             freeDynamicBuses.Clear();
+            dynamicBusPoolExhaustedLogged = false;
             busDspAvailable = DetectBusDsp();
             if (!busDspAvailable) return;
             int nextId = 1;
@@ -222,7 +224,16 @@ namespace RubFmod
 
         internal static int AcquireDynamicBus(int parentBusId, float gain, float postGain, FmodDynamicsData[] dynamics)
         {
-            if (!busDspAvailable || freeDynamicBuses.Count == 0) return 0;
+            if (!busDspAvailable) return 0;
+            if (freeDynamicBuses.Count == 0)
+            {
+                if (!dynamicBusPoolExhaustedLogged)
+                {
+                    dynamicBusPoolExhaustedLogged = true;
+                    Debug.LogWarning("[FmodRuntime] dynamic bus pool exhausted; falling back to shared mixer bus");
+                }
+                return 0;
+            }
             int id = freeDynamicBuses.Pop();
             Radical.Audio.ClearBusEffects(id, true);
             Radical.Audio.SetBus(id, parentBusId, gain, postGain);

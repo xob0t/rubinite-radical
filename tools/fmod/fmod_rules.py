@@ -181,20 +181,31 @@ class Builder:
             elif effect and effect.kind == "send":
                 self.notes["mixer send left out (reverb returns)"] += 1
         dynamics = self.dynamics_for_bus(guid, record_sidechain=True)
-        # Non-return mixer buses with an inline SFX reverb (e.g. bus:/SFX/SFX_ExceptUI: dry=-4.5 dB,
-        # highCut=240 Hz, lowShelf=-19 dB) attenuate the dry path post-compressor via params[12] (DRYLEVEL).
+        # Non-return mixer buses with an inline SFX reverb (e.g. bus:/SFX/SFX_ExceptUI: compressor at [0],
+        # SFX reverb at [1] with DRYLEVEL=-4.5 dB, highCut=240 Hz, lowShelf=-19 dB) attenuate the dry path
+        # via params[12] (DRYLEVEL). Respect the actual DSP order: dry attenuation after the last active
+        # dynamics effect becomes post-DSP dryGainDb; before it folds into pre-DSP bus volume.
+        bus_vol = bus.volume
         dry_gain_db = 0.0
         if bus.kind != "RBSB":
-            for effect_guid in bus.effects:
+            last_dyn_idx = -1
+            for idx, effect_guid in enumerate(bus.effects):
+                effect = self.p.effects.get(effect_guid)
+                if effect and effect.kind == "dsp" and effect.dsp in DYN_KIND and not effect.bypass:
+                    last_dyn_idx = idx
+            for idx, effect_guid in enumerate(bus.effects):
                 effect = self.p.effects.get(effect_guid)
                 if effect and effect.kind == "dsp" and effect.dsp == 19 and not effect.bypass and len(effect.params) >= 13:
-                    dry_gain_db += float(effect.params[12])
+                    if idx > last_dyn_idx:
+                        dry_gain_db += float(effect.params[12])
+                    else:
+                        bus_vol += float(effect.params[12])
         self.bus_index[guid] = len(self.buses)
         self.buses.append({
             "path": self.path(guid),
             "guid": fmod_guid(guid),
             "parent": parent,
-            "volume": bus.volume,
+            "volume": bus_vol,
             "dryGainDb": dry_gain_db,
             "dynamics": dynamics,
             "sidechainSender": False,
