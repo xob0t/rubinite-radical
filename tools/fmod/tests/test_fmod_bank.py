@@ -104,6 +104,116 @@ class FmodBankExporterTest(unittest.TestCase):
             self.assertEqual(focus["placements"][0]["volume"], 0.0)
             self.assertTrue(all(pl["volume"] > -79.5 for pl in focus["placements"]))
 
+            # All mixer and event compressors/limiters are exported (none left out).
+            self.assertFalse(any("compressor" in k or "limiter" in k for k in notes))
+            bus_by_path = {b["path"]: (i, b) for i, b in enumerate(parsed["buses"])}
+            sc_focus_idx, sc_focus = bus_by_path["bus:/SFX/SFX_UIOnly/SFX_UI_Focus"]
+            sc_skill_idx, sc_skill = bus_by_path["bus:/SFX/SFX_ExceptUI/GamePlay/SkillHit"]
+            self.assertTrue(sc_focus["sidechainSender"])
+            self.assertTrue(sc_skill["sidechainSender"])
+            _, sfx_ex = bus_by_path["bus:/SFX/SFX_ExceptUI"]
+            self.assertAlmostEqual(sfx_ex["dryGainDb"], -4.5, places=3)
+            self.assertEqual(len(sfx_ex["dynamics"]), 1)
+            self.assertEqual(sfx_ex["dynamics"][0]["kind"], 0)
+            self.assertAlmostEqual(sfx_ex["dynamics"][0]["threshold"], -22.5, places=3)
+            self.assertAlmostEqual(sfx_ex["dynamics"][0]["ratio"], 2.5, places=3)
+            self.assertTrue(sfx_ex["dynamics"][0]["useSidechain"])
+            self.assertEqual(sfx_ex["dynamics"][0]["sidechainBus"], sc_focus_idx)
+            for bpath in ("bus:/SFX/SFX_ExceptUI/GamePlay/Player", "bus:/SFX/SFX_ExceptUI/GamePlay/Enemy"):
+                _, b = bus_by_path[bpath]
+                self.assertEqual(len(b["dynamics"]), 1)
+                self.assertAlmostEqual(b["dynamics"][0]["threshold"], -9.0, places=3)
+                self.assertEqual(b["dynamics"][0]["sidechainBus"], sc_skill_idx)
+            slash = by_path["event:/2D/SoundEvents/Ruby/Attack/SlashHit"]
+            self.assertEqual(len(slash["trackDynamics"]), 1)
+            self.assertEqual(slash["trackDynamics"][0]["dynamics"][0]["kind"], 1)
+            self.assertAlmostEqual(slash["trackDynamics"][0]["dynamics"][0]["ceiling"], -11.0, places=3)
+            self.assertEqual([pl["trackDynamics"] for pl in slash["placements"]], [-1, -1, 0])
+            pb_bypass = by_path["event:/2D/SoundEvents/Enemy/PlagueBird/PlagueBird_Item_PustuleBomb"]
+            self.assertTrue(pb_bypass["dynamics"][0]["bypass"])
+            pb_active = by_path["event:/2D/SoundEvents/Enemy/PlagueBird/PlagueBird_Item_PustuleBomb_1"]
+            self.assertFalse(pb_active["dynamics"][0]["bypass"])
+
+    def test_muted_nested_pruning_preserves_recursive_snapshots(self):
+        def g(n):
+            return n.to_bytes(16, "little")
+
+        bank = fb.Bank("Synthetic", g(1), [], 15)
+        # Buses: root mixer bus, parent event master/input + 3 muted tracks (-80 dB)
+        root_bus = g(10)
+        p_in, p_master = g(11), g(12)
+        t_plain, t_direct_snap, t_nested_snap = g(13), g(14), g(15)
+        for bg, kind, parent, vol in (
+            (root_bus, "MBSB", fb.ZERO, 0.0),
+            (p_in, "IBSB", root_bus, 0.0),
+            (p_master, "GBSB", p_in, 0.0),
+            (t_plain, "GBSB", p_master, -80.0),
+            (t_direct_snap, "GBSB", p_master, -80.0),
+            (t_nested_snap, "GBSB", p_master, -80.0),
+        ):
+            bank.buses[bg] = fb.Bus(bg, kind, parent, 2, [], 0, vol, 0.0, [], 0)
+
+        snap_guid = g(20)
+        bank.snapshots[snap_guid] = fb.Snapshot(snap_guid, 1, [], 100.0, b"")
+
+        # Snapshot event
+        ev_snap = g(30)
+        bank.events[ev_snap] = fb.Event(ev_snap, snap_guid, fb.ZERO, fb.ZERO, fb.ZERO, 0, [], 0, 0.0, [], [], 0.0, 0.0, {})
+        # Plain nested event (no snapshots)
+        ev_plain = g(31)
+        tl_plain = g(41)
+        bank.timelines[tl_plain] = fb.Timeline(tl_plain, [], [], [], [], [], [])
+        bank.events[ev_plain] = fb.Event(ev_plain, fb.ZERO, tl_plain, fb.ZERO, fb.ZERO, 0, [], 0, 0.0, [], [], 0.0, 0.0, {})
+        # Mid nested event that contains a snapshot instrument
+        ev_mid = g(32)
+        tl_mid = g(42)
+        inst_mid_snap = g(52)
+        bank.instruments[inst_mid_snap] = fb.Instrument(
+            inst_mid_snap, "event", ev_mid, 0.0, 0.0, 0, 100.0, (0.0, 0.0), 0, fb.ZERO, 2, 0, 0.0, fb.Condition([]), {},
+            event=ev_snap,
+        )
+        bank.timelines[tl_mid] = fb.Timeline(tl_mid, [fb.Placement(inst_mid_snap, 0, 48000, False)], [], [], [], [], [])
+        bank.events[ev_mid] = fb.Event(ev_mid, fb.ZERO, tl_mid, fb.ZERO, fb.ZERO, 0, [], 0, 0.0, [], [], 0.0, 0.0, {})
+
+        # Parent event placing all three on muted (-80 dB) tracks
+        ev_parent = g(33)
+        tl_parent = g(43)
+        i_plain, i_direct, i_nested = g(61), g(62), g(63)
+        for ig, tbus, target_ev in (
+            (i_plain, t_plain, ev_plain),
+            (i_direct, t_direct_snap, ev_snap),
+            (i_nested, t_nested_snap, ev_mid),
+        ):
+            bank.instruments[ig] = fb.Instrument(
+                ig, "event", ev_parent, 0.0, 0.0, 0, 100.0, (0.0, 0.0), 0, tbus, 2, 0, 0.0, fb.Condition([]), {},
+                event=target_ev,
+            )
+        bank.timelines[tl_parent] = fb.Timeline(
+            tl_parent,
+            [
+                fb.Placement(i_plain, 0, 48000, False),
+                fb.Placement(i_direct, 0, 48000, False),
+                fb.Placement(i_nested, 0, 48000, False),
+            ],
+            [], [], [], [], [],
+        )
+        bank.events[ev_parent] = fb.Event(
+            ev_parent, fb.ZERO, tl_parent, p_in, p_master, 0, [], 0, 0.0,
+            [t_plain, t_direct_snap, t_nested_snap], [], 0.0, 0.0, {},
+        )
+        bank.strings = {
+            root_bus: "bus:/",
+            ev_snap: "snapshot:/TestSnap",
+            ev_parent: "event:/TestParent",
+        }
+        proj = fb.Project([bank], bank.strings, {k: getattr(bank, k) for k in fb.KINDS})
+        data = fr.Builder(proj).build()
+        parent = next(e for e in data["events"] if e["path"] == "event:/TestParent")
+        # Plain muted nested event is pruned; direct snapshot and recursive-snapshot nested event are kept.
+        self.assertEqual(len(parent["placements"]), 2)
+        kinds = sorted(data["instruments"][pl["instrument"]]["kind"] for pl in parent["placements"])
+        self.assertEqual(kinds, [3, 4])
+
     def test_fmod_runtime_shim_compiles_csharp5(self):
         csc = find_csc()
         managed = self.game_dir / "Rubinite_Data" / "Managed"
@@ -201,6 +311,23 @@ static class FmodJsonTest
         Assert(full.vcas.Length == 3, "vcas=" + full.vcas.Length);
         Assert(full.clips.Length == 1331, "clips=" + full.clips.Length);
         Assert(full.clips[0].samples > 0 && full.clips[0].rate == 48000, "clip metadata");
+        int busDyn = 0, scSenders = 0, evDyn = 0, trDyn = 0;
+        for (int i = 0; i < full.buses.Length; i++)
+        {
+            if (full.buses[i].dynamics != null) busDyn += full.buses[i].dynamics.Length;
+            if (full.buses[i].sidechainSender) scSenders++;
+        }
+        for (int i = 0; i < full.events.Length; i++)
+        {
+            if (full.events[i].dynamics != null) evDyn += full.events[i].dynamics.Length;
+            if (full.events[i].trackDynamics != null)
+                for (int j = 0; j < full.events[i].trackDynamics.Length; j++)
+                    trDyn += full.events[i].trackDynamics[j].dynamics.Length;
+        }
+        Assert(busDyn == 4, "busDyn=" + busDyn);
+        Assert(scSenders == 2, "scSenders=" + scSenders);
+        Assert(evDyn == 11, "evDyn=" + evDyn);
+        Assert(trDyn == 6, "trDyn=" + trDyn);
         Console.WriteLine("FMOD_JSON_OK");
         return 0;
     }

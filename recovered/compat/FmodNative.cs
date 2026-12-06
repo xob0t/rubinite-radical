@@ -1305,5 +1305,15 @@ namespace RubFmod
             count = 0;
             return BankOf(bank) >= 0 ? OK : ERR_INVALID_HANDLE;
         }
+
+        // TEST-ONLY: triggers an FMOD event by events.json index (used by real-FMOD parity tests).
+        internal static void PlayOneShotIndex(int index)
+        {
+            if (!initialized || index < 0 || index >= FmodRuntime.Events.Length) return;
+            FmodInstance inst = Allocate(FmodRuntime.Events[index]);
+            if (inst == null) return;
+            inst.Start();
+            inst.Release();
+        }
     }
 }
