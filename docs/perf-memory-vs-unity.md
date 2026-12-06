@@ -236,14 +236,35 @@ to `ada35ac` and equal distinct managed exception counts.
 | BeastLevel, victory 2701..3900 (1200f) | 2.65 / 2.26 / 6.93 | 5.94 / 5.30 / 13.93 | **2.48–3.02 / 2.27–2.75 / 5.67–7.17** | 1.00–1.21x (p99 beats Unity) |
 | QueenLevel, fight 4800..6400 (1601f) | 2.69 / 1.86 / 8.38 | 2.34 / 1.79 / 5.56 (contended p50 3.51) | **1.15 / 0.93 / 2.39** | **0.50x (-0.93 ms)** |
 
+### Interleaved 7-scene re-measurement on `radical` `main` (`84cc81c`, 2026-12-06)
+
+Same-session interleaved A/B (each scene runs Radical immediately followed by real Unity `Rubinite.exe` via `capture.py --pace 0 --idle --landmarks=`, muted confirmed via `FMOD setOutput -> NOSOUND` / `master muted`, 1920x1080, `RADICAL_FIXED_DT=50`, Idle priority). Built on Colab from `radical` `main` `84cc81c` (which includes `#231` O(1) array-type index, `#246`, `#259` active tick dispatch lists, `#260`, `#265` sprite batching, `#273`, plus the merged GPU/memory PRs) and `rubinite-radical` `f45b34e` (`--trim-reflection` x64 `GameAssembly.dll`). Host load during the session was light (`0.7%–26.4%` CPU; `TitleMenu`–`PlagueRootLevel` `5%–26%`, `WitchLevel`–`BeastLevel` `1%–12%`).
+
+| Scene, window | Real Unity `dt_ms` p50 / p95 / p99 (mean) | Radical `84cc81c` `work_ms` p50 / p95 / p99 (mean) | p50 vs Unity | Radical p50 vs first table (#202–#227) |
+|---|---|---|---|---|
+| **TitleMenu**, load +70..+800 (731f) | 0.76 / 1.80 / 2.08 (0.88) | **0.42 / 0.65 / 1.97** (0.53) | **0.55x (-0.34 ms)** | 0.46 -> **0.42 ms (-8.7%)** |
+| **Hall**, load +300..+1400 (1101f) | 1.16 / 4.09 / 7.71 (1.56) | **0.65 / 0.93 / 1.12** (0.69) | **0.56x (-0.51 ms)** | 1.11 -> **0.65 ms (-41.4%)** |
+| **Hall**, frames 2450..3850 (1401f) | 1.17 / 3.43 / 5.40 (1.46) | **0.68 / 1.02 / 1.41** (0.75) | **0.58x (-0.49 ms)** | 1.15 -> **0.68 ms (-40.9%)** |
+| **NamelessChurch**, load +300..+1400 | 1.19 / 4.28 / 6.52 (1.55) | **0.87 / 1.13 / 1.54** (0.91) | **0.73x (-0.32 ms)** | 1.49 -> **0.87 ms (-41.6%)** |
+| **NamelessChurch**, frames 2450..3850 | 1.37 / 4.87 / 6.47 (1.76) | **1.03 / 1.40 / 2.19** (1.12) | **0.75x (-0.34 ms)** | 1.66 -> **1.03 ms (-38.0%)** |
+| **PlagueRootLevel**, load +300..+1400 | 1.01 / 5.46 / 7.75 (1.54) | **0.58 / 0.78 / 0.90** (0.61) | **0.57x (-0.43 ms)** | 1.15 -> **0.58 ms (-49.6%)** |
+| **PlagueRootLevel**, frames 2450..3850 | 1.01 / 4.12 / 5.89 (1.36) | **0.66 / 1.01 / 1.47** (0.74) | **0.65x (-0.35 ms)** | 1.10 -> **0.66 ms (-40.0%)** |
+| **WitchLevel**, load +300..+1400 | 2.71 / 8.60 / 12.80 (4.50) | **1.27 / 2.28 / 2.50** (1.43) | **0.47x (-1.44 ms)** | 2.01 -> **1.27 ms (-36.8%)** |
+| **WitchLevel**, frames 2450..3850 | 1.74 / 4.54 / 6.06 (2.07) | **1.20 / 1.43 / 1.85** (1.26) | **0.69x (-0.54 ms)** | 1.73 -> **1.20 ms (-30.6%)** |
+| **QueenLevel**, fight 4800..6400 (1601f) | 1.32 / 3.82 / 5.73 (1.71) | **0.84 / 3.00 / 4.46** (1.26) | **0.64x (-0.48 ms)** | 0.93 -> **0.84 ms (-9.7%)** |
+| **BeastLevel**, fight 2470..2700 (231f) | 1.92 / 4.39 / 7.37 (2.33) | **1.62 / 3.21 / 9.86** (2.14) | **0.84x (-0.30 ms)** | 3.10 -> **1.62 ms (-47.7%)** |
+| **BeastLevel**, victory 2701..3900 (1200f) | 1.75 / 4.33 / 5.37 (2.08) | **1.28 / 1.91 / 3.91** (1.44) | **0.73x (-0.47 ms)** | 2.27 -> **1.28 ms (-43.6%)** |
+
+Radical now beats real Unity on **p50**, **p95**, and **mean** frame time across **all 12/12 windows in all 7 scenes** (including `BeastLevel` fight: **1.62 ms vs 1.92 ms**, 0.84x — down **-47.7%** from the first table's 3.10 ms), and beats Unity on **p99** in 11/12 windows (e.g. `PlagueRootLevel` 0.90 vs 7.75 ms, `Hall` 1.12 vs 7.71 ms).
+
 PS Vita Cortex-A9 perspective (rough ~10–15x PC scale): cutting `PlagueRootLevel`, `NamelessChurch`, `WitchLevel`, and
-`BeastLevel` from 5.5–10.3 ms down to 1.1–3.1 ms PC moves them from impossible (~80–150 ms/frame on Vita) into the
-~15–35 ms Vita range (playable 30–60 fps budget), and eliminates the worst O(N_inactive) scaling hazards that hit
-cache-constrained ARMv7 CPUs even harder than x64.
+`BeastLevel` from 5.5–10.3 ms down to 0.58–1.62 ms PC moves them from impossible (~80–150 ms/frame on Vita) into the
+~10–25 ms Vita range, leaving Vita-specific ARMv7 hot paths (dn2cpp codegen, icall/bridge transitions, write barriers,
+and eboot compiler flags) as the next target for 60 fps on real console hardware.
 
 ### Engine PRs in `xob0t/radical`
 
-All changes are generic engine optimizations (zero game-specific code), one topic per PR, each verified with 66/66
+All changes are generic engine optimizations (zero game-specific code), one topic per PR, each verified with
 `ctest` passing and byte-for-byte PNG identity:
 
 1. **radical#202** (`objects/active-in-hierarchy-cache`): eagerly cache `GameObject::active_in_hierarchy_` on
@@ -283,24 +304,17 @@ All changes are generic engine optimizations (zero game-specific code), one topi
     vs #223 **4.27/6.32 -> 1.98/1.95 ms (-53.6%/-69.1%)**.
 11. **radical#231** (`dn2cpp/array-type-index`): one-time O(1) hash index in `dn2cpp_find_array_ti_rank` (in
     `tools/dn2cpp-radical/dn2cpp-radical.patch`), replacing an O(N) linear scan over the entire `dn2cpp_type_registry`
-    that accounted for **5.9%–7.6% SELF** in `BeastLevel` and **4.3% SELF** in `QueenLevel` (takes effect on the next
-    `GameAssembly` rebuild on PC and PS Vita).
+    that accounted for **5.9%–7.6% SELF** in `BeastLevel` and **4.3% SELF** in `QueenLevel`.
+12. **radical#246**, **radical#259** (`player/active-tick-lists`), **radical#260**, **radical#265** (sprite batcher +
+    `radical#283` unit test), **radical#273**: active tick dispatch lists for `Update`/`FixedUpdate`/`LateUpdate`
+    (skipping inactive scripts without scanning all scene `MonoBehaviour`s), active `Animator` tracking, fast
+    `awake_and_enable`, and sprite draw batching.
 
-### Remaining work (optional follow-ups)
+### Next focus
 
-1. **Rebuild `GameAssembly.dll` after radical#231 merges** to pick up the O(1) `dn2cpp_find_array_ti_rank` index
-   (-6–7% on `BeastLevel`, -4% on `QueenLevel`).
-2. **Active `MonoBehaviour` and `Animator` lists:** 1 ms sampling on `BeastLevel` fight (`comb10`) shows `send_all`
-   (2.5% SELF) and `anim::update_mode` (1.1% SELF) still scanning inactive scene components; hooking them into the
-   `GameObject` activity hook from #227 would shave another ~0.1–0.2 ms in heavy scenes.
-3. **Re-benchmark `BeastLevel` without `RubTrace`:** note that `beast-win-calls.txt` installs `RubTrace` (logging every
-   FixedUpdate/frame), and the remaining gap on `BeastLevel` fight (~0.6 ms p50, already ahead on p99) is now largely
-   managed C# + Boehm GC (`GC_mark_from` 1.9%, `il2cpp_class_is_subclass_of` 1.5%, `dn2cpp_find_array_ti_rank` 5.9% ->
-   0% after #231, Box2D `b2DynamicTree::Query` 1.3%) and single-threaded D3D11 submission (`d3d11.dll` + `nvwgf2umx.dll`
-   9.5% combined).
-4. **T2D regression check (done):** 300-frame recovered-build smoke run (`RADICAL_FIXED_DT=60`, frames 60–295) improved
-   slightly (**0.21 -> 0.18 ms p50**), with **4/4 PNGs** (`shot-150/290` backbuffer + `RenderCamera`) byte-for-byte
-   SHA-256 identical to `ada35ac` and **0** managed exceptions on both.
+PC CPU parity against Unity is achieved across all 7 measured scenes (**0.47x–0.84x** of Unity's p50). Next CPU work
+moves to **PS Vita 60 fps** profiling (`RADICAL_PROFILE=1` on real console hardware) and ARMv7 engine/`dn2cpp` hot-path
+cuts.
 
 ### Note from the memory baseline runs
 
