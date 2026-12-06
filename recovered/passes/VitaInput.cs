@@ -54,6 +54,13 @@ static class VitaInput
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
+        bool hasManager = module.GetType("InControl.InputManager") != null;
+        bool hasCore = module.GetType("ApplicationCore") != null;
+        if (!hasManager && !hasCore)
+        {
+            errors.Add("VitaInput: module " + module.Name + " has neither InControl.InputManager nor ApplicationCore");
+            return 0;
+        }
         int sites = 0;
         sites += VitaPadDevice(module, log, errors);
         sites += NoKeyboardMode(module, log, errors);

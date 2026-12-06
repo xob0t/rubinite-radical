@@ -246,3 +246,20 @@ RGBA8 at upload (GXM has no BC7, and its block formats need power-of-two sides),
 Vita3K on the Vita host (dynarmic JIT, lavapipe), `RADICAL_FIXED_DT=1`: frame 0 ends 57 s after the process starts, 37 s of it
 compiling 457 GXP programs with an empty shader cache (each run clears it by default), GameStartup's intro 44 ms p50 / 62 ms p99, TitleMenu (frames
 700-999) 132 ms p50 / 165 ms p99 of work. Console numbers will differ.
+
+## Input
+
+InControl has no Windows-platform profile for Radical's `"PS Vita"` joystick (its built-in Vita profile only loads on
+`PSM` / `PSP2OS`, and omits triggers), so without port wiring it falls back to `UnknownDevice` where holding any button
+flips `ApplicationCore` into dead `JoyStick` mode and breaks D-pad navigation.
+
+`recovered/passes/VitaInput.cs` and `recovered/compat/Pad.cs` attach a native `InControl.RubVitaInputDevice`
+(`PlayStationVita` style, 14 button controls with L/R mapped to both bumpers and triggers as `"L1"`/`"R1"` and Select as
+`"Share"`, plus left and right sticks) and disable `ApplicationCore`'s touch-to-keyboard switching while starting in
+`JoyStick` mode:
+
+- Active automatically on PS Vita (`Radical.Runtime.Target() == "vita"`), and on PC when joystick 1 is named `"PS Vita"`
+  before `InControlManager.OnEnable` (e.g. `frame -1 connect joystick1 "PS Vita"` in
+  `tools/reference-capture/routes/vita-pad-prologue.txt`).
+- `RUBINITE_VITA_PAD=1` or `0` forces the native Vita pad device on or off. The choice is evaluated once at InControl
+  startup.

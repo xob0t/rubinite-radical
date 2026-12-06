@@ -111,6 +111,8 @@ static class PassTestDriver
             var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
             if (pinvokes.Count > 0)
                 throw new Exception("Written Assembly-CSharp still has P/Invokes: " + string.Join(", ", pinvokes.Select(m => m.FullName)));
+            if (RunPass("VitaInput(Assembly-CSharp, again)", check, VitaInput.Run) != 0)
+                throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
         }
 
         // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82)
@@ -118,6 +120,11 @@ static class PassTestDriver
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "UniTask.dll"), managed);
             int sites = RunPass("RubiniteFixes(UniTask)", mod, RubiniteFixes.Run);
             if (sites != 88) throw new Exception("Expected 88 sites on UniTask, got " + sites);
+            var vitaLog = new List<string>();
+            var vitaErr = new List<string>();
+            VitaInput.Run(mod, vitaLog, vitaErr);
+            if (vitaErr.Count == 0)
+                throw new Exception("VitaInput must report an error on a module lacking InputManager and ApplicationCore");
             mod.Write(Path.Combine(outDir, "UniTask.dll"));
         }
 
