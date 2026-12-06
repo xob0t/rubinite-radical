@@ -283,6 +283,22 @@ class Builder:
             self.note_unread_modulators(bus_guid)
 
         attack, release = self.envelope(e.master_bus)
+        ctrl_sources = [(c, -1) for c in (timeline.controllers if timeline else [])]
+        ctrl_sources += [
+            (c, slots[layout.parameter])
+            for layout in layouts
+            if layout.parameter in slots
+            for c in layout.controllers
+        ]
+        # In FMOD Studio, a PROP_VOLUME automation curve gives the absolute dB of its target fader rather than an
+        # offset on top of the target's static volume. Exclude any volume-automated target's static volume so
+        # FmodInstance (which sums static volume + curve value) does not double-count it.
+        automated_vol_targets = set()
+        for controller_guid, _ in ctrl_sources:
+            controller = p.controllers.get(controller_guid)
+            if controller is not None and controller.prop == fb.PROP_VOLUME and controller.curve in p.curves:
+                automated_vol_targets.add(controller.target)
+
         placements, controllers_for = [], {}
         sources = [
             (pl.instrument, pl.start, pl.length, pl.asynchronous, False)
@@ -301,7 +317,9 @@ class Builder:
                 self.notes["silent instrument left out"] += 1
                 continue
             tracks = self.chain(inst.bus, e.master_bus)
-            track_db = sum(p.buses[t].volume for t in tracks)
+            track_db = sum(p.buses[t].volume for t in tracks if t not in automated_vol_targets)
+            if inst_guid in automated_vol_targets:
+                track_db -= inst.volume
             if (
                 inst.kind in ("single", "multi")
                 and track_db + inst.volume <= SILENT_DB
@@ -355,13 +373,6 @@ class Builder:
                 self.notes["transition timeline instruments left out"] += 1
 
         automation = []
-        ctrl_sources = [(c, -1) for c in (timeline.controllers if timeline else [])]
-        ctrl_sources += [
-            (c, slots[layout.parameter])
-            for layout in layouts
-            if layout.parameter in slots
-            for c in layout.controllers
-        ]
         for controller_guid, slot in ctrl_sources:
             controller = p.controllers.get(controller_guid)
             curve = p.curves.get(controller.curve) if controller else None
@@ -406,10 +417,12 @@ class Builder:
             for pl in placements
         )
 
+        master_vol = 0.0 if e.master_bus in automated_vol_targets else (master.volume if master else 0.0)
+        input_vol = 0.0 if e.input_bus in automated_vol_targets else (input_bus.volume if input_bus else 0.0)
         return {
             "banks": [self.banks.index(b) for b in e.banks],
             "bus": self.mixer_bus(p.buses[e.input_bus].parent) if input_bus and input_bus.parent in p.buses else -1,
-            "volume": (master.volume if master else 0.0) + (input_bus.volume if input_bus else 0.0),
+            "volume": master_vol + input_vol,
             "pitch": master.pitch if master else 0.0,
             "volumeRandom": self.randomness(e.master_bus, fb.PROP_VOLUME),
             "pitchRandom": self.randomness(e.master_bus, fb.PROP_PITCH),
