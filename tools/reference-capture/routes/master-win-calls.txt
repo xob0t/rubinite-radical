@@ -1,0 +1,12 @@
+# TEST-ONLY: the master-win.txt route to a win. RubTrace every 3 frames, the warp to MasterLevel (build index 21), the
+# player kept at full HP (God 2) from 1000. After RubyAndWichiwiAchieveCastle, MasterAppear_FirstRun, Ruby's calling
+# stage and opening combat, the Master's HP is set to 100 at 4800 to trigger MaskOut and SecondStageCutscene
+# (~4875-6100), then to 1 at 6500 in Phase 2 with NearBoss on: once he dies the player is kept at ExecutionInteractItem
+# until ExecutionCutScene_First plays and loads MasterMemoryAndExecution (~7894).
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 21
+frame 1000 call RubCompat.RubTrace God 2
+frame 4800 call RubCompat.RubTrace BossHp 100
+frame 6500 call RubCompat.RubTrace BossHp 1
+frame 6500 call RubCompat.RubTrace NearBoss 1

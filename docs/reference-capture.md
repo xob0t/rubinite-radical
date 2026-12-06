@@ -154,13 +154,17 @@ load+700), so a difference that survives one of these comparisons is Radical's.
 - `--keep-saves`: the run's sandbox saves are copied to `runs/<timestamp>/saves/` before the sandbox is removed, to
   compare what the real game wrote with Radical's `<run>/sandbox/Cup Dog Games/Rubinite/Release/`. Both are `ENC1:`
   (AES-256-CBC, `recovered/compat/RubSaveCrypto.cs`); compare `currentValue`s, as `lastUseTime` is a timestamp.
-- With `--calls`, the calls file's TEST-ONLY fight hooks `RubTrace.BossHp(<hp>)`, `RubTrace.God(<1|2|0>)` (2: back to full below full HP, not under half) and
-  `RubTrace.NearBoss(1)` and `RubTrace.ToExit(1)` (`recovered/compat/RubTrace.cs`) are applied in the real game too, through the same fields,
-  so a win route (`routes/beast-win.txt`, `ghost-win.txt`, `guardian-win.txt`, `queen-win.txt` with their `-calls.txt`) can be
-  compared. `refcap.log` logs them (`hook`). A long fight doesn't replay to the frame (float noise grows), so the
-  Ghost and Guardian routes don't count on where or when the boss dies: NearBoss keeps the player at the body's
-  ExecutionInteractItem until the execution plays, and each round of attacks pauses for Execute. `refcap.log` logs the
-  level's exit after a boss fight every 250 frames (`exit BackPoint on|off`), as Radical's trace does (`exit=`).
+- With `--calls`, the calls file's TEST-ONLY fight hooks `RubTrace.BossHp(<hp>)` (for `PlagueRootLevel`, where
+  `level.boss` is the 5-worm `PlagueRootCore` counter, it sets the HP of every active `PlagueRootBodyManager` worm),
+  `RubTrace.God(<1|2|0>)` (2: back to full below full HP, not under half; also clears `Poison_Debuff` so poison doesn't
+  instant-kill at full HP), `RubTrace.NearBoss(1)` and `RubTrace.ToExit(1)` (`recovered/compat/RubTrace.cs`) are
+  applied in the real game too, through the same fields, so all nine boss win routes (`routes/beast-win.txt`,
+  `ghost-win.txt`, `guardian-win.txt`, `queen-win.txt`, `witch-win.txt`, `master-win.txt`, `nestling-win.txt`,
+  `eyes-tree-win.txt`, `plague-root-win.txt` with their `-calls.txt`) can be compared. `refcap.log` logs them (`hook`).
+  A long fight doesn't replay to the frame (float noise grows), so the Ghost, Guardian, Witch, Master and Nestling
+  routes don't count on where or when the boss dies: NearBoss keeps the player at the body's ExecutionInteractItem
+  until the execution plays, and each round of attacks pauses for Execute. `refcap.log` logs the level's exit after a
+  boss fight every 250 frames (`exit BackPoint on|off`), as Radical's trace does (`exit=`).
 
 ### The Radical side: one fresh folder per run, and checking that a route replays
 

@@ -1,0 +1,13 @@
+# TEST-ONLY: the plague-root-win.txt route to a win. RubTrace every 3 frames, the warp to PlagueRootLevel (build index
+# 23), the player kept at full HP and free of Poison_Debuff (God 2) from 1000. Walking east triggers
+# PlagueRootOpeningCutScene_DOFF (~1150-2995). BossHp 1 sets the HP of every active PlagueRootBodyManager worm:
+# at 3150 for stage 3 (splits into _1_1 and _2), at 3900 for _1_1 and _2 (_2 splits into _1_2 and _1_3), and at 4700
+# for _1_2 and _1_3, killing all five bodies (~5147) to unlock IsPlagueRootDefeated, NoTalismanChallenge and
+# PlagueRootChallenge and save.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 23
+frame 1000 call RubCompat.RubTrace God 2
+frame 3150 call RubCompat.RubTrace BossHp 1
+frame 3900 call RubCompat.RubTrace BossHp 1
+frame 4700 call RubCompat.RubTrace BossHp 1

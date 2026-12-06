@@ -1,0 +1,2019 @@
+# TEST-ONLY NestlingLevel win route (RADICAL_INPUT_SCRIPT), with nestling-win-calls.txt (warp at 900, God 2 from 1000,
+# BossHp 190 at 3800 for ToFinal, BossHp 1 + NearBoss 1 at 4600). After PlayerEnterCutscene (~1682), three
+# Focus + Critical Strike pushes launch the shelled Nestling north into the lava ring (~2522, ShieldModeHurt), then
+# eight-direction aimed attacks fight through Phase 1 and ToFinal. From 4600 each round pauses for E x4, Space,
+# LeftShift and Return to execute NestlingCore (ExecutionCutScene).
+# Run with RADICAL_FIXED_DT=50 and RUBINITE_FMOD_EVENTS set.
+frame 1700 down W
+frame 1700 down A
+frame 1731 up A
+frame 1750 up W
+frame 1760 mouse 960 750
+frame 1765 mousedown 1
+frame 1885 mouseup 1
+frame 1890 tap LeftShift 5
+frame 1930 down W
+frame 1978 up W
+frame 1985 mouse 960 750
+frame 1990 mousedown 1
+frame 2110 mouseup 1
+frame 2115 tap LeftShift 5
+frame 2170 down W
+frame 2235 up W
+frame 2240 mouse 960 750
+frame 2245 mousedown 1
+frame 2365 mouseup 1
+frame 2370 tap LeftShift 5
+frame 2420 mouse 960 750
+frame 2420 mousedown 0
+frame 2423 mouseup 0
+frame 2435 mouse 960 750
+frame 2435 mousedown 0
+frame 2438 mouseup 0
+frame 2450 mouse 960 750
+frame 2450 mousedown 0
+frame 2453 mouseup 0
+frame 2465 mouse 960 750
+frame 2465 mousedown 0
+frame 2468 mouseup 0
+frame 2480 mouse 960 750
+frame 2480 mousedown 0
+frame 2483 mouseup 0
+frame 2495 mouse 960 750
+frame 2495 mousedown 0
+frame 2498 mouseup 0
+frame 2510 mouse 960 750
+frame 2510 mousedown 0
+frame 2513 mouseup 0
+frame 2525 mouse 960 750
+frame 2525 mousedown 0
+frame 2528 mouseup 0
+frame 2540 mouse 960 750
+frame 2540 mousedown 0
+frame 2543 mouseup 0
+frame 2555 mouse 960 750
+frame 2555 mousedown 0
+frame 2558 mouseup 0
+frame 2570 mouse 960 750
+frame 2570 mousedown 0
+frame 2573 mouseup 0
+frame 2585 mouse 960 750
+frame 2585 mousedown 0
+frame 2588 mouseup 0
+frame 2600 mouse 960 750
+frame 2600 mousedown 0
+frame 2603 mouseup 0
+frame 2620 down S
+frame 2670 up S
+frame 2680 mouse 1110 540
+frame 2680 mousedown 0
+frame 2683 mouseup 0
+frame 2686 mouse 1066 646
+frame 2686 mousedown 0
+frame 2689 mouseup 0
+frame 2692 mouse 960 690
+frame 2692 mousedown 0
+frame 2695 mouseup 0
+frame 2698 mouse 853 646
+frame 2698 mousedown 0
+frame 2701 mouseup 0
+frame 2704 mouse 810 540
+frame 2704 mousedown 0
+frame 2707 mouseup 0
+frame 2710 mouse 853 433
+frame 2710 mousedown 0
+frame 2713 mouseup 0
+frame 2716 mouse 960 390
+frame 2716 mousedown 0
+frame 2719 mouseup 0
+frame 2722 mouse 1066 433
+frame 2722 mousedown 0
+frame 2725 mouseup 0
+frame 2728 mouse 1110 540
+frame 2728 mousedown 0
+frame 2731 mouseup 0
+frame 2734 mouse 1066 646
+frame 2734 mousedown 0
+frame 2737 mouseup 0
+frame 2740 mouse 960 690
+frame 2740 mousedown 0
+frame 2743 mouseup 0
+frame 2746 mouse 853 646
+frame 2746 mousedown 0
+frame 2749 mouseup 0
+frame 2752 mouse 810 540
+frame 2752 mousedown 0
+frame 2755 mouseup 0
+frame 2758 mouse 853 433
+frame 2758 mousedown 0
+frame 2761 mouseup 0
+frame 2764 mouse 960 390
+frame 2764 mousedown 0
+frame 2767 mouseup 0
+frame 2770 mouse 1066 433
+frame 2770 mousedown 0
+frame 2773 mouseup 0
+frame 2776 mouse 1110 540
+frame 2776 mousedown 0
+frame 2779 mouseup 0
+frame 2782 mouse 1066 646
+frame 2782 mousedown 0
+frame 2785 mouseup 0
+frame 2788 mouse 960 690
+frame 2788 mousedown 0
+frame 2791 mouseup 0
+frame 2794 mouse 853 646
+frame 2794 mousedown 0
+frame 2797 mouseup 0
+frame 2800 mouse 810 540
+frame 2800 mousedown 0
+frame 2803 mouseup 0
+frame 2806 mouse 853 433
+frame 2806 mousedown 0
+frame 2809 mouseup 0
+frame 2812 mouse 960 390
+frame 2812 mousedown 0
+frame 2815 mouseup 0
+frame 2818 mouse 1066 433
+frame 2818 mousedown 0
+frame 2821 mouseup 0
+frame 2824 mouse 1110 540
+frame 2824 mousedown 0
+frame 2827 mouseup 0
+frame 2830 mouse 1066 646
+frame 2830 mousedown 0
+frame 2833 mouseup 0
+frame 2836 mouse 960 690
+frame 2836 mousedown 0
+frame 2839 mouseup 0
+frame 2842 mouse 853 646
+frame 2842 mousedown 0
+frame 2845 mouseup 0
+frame 2848 mouse 810 540
+frame 2848 mousedown 0
+frame 2851 mouseup 0
+frame 2854 mouse 853 433
+frame 2854 mousedown 0
+frame 2857 mouseup 0
+frame 2860 mouse 960 390
+frame 2860 mousedown 0
+frame 2863 mouseup 0
+frame 2866 mouse 1066 433
+frame 2866 mousedown 0
+frame 2869 mouseup 0
+frame 2872 mouse 1110 540
+frame 2872 mousedown 0
+frame 2875 mouseup 0
+frame 2878 mouse 1066 646
+frame 2878 mousedown 0
+frame 2881 mouseup 0
+frame 2884 mouse 960 690
+frame 2884 mousedown 0
+frame 2887 mouseup 0
+frame 2890 mouse 853 646
+frame 2890 mousedown 0
+frame 2893 mouseup 0
+frame 2896 mouse 810 540
+frame 2896 mousedown 0
+frame 2899 mouseup 0
+frame 2902 mouse 853 433
+frame 2902 mousedown 0
+frame 2905 mouseup 0
+frame 2908 mouse 960 390
+frame 2908 mousedown 0
+frame 2911 mouseup 0
+frame 2914 mouse 1066 433
+frame 2914 mousedown 0
+frame 2917 mouseup 0
+frame 2920 mouse 1110 540
+frame 2920 mousedown 0
+frame 2923 mouseup 0
+frame 2926 mouse 1066 646
+frame 2926 mousedown 0
+frame 2929 mouseup 0
+frame 2932 mouse 960 690
+frame 2932 mousedown 0
+frame 2935 mouseup 0
+frame 2938 mouse 853 646
+frame 2938 mousedown 0
+frame 2941 mouseup 0
+frame 2944 mouse 810 540
+frame 2944 mousedown 0
+frame 2947 mouseup 0
+frame 2950 mouse 853 433
+frame 2950 mousedown 0
+frame 2953 mouseup 0
+frame 2956 mouse 960 390
+frame 2956 mousedown 0
+frame 2959 mouseup 0
+frame 2962 mouse 1066 433
+frame 2962 mousedown 0
+frame 2965 mouseup 0
+frame 2968 mouse 1110 540
+frame 2968 mousedown 0
+frame 2971 mouseup 0
+frame 2974 mouse 1066 646
+frame 2974 mousedown 0
+frame 2977 mouseup 0
+frame 2980 mouse 960 690
+frame 2980 mousedown 0
+frame 2983 mouseup 0
+frame 2986 mouse 853 646
+frame 2986 mousedown 0
+frame 2989 mouseup 0
+frame 2992 mouse 810 540
+frame 2992 mousedown 0
+frame 2995 mouseup 0
+frame 2998 mouse 853 433
+frame 2998 mousedown 0
+frame 3001 mouseup 0
+frame 3004 mouse 960 390
+frame 3004 mousedown 0
+frame 3007 mouseup 0
+frame 3010 mouse 1066 433
+frame 3010 mousedown 0
+frame 3013 mouseup 0
+frame 3016 mouse 1110 540
+frame 3016 mousedown 0
+frame 3019 mouseup 0
+frame 3022 mouse 1066 646
+frame 3022 mousedown 0
+frame 3025 mouseup 0
+frame 3028 mouse 960 690
+frame 3028 mousedown 0
+frame 3031 mouseup 0
+frame 3034 mouse 853 646
+frame 3034 mousedown 0
+frame 3037 mouseup 0
+frame 3040 mouse 810 540
+frame 3040 mousedown 0
+frame 3043 mouseup 0
+frame 3046 mouse 853 433
+frame 3046 mousedown 0
+frame 3049 mouseup 0
+frame 3052 mouse 960 390
+frame 3052 mousedown 0
+frame 3055 mouseup 0
+frame 3058 mouse 1066 433
+frame 3058 mousedown 0
+frame 3061 mouseup 0
+frame 3064 mouse 1110 540
+frame 3064 mousedown 0
+frame 3067 mouseup 0
+frame 3070 mouse 1066 646
+frame 3070 mousedown 0
+frame 3073 mouseup 0
+frame 3076 mouse 960 690
+frame 3076 mousedown 0
+frame 3079 mouseup 0
+frame 3082 mouse 853 646
+frame 3082 mousedown 0
+frame 3085 mouseup 0
+frame 3088 mouse 810 540
+frame 3088 mousedown 0
+frame 3091 mouseup 0
+frame 3094 mouse 853 433
+frame 3094 mousedown 0
+frame 3097 mouseup 0
+frame 3100 mouse 960 390
+frame 3100 mousedown 0
+frame 3103 mouseup 0
+frame 3106 mouse 1066 433
+frame 3106 mousedown 0
+frame 3109 mouseup 0
+frame 3112 mouse 1110 540
+frame 3112 mousedown 0
+frame 3115 mouseup 0
+frame 3118 mouse 1066 646
+frame 3118 mousedown 0
+frame 3121 mouseup 0
+frame 3124 mouse 960 690
+frame 3124 mousedown 0
+frame 3127 mouseup 0
+frame 3130 mouse 853 646
+frame 3130 mousedown 0
+frame 3133 mouseup 0
+frame 3136 mouse 810 540
+frame 3136 mousedown 0
+frame 3139 mouseup 0
+frame 3142 mouse 853 433
+frame 3142 mousedown 0
+frame 3145 mouseup 0
+frame 3148 mouse 960 390
+frame 3148 mousedown 0
+frame 3151 mouseup 0
+frame 3154 mouse 1066 433
+frame 3154 mousedown 0
+frame 3157 mouseup 0
+frame 3160 mouse 1110 540
+frame 3160 mousedown 0
+frame 3163 mouseup 0
+frame 3166 mouse 1066 646
+frame 3166 mousedown 0
+frame 3169 mouseup 0
+frame 3172 mouse 960 690
+frame 3172 mousedown 0
+frame 3175 mouseup 0
+frame 3178 mouse 853 646
+frame 3178 mousedown 0
+frame 3181 mouseup 0
+frame 3184 mouse 810 540
+frame 3184 mousedown 0
+frame 3187 mouseup 0
+frame 3190 mouse 853 433
+frame 3190 mousedown 0
+frame 3193 mouseup 0
+frame 3196 mouse 960 390
+frame 3196 mousedown 0
+frame 3199 mouseup 0
+frame 3202 mouse 1066 433
+frame 3202 mousedown 0
+frame 3205 mouseup 0
+frame 3208 mouse 1110 540
+frame 3208 mousedown 0
+frame 3211 mouseup 0
+frame 3214 mouse 1066 646
+frame 3214 mousedown 0
+frame 3217 mouseup 0
+frame 3220 mouse 960 690
+frame 3220 mousedown 0
+frame 3223 mouseup 0
+frame 3226 mouse 853 646
+frame 3226 mousedown 0
+frame 3229 mouseup 0
+frame 3232 mouse 810 540
+frame 3232 mousedown 0
+frame 3235 mouseup 0
+frame 3238 mouse 853 433
+frame 3238 mousedown 0
+frame 3241 mouseup 0
+frame 3244 mouse 960 390
+frame 3244 mousedown 0
+frame 3247 mouseup 0
+frame 3250 mouse 1066 433
+frame 3250 mousedown 0
+frame 3253 mouseup 0
+frame 3256 mouse 1110 540
+frame 3256 mousedown 0
+frame 3259 mouseup 0
+frame 3262 mouse 1066 646
+frame 3262 mousedown 0
+frame 3265 mouseup 0
+frame 3268 mouse 960 690
+frame 3268 mousedown 0
+frame 3271 mouseup 0
+frame 3274 mouse 853 646
+frame 3274 mousedown 0
+frame 3277 mouseup 0
+frame 3280 mouse 810 540
+frame 3280 mousedown 0
+frame 3283 mouseup 0
+frame 3286 mouse 853 433
+frame 3286 mousedown 0
+frame 3289 mouseup 0
+frame 3292 mouse 960 390
+frame 3292 mousedown 0
+frame 3295 mouseup 0
+frame 3298 mouse 1066 433
+frame 3298 mousedown 0
+frame 3301 mouseup 0
+frame 3304 mouse 1110 540
+frame 3304 mousedown 0
+frame 3307 mouseup 0
+frame 3310 mouse 1066 646
+frame 3310 mousedown 0
+frame 3313 mouseup 0
+frame 3316 mouse 960 690
+frame 3316 mousedown 0
+frame 3319 mouseup 0
+frame 3322 mouse 853 646
+frame 3322 mousedown 0
+frame 3325 mouseup 0
+frame 3328 mouse 810 540
+frame 3328 mousedown 0
+frame 3331 mouseup 0
+frame 3334 mouse 853 433
+frame 3334 mousedown 0
+frame 3337 mouseup 0
+frame 3340 mouse 960 390
+frame 3340 mousedown 0
+frame 3343 mouseup 0
+frame 3346 mouse 1066 433
+frame 3346 mousedown 0
+frame 3349 mouseup 0
+frame 3352 mouse 1110 540
+frame 3352 mousedown 0
+frame 3355 mouseup 0
+frame 3358 mouse 1066 646
+frame 3358 mousedown 0
+frame 3361 mouseup 0
+frame 3364 mouse 960 690
+frame 3364 mousedown 0
+frame 3367 mouseup 0
+frame 3370 mouse 853 646
+frame 3370 mousedown 0
+frame 3373 mouseup 0
+frame 3376 mouse 810 540
+frame 3376 mousedown 0
+frame 3379 mouseup 0
+frame 3382 mouse 853 433
+frame 3382 mousedown 0
+frame 3385 mouseup 0
+frame 3388 mouse 960 390
+frame 3388 mousedown 0
+frame 3391 mouseup 0
+frame 3394 mouse 1066 433
+frame 3394 mousedown 0
+frame 3397 mouseup 0
+frame 3400 mouse 1110 540
+frame 3400 mousedown 0
+frame 3403 mouseup 0
+frame 3406 mouse 1066 646
+frame 3406 mousedown 0
+frame 3409 mouseup 0
+frame 3412 mouse 960 690
+frame 3412 mousedown 0
+frame 3415 mouseup 0
+frame 3418 mouse 853 646
+frame 3418 mousedown 0
+frame 3421 mouseup 0
+frame 3424 mouse 810 540
+frame 3424 mousedown 0
+frame 3427 mouseup 0
+frame 3430 mouse 853 433
+frame 3430 mousedown 0
+frame 3433 mouseup 0
+frame 3436 mouse 960 390
+frame 3436 mousedown 0
+frame 3439 mouseup 0
+frame 3442 mouse 1066 433
+frame 3442 mousedown 0
+frame 3445 mouseup 0
+frame 3448 mouse 1110 540
+frame 3448 mousedown 0
+frame 3451 mouseup 0
+frame 3454 mouse 1066 646
+frame 3454 mousedown 0
+frame 3457 mouseup 0
+frame 3460 mouse 960 690
+frame 3460 mousedown 0
+frame 3463 mouseup 0
+frame 3466 mouse 853 646
+frame 3466 mousedown 0
+frame 3469 mouseup 0
+frame 3472 mouse 810 540
+frame 3472 mousedown 0
+frame 3475 mouseup 0
+frame 3478 mouse 853 433
+frame 3478 mousedown 0
+frame 3481 mouseup 0
+frame 3484 mouse 960 390
+frame 3484 mousedown 0
+frame 3487 mouseup 0
+frame 3490 mouse 1066 433
+frame 3490 mousedown 0
+frame 3493 mouseup 0
+frame 3496 mouse 1110 540
+frame 3496 mousedown 0
+frame 3499 mouseup 0
+frame 3502 mouse 1066 646
+frame 3502 mousedown 0
+frame 3505 mouseup 0
+frame 3508 mouse 960 690
+frame 3508 mousedown 0
+frame 3511 mouseup 0
+frame 3514 mouse 853 646
+frame 3514 mousedown 0
+frame 3517 mouseup 0
+frame 3520 mouse 810 540
+frame 3520 mousedown 0
+frame 3523 mouseup 0
+frame 3526 mouse 853 433
+frame 3526 mousedown 0
+frame 3529 mouseup 0
+frame 3532 mouse 960 390
+frame 3532 mousedown 0
+frame 3535 mouseup 0
+frame 3538 mouse 1066 433
+frame 3538 mousedown 0
+frame 3541 mouseup 0
+frame 3544 mouse 1110 540
+frame 3544 mousedown 0
+frame 3547 mouseup 0
+frame 3550 mouse 1066 646
+frame 3550 mousedown 0
+frame 3553 mouseup 0
+frame 3556 mouse 960 690
+frame 3556 mousedown 0
+frame 3559 mouseup 0
+frame 3562 mouse 853 646
+frame 3562 mousedown 0
+frame 3565 mouseup 0
+frame 3568 mouse 810 540
+frame 3568 mousedown 0
+frame 3571 mouseup 0
+frame 3574 mouse 853 433
+frame 3574 mousedown 0
+frame 3577 mouseup 0
+frame 3580 mouse 960 390
+frame 3580 mousedown 0
+frame 3583 mouseup 0
+frame 3586 mouse 1066 433
+frame 3586 mousedown 0
+frame 3589 mouseup 0
+frame 3592 mouse 1110 540
+frame 3592 mousedown 0
+frame 3595 mouseup 0
+frame 3598 mouse 1066 646
+frame 3598 mousedown 0
+frame 3601 mouseup 0
+frame 3604 mouse 960 690
+frame 3604 mousedown 0
+frame 3607 mouseup 0
+frame 3610 mouse 853 646
+frame 3610 mousedown 0
+frame 3613 mouseup 0
+frame 3616 mouse 810 540
+frame 3616 mousedown 0
+frame 3619 mouseup 0
+frame 3622 mouse 853 433
+frame 3622 mousedown 0
+frame 3625 mouseup 0
+frame 3628 mouse 960 390
+frame 3628 mousedown 0
+frame 3631 mouseup 0
+frame 3634 mouse 1066 433
+frame 3634 mousedown 0
+frame 3637 mouseup 0
+frame 3640 mouse 1110 540
+frame 3640 mousedown 0
+frame 3643 mouseup 0
+frame 3646 mouse 1066 646
+frame 3646 mousedown 0
+frame 3649 mouseup 0
+frame 3652 mouse 960 690
+frame 3652 mousedown 0
+frame 3655 mouseup 0
+frame 3658 mouse 853 646
+frame 3658 mousedown 0
+frame 3661 mouseup 0
+frame 3664 mouse 810 540
+frame 3664 mousedown 0
+frame 3667 mouseup 0
+frame 3670 mouse 853 433
+frame 3670 mousedown 0
+frame 3673 mouseup 0
+frame 3676 mouse 960 390
+frame 3676 mousedown 0
+frame 3679 mouseup 0
+frame 3682 mouse 1066 433
+frame 3682 mousedown 0
+frame 3685 mouseup 0
+frame 3688 mouse 1110 540
+frame 3688 mousedown 0
+frame 3691 mouseup 0
+frame 3694 mouse 1066 646
+frame 3694 mousedown 0
+frame 3697 mouseup 0
+frame 3700 mouse 960 690
+frame 3700 mousedown 0
+frame 3703 mouseup 0
+frame 3706 mouse 853 646
+frame 3706 mousedown 0
+frame 3709 mouseup 0
+frame 3712 mouse 810 540
+frame 3712 mousedown 0
+frame 3715 mouseup 0
+frame 3718 mouse 853 433
+frame 3718 mousedown 0
+frame 3721 mouseup 0
+frame 3724 mouse 960 390
+frame 3724 mousedown 0
+frame 3727 mouseup 0
+frame 3730 mouse 1066 433
+frame 3730 mousedown 0
+frame 3733 mouseup 0
+frame 3736 mouse 1110 540
+frame 3736 mousedown 0
+frame 3739 mouseup 0
+frame 3742 mouse 1066 646
+frame 3742 mousedown 0
+frame 3745 mouseup 0
+frame 3748 mouse 960 690
+frame 3748 mousedown 0
+frame 3751 mouseup 0
+frame 3754 mouse 853 646
+frame 3754 mousedown 0
+frame 3757 mouseup 0
+frame 3760 mouse 810 540
+frame 3760 mousedown 0
+frame 3763 mouseup 0
+frame 3766 mouse 853 433
+frame 3766 mousedown 0
+frame 3769 mouseup 0
+frame 3772 mouse 960 390
+frame 3772 mousedown 0
+frame 3775 mouseup 0
+frame 3778 mouse 1066 433
+frame 3778 mousedown 0
+frame 3781 mouseup 0
+frame 3784 mouse 1110 540
+frame 3784 mousedown 0
+frame 3787 mouseup 0
+frame 3790 mouse 1066 646
+frame 3790 mousedown 0
+frame 3793 mouseup 0
+frame 3796 mouse 960 690
+frame 3796 mousedown 0
+frame 3799 mouseup 0
+frame 3802 mouse 853 646
+frame 3802 mousedown 0
+frame 3805 mouseup 0
+frame 3808 mouse 810 540
+frame 3808 mousedown 0
+frame 3811 mouseup 0
+frame 3814 mouse 853 433
+frame 3814 mousedown 0
+frame 3817 mouseup 0
+frame 3820 mouse 960 390
+frame 3820 mousedown 0
+frame 3823 mouseup 0
+frame 3826 mouse 1066 433
+frame 3826 mousedown 0
+frame 3829 mouseup 0
+frame 3832 mouse 1110 540
+frame 3832 mousedown 0
+frame 3835 mouseup 0
+frame 3838 mouse 1066 646
+frame 3838 mousedown 0
+frame 3841 mouseup 0
+frame 3844 mouse 960 690
+frame 3844 mousedown 0
+frame 3847 mouseup 0
+frame 3850 mouse 853 646
+frame 3850 mousedown 0
+frame 3853 mouseup 0
+frame 3856 mouse 810 540
+frame 3856 mousedown 0
+frame 3859 mouseup 0
+frame 3862 mouse 853 433
+frame 3862 mousedown 0
+frame 3865 mouseup 0
+frame 3868 mouse 960 390
+frame 3868 mousedown 0
+frame 3871 mouseup 0
+frame 3874 mouse 1066 433
+frame 3874 mousedown 0
+frame 3877 mouseup 0
+frame 3880 mouse 1110 540
+frame 3880 mousedown 0
+frame 3883 mouseup 0
+frame 3886 mouse 1066 646
+frame 3886 mousedown 0
+frame 3889 mouseup 0
+frame 3892 mouse 960 690
+frame 3892 mousedown 0
+frame 3895 mouseup 0
+frame 3898 mouse 853 646
+frame 3898 mousedown 0
+frame 3901 mouseup 0
+frame 3904 mouse 810 540
+frame 3904 mousedown 0
+frame 3907 mouseup 0
+frame 3910 mouse 853 433
+frame 3910 mousedown 0
+frame 3913 mouseup 0
+frame 3916 mouse 960 390
+frame 3916 mousedown 0
+frame 3919 mouseup 0
+frame 3922 mouse 1066 433
+frame 3922 mousedown 0
+frame 3925 mouseup 0
+frame 3928 mouse 1110 540
+frame 3928 mousedown 0
+frame 3931 mouseup 0
+frame 3934 mouse 1066 646
+frame 3934 mousedown 0
+frame 3937 mouseup 0
+frame 3940 mouse 960 690
+frame 3940 mousedown 0
+frame 3943 mouseup 0
+frame 3946 mouse 853 646
+frame 3946 mousedown 0
+frame 3949 mouseup 0
+frame 3952 mouse 810 540
+frame 3952 mousedown 0
+frame 3955 mouseup 0
+frame 3958 mouse 853 433
+frame 3958 mousedown 0
+frame 3961 mouseup 0
+frame 3964 mouse 960 390
+frame 3964 mousedown 0
+frame 3967 mouseup 0
+frame 3970 mouse 1066 433
+frame 3970 mousedown 0
+frame 3973 mouseup 0
+frame 3976 mouse 1110 540
+frame 3976 mousedown 0
+frame 3979 mouseup 0
+frame 3982 mouse 1066 646
+frame 3982 mousedown 0
+frame 3985 mouseup 0
+frame 3988 mouse 960 690
+frame 3988 mousedown 0
+frame 3991 mouseup 0
+frame 3994 mouse 853 646
+frame 3994 mousedown 0
+frame 3997 mouseup 0
+frame 4000 mouse 810 540
+frame 4000 mousedown 0
+frame 4003 mouseup 0
+frame 4006 mouse 853 433
+frame 4006 mousedown 0
+frame 4009 mouseup 0
+frame 4012 mouse 960 390
+frame 4012 mousedown 0
+frame 4015 mouseup 0
+frame 4018 mouse 1066 433
+frame 4018 mousedown 0
+frame 4021 mouseup 0
+frame 4024 mouse 1110 540
+frame 4024 mousedown 0
+frame 4027 mouseup 0
+frame 4030 mouse 1066 646
+frame 4030 mousedown 0
+frame 4033 mouseup 0
+frame 4036 mouse 960 690
+frame 4036 mousedown 0
+frame 4039 mouseup 0
+frame 4042 mouse 853 646
+frame 4042 mousedown 0
+frame 4045 mouseup 0
+frame 4048 mouse 810 540
+frame 4048 mousedown 0
+frame 4051 mouseup 0
+frame 4054 mouse 853 433
+frame 4054 mousedown 0
+frame 4057 mouseup 0
+frame 4060 mouse 960 390
+frame 4060 mousedown 0
+frame 4063 mouseup 0
+frame 4066 mouse 1066 433
+frame 4066 mousedown 0
+frame 4069 mouseup 0
+frame 4072 mouse 1110 540
+frame 4072 mousedown 0
+frame 4075 mouseup 0
+frame 4078 mouse 1066 646
+frame 4078 mousedown 0
+frame 4081 mouseup 0
+frame 4084 mouse 960 690
+frame 4084 mousedown 0
+frame 4087 mouseup 0
+frame 4090 mouse 853 646
+frame 4090 mousedown 0
+frame 4093 mouseup 0
+frame 4096 mouse 810 540
+frame 4096 mousedown 0
+frame 4099 mouseup 0
+frame 4102 mouse 853 433
+frame 4102 mousedown 0
+frame 4105 mouseup 0
+frame 4108 mouse 960 390
+frame 4108 mousedown 0
+frame 4111 mouseup 0
+frame 4114 mouse 1066 433
+frame 4114 mousedown 0
+frame 4117 mouseup 0
+frame 4120 mouse 1110 540
+frame 4120 mousedown 0
+frame 4123 mouseup 0
+frame 4126 mouse 1066 646
+frame 4126 mousedown 0
+frame 4129 mouseup 0
+frame 4132 mouse 960 690
+frame 4132 mousedown 0
+frame 4135 mouseup 0
+frame 4138 mouse 853 646
+frame 4138 mousedown 0
+frame 4141 mouseup 0
+frame 4144 mouse 810 540
+frame 4144 mousedown 0
+frame 4147 mouseup 0
+frame 4150 mouse 853 433
+frame 4150 mousedown 0
+frame 4153 mouseup 0
+frame 4156 mouse 960 390
+frame 4156 mousedown 0
+frame 4159 mouseup 0
+frame 4162 mouse 1066 433
+frame 4162 mousedown 0
+frame 4165 mouseup 0
+frame 4168 mouse 1110 540
+frame 4168 mousedown 0
+frame 4171 mouseup 0
+frame 4174 mouse 1066 646
+frame 4174 mousedown 0
+frame 4177 mouseup 0
+frame 4180 mouse 960 690
+frame 4180 mousedown 0
+frame 4183 mouseup 0
+frame 4186 mouse 853 646
+frame 4186 mousedown 0
+frame 4189 mouseup 0
+frame 4192 mouse 810 540
+frame 4192 mousedown 0
+frame 4195 mouseup 0
+frame 4198 mouse 853 433
+frame 4198 mousedown 0
+frame 4201 mouseup 0
+frame 4204 mouse 960 390
+frame 4204 mousedown 0
+frame 4207 mouseup 0
+frame 4210 mouse 1066 433
+frame 4210 mousedown 0
+frame 4213 mouseup 0
+frame 4216 mouse 1110 540
+frame 4216 mousedown 0
+frame 4219 mouseup 0
+frame 4222 mouse 1066 646
+frame 4222 mousedown 0
+frame 4225 mouseup 0
+frame 4228 mouse 960 690
+frame 4228 mousedown 0
+frame 4231 mouseup 0
+frame 4234 mouse 853 646
+frame 4234 mousedown 0
+frame 4237 mouseup 0
+frame 4240 mouse 810 540
+frame 4240 mousedown 0
+frame 4243 mouseup 0
+frame 4246 mouse 853 433
+frame 4246 mousedown 0
+frame 4249 mouseup 0
+frame 4252 mouse 960 390
+frame 4252 mousedown 0
+frame 4255 mouseup 0
+frame 4258 mouse 1066 433
+frame 4258 mousedown 0
+frame 4261 mouseup 0
+frame 4264 mouse 1110 540
+frame 4264 mousedown 0
+frame 4267 mouseup 0
+frame 4270 mouse 1066 646
+frame 4270 mousedown 0
+frame 4273 mouseup 0
+frame 4276 mouse 960 690
+frame 4276 mousedown 0
+frame 4279 mouseup 0
+frame 4282 mouse 853 646
+frame 4282 mousedown 0
+frame 4285 mouseup 0
+frame 4288 mouse 810 540
+frame 4288 mousedown 0
+frame 4291 mouseup 0
+frame 4294 mouse 853 433
+frame 4294 mousedown 0
+frame 4297 mouseup 0
+frame 4300 mouse 960 390
+frame 4300 mousedown 0
+frame 4303 mouseup 0
+frame 4306 mouse 1066 433
+frame 4306 mousedown 0
+frame 4309 mouseup 0
+frame 4312 mouse 1110 540
+frame 4312 mousedown 0
+frame 4315 mouseup 0
+frame 4318 mouse 1066 646
+frame 4318 mousedown 0
+frame 4321 mouseup 0
+frame 4324 mouse 960 690
+frame 4324 mousedown 0
+frame 4327 mouseup 0
+frame 4330 mouse 853 646
+frame 4330 mousedown 0
+frame 4333 mouseup 0
+frame 4336 mouse 810 540
+frame 4336 mousedown 0
+frame 4339 mouseup 0
+frame 4342 mouse 853 433
+frame 4342 mousedown 0
+frame 4345 mouseup 0
+frame 4348 mouse 960 390
+frame 4348 mousedown 0
+frame 4351 mouseup 0
+frame 4354 mouse 1066 433
+frame 4354 mousedown 0
+frame 4357 mouseup 0
+frame 4360 mouse 1110 540
+frame 4360 mousedown 0
+frame 4363 mouseup 0
+frame 4366 mouse 1066 646
+frame 4366 mousedown 0
+frame 4369 mouseup 0
+frame 4372 mouse 960 690
+frame 4372 mousedown 0
+frame 4375 mouseup 0
+frame 4378 mouse 853 646
+frame 4378 mousedown 0
+frame 4381 mouseup 0
+frame 4384 mouse 810 540
+frame 4384 mousedown 0
+frame 4387 mouseup 0
+frame 4390 mouse 853 433
+frame 4390 mousedown 0
+frame 4393 mouseup 0
+frame 4396 mouse 960 390
+frame 4396 mousedown 0
+frame 4399 mouseup 0
+frame 4402 mouse 1066 433
+frame 4402 mousedown 0
+frame 4405 mouseup 0
+frame 4408 mouse 1110 540
+frame 4408 mousedown 0
+frame 4411 mouseup 0
+frame 4414 mouse 1066 646
+frame 4414 mousedown 0
+frame 4417 mouseup 0
+frame 4420 mouse 960 690
+frame 4420 mousedown 0
+frame 4423 mouseup 0
+frame 4426 mouse 853 646
+frame 4426 mousedown 0
+frame 4429 mouseup 0
+frame 4432 mouse 810 540
+frame 4432 mousedown 0
+frame 4435 mouseup 0
+frame 4438 mouse 853 433
+frame 4438 mousedown 0
+frame 4441 mouseup 0
+frame 4444 mouse 960 390
+frame 4444 mousedown 0
+frame 4447 mouseup 0
+frame 4450 mouse 1066 433
+frame 4450 mousedown 0
+frame 4453 mouseup 0
+frame 4456 mouse 1110 540
+frame 4456 mousedown 0
+frame 4459 mouseup 0
+frame 4462 mouse 1066 646
+frame 4462 mousedown 0
+frame 4465 mouseup 0
+frame 4468 mouse 960 690
+frame 4468 mousedown 0
+frame 4471 mouseup 0
+frame 4474 mouse 853 646
+frame 4474 mousedown 0
+frame 4477 mouseup 0
+frame 4480 mouse 810 540
+frame 4480 mousedown 0
+frame 4483 mouseup 0
+frame 4486 mouse 853 433
+frame 4486 mousedown 0
+frame 4489 mouseup 0
+frame 4492 mouse 960 390
+frame 4492 mousedown 0
+frame 4495 mouseup 0
+frame 4498 mouse 1066 433
+frame 4498 mousedown 0
+frame 4501 mouseup 0
+frame 4504 mouse 1110 540
+frame 4504 mousedown 0
+frame 4507 mouseup 0
+frame 4510 mouse 1066 646
+frame 4510 mousedown 0
+frame 4513 mouseup 0
+frame 4516 mouse 960 690
+frame 4516 mousedown 0
+frame 4519 mouseup 0
+frame 4522 mouse 853 646
+frame 4522 mousedown 0
+frame 4525 mouseup 0
+frame 4528 mouse 810 540
+frame 4528 mousedown 0
+frame 4531 mouseup 0
+frame 4534 mouse 853 433
+frame 4534 mousedown 0
+frame 4537 mouseup 0
+frame 4540 mouse 960 390
+frame 4540 mousedown 0
+frame 4543 mouseup 0
+frame 4546 mouse 1066 433
+frame 4546 mousedown 0
+frame 4549 mouseup 0
+frame 4552 mouse 1110 540
+frame 4552 mousedown 0
+frame 4555 mouseup 0
+frame 4558 mouse 1066 646
+frame 4558 mousedown 0
+frame 4561 mouseup 0
+frame 4564 mouse 960 690
+frame 4564 mousedown 0
+frame 4567 mouseup 0
+frame 4570 mouse 853 646
+frame 4570 mousedown 0
+frame 4573 mouseup 0
+frame 4576 mouse 810 540
+frame 4576 mousedown 0
+frame 4579 mouseup 0
+frame 4582 mouse 853 433
+frame 4582 mousedown 0
+frame 4585 mouseup 0
+frame 4588 mouse 960 390
+frame 4588 mousedown 0
+frame 4591 mouseup 0
+frame 4594 mouse 1066 433
+frame 4594 mousedown 0
+frame 4597 mouseup 0
+frame 4600 mouse 1110 540
+frame 4600 mousedown 0
+frame 4603 mouseup 0
+frame 4606 mouse 1066 646
+frame 4606 mousedown 0
+frame 4609 mouseup 0
+frame 4612 mouse 960 690
+frame 4612 mousedown 0
+frame 4615 mouseup 0
+frame 4618 mouse 853 646
+frame 4618 mousedown 0
+frame 4621 mouseup 0
+frame 4624 mouse 810 540
+frame 4624 mousedown 0
+frame 4627 mouseup 0
+frame 4630 mouse 853 433
+frame 4630 mousedown 0
+frame 4633 mouseup 0
+frame 4636 mouse 960 390
+frame 4636 mousedown 0
+frame 4639 mouseup 0
+frame 4642 mouse 1066 433
+frame 4642 mousedown 0
+frame 4645 mouseup 0
+frame 4668 tap E 3
+frame 4678 tap E 3
+frame 4688 tap E 3
+frame 4698 tap E 3
+frame 4708 tap Space 3
+frame 4718 tap LeftShift 3
+frame 4728 tap Return 3
+frame 4738 mouse 1110 540
+frame 4738 mousedown 0
+frame 4741 mouseup 0
+frame 4744 mouse 1066 646
+frame 4744 mousedown 0
+frame 4747 mouseup 0
+frame 4750 mouse 960 690
+frame 4750 mousedown 0
+frame 4753 mouseup 0
+frame 4756 mouse 853 646
+frame 4756 mousedown 0
+frame 4759 mouseup 0
+frame 4762 mouse 810 540
+frame 4762 mousedown 0
+frame 4765 mouseup 0
+frame 4768 mouse 853 433
+frame 4768 mousedown 0
+frame 4771 mouseup 0
+frame 4774 mouse 960 390
+frame 4774 mousedown 0
+frame 4777 mouseup 0
+frame 4780 mouse 1066 433
+frame 4780 mousedown 0
+frame 4783 mouseup 0
+frame 4806 tap E 3
+frame 4816 tap E 3
+frame 4826 tap E 3
+frame 4836 tap E 3
+frame 4846 tap Space 3
+frame 4856 tap LeftShift 3
+frame 4866 tap Return 3
+frame 4876 mouse 1110 540
+frame 4876 mousedown 0
+frame 4879 mouseup 0
+frame 4882 mouse 1066 646
+frame 4882 mousedown 0
+frame 4885 mouseup 0
+frame 4888 mouse 960 690
+frame 4888 mousedown 0
+frame 4891 mouseup 0
+frame 4894 mouse 853 646
+frame 4894 mousedown 0
+frame 4897 mouseup 0
+frame 4900 mouse 810 540
+frame 4900 mousedown 0
+frame 4903 mouseup 0
+frame 4906 mouse 853 433
+frame 4906 mousedown 0
+frame 4909 mouseup 0
+frame 4912 mouse 960 390
+frame 4912 mousedown 0
+frame 4915 mouseup 0
+frame 4918 mouse 1066 433
+frame 4918 mousedown 0
+frame 4921 mouseup 0
+frame 4944 tap E 3
+frame 4954 tap E 3
+frame 4964 tap E 3
+frame 4974 tap E 3
+frame 4984 tap Space 3
+frame 4994 tap LeftShift 3
+frame 5004 tap Return 3
+frame 5014 mouse 1110 540
+frame 5014 mousedown 0
+frame 5017 mouseup 0
+frame 5020 mouse 1066 646
+frame 5020 mousedown 0
+frame 5023 mouseup 0
+frame 5026 mouse 960 690
+frame 5026 mousedown 0
+frame 5029 mouseup 0
+frame 5032 mouse 853 646
+frame 5032 mousedown 0
+frame 5035 mouseup 0
+frame 5038 mouse 810 540
+frame 5038 mousedown 0
+frame 5041 mouseup 0
+frame 5044 mouse 853 433
+frame 5044 mousedown 0
+frame 5047 mouseup 0
+frame 5050 mouse 960 390
+frame 5050 mousedown 0
+frame 5053 mouseup 0
+frame 5056 mouse 1066 433
+frame 5056 mousedown 0
+frame 5059 mouseup 0
+frame 5082 tap E 3
+frame 5092 tap E 3
+frame 5102 tap E 3
+frame 5112 tap E 3
+frame 5122 tap Space 3
+frame 5132 tap LeftShift 3
+frame 5142 tap Return 3
+frame 5152 mouse 1110 540
+frame 5152 mousedown 0
+frame 5155 mouseup 0
+frame 5158 mouse 1066 646
+frame 5158 mousedown 0
+frame 5161 mouseup 0
+frame 5164 mouse 960 690
+frame 5164 mousedown 0
+frame 5167 mouseup 0
+frame 5170 mouse 853 646
+frame 5170 mousedown 0
+frame 5173 mouseup 0
+frame 5176 mouse 810 540
+frame 5176 mousedown 0
+frame 5179 mouseup 0
+frame 5182 mouse 853 433
+frame 5182 mousedown 0
+frame 5185 mouseup 0
+frame 5188 mouse 960 390
+frame 5188 mousedown 0
+frame 5191 mouseup 0
+frame 5194 mouse 1066 433
+frame 5194 mousedown 0
+frame 5197 mouseup 0
+frame 5220 tap E 3
+frame 5230 tap E 3
+frame 5240 tap E 3
+frame 5250 tap E 3
+frame 5260 tap Space 3
+frame 5270 tap LeftShift 3
+frame 5280 tap Return 3
+frame 5290 mouse 1110 540
+frame 5290 mousedown 0
+frame 5293 mouseup 0
+frame 5296 mouse 1066 646
+frame 5296 mousedown 0
+frame 5299 mouseup 0
+frame 5302 mouse 960 690
+frame 5302 mousedown 0
+frame 5305 mouseup 0
+frame 5308 mouse 853 646
+frame 5308 mousedown 0
+frame 5311 mouseup 0
+frame 5314 mouse 810 540
+frame 5314 mousedown 0
+frame 5317 mouseup 0
+frame 5320 mouse 853 433
+frame 5320 mousedown 0
+frame 5323 mouseup 0
+frame 5326 mouse 960 390
+frame 5326 mousedown 0
+frame 5329 mouseup 0
+frame 5332 mouse 1066 433
+frame 5332 mousedown 0
+frame 5335 mouseup 0
+frame 5358 tap E 3
+frame 5368 tap E 3
+frame 5378 tap E 3
+frame 5388 tap E 3
+frame 5398 tap Space 3
+frame 5408 tap LeftShift 3
+frame 5418 tap Return 3
+frame 5428 mouse 1110 540
+frame 5428 mousedown 0
+frame 5431 mouseup 0
+frame 5434 mouse 1066 646
+frame 5434 mousedown 0
+frame 5437 mouseup 0
+frame 5440 mouse 960 690
+frame 5440 mousedown 0
+frame 5443 mouseup 0
+frame 5446 mouse 853 646
+frame 5446 mousedown 0
+frame 5449 mouseup 0
+frame 5452 mouse 810 540
+frame 5452 mousedown 0
+frame 5455 mouseup 0
+frame 5458 mouse 853 433
+frame 5458 mousedown 0
+frame 5461 mouseup 0
+frame 5464 mouse 960 390
+frame 5464 mousedown 0
+frame 5467 mouseup 0
+frame 5470 mouse 1066 433
+frame 5470 mousedown 0
+frame 5473 mouseup 0
+frame 5496 tap E 3
+frame 5506 tap E 3
+frame 5516 tap E 3
+frame 5526 tap E 3
+frame 5536 tap Space 3
+frame 5546 tap LeftShift 3
+frame 5556 tap Return 3
+frame 5566 mouse 1110 540
+frame 5566 mousedown 0
+frame 5569 mouseup 0
+frame 5572 mouse 1066 646
+frame 5572 mousedown 0
+frame 5575 mouseup 0
+frame 5578 mouse 960 690
+frame 5578 mousedown 0
+frame 5581 mouseup 0
+frame 5584 mouse 853 646
+frame 5584 mousedown 0
+frame 5587 mouseup 0
+frame 5590 mouse 810 540
+frame 5590 mousedown 0
+frame 5593 mouseup 0
+frame 5596 mouse 853 433
+frame 5596 mousedown 0
+frame 5599 mouseup 0
+frame 5602 mouse 960 390
+frame 5602 mousedown 0
+frame 5605 mouseup 0
+frame 5608 mouse 1066 433
+frame 5608 mousedown 0
+frame 5611 mouseup 0
+frame 5634 tap E 3
+frame 5644 tap E 3
+frame 5654 tap E 3
+frame 5664 tap E 3
+frame 5674 tap Space 3
+frame 5684 tap LeftShift 3
+frame 5694 tap Return 3
+frame 5704 mouse 1110 540
+frame 5704 mousedown 0
+frame 5707 mouseup 0
+frame 5710 mouse 1066 646
+frame 5710 mousedown 0
+frame 5713 mouseup 0
+frame 5716 mouse 960 690
+frame 5716 mousedown 0
+frame 5719 mouseup 0
+frame 5722 mouse 853 646
+frame 5722 mousedown 0
+frame 5725 mouseup 0
+frame 5728 mouse 810 540
+frame 5728 mousedown 0
+frame 5731 mouseup 0
+frame 5734 mouse 853 433
+frame 5734 mousedown 0
+frame 5737 mouseup 0
+frame 5740 mouse 960 390
+frame 5740 mousedown 0
+frame 5743 mouseup 0
+frame 5746 mouse 1066 433
+frame 5746 mousedown 0
+frame 5749 mouseup 0
+frame 5772 tap E 3
+frame 5782 tap E 3
+frame 5792 tap E 3
+frame 5802 tap E 3
+frame 5812 tap Space 3
+frame 5822 tap LeftShift 3
+frame 5832 tap Return 3
+frame 5842 mouse 1110 540
+frame 5842 mousedown 0
+frame 5845 mouseup 0
+frame 5848 mouse 1066 646
+frame 5848 mousedown 0
+frame 5851 mouseup 0
+frame 5854 mouse 960 690
+frame 5854 mousedown 0
+frame 5857 mouseup 0
+frame 5860 mouse 853 646
+frame 5860 mousedown 0
+frame 5863 mouseup 0
+frame 5866 mouse 810 540
+frame 5866 mousedown 0
+frame 5869 mouseup 0
+frame 5872 mouse 853 433
+frame 5872 mousedown 0
+frame 5875 mouseup 0
+frame 5878 mouse 960 390
+frame 5878 mousedown 0
+frame 5881 mouseup 0
+frame 5884 mouse 1066 433
+frame 5884 mousedown 0
+frame 5887 mouseup 0
+frame 5910 tap E 3
+frame 5920 tap E 3
+frame 5930 tap E 3
+frame 5940 tap E 3
+frame 5950 tap Space 3
+frame 5960 tap LeftShift 3
+frame 5970 tap Return 3
+frame 5980 mouse 1110 540
+frame 5980 mousedown 0
+frame 5983 mouseup 0
+frame 5986 mouse 1066 646
+frame 5986 mousedown 0
+frame 5989 mouseup 0
+frame 5992 mouse 960 690
+frame 5992 mousedown 0
+frame 5995 mouseup 0
+frame 5998 mouse 853 646
+frame 5998 mousedown 0
+frame 6001 mouseup 0
+frame 6004 mouse 810 540
+frame 6004 mousedown 0
+frame 6007 mouseup 0
+frame 6010 mouse 853 433
+frame 6010 mousedown 0
+frame 6013 mouseup 0
+frame 6016 mouse 960 390
+frame 6016 mousedown 0
+frame 6019 mouseup 0
+frame 6022 mouse 1066 433
+frame 6022 mousedown 0
+frame 6025 mouseup 0
+frame 6048 tap E 3
+frame 6058 tap E 3
+frame 6068 tap E 3
+frame 6078 tap E 3
+frame 6088 tap Space 3
+frame 6098 tap LeftShift 3
+frame 6108 tap Return 3
+frame 6118 mouse 1110 540
+frame 6118 mousedown 0
+frame 6121 mouseup 0
+frame 6124 mouse 1066 646
+frame 6124 mousedown 0
+frame 6127 mouseup 0
+frame 6130 mouse 960 690
+frame 6130 mousedown 0
+frame 6133 mouseup 0
+frame 6136 mouse 853 646
+frame 6136 mousedown 0
+frame 6139 mouseup 0
+frame 6142 mouse 810 540
+frame 6142 mousedown 0
+frame 6145 mouseup 0
+frame 6148 mouse 853 433
+frame 6148 mousedown 0
+frame 6151 mouseup 0
+frame 6154 mouse 960 390
+frame 6154 mousedown 0
+frame 6157 mouseup 0
+frame 6160 mouse 1066 433
+frame 6160 mousedown 0
+frame 6163 mouseup 0
+frame 6186 tap E 3
+frame 6196 tap E 3
+frame 6206 tap E 3
+frame 6216 tap E 3
+frame 6226 tap Space 3
+frame 6236 tap LeftShift 3
+frame 6246 tap Return 3
+frame 6256 mouse 1110 540
+frame 6256 mousedown 0
+frame 6259 mouseup 0
+frame 6262 mouse 1066 646
+frame 6262 mousedown 0
+frame 6265 mouseup 0
+frame 6268 mouse 960 690
+frame 6268 mousedown 0
+frame 6271 mouseup 0
+frame 6274 mouse 853 646
+frame 6274 mousedown 0
+frame 6277 mouseup 0
+frame 6280 mouse 810 540
+frame 6280 mousedown 0
+frame 6283 mouseup 0
+frame 6286 mouse 853 433
+frame 6286 mousedown 0
+frame 6289 mouseup 0
+frame 6292 mouse 960 390
+frame 6292 mousedown 0
+frame 6295 mouseup 0
+frame 6298 mouse 1066 433
+frame 6298 mousedown 0
+frame 6301 mouseup 0
+frame 6324 tap E 3
+frame 6334 tap E 3
+frame 6344 tap E 3
+frame 6354 tap E 3
+frame 6364 tap Space 3
+frame 6374 tap LeftShift 3
+frame 6384 tap Return 3
+frame 6394 mouse 1110 540
+frame 6394 mousedown 0
+frame 6397 mouseup 0
+frame 6400 mouse 1066 646
+frame 6400 mousedown 0
+frame 6403 mouseup 0
+frame 6406 mouse 960 690
+frame 6406 mousedown 0
+frame 6409 mouseup 0
+frame 6412 mouse 853 646
+frame 6412 mousedown 0
+frame 6415 mouseup 0
+frame 6418 mouse 810 540
+frame 6418 mousedown 0
+frame 6421 mouseup 0
+frame 6424 mouse 853 433
+frame 6424 mousedown 0
+frame 6427 mouseup 0
+frame 6430 mouse 960 390
+frame 6430 mousedown 0
+frame 6433 mouseup 0
+frame 6436 mouse 1066 433
+frame 6436 mousedown 0
+frame 6439 mouseup 0
+frame 6462 tap E 3
+frame 6472 tap E 3
+frame 6482 tap E 3
+frame 6492 tap E 3
+frame 6502 tap Space 3
+frame 6512 tap LeftShift 3
+frame 6522 tap Return 3
+frame 6532 mouse 1110 540
+frame 6532 mousedown 0
+frame 6535 mouseup 0
+frame 6538 mouse 1066 646
+frame 6538 mousedown 0
+frame 6541 mouseup 0
+frame 6544 mouse 960 690
+frame 6544 mousedown 0
+frame 6547 mouseup 0
+frame 6550 mouse 853 646
+frame 6550 mousedown 0
+frame 6553 mouseup 0
+frame 6556 mouse 810 540
+frame 6556 mousedown 0
+frame 6559 mouseup 0
+frame 6562 mouse 853 433
+frame 6562 mousedown 0
+frame 6565 mouseup 0
+frame 6568 mouse 960 390
+frame 6568 mousedown 0
+frame 6571 mouseup 0
+frame 6574 mouse 1066 433
+frame 6574 mousedown 0
+frame 6577 mouseup 0
+frame 6600 tap E 3
+frame 6610 tap E 3
+frame 6620 tap E 3
+frame 6630 tap E 3
+frame 6640 tap Space 3
+frame 6650 tap LeftShift 3
+frame 6660 tap Return 3
+frame 6670 mouse 1110 540
+frame 6670 mousedown 0
+frame 6673 mouseup 0
+frame 6676 mouse 1066 646
+frame 6676 mousedown 0
+frame 6679 mouseup 0
+frame 6682 mouse 960 690
+frame 6682 mousedown 0
+frame 6685 mouseup 0
+frame 6688 mouse 853 646
+frame 6688 mousedown 0
+frame 6691 mouseup 0
+frame 6694 mouse 810 540
+frame 6694 mousedown 0
+frame 6697 mouseup 0
+frame 6700 mouse 853 433
+frame 6700 mousedown 0
+frame 6703 mouseup 0
+frame 6706 mouse 960 390
+frame 6706 mousedown 0
+frame 6709 mouseup 0
+frame 6712 mouse 1066 433
+frame 6712 mousedown 0
+frame 6715 mouseup 0
+frame 6738 tap E 3
+frame 6748 tap E 3
+frame 6758 tap E 3
+frame 6768 tap E 3
+frame 6778 tap Space 3
+frame 6788 tap LeftShift 3
+frame 6798 tap Return 3
+frame 6808 mouse 1110 540
+frame 6808 mousedown 0
+frame 6811 mouseup 0
+frame 6814 mouse 1066 646
+frame 6814 mousedown 0
+frame 6817 mouseup 0
+frame 6820 mouse 960 690
+frame 6820 mousedown 0
+frame 6823 mouseup 0
+frame 6826 mouse 853 646
+frame 6826 mousedown 0
+frame 6829 mouseup 0
+frame 6832 mouse 810 540
+frame 6832 mousedown 0
+frame 6835 mouseup 0
+frame 6838 mouse 853 433
+frame 6838 mousedown 0
+frame 6841 mouseup 0
+frame 6844 mouse 960 390
+frame 6844 mousedown 0
+frame 6847 mouseup 0
+frame 6850 mouse 1066 433
+frame 6850 mousedown 0
+frame 6853 mouseup 0
+frame 6876 tap E 3
+frame 6886 tap E 3
+frame 6896 tap E 3
+frame 6906 tap E 3
+frame 6916 tap Space 3
+frame 6926 tap LeftShift 3
+frame 6936 tap Return 3
+frame 6946 mouse 1110 540
+frame 6946 mousedown 0
+frame 6949 mouseup 0
+frame 6952 mouse 1066 646
+frame 6952 mousedown 0
+frame 6955 mouseup 0
+frame 6958 mouse 960 690
+frame 6958 mousedown 0
+frame 6961 mouseup 0
+frame 6964 mouse 853 646
+frame 6964 mousedown 0
+frame 6967 mouseup 0
+frame 6970 mouse 810 540
+frame 6970 mousedown 0
+frame 6973 mouseup 0
+frame 6976 mouse 853 433
+frame 6976 mousedown 0
+frame 6979 mouseup 0
+frame 6982 mouse 960 390
+frame 6982 mousedown 0
+frame 6985 mouseup 0
+frame 6988 mouse 1066 433
+frame 6988 mousedown 0
+frame 6991 mouseup 0
+frame 7014 tap E 3
+frame 7024 tap E 3
+frame 7034 tap E 3
+frame 7044 tap E 3
+frame 7054 tap Space 3
+frame 7064 tap LeftShift 3
+frame 7074 tap Return 3
+frame 7084 mouse 1110 540
+frame 7084 mousedown 0
+frame 7087 mouseup 0
+frame 7090 mouse 1066 646
+frame 7090 mousedown 0
+frame 7093 mouseup 0
+frame 7096 mouse 960 690
+frame 7096 mousedown 0
+frame 7099 mouseup 0
+frame 7102 mouse 853 646
+frame 7102 mousedown 0
+frame 7105 mouseup 0
+frame 7108 mouse 810 540
+frame 7108 mousedown 0
+frame 7111 mouseup 0
+frame 7114 mouse 853 433
+frame 7114 mousedown 0
+frame 7117 mouseup 0
+frame 7120 mouse 960 390
+frame 7120 mousedown 0
+frame 7123 mouseup 0
+frame 7126 mouse 1066 433
+frame 7126 mousedown 0
+frame 7129 mouseup 0
+frame 7152 tap E 3
+frame 7162 tap E 3
+frame 7172 tap E 3
+frame 7182 tap E 3
+frame 7192 tap Space 3
+frame 7202 tap LeftShift 3
+frame 7212 tap Return 3
+frame 7222 mouse 1110 540
+frame 7222 mousedown 0
+frame 7225 mouseup 0
+frame 7228 mouse 1066 646
+frame 7228 mousedown 0
+frame 7231 mouseup 0
+frame 7234 mouse 960 690
+frame 7234 mousedown 0
+frame 7237 mouseup 0
+frame 7240 mouse 853 646
+frame 7240 mousedown 0
+frame 7243 mouseup 0
+frame 7246 mouse 810 540
+frame 7246 mousedown 0
+frame 7249 mouseup 0
+frame 7252 mouse 853 433
+frame 7252 mousedown 0
+frame 7255 mouseup 0
+frame 7258 mouse 960 390
+frame 7258 mousedown 0
+frame 7261 mouseup 0
+frame 7264 mouse 1066 433
+frame 7264 mousedown 0
+frame 7267 mouseup 0
+frame 7290 tap E 3
+frame 7300 tap E 3
+frame 7310 tap E 3
+frame 7320 tap E 3
+frame 7330 tap Space 3
+frame 7340 tap LeftShift 3
+frame 7350 tap Return 3
+frame 7360 mouse 1110 540
+frame 7360 mousedown 0
+frame 7363 mouseup 0
+frame 7366 mouse 1066 646
+frame 7366 mousedown 0
+frame 7369 mouseup 0
+frame 7372 mouse 960 690
+frame 7372 mousedown 0
+frame 7375 mouseup 0
+frame 7378 mouse 853 646
+frame 7378 mousedown 0
+frame 7381 mouseup 0
+frame 7384 mouse 810 540
+frame 7384 mousedown 0
+frame 7387 mouseup 0
+frame 7390 mouse 853 433
+frame 7390 mousedown 0
+frame 7393 mouseup 0
+frame 7396 mouse 960 390
+frame 7396 mousedown 0
+frame 7399 mouseup 0
+frame 7402 mouse 1066 433
+frame 7402 mousedown 0
+frame 7405 mouseup 0
+frame 7428 tap E 3
+frame 7438 tap E 3
+frame 7448 tap E 3
+frame 7458 tap E 3
+frame 7468 tap Space 3
+frame 7478 tap LeftShift 3
+frame 7488 tap Return 3
+frame 7498 mouse 1110 540
+frame 7498 mousedown 0
+frame 7501 mouseup 0
+frame 7504 mouse 1066 646
+frame 7504 mousedown 0
+frame 7507 mouseup 0
+frame 7510 mouse 960 690
+frame 7510 mousedown 0
+frame 7513 mouseup 0
+frame 7516 mouse 853 646
+frame 7516 mousedown 0
+frame 7519 mouseup 0
+frame 7522 mouse 810 540
+frame 7522 mousedown 0
+frame 7525 mouseup 0
+frame 7528 mouse 853 433
+frame 7528 mousedown 0
+frame 7531 mouseup 0
+frame 7534 mouse 960 390
+frame 7534 mousedown 0
+frame 7537 mouseup 0
+frame 7540 mouse 1066 433
+frame 7540 mousedown 0
+frame 7543 mouseup 0
+frame 7566 tap E 3
+frame 7576 tap E 3
+frame 7586 tap E 3
+frame 7596 tap E 3
+frame 7606 tap Space 3
+frame 7616 tap LeftShift 3
+frame 7626 tap Return 3
+frame 7636 mouse 1110 540
+frame 7636 mousedown 0
+frame 7639 mouseup 0
+frame 7642 mouse 1066 646
+frame 7642 mousedown 0
+frame 7645 mouseup 0
+frame 7648 mouse 960 690
+frame 7648 mousedown 0
+frame 7651 mouseup 0
+frame 7654 mouse 853 646
+frame 7654 mousedown 0
+frame 7657 mouseup 0
+frame 7660 mouse 810 540
+frame 7660 mousedown 0
+frame 7663 mouseup 0
+frame 7666 mouse 853 433
+frame 7666 mousedown 0
+frame 7669 mouseup 0
+frame 7672 mouse 960 390
+frame 7672 mousedown 0
+frame 7675 mouseup 0
+frame 7678 mouse 1066 433
+frame 7678 mousedown 0
+frame 7681 mouseup 0
+frame 7704 tap E 3
+frame 7714 tap E 3
+frame 7724 tap E 3
+frame 7734 tap E 3
+frame 7744 tap Space 3
+frame 7754 tap LeftShift 3
+frame 7764 tap Return 3
+frame 7774 mouse 1110 540
+frame 7774 mousedown 0
+frame 7777 mouseup 0
+frame 7780 mouse 1066 646
+frame 7780 mousedown 0
+frame 7783 mouseup 0
+frame 7786 mouse 960 690
+frame 7786 mousedown 0
+frame 7789 mouseup 0
+frame 7792 mouse 853 646
+frame 7792 mousedown 0
+frame 7795 mouseup 0
+frame 7798 mouse 810 540
+frame 7798 mousedown 0
+frame 7801 mouseup 0
+frame 7804 mouse 853 433
+frame 7804 mousedown 0
+frame 7807 mouseup 0
+frame 7810 mouse 960 390
+frame 7810 mousedown 0
+frame 7813 mouseup 0
+frame 7816 mouse 1066 433
+frame 7816 mousedown 0
+frame 7819 mouseup 0
+frame 7842 tap E 3
+frame 7852 tap E 3
+frame 7862 tap E 3
+frame 7872 tap E 3
+frame 7882 tap Space 3
+frame 7892 tap LeftShift 3
+frame 7902 tap Return 3
+frame 7912 mouse 1110 540
+frame 7912 mousedown 0
+frame 7915 mouseup 0
+frame 7918 mouse 1066 646
+frame 7918 mousedown 0
+frame 7921 mouseup 0
+frame 7924 mouse 960 690
+frame 7924 mousedown 0
+frame 7927 mouseup 0
+frame 7930 mouse 853 646
+frame 7930 mousedown 0
+frame 7933 mouseup 0
+frame 7936 mouse 810 540
+frame 7936 mousedown 0
+frame 7939 mouseup 0
+frame 7942 mouse 853 433
+frame 7942 mousedown 0
+frame 7945 mouseup 0
+frame 7948 mouse 960 390
+frame 7948 mousedown 0
+frame 7951 mouseup 0
+frame 7954 mouse 1066 433
+frame 7954 mousedown 0
+frame 7957 mouseup 0
+frame 7980 tap E 3
+frame 7990 tap E 3
+frame 8000 tap E 3
+frame 8010 tap E 3
+frame 8020 tap Space 3
+frame 8030 tap LeftShift 3
+frame 8040 tap Return 3
+frame 8050 mouse 1110 540
+frame 8050 mousedown 0
+frame 8053 mouseup 0
+frame 8056 mouse 1066 646
+frame 8056 mousedown 0
+frame 8059 mouseup 0
+frame 8062 mouse 960 690
+frame 8062 mousedown 0
+frame 8065 mouseup 0
+frame 8068 mouse 853 646
+frame 8068 mousedown 0
+frame 8071 mouseup 0
+frame 8074 mouse 810 540
+frame 8074 mousedown 0
+frame 8077 mouseup 0
+frame 8080 mouse 853 433
+frame 8080 mousedown 0
+frame 8083 mouseup 0
+frame 8086 mouse 960 390
+frame 8086 mousedown 0
+frame 8089 mouseup 0
+frame 8092 mouse 1066 433
+frame 8092 mousedown 0
+frame 8095 mouseup 0
+frame 8118 tap E 3
+frame 8128 tap E 3
+frame 8138 tap E 3
+frame 8148 tap E 3
+frame 8158 tap Space 3
+frame 8168 tap LeftShift 3
+frame 8178 tap Return 3
+frame 8188 mouse 1110 540
+frame 8188 mousedown 0
+frame 8191 mouseup 0
+frame 8194 mouse 1066 646
+frame 8194 mousedown 0
+frame 8197 mouseup 0
+frame 8200 mouse 960 690
+frame 8200 mousedown 0
+frame 8203 mouseup 0
+frame 8206 mouse 853 646
+frame 8206 mousedown 0
+frame 8209 mouseup 0
+frame 8212 mouse 810 540
+frame 8212 mousedown 0
+frame 8215 mouseup 0
+frame 8218 mouse 853 433
+frame 8218 mousedown 0
+frame 8221 mouseup 0
+frame 8224 mouse 960 390
+frame 8224 mousedown 0
+frame 8227 mouseup 0
+frame 8230 mouse 1066 433
+frame 8230 mousedown 0
+frame 8233 mouseup 0
+frame 8256 tap E 3
+frame 8266 tap E 3
+frame 8276 tap E 3
+frame 8286 tap E 3
+frame 8296 tap Space 3
+frame 8306 tap LeftShift 3
+frame 8316 tap Return 3
+frame 8326 mouse 1110 540
+frame 8326 mousedown 0
+frame 8329 mouseup 0
+frame 8332 mouse 1066 646
+frame 8332 mousedown 0
+frame 8335 mouseup 0
+frame 8338 mouse 960 690
+frame 8338 mousedown 0
+frame 8341 mouseup 0
+frame 8344 mouse 853 646
+frame 8344 mousedown 0
+frame 8347 mouseup 0
+frame 8350 mouse 810 540
+frame 8350 mousedown 0
+frame 8353 mouseup 0
+frame 8356 mouse 853 433
+frame 8356 mousedown 0
+frame 8359 mouseup 0
+frame 8362 mouse 960 390
+frame 8362 mousedown 0
+frame 8365 mouseup 0
+frame 8368 mouse 1066 433
+frame 8368 mousedown 0
+frame 8371 mouseup 0
+frame 8394 tap E 3
+frame 8404 tap E 3
+frame 8414 tap E 3
+frame 8424 tap E 3
+frame 8434 tap Space 3
+frame 8444 tap LeftShift 3
+frame 8454 tap Return 3
+frame 8464 mouse 1110 540
+frame 8464 mousedown 0
+frame 8467 mouseup 0
+frame 8470 mouse 1066 646
+frame 8470 mousedown 0
+frame 8473 mouseup 0
+frame 8476 mouse 960 690
+frame 8476 mousedown 0
+frame 8479 mouseup 0
+frame 8482 mouse 853 646
+frame 8482 mousedown 0
+frame 8485 mouseup 0
+frame 8488 mouse 810 540
+frame 8488 mousedown 0
+frame 8491 mouseup 0
+frame 8494 mouse 853 433
+frame 8494 mousedown 0
+frame 8497 mouseup 0
+frame 8500 mouse 960 390
+frame 8500 mousedown 0
+frame 8503 mouseup 0
+frame 8506 mouse 1066 433
+frame 8506 mousedown 0
+frame 8509 mouseup 0
+frame 8532 tap E 3
+frame 8542 tap E 3
+frame 8552 tap E 3
+frame 8562 tap E 3
+frame 8572 tap Space 3
+frame 8582 tap LeftShift 3
+frame 8592 tap Return 3
+frame 8602 mouse 1110 540
+frame 8602 mousedown 0
+frame 8605 mouseup 0
+frame 8608 mouse 1066 646
+frame 8608 mousedown 0
+frame 8611 mouseup 0
+frame 8614 mouse 960 690
+frame 8614 mousedown 0
+frame 8617 mouseup 0
+frame 8620 mouse 853 646
+frame 8620 mousedown 0
+frame 8623 mouseup 0
+frame 8626 mouse 810 540
+frame 8626 mousedown 0
+frame 8629 mouseup 0
+frame 8632 mouse 853 433
+frame 8632 mousedown 0
+frame 8635 mouseup 0
+frame 8638 mouse 960 390
+frame 8638 mousedown 0
+frame 8641 mouseup 0
+frame 8644 mouse 1066 433
+frame 8644 mousedown 0
+frame 8647 mouseup 0
+frame 8670 tap E 3
+frame 8680 tap E 3
+frame 8690 tap E 3
+frame 8700 tap E 3
+frame 8710 tap Space 3
+frame 8720 tap LeftShift 3
+frame 8730 tap Return 3
+frame 8740 mouse 1110 540
+frame 8740 mousedown 0
+frame 8743 mouseup 0
+frame 8746 mouse 1066 646
+frame 8746 mousedown 0
+frame 8749 mouseup 0
+frame 8752 mouse 960 690
+frame 8752 mousedown 0
+frame 8755 mouseup 0
+frame 8758 mouse 853 646
+frame 8758 mousedown 0
+frame 8761 mouseup 0
+frame 8764 mouse 810 540
+frame 8764 mousedown 0
+frame 8767 mouseup 0
+frame 8770 mouse 853 433
+frame 8770 mousedown 0
+frame 8773 mouseup 0
+frame 8776 mouse 960 390
+frame 8776 mousedown 0
+frame 8779 mouseup 0
+frame 8782 mouse 1066 433
+frame 8782 mousedown 0
+frame 8785 mouseup 0
+frame 8808 tap E 3
+frame 8818 tap E 3
+frame 8828 tap E 3
+frame 8838 tap E 3
+frame 8848 tap Space 3
+frame 8858 tap LeftShift 3
+frame 8868 tap Return 3
+frame 8878 mouse 1110 540
+frame 8878 mousedown 0
+frame 8881 mouseup 0
+frame 8884 mouse 1066 646
+frame 8884 mousedown 0
+frame 8887 mouseup 0
+frame 8890 mouse 960 690
+frame 8890 mousedown 0
+frame 8893 mouseup 0
+frame 8896 mouse 853 646
+frame 8896 mousedown 0
+frame 8899 mouseup 0
+frame 8902 mouse 810 540
+frame 8902 mousedown 0
+frame 8905 mouseup 0
+frame 8908 mouse 853 433
+frame 8908 mousedown 0
+frame 8911 mouseup 0
+frame 8914 mouse 960 390
+frame 8914 mousedown 0
+frame 8917 mouseup 0
+frame 8920 mouse 1066 433
+frame 8920 mousedown 0
+frame 8923 mouseup 0
+frame 8946 tap E 3
+frame 8956 tap E 3
+frame 8966 tap E 3
+frame 8976 tap E 3
+frame 8986 tap Space 3
+frame 8996 tap LeftShift 3
+frame 9006 tap Return 3
