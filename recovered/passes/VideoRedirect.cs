@@ -26,7 +26,7 @@ static class VideoRedirect
         "VideoPlayer_get_clip", "VideoPlayer_set_clip", "VideoPlayer_get_time", "VideoPlayer_set_time",
         "VideoPlayer_get_frame", "VideoPlayer_get_frameCount", "VideoPlayer_get_length",
         "VideoPlayer_get_isLooping", "VideoPlayer_set_isLooping", "VideoPlayer_get_playbackSpeed",
-        "VideoPlayer_set_playbackSpeed",
+        "VideoPlayer_set_playbackSpeed", "VideoPlayer_get_skipOnDrop", "VideoPlayer_set_skipOnDrop",
         "VideoPlayer_add_started", "VideoPlayer_remove_started", "VideoPlayer_add_loopPointReached",
         "VideoPlayer_remove_loopPointReached", "VideoPlayer_add_prepareCompleted", "VideoPlayer_remove_prepareCompleted",
         "VideoClip_get_length", "VideoClip_get_frameRate", "VideoClip_get_frameCount",
