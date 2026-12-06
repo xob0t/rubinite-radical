@@ -1,6 +1,6 @@
-// AllIn1SpriteShader, every variant without a program of its own in this manifest: the base sprite only (texture
-// times vertex colour, the alpha times _Alpha, times _Color), without the variant's effects. A stand-in for the long
-// tail; the log names the program each variant compiles with.
+// AllIn1SpriteShader, every variant without a program of its own in this manifest: base sprite
+// (texture times vertex colour, alpha times _Alpha, times _Color), plus GRADIENT_ON (2-colour
+// GRADIENT2COL_ON, 4-colour, and RADIALGRADIENT_ON) matching the game's DXBC.
 uniform sampler2D _MainTex;
 #ifdef HAS__Color
 uniform float4 _Color;
@@ -12,8 +12,73 @@ uniform float _Alpha;
 #else
 #define _Alpha 1.0
 #endif
+#ifdef GRADIENT_ON
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#else
+#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__MainTex_TexelSize
+uniform float4 _MainTex_TexelSize;
+#else
+#define _MainTex_TexelSize float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__GradBlend
+uniform float _GradBlend;
+#else
+#define _GradBlend 1.0
+#endif
+#ifdef HAS__GradBoostX
+uniform float _GradBoostX;
+#else
+#define _GradBoostX 1.2
+#endif
+#ifdef HAS__GradBoostY
+uniform float _GradBoostY;
+#else
+#define _GradBoostY 1.2
+#endif
+#ifdef HAS__GradTopLeftCol
+uniform float4 _GradTopLeftCol;
+#else
+#define _GradTopLeftCol float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__GradBotLeftCol
+uniform float4 _GradBotLeftCol;
+#else
+#define _GradBotLeftCol float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__GradTopRightCol
+uniform float4 _GradTopRightCol;
+#else
+#define _GradTopRightCol float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__GradBotRightCol
+uniform float4 _GradBotRightCol;
+#else
+#define _GradBotRightCol float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#endif
 float4 main(float4 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
     float4 c = tex2D(_MainTex, texcoord.xy) * color;
+#ifdef GRADIENT_ON
+    float2 guv = texcoord.xy / _MainTex_ST.xy;
+#ifdef RADIALGRADIENT_ON
+    float2 d = guv - float2(0.5, 0.5);
+    float aspect = _MainTex_TexelSize.w / _MainTex_TexelSize.z;
+    float r = saturate((1.0 - sqrt(dot(d, d))) * aspect * _GradBoostX);
+    float4 gcol = lerp(_GradTopLeftCol, _GradBotLeftCol, r);
+#elif defined(GRADIENT2COL_ON)
+    float gy = min(pow(max(guv.y, 0.0001), _GradBoostY), 1.0);
+    float4 gcol = lerp(_GradBotLeftCol, _GradTopLeftCol, gy);
+#else
+    float2 gxy = min(pow(max(guv, float2(0.0001, 0.0001)), float2(_GradBoostX, _GradBoostY)), float2(1.0, 1.0));
+    float4 gtop = lerp(_GradTopLeftCol, _GradTopRightCol, gxy.x);
+    float4 gbot = lerp(_GradBotLeftCol, _GradBotRightCol, gxy.x);
+    float4 gcol = lerp(gbot, gtop, gxy.y);
+#endif
+    c = lerp(c, gcol, _GradBlend) * c.a;
+#endif
     c.a *= _Alpha;
     c *= _Color;
 #ifdef PREMULTIPLYALPHA_ON
