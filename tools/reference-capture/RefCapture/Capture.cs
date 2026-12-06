@@ -380,7 +380,7 @@ namespace RefCapture
             Application.runInBackground = true;
             Time.captureFramerate = Capture.Plan.Fps;
             QualitySettings.vSyncCount = 0;
-            Application.targetFrameRate = Capture.Plan.Pace;
+            Application.targetFrameRate = Capture.Plan.Pace > 0 ? Capture.Plan.Pace : -1;  // pace 0: uncapped
             AudioListener.volume = 0f;
             AudioListener.pause = true;
             InputManager.SuspendInBackground = false;
@@ -669,6 +669,7 @@ namespace RefCapture
                     }
                     catch (Exception e) { Capture.Log("shot " + s.Verb + " failed: " + e); }
                 }
+                RecordFrameTime(f);
                 bool pending = false;
                 foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > f) { pending = true; break; }
                 // A route's level warp still to run (or still unresolved) keeps the run going: the shots taken so far may
@@ -677,6 +678,49 @@ namespace RefCapture
                 if (!quitting && Capture.Plan.Quits.Count == 0 && !pending && Capture.Plan.Shots.Count > 0 && AllResolved())
                     Quit("all " + taken + " shots taken");
             }
+        }
+
+        // frametimes.tsv in the run's folder, one row a frame at its end: the wall clock since the process started, the
+        // time since the last frame's end (what a frame cost: with --pace 0 nothing waits between frames), and Unity's
+        // FrameTimingManager figures for the latest frame it has (CPU main and render thread, GPU; 0 when the player
+        // doesn't record them). Kept in memory and written every 600 frames and at the quit.
+        static readonly System.Diagnostics.Stopwatch frameClock = System.Diagnostics.Stopwatch.StartNew();
+        static readonly double startMs = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds;
+        static readonly System.Text.StringBuilder frameRows = new System.Text.StringBuilder();
+        static readonly FrameTiming[] timings = new FrameTiming[1];
+        static double lastFrameMs = -1;
+        static int lastTimedFrame = -1;
+
+        static void RecordFrameTime(int f)
+        {
+            if (f == lastTimedFrame) return;
+            lastTimedFrame = f;
+            double now = frameClock.Elapsed.TotalMilliseconds;
+            double dt = lastFrameMs < 0 ? 0 : now - lastFrameMs;
+            lastFrameMs = now;
+            FrameTimingManager.CaptureFrameTimings();
+            double cpuMain = 0, cpuRender = 0, gpu = 0;
+            if (FrameTimingManager.GetLatestTimings(1, timings) > 0)
+            {
+                cpuMain = timings[0].cpuMainThreadFrameTime;
+                cpuRender = timings[0].cpuRenderThreadFrameTime;
+                gpu = timings[0].gpuFrameTime;
+            }
+            var inv = CultureInfo.InvariantCulture;
+            if (frameRows.Length == 0 && !File.Exists(System.IO.Path.Combine(Capture.Plan.Out, "frametimes.tsv")))
+                frameRows.Append("frame\tt_ms\tdt_ms\tcpu_main_ms\tcpu_render_ms\tgpu_ms\n");
+            frameRows.Append(f).Append('\t').Append((startMs + now).ToString("F2", inv)).Append('\t').Append(dt.ToString("F3", inv))
+                .Append('\t').Append(cpuMain.ToString("F3", inv)).Append('\t').Append(cpuRender.ToString("F3", inv))
+                .Append('\t').Append(gpu.ToString("F3", inv)).Append('\n');
+            if (f % 600 == 0) FlushFrameTimes();
+        }
+
+        static void FlushFrameTimes()
+        {
+            if (frameRows.Length == 0) return;
+            try { File.AppendAllText(System.IO.Path.Combine(Capture.Plan.Out, "frametimes.tsv"), frameRows.ToString()); }
+            catch (Exception e) { Capture.Log("frametimes.tsv: " + e.Message); }
+            frameRows.Length = 0;
         }
 
         // Diagnostics (`dumprt`): the named RenderTexture's contents as a PNG beside the shot (synchronous; slow).
@@ -723,6 +767,7 @@ namespace RefCapture
             quitting = true;
             for (int i = 0; i < 600 && Volatile.Read(ref writing) > 0; i++) Thread.Sleep(50);  // up to 30 s
             DrainWriteErrors();
+            FlushFrameTimes();
             Capture.Log("quit: " + why + "; " + taken + " shots");
             var missed = new List<string>();
             foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > Capture.CurrentFrame()) missed.Add(s.Verb + "@" + s.Anchor + "+" + s.Offset);

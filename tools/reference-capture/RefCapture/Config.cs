@@ -4,7 +4,7 @@
 //   out <dir>                          where shots, refcap.log and scenes.tsv go
 //   sandbox <dir>                      the game's save/settings folder (DataSaver.path_versionFolder) for this run
 //   fps <n>                            Time.captureFramerate: every frame advances game time by 1/n s
-//   pace <n>                           Application.targetFrameRate (wall-clock frames per second; GPU load)
+//   pace <n>                           Application.targetFrameRate (wall-clock frames per second; GPU load); 0: uncapped
 //   size <w> <h>                       the window's client size (the shots' size)
 //   max_frames <n>                     quit at this frame whatever happened
 //   disable <class>...                 diagnostics: Behaviour types kept disabled
@@ -76,7 +76,7 @@ namespace RefCapture
                     case "out": c.Out = Rest(line); break;
                     case "sandbox": c.Sandbox = Rest(line); break;
                     case "fps": c.Fps = Int(t, 1, n); break;
-                    case "pace": c.Pace = Int(t, 1, n); break;
+                    case "pace": c.Pace = Math.Max(0, Int(t, 1, n)); break;
                     case "size": c.Width = Int(t, 1, n); c.Height = Int(t, 2, n); break;
                     case "max_frames": c.MaxFrames = Int(t, 1, n); break;
                     case "disable": for (int i = 1; i < t.Length; i++) c.Disable.Add(t[i]); break;

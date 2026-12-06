@@ -118,6 +118,9 @@ python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label
   hash of the game's `Assembly-CSharp.dll`. Each run's plan, `refcap.log`, `scenes.tsv` and Unity `player.log` stay in
   `runs/<timestamp>/`.
 - A whole route to TutorialLevel and on takes about 3.5 minutes. Pillow is needed for `compare.py` only.
+- Every run writes `runs/<timestamp>/frametimes.tsv`, one row a frame: the wall clock since the process started, the
+  time since the last frame's end, and Unity's FrameTimingManager figures (0 in this player). With `--pace 0` the frame
+  rate is uncapped, for frame-time comparisons with Radical (`docs/perf-memory-vs-unity.md`).
 
 ### Diagnostics: the real game without a stage, and its render textures
 
