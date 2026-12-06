@@ -402,6 +402,7 @@ namespace RefCapture
                             ", time " + Time.time.ToString("F2"));
             if (Capture.Plan.Disable.Count > 0) DisableStages(f != lastFrame && f % 250 == 0);
             if (Capture.Plan.Hide.Count > 0) HideRenderers(f != lastFrame && f % 250 == 0);
+            if (Capture.Plan.Perf > 0 && f != lastFrame) RecordFrame();
             if (f % 10 == 0)
                 foreach (BaseInputModule m in FindObjectsByType<BaseInputModule>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                     if (m.inputOverride != input) { m.inputOverride = input; Capture.Log("input override on " + m.GetType().Name + " '" + m.name + "'"); }
@@ -488,6 +489,47 @@ namespace RefCapture
                 line += " bounds c(" + b.center.x.ToString("F3", inv) + "," + b.center.y.ToString("F3", inv) + ") e(" +
                         b.extents.x.ToString("F3", inv) + "," + b.extents.y.ToString("F3", inv) + ")";
                 Capture.Log(line);
+            }
+        }
+
+        // Diagnostics (`perf`): every frame's wall time (Time.unscaledDeltaTime, which Time.captureFramerate leaves on the
+        // wall clock) in a ring, and at a shot the process's memory: the OS's private bytes and working set, Mono's heap,
+        // and Unity's own totals (the Profiler's, which a release player may report as 0).
+        static float[] frameTimes;
+        static int frameCount;
+
+        static void RecordFrame()
+        {
+            if (frameTimes == null) frameTimes = new float[Math.Max(1, Capture.Plan.Perf)];
+            frameTimes[frameCount++ % frameTimes.Length] = Time.unscaledDeltaTime;
+        }
+
+        static void LogPerf(string shot)
+        {
+            var inv = CultureInfo.InvariantCulture;
+            Func<long, string> mib = b => (b / 1048576.0).ToString("F1", inv);
+            string frames = "no frames";
+            int n = frameTimes == null ? 0 : Math.Min(frameCount, frameTimes.Length);
+            if (n > 0)
+            {
+                var ms = new float[n];
+                for (int i = 0; i < n; i++) ms[i] = frameTimes[i] * 1000f;
+                Array.Sort(ms);
+                double sum = 0;
+                foreach (float m in ms) sum += m;
+                frames = "frames " + n + ": mean " + (sum / n).ToString("F2", inv) + " ms, p50 " + ms[n / 2].ToString("F2", inv) +
+                         ", p99 " + ms[Math.Min(n - 1, (int)(n * 0.99))].ToString("F2", inv) + ", max " + ms[n - 1].ToString("F2", inv);
+            }
+            using (var p = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                p.Refresh();
+                Capture.Log("perf " + shot + ": pid " + p.Id + ", private " + mib(p.PrivateMemorySize64) + " MiB, working set " +
+                            mib(p.WorkingSet64) + " MiB, mono heap " + mib(GC.GetTotalMemory(false)) + " MiB, unity allocated " +
+                            mib(UnityEngine.Profiling.Profiler.GetTotalAllocatedMemoryLong()) + " MiB, reserved " +
+                            mib(UnityEngine.Profiling.Profiler.GetTotalReservedMemoryLong()) + " MiB, mono used " +
+                            mib(UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong()) + " of " +
+                            mib(UnityEngine.Profiling.Profiler.GetMonoHeapSizeLong()) + " MiB, graphics driver " +
+                            mib(UnityEngine.Profiling.Profiler.GetAllocatedMemoryForGraphicsDriver()) + " MiB; " + frames);
             }
         }
 
@@ -664,6 +706,7 @@ namespace RefCapture
                         Destroy(tex);
                         foreach (string rtName in Capture.Plan.DumpRT) DumpRenderTexture(rtName, path);
                         if (Capture.Plan.Probe.Count > 0) ProbeRenderers(s.Verb);
+                        if (Capture.Plan.Perf > 0) LogPerf(s.Verb);
                         taken++;
                     }
                     catch (Exception e) { Capture.Log("shot " + s.Verb + " failed: " + e); }

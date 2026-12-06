@@ -243,6 +243,7 @@ def make_plan(args, run_dir, sandbox):
         *([f"dumprt {' '.join(getattr(args, 'dump_rt').split(','))}"] if getattr(args, "dump_rt", None) else []),
         *[f"hide {h}" for h in getattr(args, "hide", None) or []],
         *[f"probe {h}" for h in getattr(args, "probe", None) or []],
+        *([f"perf {args.perf}"] if getattr(args, "perf", None) else []),
         f"max_frames {args.max_frames}",
     ]
     for f, verb, key in events:
@@ -443,6 +444,8 @@ def main():
     ap.add_argument("--probe", action="append", help="diagnostics: Renderers whose hierarchy path ends with this, logged "
                     "at every shot to refcap.log (colour, material, sorting, bounds); 'camera:<name>' logs every enabled Renderer "
                     "on a layer that camera draws; repeatable")
+    ap.add_argument("--perf", type=int, help="diagnostics: at every shot, log the process's memory and the last N "
+                    "frames' wall times to refcap.log (with --pace above --fps, the game runs as fast as it can)")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--max-frames", type=int, default=30000)
