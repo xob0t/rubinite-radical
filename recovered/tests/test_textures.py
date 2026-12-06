@@ -43,12 +43,28 @@ class Rules(unittest.TestCase):
         opaque = np.full((64, 64, 4), 255, np.uint8)
         fmt, w, h, mips, why = rules.decide("bg", 3000, 1500, 4, 1, 1, source=opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 512, "cap"))
+        # Point-filtered pixel-art sprite sheets keep up to 2048 on the longer side.
+        fmt, w, h, mips, why = rules.decide("IntroSheet_5", 2181, 1352, 4, 1, rules.POINT, source=opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 1024, "cap"))
+        # Execution and water-splash sheets cap at 1024.
+        fmt, w, h, mips, why = rules.decide("Nestling_Execution", 3276, 2580, 4, 1, rules.POINT, source=opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 1024, "execution"))
         binary = opaque.copy()
         binary[:8, :, 3] = 0
         self.assertEqual(rules.decide("s", 100, 60, 4, 1, 0, source=binary)[:3], ("DXT1A", 128, 64))
         soft = opaque.copy()
         soft[..., 3] = 128
         self.assertEqual(rules.decide("s", 100, 60, 4, 1, 0, source=soft)[0], "DXT5")
+
+    def test_smooth_factor_2_does_not_clamp_pot_below_target(self):
+        # Smooth factor 2 on a 436x477 texture halves to 218x238; POT rounding must clamp against the texture cap,
+        # not floor 238 to 128.
+        from unittest.mock import patch
+        opaque = np.full((64, 64, 4), 255, np.uint8)
+        with patch.object(rules, "smooth_factor", return_value=2):
+            fmt, w, h, mips, why = rules.decide("sprite", 436, 477, 4, 1, rules.POINT,
+                                                rgba_at=lambda rw, rh: opaque, source=opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 256, 256, "smooth/2"))
 
     def test_textures_under_a_block_are_rgba8(self):
         opaque = np.full((4, 4, 4), 255, np.uint8)
