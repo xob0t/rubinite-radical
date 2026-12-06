@@ -141,6 +141,10 @@ Radical with the same stage off. Write these captures to their own `--out`, neve
 The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
 load+700), so a difference that survives one of these comparisons is Radical's.
 
+- Determinism: `python -I tools/determinism.py --radical <radical.exe> --schemas <typetrees> --route <route>
+  --calls <calls> --frames <n>` runs the route twice under `RADICAL_FIXED_DT=50` with `RUBINITE_TRACE_EXACT=1` (RubTrace
+  logs full-precision positions, velocities, times and a probe of `UnityEngine.Random` every FixedUpdate and frame) and
+  prints the first line where the runs part. The win routes depend on identical runs (radical#193).
 - `--keep-saves`: the run's sandbox saves are copied to `runs/<timestamp>/saves/` before the sandbox is removed, to
   compare what the real game wrote with Radical's `<run>/sandbox/Cup Dog Games/Rubinite/Release/`. Both are `ENC1:`
   (AES-256-CBC, `recovered/compat/RubSaveCrypto.cs`); compare `currentValue`s, as `lastUseTime` is a timestamp.

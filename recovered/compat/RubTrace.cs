@@ -26,10 +26,15 @@
 //                          the player is kept at its ExecutionInteractItem (the player's transform) until a cutscene
 //                          plays (the execution), so Execute (E) reaches it wherever and whenever the fight ended (a long fight
 //                          doesn't replay to the frame);
-//   RubTrace.ToExit(1)     (allowlist "RubCompat.RubTrace.ToExit(i)"): once the level's exit after a boss fight (the
-//                          BackPoint InteractItem) is active and no cutscene plays, the player is put at it until a
-//                          cutscene plays (the way out), so Interact (E) reaches it wherever the fight ended.
+//   RubTrace.ToExit(1)     (allowlist "RubCompat.RubTrace.ToExit(i)"): leaves the arena after a boss fight. While
+//                          drops are on the ground (DropItemManager.getableItems, which the exit waits for), the
+//                          player's center is put on the first one (where it is taken); once the level's exit (the BackPoint InteractItem) is
+//                          active and no cutscene plays, at the exit, until a cutscene plays (the way out), so Interact
+//                          (E) reaches it wherever the fight ended.
 // The trace line says whether that exit is on (exit=on|off) when the level has one.
+//
+// RUBINITE_TRACE_EXACT=1 adds a RUB_DET line every FixedUpdate and frame: full-precision times, positions, velocities
+// and a probe of UnityEngine.Random's state, for tools/determinism.py.
 using System;
 using System.Text;
 using UnityEngine;
@@ -147,6 +152,20 @@ namespace RubCompat
                 PlayerCore pl = null;
                 try { pl = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null; } catch (Exception) { }
                 InteractItem exit = Exit();
+                var drops = GamePlayCore.Instance != null && GamePlayCore.Instance.dropItemManager != null
+                    ? GamePlayCore.Instance.dropItemManager.getableItems : null;
+                if (pl != null && exit != null && !exit.gameObject.activeInHierarchy && drops != null && drops.Count > 0 &&
+                    drops[0] != null && !CutscenePlaying())
+                {
+                    // A drop is taken within 0.2 of the player's center (IGetableItem.Process): put the center on it.
+                    Vector3 c = pl.center != null ? pl.center.position : pl.transform.position;
+                    Vector2 gap = (Vector2)(drops[0].transform.position - c);
+                    if (gap.magnitude > 0.1f)
+                    {
+                        Debug.Log("RUB_TRACE TEST-ONLY to exit: the player put on drop " + drops[0].name + " (" + drops.Count + " left) at f=" + Time.frameCount);
+                        pl.transform.position += new Vector3(gap.x, gap.y, 0f);
+                    }
+                }
                 if (pl != null && exit != null && exit.gameObject.activeInHierarchy)
                 {
                     if (CutscenePlaying())
@@ -208,8 +227,48 @@ namespace RubCompat
             }
         }
 
+        // RUBINITE_TRACE_EXACT=1 (with Install): every FixedUpdate and frame, a RUB_DET line with the times, the
+        // player's and level boss's positions and velocities at full precision, and a probe of UnityEngine.Random's state
+        // (drawn and put back), to find where two runs of the same inputs part (tools/determinism.py).
+        void FixedUpdate()
+        {
+            if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_EXACT") == null) return;
+            DetLine("fixed");
+        }
+
+        static void DetLine(string phase)
+        {
+            var rs = UnityEngine.Random.state;
+            float probe = UnityEngine.Random.value;
+            UnityEngine.Random.state = rs;
+            var sb = new StringBuilder(256);
+            sb.Append("RUB_DET ").Append(phase).Append(" f=").Append(Time.frameCount).Append(" t=").Append(Time.time.ToString("R"))
+              .Append(" dt=").Append(Time.deltaTime.ToString("R")).Append(" ut=").Append(Time.unscaledTime.ToString("R"))
+              .Append(" rnd=").Append(probe.ToString("R"));
+            PlayerCore player = null;
+            try { player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null; } catch (Exception) { }
+            if (player != null)
+            {
+                Vector3 p = player.transform.position;
+                sb.Append(" pl=").Append(p.x.ToString("R")).Append(',').Append(p.y.ToString("R"));
+                var rb = player.GetComponent<Rigidbody2D>();
+                if (rb != null) sb.Append(" plv=").Append(rb.linearVelocity.x.ToString("R")).Append(',').Append(rb.linearVelocity.y.ToString("R"));
+            }
+            LevelManager level = null;
+            try { level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null; } catch (Exception) { }
+            if (level != null && level.boss != null)
+            {
+                Vector3 b = level.boss.transform.position;
+                sb.Append(" boss=").Append(b.x.ToString("R")).Append(',').Append(b.y.ToString("R")).Append(" bhp=").Append(level.boss.HP.ToString("R"));
+                var brb = level.boss.GetComponent<Rigidbody2D>();
+                if (brb != null) sb.Append(" bv=").Append(brb.linearVelocity.x.ToString("R")).Append(',').Append(brb.linearVelocity.y.ToString("R"));
+            }
+            Debug.Log(sb.ToString());
+        }
+
         void LateUpdate()
         {
+            if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_EXACT") != null) DetLine("late");
             string scene = SceneManager.GetActiveScene().name;
             if (scene != lastScene)
             {
