@@ -4,10 +4,10 @@
 #
 # Each program was written from the game Direct3D 11 program it replaces (its DXBC disassembly and the shader
 # reflection names), as standalone Cg with no UnityCG.cginc: matrices as four float4 columns, constants named as the
-# reflection data names them. These are the shaders TitleMenu draws with (radical.exe logs "drawn with no Cg program"
-# for each one a PC run reaches). The lines without keywords are visible stand-ins for the long tail: the base sprite
-# for AllIn1SpriteShader effects, a normal blend for BlendModes modes, the source copied for Amplify Color passes;
-# the Vita log names the program each variant compiles with.
+# reflection data names them. These are the shaders TitleMenu and gameplay draw with (radical.exe logs "drawn with
+# no Cg program" for each one a PC run reaches). The lines without keywords are visible stand-ins for the long tail:
+# the base sprite + gradient for AllIn1SpriteShader effects, a normal blend for BlendModes modes, the source copied
+# for unused Amplify Color tonemapping/linear passes; the Vita log names the program each variant compiles with.
 #
 # program<TAB>shader<TAB>pass<TAB>keywords (- for any variant)<TAB>vertex file<TAB>fragment file
 radical-cg-programs 1
@@ -18,9 +18,18 @@ program	AllIn1SpriteShader/AllIn1SpriteShader	0	DISTORT_ON	allin1.vert.cg	allin1
 program	AllIn1SpriteShader/AllIn1SpriteShader	0	-	allin1.vert.cg	allin1-base.frag.cg
 program	BlendModes/SpriteDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
 program	BlendModes/SpriteDefault/Grab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	Hidden/Amplify Color/Mask	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BlendCache	0	-	amplify-mask.vert.cg	amplify-blendcache.frag.cg
+program	Hidden/Amplify Color/Base	0	-	amplify-mask.vert.cg	amplify-base-lut-std.frag.cg
+program	Hidden/Amplify Color/Base	2	-	amplify-mask.vert.cg	amplify-base-lut-std.frag.cg
+program	Hidden/Amplify Color/Base	18	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg
+program	Hidden/Amplify Color/Base	20	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg
+program	Hidden/Amplify Color/MaskBlend	0	-	amplify-mask.vert.cg	amplify-maskblend-lut-std.frag.cg
+program	Hidden/Amplify Color/MaskBlend	2	-	amplify-mask.vert.cg	amplify-maskblend-lut-std.frag.cg
+program	Hidden/Amplify Color/MaskBlend	18	-	amplify-mask.vert.cg	amplify-maskblend-lut.frag.cg
+program	Hidden/Amplify Color/MaskBlend	20	-	amplify-mask.vert.cg	amplify-maskblend-lut.frag.cg
+program	Hidden/Amplify Color/Mask	0	-	amplify-mask.vert.cg	amplify-mask-lut-std.frag.cg
 program	Hidden/Amplify Color/Mask	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
-program	Hidden/Amplify Color/Mask	2	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	2	-	amplify-mask.vert.cg	amplify-mask-lut-std.frag.cg
 program	Hidden/Amplify Color/Mask	3	-	amplify-mask.vert.cg	amplify-copy.frag.cg
 program	Hidden/Amplify Color/Mask	4	-	amplify-mask.vert.cg	amplify-copy.frag.cg
 program	Hidden/Amplify Color/Mask	5	-	amplify-mask.vert.cg	amplify-copy.frag.cg
@@ -38,7 +47,7 @@ program	Hidden/Amplify Color/Mask	16	-	amplify-mask.vert.cg	amplify-copy.frag.cg
 program	Hidden/Amplify Color/Mask	17	-	amplify-mask.vert.cg	amplify-copy.frag.cg
 program	Hidden/Amplify Color/Mask	18	-	amplify-mask.vert.cg	amplify-mask-lut.frag.cg
 program	Hidden/Amplify Color/Mask	19	-	amplify-mask.vert.cg	amplify-copy.frag.cg
-program	Hidden/Amplify Color/Mask	20	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	20	-	amplify-mask.vert.cg	amplify-mask-lut.frag.cg
 program	Hidden/Amplify Color/Mask	21	-	amplify-mask.vert.cg	amplify-copy.frag.cg
 program	Hidden/Amplify Color/Mask	22	-	amplify-mask.vert.cg	amplify-copy.frag.cg
 program	Hidden/Amplify Color/Mask	23	-	amplify-mask.vert.cg	amplify-copy.frag.cg
