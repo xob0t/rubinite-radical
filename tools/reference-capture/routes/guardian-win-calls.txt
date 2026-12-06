@@ -1,0 +1,11 @@
+# TEST-ONLY: the guardian-win.txt route to a win. RubTrace every 3 frames, the warp to GuardianLevel (build index 10),
+# the player kept alive (God) from 1000. The route's attacks take the Guardian through its first stage and ToStageTwo
+# (~6450-6760, at about half HP) without hooks; at 7500, in the second stage, its HP is set to 1, with NearBoss on:
+# once it dies the player is kept beside the body until the execution plays, so Execute reaches it wherever and
+# whenever the fight ended.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 10
+frame 1000 call RubCompat.RubTrace God 1
+frame 7500 call RubCompat.RubTrace BossHp 1
+frame 7500 call RubCompat.RubTrace NearBoss 1

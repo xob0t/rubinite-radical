@@ -1,0 +1,12 @@
+# TEST-ONLY: the ghost-win.txt route to a win. RubTrace every 3 frames, the warp to GhostLevel (build index 19), the
+# player kept alive (God) from 1000. The Knight stage (the Ghost in its puppet) is fought without hooks; after it the
+# Ghost's HP is set to 150 (under half) at 6300, so its next JudgeNode takes the second stage (SecondStageCutScene),
+# and to 1 at 7200, in the final stage, with NearBoss on: once the boss dies the player is kept beside the body until
+# the execution plays, so Execute reaches it wherever and whenever the fight ended.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 19
+frame 1000 call RubCompat.RubTrace God 1
+frame 6300 call RubCompat.RubTrace BossHp 150
+frame 7200 call RubCompat.RubTrace BossHp 1
+frame 7200 call RubCompat.RubTrace NearBoss 1
