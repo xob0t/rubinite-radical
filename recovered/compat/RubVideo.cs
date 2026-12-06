@@ -7,7 +7,7 @@
 //   stubs, so whatever isn't redirected keeps doing nothing.
 // - The timing comes from each clip's length (its frame count over its frame rate) and the player's time update
 //   mode (game time, or unscaled), so scripts that poll isPlaying, wait for loopPointReached or count on the length
-//   (DemoEnd's WaitTrailerEnd, VideoPlayerAudioSync's started) fire when the real game's would.
+//   (such as VideoPlayerAudioSync's started callback and the Intro/tutorial players) fire when the real game's would.
 // - The picture is the clip's stills, one every couple of seconds, which tools/video/video_rules.py extracts at port
 //   build time (videos.tsv and <clip>/NNN.jpg, staged with the data, never committed): drawn on the camera's far or
 //   near plane (on the first sorting layer at the lowest order, or the last at the highest, so it is behind or in front

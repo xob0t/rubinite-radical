@@ -87,7 +87,7 @@ static class PassTestDriver
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
             if (fSites != 5) throw new Exception("Expected 5 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
-            // VideoRedirect: DemoEnd's, the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
+            // VideoRedirect: the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");

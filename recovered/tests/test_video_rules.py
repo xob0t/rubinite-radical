@@ -12,12 +12,12 @@ import video_rules  # noqa: E402
 TABLE = {
     "step": 2.0,
     "clips": {
-        "Trailer": {"length": 90.0, "frameRate": 60.0, "stills": ["Trailer/001.jpg", "Trailer/002.jpg"]},
+        "IntroClip": {"length": 12.0, "frameRate": 60.0, "stills": ["IntroClip/001.jpg", "IntroClip/002.jpg"]},
         "NoStills": {"length": 4.5, "frameRate": 30.0, "stills": []},
     },
     "players": [
-        {"buildIndex": 13, "path": "VideoPlayer", "clip": "Trailer", "renderMode": 0, "targetCamera": "MainCamera",
-         "playOnAwake": False, "looping": False, "timeUpdateMode": 2, "playbackSpeed": 1.0, "skipOnDrop": False},
+        {"buildIndex": 2, "path": "VideoPlayer", "clip": "IntroClip", "renderMode": 0, "targetCamera": "MainCamera",
+         "playOnAwake": True, "looping": False, "timeUpdateMode": 2, "playbackSpeed": 1.0, "skipOnDrop": False},
         {"buildIndex": -1, "path": "Window/Video", "renderMode": 2, "targetTexture": "FoucsTutorial",
          "playOnAwake": True, "looping": True, "timeUpdateMode": 2, "playbackSpeed": 1.0, "skipOnDrop": True},
     ],
@@ -31,14 +31,20 @@ class VideosTsvTest(unittest.TestCase):
     def test_records(self):
         self.assertEqual(self.lines[0], ["step", "2.0"])
         clips = {f[1]: f for f in self.lines if f[0] == "clip"}
-        self.assertEqual(clips["Trailer"], ["clip", "Trailer", "90.0", "Trailer/001.jpg,Trailer/002.jpg", "60.0"])
+        self.assertEqual(clips["IntroClip"], ["clip", "IntroClip", "12.0", "IntroClip/001.jpg,IntroClip/002.jpg", "60.0"])
         # A clip without stills (no ffmpeg) keeps its length and frame rate: RubVideo's timing needs those.
         self.assertEqual(clips["NoStills"], ["clip", "NoStills", "4.5", "", "30.0"])
         players = [f for f in self.lines if f[0] == "player"]
-        self.assertEqual(players[0], ["player", "13", "VideoPlayer", "Trailer", "0", "-", "MainCamera", "0", "0", "2",
+        self.assertEqual(players[0], ["player", "2", "VideoPlayer", "IntroClip", "0", "-", "MainCamera", "1", "0", "2",
                                       "1.0", "0"])
         self.assertEqual(players[1], ["player", "-1", "Window/Video", "-", "2", "FoucsTutorial", "-", "1", "1", "2",
                                       "1.0", "1"])
+
+    def test_demo_scene_skipped(self):
+        """DemoEnd (build index 13) and its launch trailer are demo-only and excluded from export."""
+        self.assertIn(13, video_rules.SKIP_BUILD_INDICES)
+        self.assertNotIn(2, video_rules.SKIP_BUILD_INDICES)
+        self.assertIn("Rubinite_Official Launch Trailer", video_rules.SKIP_CLIP_NAMES)
 
     def test_field_counts_match_rubvideo(self):
         """RubVideo.LoadTable reads a record only with at least as many fields as these."""
