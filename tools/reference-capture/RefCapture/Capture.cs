@@ -408,7 +408,9 @@ namespace RefCapture
                 if (l.Frame >= 0 && f >= l.Frame && l.Key == null) LoadLevel(l);
             foreach (Anchored h in Capture.Plan.Hooks)
                 if (h.Frame >= 0 && f >= h.Frame && h.Line > 0) { Hook(h); h.Line = 0; }
-            if (god) KeepAlive();
+            if (god || nearBoss) KeepAlive();
+            if (toExit) ToExit();
+            if (f != lastFrame && f % 250 == 0) LogExit();
             lastFrame = f;
             if (!quitting && f >= Capture.Plan.MaxFrames) Quit("max_frames " + Capture.Plan.MaxFrames);
             foreach (Anchored q in Capture.Plan.Quits)
@@ -427,7 +429,7 @@ namespace RefCapture
 
         // TEST-ONLY fight hooks, the same as RubTrace.BossHp/God in Radical's runs: the level boss's HP set once, and the
         // player's HP back to full under half while god is on.
-        static bool god;
+        static bool god, nearBoss, toExit, toExitPlaced;
 
         static void Hook(Anchored h)
         {
@@ -435,6 +437,8 @@ namespace RefCapture
             {
                 int v = int.Parse(h.Key, CultureInfo.InvariantCulture);
                 if (h.Verb == "god") { god = v != 0; Capture.Log("hook god " + (god ? "on" : "off")); return; }
+                if (h.Verb == "toexit") { toExit = v != 0; Capture.Log("hook toexit " + (toExit ? "on" : "off")); return; }
+                if (h.Verb == "nearboss") { nearBoss = v != 0; Capture.Log("hook nearboss " + (nearBoss ? "on" : "off")); return; }
                 LevelManager level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null;
                 if (level == null || level.boss == null) { Capture.Log("hook bosshp: no level boss"); return; }
                 Capture.Log("hook bosshp: " + level.boss.name + " " + level.boss.HP + " -> " + v);
@@ -443,10 +447,74 @@ namespace RefCapture
             catch (Exception e) { Capture.Log("hook " + h.Verb + " failed: " + e); }
         }
 
+        // Where Execute is reached: the centre of the boss's ExecutionInteractItem collider (it can sit off the boss's
+        // own position), else just beside the boss.
+        static Vector3 ExecutePoint(EnemyCoreBase boss)
+        {
+            foreach (var item in boss.GetComponentsInChildren<InteractItem>(true))
+                if (item.name == "ExecutionInteractItem")
+                {
+                    var box = item.GetComponent<Collider2D>();
+                    if (box != null && box.enabled && item.gameObject.activeInHierarchy) return box.bounds.center;
+                }
+            return boss.transform.position + new Vector3(0.3f, -0.3f, 0f);
+        }
+
+        static InteractItem Exit()
+        {
+            foreach (InteractItem item in FindObjectsByType<InteractItem>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                if (item.name == "BackPoint" && item.gameObject.scene.IsValid()) return item;
+            return null;
+        }
+
+        static void LogExit()
+        {
+            InteractItem exit = Exit();
+            if (exit != null) Capture.Log("exit " + exit.name + " " + (exit.gameObject.activeInHierarchy ? "on" : "off"));
+        }
+
+        static void ToExit()
+        {
+            PlayerCore player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null;
+            InteractItem exit = Exit();
+            if (player == null || exit == null || !exit.gameObject.activeInHierarchy) return;
+            bool playing = false;
+            foreach (CutSceneController c in FindObjectsByType<CutSceneController>(FindObjectsSortMode.None))
+                if (c.isPlaying) { playing = true; break; }
+            if (playing) { if (toExitPlaced) { toExit = false; Capture.Log("hook toexit off: a cutscene plays"); } return; }
+            Collider2D box = exit.GetComponent<Collider2D>();
+            Vector3 p = box != null ? box.bounds.center : exit.transform.position;
+            p.z = player.transform.position.z;
+            if ((player.transform.position - p).sqrMagnitude > 0.04f)
+            {
+                if (!toExitPlaced) Capture.Log("hook toexit: the player put at " + exit.name);
+                toExitPlaced = true;
+                player.transform.position = p;
+            }
+        }
+
         static void KeepAlive()
         {
             PlayerCore player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null;
             if (player == null || player.Attr == null) return;
+            if (nearBoss)
+            {
+                LevelManager level = GamePlayCore.Instance.levelManager;
+                if (level != null && level.boss != null && level.boss.isDead)
+                {
+                    bool playing = false;
+                    foreach (CutSceneController c in FindObjectsByType<CutSceneController>(FindObjectsSortMode.None))
+                        if (c.isPlaying) { playing = true; break; }
+                    if (playing) { nearBoss = false; Capture.Log("hook nearboss off: a cutscene plays"); }
+                    else
+                    {
+                        Vector3 p = ExecutePoint(level.boss);
+                        p.z = player.transform.position.z;
+                        if ((player.transform.position - p).sqrMagnitude > 0.04f) player.transform.position = p;
+                    }
+                }
+            }
+            if (!god) return;
             float max = player.Attr.maxHP;
             if (max > 0 && player.HP > 0 && player.HP < max * 0.5f) { player.HP = max; Capture.Log("hook god refill"); }
         }

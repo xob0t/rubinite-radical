@@ -6,7 +6,7 @@
 // and RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i)". Every `interval` frames it logs one line,
 //   RUB_TRACE f=<frame> t=<time> rt=<realtimeSinceStartup> scene=<active scene> app=<state> ctl=<controller>
 //             player=(x,y) hp=<hp>/<max> st=<state> bottles=<n> cam=(x,y)
-//             boss=<name> (x,y) hp=<hp>/<max> dead=<bool>
+//             boss=<name> (x,y) hp=<hp>/<max> dead=<bool> bossnodes=<the boss's behaviour tree's current nodes>
 //             dummy=(x,y) hp=<hp> type=<training type> tut=<step type> nodes=<the tutorial tree's current nodes>
 //             dialogue=<state> cutscene=<playing controller>
 // and a line at each scene change. The trace changes nothing in the game.
@@ -21,7 +21,15 @@
 //   RubTrace.BossHp(<hp>)  (allowlist "RubCompat.RubTrace.BossHp(i)"): the level boss's HP (EnemyCoreBase.HP) set
 //                          once to <hp>, so the route's own hits finish it;
 //   RubTrace.God(<1|0>)    (allowlist "RubCompat.RubTrace.God(i)"): while on, the player's HP (PlayerCore.HP) goes
-//                          back to full whenever it falls under half.
+//                          back to full whenever it falls under half;
+//   RubTrace.NearBoss(1)   (allowlist "RubCompat.RubTrace.NearBoss(i)"): once the level boss is dead (now or later),
+//                          the player is kept at its ExecutionInteractItem (the player's transform) until a cutscene
+//                          plays (the execution), so Execute (E) reaches it wherever and whenever the fight ended (a long fight
+//                          doesn't replay to the frame);
+//   RubTrace.ToExit(1)     (allowlist "RubCompat.RubTrace.ToExit(i)"): once the level's exit after a boss fight (the
+//                          BackPoint InteractItem) is active and no cutscene plays, the player is put at it until a
+//                          cutscene plays (the way out), so Interact (E) reaches it wherever the fight ended.
+// The trace line says whether that exit is on (exit=on|off) when the level has one.
 using System;
 using System.Text;
 using UnityEngine;
@@ -36,7 +44,7 @@ namespace RubCompat
         string lastScene = "";
         PlayerCore.State lastPlayerState;
         int nextLog;
-        static bool god;
+        static bool god, nearBoss, nearBossPlaced, toExit, toExitPlaced;
         static int godRefills;
 
         public static void Install(int interval)
@@ -86,6 +94,46 @@ namespace RubCompat
             level.boss.HP = hp;
         }
 
+        // Where Execute is reached: the centre of the boss's ExecutionInteractItem collider (it can sit off the boss's
+        // own position), else just beside the boss.
+        static Vector3 ExecutePoint(EnemyCoreBase boss)
+        {
+            foreach (var item in boss.GetComponentsInChildren<InteractItem>(true))
+                if (item.name == "ExecutionInteractItem")
+                {
+                    var box = item.GetComponent<Collider2D>();
+                    if (box != null && box.enabled && item.gameObject.activeInHierarchy) return box.bounds.center;
+                }
+            return boss.transform.position + new Vector3(0.3f, -0.3f, 0f);
+        }
+
+        // The level's exit after its boss fight: the BackPoint InteractItem, active or not; null when there is none.
+        static InteractItem Exit()
+        {
+            foreach (var item in FindObjectsByType<InteractItem>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                if (item.name == "BackPoint" && item.gameObject.scene.IsValid()) return item;
+            return null;
+        }
+
+        static bool CutscenePlaying()
+        {
+            foreach (var c in FindObjectsByType<CutSceneController>(FindObjectsSortMode.None))
+                if (c.isPlaying) return true;
+            return false;
+        }
+
+        public static void ToExit(int on)
+        {
+            toExit = on != 0;
+            Debug.Log("RUB_TRACE TEST-ONLY to exit " + (toExit ? "on" : "off"));
+        }
+
+        public static void NearBoss(int on)
+        {
+            nearBoss = on != 0;
+            Debug.Log("RUB_TRACE TEST-ONLY near boss " + (nearBoss ? "on" : "off"));
+        }
+
         public static void God(int on)
         {
             god = on != 0;
@@ -94,10 +142,63 @@ namespace RubCompat
 
         void Update()
         {
-            if (!god) return;
+            if (toExit)
+            {
+                PlayerCore pl = null;
+                try { pl = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null; } catch (Exception) { }
+                InteractItem exit = Exit();
+                if (pl != null && exit != null && exit.gameObject.activeInHierarchy)
+                {
+                    if (CutscenePlaying())
+                    {
+                        if (toExitPlaced) { toExit = false; Debug.Log("RUB_TRACE TEST-ONLY to exit off: a cutscene plays at f=" + Time.frameCount); }
+                    }
+                    else
+                    {
+                        var box = exit.GetComponent<Collider2D>();
+                        Vector3 p = box != null ? box.bounds.center : exit.transform.position;
+                        p.z = pl.transform.position.z;
+                        if ((pl.transform.position - p).sqrMagnitude > 0.04f)
+                        {
+                            if (!toExitPlaced) Debug.Log("RUB_TRACE TEST-ONLY to exit: the player put at " + exit.name + " at f=" + Time.frameCount);
+                            toExitPlaced = true;
+                            pl.transform.position = p;
+                        }
+                    }
+                }
+            }
+            if (!god && !nearBoss) return;
             PlayerCore player = null;
             try { player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null; } catch (Exception) { }
             if (player == null || player.Attr == null) return;
+            if (nearBoss)
+            {
+                LevelManager level = null;
+                try { level = GamePlayCore.Instance.levelManager; } catch (Exception) { }
+                if (level != null && level.boss != null && level.boss.isDead)
+                {
+                    bool playing = false;
+                    foreach (var c in FindObjectsByType<CutSceneController>(FindObjectsSortMode.None))
+                        if (c.isPlaying) { playing = true; break; }
+                    if (playing)
+                    {
+                        nearBoss = false;
+                        Debug.Log("RUB_TRACE TEST-ONLY near boss off: a cutscene plays at f=" + Time.frameCount);
+                    }
+                    else
+                    {
+                        Vector3 p = ExecutePoint(level.boss);
+                        p.z = player.transform.position.z;
+                        if ((player.transform.position - p).sqrMagnitude > 0.04f)
+                        {
+                            if (!nearBossPlaced) Debug.Log("RUB_TRACE TEST-ONLY near boss: the player put beside " + level.boss.name + " at f=" + Time.frameCount);
+                            nearBossPlaced = true;
+                            player.transform.position = p;
+                        }
+                    }
+                }
+            }
+            if (!god) return;
             float max = player.Attr.maxHP;
             if (max > 0 && player.HP > 0 && player.HP < max * 0.5f)
             {
@@ -168,7 +269,15 @@ namespace RubCompat
                 sb.Append(" boss=").Append(b.name).Append(' ').Append(V(b.transform.position))
                   .Append(" hp=").Append(b.HP.ToString("0.#"))
                   .Append(" dead=").Append(b.isDead).Append(" active=").Append(b.gameObject.activeInHierarchy);
+                var bbt = b.GetComponent<BehaviourTreeComponent>();
+                if (bbt != null && bbt.tree != null && bbt.tree.CurrentNodes != null)
+                {
+                    sb.Append(" bossnodes=");
+                    foreach (var n in bbt.tree.CurrentNodes) sb.Append(n != null ? n.GetType().Name : "null").Append(';');
+                }
             }
+            InteractItem levelExit = Exit();
+            if (levelExit != null) sb.Append(" exit=").Append(levelExit.gameObject.activeInHierarchy ? "on" : "off");
             var tuts = FindObjectsByType<TutorialSystem>(FindObjectsSortMode.None); TutorialSystem tut = tuts.Length > 0 ? tuts[0] : null;
             if (tut != null)
             {
