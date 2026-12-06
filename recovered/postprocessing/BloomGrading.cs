@@ -4,8 +4,9 @@
 //   - Bloom: a pyramid of half-size targets, a prefilter (threshold, soft knee, clamp) into the first, downsamples to
 //     the smallest, then tent or box upsamples back up, each adding its level; diffusion picks the depth. The Uber pass
 //     adds the result by intensity and colour, and the dirt texture.
-//   - ColorGrading: the HDR and LDR grading modes (LDR without a user LUT) bake a 1024x32 strip LUT with Lut2DBaker (PPv2's path where compute
-//     shaders aren't used; the 3D compute path grades the same way), only when the blended parameters change; the
+//   - ColorGrading: the HDR and LDR grading modes (LDR without a user LUT) bake a strip LUT with Lut2DBaker (PPv2's
+//     path where compute shaders aren't used; the 3D compute path grades the same way), 33 nodes a side in HDR as
+//     PPv2's 3D LUT that the real game uses, 32 in LDR, only when the blended parameters change; the
 //     Uber pass looks the frame up in it. An external LUT isn't drawn (no scene of the game uses one).
 using System;
 using UnityEngine;
@@ -113,7 +114,11 @@ namespace UnityEngine.Rendering.PostProcessing
 
     sealed class ColorGradingEffect : PostFxEffect
     {
-        const int k_LutSize = 32;  // a 32^3 LUT as a 1024x32 strip
+        // The LUT's nodes per side. HDR grading: 33, the node count of PPv2's 3D LUT (k_Lut3DSize), which the real game
+        // bakes with its compute shader on the PC (RenderHDRPipeline3D); with the same nodes the strip's bilinear
+        // lookup and slice blend give the 3D LUT's trilinear result, where 32 nodes sit elsewhere on the LogC curve
+        // and interpolate up to a level of 255 differently per colour. LDR grading: 32, PPv2's strip (k_Lut2DSize).
+        const int k_LutSizeHdr = 33, k_LutSizeLdr = 32;
 
         Material m_Baker;
         RenderTexture m_Lut;
@@ -144,10 +149,11 @@ namespace UnityEngine.Rendering.PostProcessing
             ColorGrading g = (ColorGrading)blended;
             bool hdr = g.gradingMode.value == GradingMode.HighDefinitionRange;
             bool recreated = false;
-            if (m_Lut == null || !m_Lut.IsCreated())
+            int size = hdr ? k_LutSizeHdr : k_LutSizeLdr;
+            if (m_Lut == null || !m_Lut.IsCreated() || m_Lut.height != size)
             {
                 if (m_Lut != null) UnityEngine.Object.Destroy(m_Lut);
-                m_Lut = new RenderTexture(k_LutSize * k_LutSize, k_LutSize, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                m_Lut = new RenderTexture(size * size, size, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
                 m_Lut.name = "Color Grading Strip Lut";
                 m_Lut.filterMode = FilterMode.Bilinear;
                 m_Lut.wrapMode = TextureWrapMode.Clamp;
@@ -180,7 +186,8 @@ namespace UnityEngine.Rendering.PostProcessing
             m.DisableKeyword("TONEMAPPING_ACES");
             m.DisableKeyword("TONEMAPPING_NEUTRAL");
             m.DisableKeyword("TONEMAPPING_CUSTOM");
-            m.SetVector("_Lut2D_Params", new Vector4(k_LutSize, 0.5f / (k_LutSize * k_LutSize), 0.5f / k_LutSize, k_LutSize / (k_LutSize - 1f)));
+            float k = m_Lut.height;
+            m.SetVector("_Lut2D_Params", new Vector4(k, 0.5f / (k * k), 0.5f / k, k / (k - 1f)));
             m.SetVector("_ColorBalance", ColorBalance(g.temperature.value, g.tint.value));
             m.SetVector("_ColorFilter", g.colorFilter.value);
             float hue = g.hueShift.value / 360f;          // -0.5..0.5

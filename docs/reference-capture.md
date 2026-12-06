@@ -118,6 +118,9 @@ python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label
   hash of the game's `Assembly-CSharp.dll`. Each run's plan, `refcap.log`, `scenes.tsv` and Unity `player.log` stay in
   `runs/<timestamp>/`.
 - A whole route to TutorialLevel and on takes about 3.5 minutes. Pillow is needed for `compare.py` only.
+- Every run writes `runs/<timestamp>/frametimes.tsv`, one row a frame: the wall clock since the process started, the
+  time since the last frame's end, and Unity's FrameTimingManager figures (0 in this player). With `--pace 0` the frame
+  rate is uncapped, for frame-time comparisons with Radical (`docs/perf-memory-vs-unity.md`).
 
 ### Diagnostics: the real game without a stage, and its render textures
 
@@ -145,20 +148,45 @@ Radical with the same stage off. Write these captures to their own `--out`, neve
 The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
 load+700), so a difference that survives one of these comparisons is Radical's.
 
-- Determinism: `python -I tools/determinism.py --radical <radical.exe> --schemas <typetrees> --route <route>
-  --calls <calls> --frames <n>` runs the route twice under `RADICAL_FIXED_DT=50` with `RUBINITE_TRACE_EXACT=1` (RubTrace
-  logs full-precision positions, velocities, times and a probe of `UnityEngine.Random` every FixedUpdate and frame) and
-  prints the first line where the runs part. The win routes depend on identical runs (radical#193).
+- Determinism: `tools/determinism.py` runs a route twice under `RADICAL_FIXED_DT=50` with `RUBINITE_TRACE_EXACT=1`
+  (RubTrace logs full-precision positions, velocities, times and a probe of `UnityEngine.Random` every FixedUpdate and
+  frame) and prints the first line where the runs part (below, with the run-folder pitfall).
 - `--keep-saves`: the run's sandbox saves are copied to `runs/<timestamp>/saves/` before the sandbox is removed, to
   compare what the real game wrote with Radical's `<run>/sandbox/Cup Dog Games/Rubinite/Release/`. Both are `ENC1:`
   (AES-256-CBC, `recovered/compat/RubSaveCrypto.cs`); compare `currentValue`s, as `lastUseTime` is a timestamp.
-- With `--calls`, the calls file's TEST-ONLY fight hooks `RubTrace.BossHp(<hp>)`, `RubTrace.God(<1|0>)` and
+- With `--calls`, the calls file's TEST-ONLY fight hooks `RubTrace.BossHp(<hp>)`, `RubTrace.God(<1|2|0>)` (2: back to full below full HP, not under half) and
   `RubTrace.NearBoss(1)` and `RubTrace.ToExit(1)` (`recovered/compat/RubTrace.cs`) are applied in the real game too, through the same fields,
-  so a win route (`routes/beast-win.txt`, `ghost-win.txt`, `guardian-win.txt` with their `-calls.txt`) can be
+  so a win route (`routes/beast-win.txt`, `ghost-win.txt`, `guardian-win.txt`, `queen-win.txt` with their `-calls.txt`) can be
   compared. `refcap.log` logs them (`hook`). A long fight doesn't replay to the frame (float noise grows), so the
   Ghost and Guardian routes don't count on where or when the boss dies: NearBoss keeps the player at the body's
   ExecutionInteractItem until the execution plays, and each round of attacks pauses for Execute. `refcap.log` logs the
   level's exit after a boss fight every 250 frames (`exit BackPoint on|off`), as Radical's trace does (`exit=`).
+
+### The Radical side: one fresh folder per run, and checking that a route replays
+
+- **Give every Radical run its own empty `--work` folder.** Radical saves into `<work>/sandbox/` (`persistentDataPath`
+  and the file-backed `PlayerPrefs`), and nothing empties it between runs. A second run in the same folder starts as a
+  returning player: the first run's saves and `SettingData.json` are there, so the title menu offers Continue, the save
+  menu opens on the last slot used, the usual "missing first save" exception is gone, and a New Game route can end up
+  somewhere else (one rerun went to TutorialLevel instead of the Prologue). It looks like nondeterminism or a
+  regression, and it is neither. A wrapper that reuses its output folder name has the same problem: delete the folder or
+  pick a new name each time. The capture tool already starts the real game from a fresh sandbox every run.
+- **Check that the route replays before you trust a comparison that hangs on it.** The win and exit routes need two
+  runs of the same inputs to be identical frame for frame (radical#193 fixed the last known cause, the order bodies
+  entered Box2D). `tools/determinism.py` runs a route twice, each in an emptied folder, and prints the first `RUB_DET`
+  line where the runs part, with the three before it:
+
+  ```sh
+  python -I tools/determinism.py --radical <radical.exe> --schemas <typetrees> \
+      --route tools/reference-capture/routes/beast-win.txt \
+      --calls tools/reference-capture/routes/beast-win-calls.txt --frames 6000 [--runs 3]
+  ```
+
+  The calls file must install RubTrace (`RubTrace.Install`), which writes the `RUB_DET` lines when
+  `RUBINITE_TRACE_EXACT=1`, and its `RADICAL_TEST_CALLS_ALLOW` comment gives the allowlist. Exit 0 means identical
+  runs. When the runs part, the first differing line tells you the frame and whether a time, a position or the
+  `Random` probe moved first. Run it after an engine change to physics, timing or update order, and before writing a
+  new hook route.
 
 ## Limits
 

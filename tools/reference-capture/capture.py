@@ -128,7 +128,7 @@ def parse_calls(path):
 
 
 def parse_hooks(path):
-    """The calls file's TEST-ONLY fight hooks, RubTrace.BossHp(<hp>), God(<1|0>) and NearBoss(<1|0>): [(frame, verb, value)].
+    """The calls file's TEST-ONLY fight hooks, RubTrace.BossHp(<hp>), God(<1|2|0>) and NearBoss(<1|0>): [(frame, verb, value)].
     The real game applies them through the same fields (RefCapture's Driver.Hook)."""
     hooks = []
     for raw in Path(path).read_text(encoding="utf-8").splitlines():
@@ -433,7 +433,8 @@ def main():
     ap.add_argument("--fps", type=int, default=50, help="Time.captureFramerate (RADICAL_FIXED_DT: 50)")
     ap.add_argument("--pace", type=int, help="wall-clock frame cap (default: --fps). Time.captureFramerate fixes "
                                          "deltaTime only: unscaledDeltaTime follows the wall clock, so anything on "
-                                         "unscaled time (menu fades, UI tweens) matches Radical only at pace = fps")
+                                         "unscaled time (menu fades, UI tweens) matches Radical only at pace = fps. "
+                                         "0: uncapped, for frame times (frametimes.tsv)")
     ap.add_argument("--disable", help="diagnostics: Behaviour class names kept disabled every frame, comma-separated "
                     "(PostProcessLayer, AmplifyColorEffect): the real game without that stage")
     ap.add_argument("--keep-saves", action="store_true", help="copy the run's sandbox saves to <run>/saves before "
@@ -457,7 +458,7 @@ def main():
     a = ap.parse_args()
     if a.pace is None:
         a.pace = a.fps
-    elif a.pace != a.fps:
+    elif a.pace != a.fps and a.pace > 0:
         print(f"warning: --pace {a.pace} != --fps {a.fps}: unscaled time runs at {a.fps / a.pace:.2f}x the game's "
               "time, so fades and UI tweens on it won't line up with Radical", file=sys.stderr)
 
