@@ -24,6 +24,53 @@ says how. Every other figure was measured.
 - **26 MiB of physically contiguous memory (`phycont`) stays unused for the whole run, and CDRAM has 74 MiB free at
   TitleMenu.** Both are headroom that main memory could use.
 
+## Update (2026-12-06): after Radical Round 1 & Round 2
+
+Engine-side cuts from Radical Round 1 (`#199`–`#217`, merged to `main`) and Round 2 (`#232`, `#235`, `#239`, `#241`, `#243`, open stack on `main`) change the picture substantially. Every figure below derived from PC `RADICAL_MEM_LOG=1` runs or dn2cpp ARMv7 table layouts is marked *est.*; PC runtime numbers and dn2cpp table sizes are measured directly.
+
+- **Eboot image (`#212`, `#232`, `#235`, `#239`):** *est.* **74.48 → ~46–49 MiB** loaded (**-25–28 MiB**; eboot + pre-`main` process **86 → ~58–60 MiB**).
+  - `radical#212` split 6,114 lines of `--probe` diagnostics out of `radical_runtime` into `radical_probes` (*est.* -0.35 MiB ARMv7).
+  - `radical#232` compacted `_rad_*` metadata descriptors (`4.63 → 2.81 MiB` ARMv7, -39.3%) and lazily populated `Il2CppClass::fields`/`methods`.
+  - `radical#235` auto-strips `UnityEngine.UIElements.*` / UI Toolkit interop when unused (implementing P4 generically in `RadicalBackend`) and trims dead engine/struct/state-machine metadata (`36.12 → 27.19 MiB` tracked ARMv7 tables; types `37,914 → 28,846`, method bodies `42,216 → 34,180`).
+  - `radical#239` packs static-`typeof` metadata into `md_record_*` (`md_native` `3.49 → 0.00 MiB`), omits diagnostic `virtualmethods_*` (`2.34 → 0.00 MiB`) and `itfmethods_*` (`4.04 → 0.00 MiB`), shares one `md_ptr` table per metadata chunk TU (`25,503 → 115` blocks, `3.42 → 1.77 MiB`), and avoids forcing unused synthetic array interfaces into `_reflectionKeep` (`27.19 → 16.30 MiB` tracked ARMv7 tables; cumulative tracked tables **37.94 → 16.30 MiB, -21.64 MiB / -57.0%**).
+  - On a real linked PC x64 `GameAssembly.dll` (`--trim-reflection`), loaded sections (excl. `.reloc`) dropped **153.9 → 67.6 MiB (-56.1%)** and `.reloc` dropped **11.8 → 3.44 MiB (-70.8%)**, with **13/13 screenshots byte-for-byte identical** across 5 scenes and 0 exceptions.
+- **Engine C heap (`#199`–`#217`, `#241`, `#243`):**
+  - **Asset database index (`#200`, E1):** `~50 MiB → 11.11 MiB` (`ObjectInfo` 16 B + binary-searched sorted path IDs), plus `asset_types` `2.12`, `read_caches` `1.13`, `schemas` `1.26` (~15.9 MiB total vs ~50 MiB, **-34 MiB** in every scene).
+  - **Scene objects & tables (Round 1 `#201`–`#216` + Round 2 `#241` `PropValue` 120→32 B x64 / 104→24 B ARMv7 + `#243` `CompactName` / `Object` 88→64 B x64 / 68→48 B ARMv7, `PointerSet` 70% load 1.5× growth, vector `reserve()`):**
+    - PC measured native accounted (`RADICAL_MEM_LOG=1`, frame 1499, excl. GC):
+      - `TitleMenu` (84,724 objs): **44.3 MiB** (`asset_index` 11.11, `assets_tables` 3.50, `object_tables` 3.40, `objects` 20.80 [`Material` 0.44], rest 5.45) — down from `48.3 MiB` post-Round-1 (-4.0 MiB in Round 2).
+      - `NamelessChurch` (153,260 objs): **64.1 MiB** (`object_tables` 7.21, `objects` 33.11) — down from `71.6 MiB` post-Round-1 (-7.5 MiB in Round 2).
+      - `PlagueRootLevel` (227,700 objs, uncut): **78.1 MiB** (`asset_index` 11.11, `assets_tables` 3.50, `object_tables` 9.36, `objects` 48.19 [`Material` 0.94, `GameObject` 10.57, `RectTransform` 5.83, `Transform` 5.68, `MonoBehaviour` 4.40], rest 5.91) — down from `85.7 MiB` post-Round-1 (-7.6 MiB in Round 2).
+    - Scaled to 32-bit Vita newlib C heap (including ~5–15 MiB for `il2cpp_init`, unattributed allocations, and fragmentation):
+      - `TitleMenu`: *est.* **52–58 MiB** (down from 123 MiB measured on 2026-12-04).
+      - `PlagueRootLevel` (uncut): *est.* **80–90 MiB** (down from *est.* 210–250 MiB) — **fits inside a 128 MiB C heap even before scene cuts**.
+- **GC arena in `phycont` (`#217`, E2):** Boehm allocates its 4 MiB arena blocks from `USER_MAIN_PHYCONT_RW` first while reserving **6 MiB** of the 26 MiB `phycont` pool for kernel/GXM, moving up to **20 MiB** of GC heap out of main memory.
+
+### Projected Vita budget after Round 1 + Round 2 (*est.*)
+
+Extended user memory = 365 MiB. Conservative assumptions: eboot + pre-`main` process **-60 MiB** (eboot *est.* 46–49 MiB + 11.5 MiB process), engine boot **-19 MiB**, GC + LPDDR growth after engine init reduced by **20 MiB** via `phycont` (`TitleMenu`: `-53.5 + 20 = -33.5`; `PlagueRootLevel`: `-68 + 20 = -48.0`; incremental GC `#135` floating garbage may take another ~4–6 MiB of main memory).
+
+| | TitleMenu (192 MiB heap) | PlagueRootLevel uncut (192 MiB heap) | TitleMenu (128 MiB heap) | PlagueRootLevel uncut (128 MiB heap) |
+|---|---|---|---|---|
+| user memory, extended mode | 365 | 365 | 365 | 365 |
+| eboot and process, before `main` (*est.*) | -60 | -60 | -60 | -60 |
+| C heap, reserved whole | -192 | -192 | -128 | -128 |
+| *of which used (est.)* | *52–58 (134–140 idle)* | *80–90 (102–112 idle)* | *52–58 (70–76 idle)* | *80–90 (38–48 idle)* |
+| boot: shader compiler, stacks, first GXM & GC blocks | -19 | -19 | -19 | -19 |
+| growth after engine init: GC + LPDDR in main mem (after 20 MiB GC in `phycont`) | -33.5 | *-48* | -33.5 | *-48* |
+| **main memory left (*est.*)** | **~60.5** *(~55 with inc. GC)* | **~46** *(~40 with inc. GC)* | **~124.5** *(~119 with inc. GC)* | **~110** *(~104 with inc. GC)* |
+| CDRAM free | 74 | *~40* | 74 | *~40* |
+| phycont free (6 MiB reserve kept by `#217`) | 6 | 6 | 6 | 6 |
+
+**Takeaways for the next Vita console build:**
+- At **192 MiB** heap, `TitleMenu` rises from **15 MiB → ~60 MiB** free main memory and uncut `PlagueRootLevel` moves from **OOM (0 free + C-heap overflow)** to **~46 MiB** free with >100 MiB of unused C heap.
+- At **128 MiB** heap, uncut `PlagueRootLevel` still has **~38–48 MiB of C-heap headroom** (enough for combat spikes and audio read-ahead, which yields under 16 MiB free) while leaving **~104–110 MiB** of free main memory for GC spikes and LPDDR. Once verified on hardware, **128 MiB** is a strong candidate for the port's default `VITA_HEAP_MB`.
+- **Status of ranked cuts in Section 4:** `E1` (compact asset index, `#200`), `E2` (GC in `phycont` with 6 MiB reserve, `#217`), `E4` (scene object & table compaction, `#201`–`#216`, `#241`, `#243`), `E6` (dn2cpp metadata compaction/trimming, `#232`, `#239`), and `P4` (UI Toolkit strip, `#235`) are now implemented in Radical (`main` + open Round 2 stack). `E3` (LPDDR→CDRAM), `P2` (scene cuts), `P3` (pool caps), `P5` (`--no-root-all`), and `E7` (`-Os`/ILDiet) remain available as further headroom if needed after a real-console verification run.
+
+---
+
+The sections below preserve the original 2026-12-05 pre-Round-1 baseline measurements for reference.
+
 ## What was measured
 
 | Source | What it gives |
