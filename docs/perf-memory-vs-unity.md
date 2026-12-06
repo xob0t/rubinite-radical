@@ -242,11 +242,11 @@ hitches) measures the cap, not the frame cost. A run at `--pace 1000` gives the 
 ## GPU and load times
 
 Status: GPU baseline and fixes verified across six scenes (`TitleMenu`, `Hall`, `NamelessChurch`, `BeastLevel` fight,
-`PlagueRootLevel`, `WitchLevel`); 7-scene load-time benchmark vs real Unity re-measured on `radical` `origin/main`
-(`b62513f`) with a freshly rebuilt PC `dn2cpp` `GameAssembly.dll` (`203.6 MiB`, including `#231` and `#232–#243`).
+`PlagueRootLevel`, `WitchLevel`); 7-scene load-time benchmark vs real Unity re-measured on `radical` post-`#244`/`#250`/`#264`/`#266`
+(`048a40a` + `#274`) with a freshly rebuilt PC `dn2cpp` `GameAssembly.dll` (`203.6 MiB`, including `#231` and `#232–#243`).
 Merged on `radical` `main`: `radical#224`, `radical#228`, `radical#234`, `radical#236`, `radical#237`, `radical#245`,
-`radical#247`, `radical#255`.
-In review / landing: `radical#250`, `radical#264`, `radical#266`, `radical#268`, `radical#270`.
+`radical#247`, `radical#250`, `radical#255`, `radical#264`, `radical#266`, `radical#268` (`radical#270` closed in favor of `radical#244`).
+In review: `radical#273`, `radical#274`.
 
 ### How to measure
 
@@ -316,37 +316,35 @@ equally on both sides):
 | **QueenLevel** | 6,578 ms | 7,171 ms | 428.3 ms (+233.4) | 297.9 ms | 519.7 ms | 599.6 ms |
 | **BeastLevel** | 7,530 ms | 7,981 ms | 623.0 ms (+257.3) | 298.6 ms | 535.6 ms | 626.5 ms |
 
-### 7-scene load times: Radical `origin/main` (`b62513f`) + fresh `GameAssembly.dll` vs real Unity
+### 7-scene load times: Radical post-`#244`/`#250`/`#264`/`#266` + fresh `GameAssembly.dll` vs real Unity
 
-Re-measured interleaved across all 7 scenes after rebuilding Rubinite's PC `dn2cpp` `GameAssembly.dll` from
-`radical` `origin/main` (`b62513f`, `203.6 MiB` vs `305.9 MiB` previously — picking up `#231`'s indexed
-`dn2cpp_find_array_ti_rank`, `#232–#243`'s compact metadata / stripped UI Toolkit, plus merged `#228`, `#237`,
-`#245`, `#247`, `#255`; before `#250`, `#244`/`#270`, and `#266`/`#268`).
-PC busyness (`build_slot.py status`): both build slots (`2/2`) were active with concurrent `cmake --build` jobs
-throughout the 7-scene run (affecting both sides equally; RefCapture `FMOD setOutput AUTODETECT -> NOSOUND`
-confirmed). A follow-up `PlagueRootLevel` run right after shows non-preempted `TitleMenu` / `PlagueRootLevel`
-load times (`517.9 ms` / `1,965.8 ms`):
+Re-measured interleaved across all 7 scenes using a freshly rebuilt PC `dn2cpp` `GameAssembly.dll` from
+`radical` `origin/main` (`203.6 MiB` vs `305.9 MiB` previously — picking up `#231`'s indexed
+`dn2cpp_find_array_ti_rank` and `#232–#243`'s compact metadata / stripped UI Toolkit) on `radical`
+`048a40a` + `#274` (including merged `#228`, `#237`, `#244`, `#245`, `#247`, `#250`, `#255`, `#264`, `#266`;
+before `#268` in the DLL and before `#273`).
+PC busyness (`build_slot.py status`): 1/2 build slots active during the 7-scene run (`slot 0: free`,
+`slot 1: cmake --build build -j6`), finishing `0/2` free (affecting both interleaved sides equally;
+RefCapture `FMOD setOutput AUTODETECT -> NOSOUND` confirmed on all 7/7 Unity runs):
 
-| Scene | Radical `b62513f` boot | Real Unity boot (incl. ~2.84 s RefCapture/Harmony) | Radical `LoadScene` frame (`+ f+1`) | Real Unity `OnSceneLoaded` `dt_ms` | Real Unity spike sum (`f..f+2 >= 20 ms`) | Real Unity `SceneTransition -> scene` span |
+| Scene | Radical boot | Real Unity boot (incl. ~2.84 s RefCapture/Harmony) | Radical `LoadScene` frame (`+ f+1`) | Real Unity `OnSceneLoaded` `dt_ms` | Real Unity spike sum (`f..f+2 >= 20 ms`) | Real Unity `SceneTransition -> scene` span |
 |---|---:|---:|---:|---:|---:|---:|
-| **TitleMenu** | 5,354 ms (cold 1st) | 11,163 ms | 823.6 ms (+12.5) *(517.9 ms re-check)* | 866.3 ms | 923.3 ms | 1,191.6 ms |
-| **Hall** | 2,640 ms | 7,663 ms | 605.4 ms (+147.2) | 256.5 ms | 443.3 ms | 674.6 ms |
-| **NamelessChurch** | 3,671 ms | 13,028 ms | 1,298.4 ms (+321.4) | 535.8 ms | 780.3 ms | 1,314.8 ms |
-| **PlagueRootLevel** | 2,496 ms | 10,456 ms | 5,407.2 ms* (+364.8) *(1,965.8 ms re-check)* | 489.4 ms | 762.3 ms | 1,486.8 ms |
-| **WitchLevel** | 2,795 ms | 12,395 ms | 1,306.6 ms (+153.8) | 409.9 ms | 765.8 ms | 1,346.6 ms |
-| **QueenLevel** | 2,204 ms | 9,198 ms | 394.2 ms (+113.3) | 180.8 ms | 331.7 ms | 453.4 ms |
-| **BeastLevel** | 3,611 ms | 14,547 ms | 1,122.8 ms (+129.7) | 352.3 ms | 629.6 ms | 802.6 ms |
-
-*`PlagueRootLevel` hit heavy idle-priority preemption during the 2/2-slot run; the immediate re-check on the same
-fresh binary measured `boot = 2,608 ms`, `TitleMenu = 517.9 ms`, `PlagueRootLevel = 1,965.8 ms` (before `#250`
-and `#244`/`#270` land).*
+| **TitleMenu** | 1,851 ms | 15,418 ms (cold 1st) | **880.5 ms** (+92.5) *(230–298 ms quiet)* | 1,354.6 ms | 1,432.4 ms | 1,809.7 ms |
+| **Hall** | 2,240 ms | 9,404 ms | **200.4 ms** (+99.7) | 367.9 ms | 556.3 ms | 728.3 ms |
+| **NamelessChurch** | 2,370 ms | 10,861 ms | **1,041.5 ms** (+111.7) *(643 ms quiet w/ #273)* | 619.8 ms | 781.9 ms | 1,528.5 ms |
+| **PlagueRootLevel** | 2,416 ms | 10,579 ms | **1,620.7 ms** (+310.2) | 446.3 ms | 730.6 ms | 1,234.2 ms |
+| **WitchLevel** | 2,237 ms | 13,326 ms | **681.0 ms** (+173.1) | 442.9 ms | 677.8 ms | 1,313.2 ms |
+| **QueenLevel** | 1,886 ms | 10,653 ms | **240.8 ms** (+149.7) | 153.6 ms | 288.9 ms | 376.7 ms |
+| **BeastLevel** | 1,740 ms | 8,649 ms | **228.7 ms** (+111.3) | 179.0 ms | 318.5 ms | 400.0 ms |
 
 Key takeaways vs the `10d56a0` baseline above:
-- **Boot median dropped from `6,851 ms` to `2,795 ms`** (`2,204–3,671 ms` warm, vs Unity's `7,663–14,547 ms`
-  including RefCapture or ~4.8–11.7 s raw Unity).
-- **`TitleMenu`, `Hall`, `NamelessChurch`, `WitchLevel`, and `QueenLevel` all match or beat real Unity's
-  `SceneTransition -> scene` span** even before `#250` (compiled sprite/renderer loaders) and `#244`/`#270`
-  (scene-load I/O buffering) land.
+- **Boot median dropped from `6,851 ms` to `2,237 ms`** under 1-slot load (`1,740–2,416 ms`, and `1,418 ms` quiet on `main` /
+  `1,211 ms` with `#273`), vs Unity's `8,649–15,418 ms` (`10,653 ms` median including RefCapture, or ~`5.8–12.6 s` raw Unity) — **~4.8x faster than Unity**.
+- **Radical now beats real Unity's `SceneTransition -> scene` span on 6 of 7 scenes** (`TitleMenu`, `Hall`,
+  `NamelessChurch`, `WitchLevel`, `QueenLevel`, `BeastLevel`) and matches or beats Unity's multi-frame spike sum on
+  5 of 7 scenes (`TitleMenu`, `Hall`, `WitchLevel`, `QueenLevel`, `BeastLevel`).
+- Only `PlagueRootLevel` (`1,620.7 ms` vs `1,234.2 ms` Unity span, down from `2,859 ms` / `5,882 ms` earlier) remains
+  slightly slower than Unity.
 
 `RADICAL_PROFILE=1` breakdown on `10d56a0` identified six clear eager load-time hotspots:
 1. **Boot `GameAssembly.dll` manifest SHA-256 (software loop):** 1,440–1,825 ms on the 305.9 MiB DLL before `il2cpp_init` (`radical#245`).
@@ -404,7 +402,7 @@ backbuffer screenshots (`max_ch = 0`, `mean = 0.000000`), and `ctest`:
   index of `ClassID::Shader` (48) objects in `render::find_shader()`.
   - Interleaved A/B vs `main` (`10d56a0`): `FindShaderByName` self **142.1 -> 16.4 ms** (**8.7x faster**) on
     `NamelessChurch`, **59.6 -> 9.9 ms** (**6.0x faster**) on `TitleMenu`. 2/2 shots byte-exact.
-- **`radical#250` (`render/compiled-renderer-loaders`, approved `f7895f0`):** Replaces `assets::db().walk()` with
+- **`radical#250` (`render/compiled-renderer-loaders`, merged `0647efa`):** Replaces `assets::db().walk()` with
   compiled `serialize::FieldTable` read programs (`db().load_into()`) for `Sprite`, `SpriteRenderer`,
   `MeshFilter`, `MeshRenderer`, `SpriteShapeRenderer`, and `SpriteMask` in `runtime/render/sprite.cpp`.
   - Interleaved A/B vs `main` (`10d56a0`):
@@ -431,6 +429,27 @@ backbuffer screenshots (`max_ch = 0`, `mean = 0.000000`), and `ctest`:
       **9.2 -> 3.0 ms** (**3.1x**).
     - 4/4 shots byte-exact (`TitleMenu@1000`, `NamelessChurch@1628`, `PlagueRootLevel@1628`, `WitchLevel@1800`).
 
+- **`radical#264` (`particles/bounds-stamp-and-gradient-default`, merged `0dfac40`):** Keys the particle bounds cache on
+  a per-`render_frame` stamp (preventing stale cache hits after script `Camera.Render()` calls) and preserves default
+  solid-white `Gradient` values when gradient-mode `MinMaxGradient` omits `maxGradient`/`minGradient`.
+- **`radical#266` (`assets/managed-fields-fast-empty-and-meta`, merged `048a40a`) & `radical#268` (`dn2cpp/array-new-class-cache`, merged `915214e`):**
+  Skips redundant empty `List<T>` allocations and caches field metadata in `managed_fields.cpp`, and caches SZ-array
+  type info + allocator per element class in `il2cpp_array_new` (on a fresh `#231` `GameAssembly.dll`, `#231`'s
+  array-type index already accounts for the bulk of the 3–4x speedup, with `#266`/`#268` providing incremental cleanup).
+- **`radical#273` (`player/fast-script-construct-and-wake`, in review):** Cuts remaining `ApplicationCore` boot and
+  scene-load `MonoBehaviour` construct/wake overhead via allocation-free stack `icalls::PhaseScope`, cached
+  `report::MessageSlot*` on `ScriptClassMeta` and `Messages`, cached `default_ctor` + fast-path `awake_and_enable()`
+  when `Awake`/`OnEnable` are absent, `Il2CppClass* -> ComponentFactoryEntry*` cache, and reserved `mb_pairs`.
+  - Interleaved A/B vs `main` (`a8de7d6`, fresh `GameAssembly.dll`; slots free at start, 2/2 busy from `TitleMenu[2]` onward):
+    - Boot (`--frames 1`, 4 pairs): median **1,418 -> 1,211 ms** (**-207 ms, -14.6%**), `exc=2/2`.
+    - `TitleMenu` (quiet pairs 0–1): **298 -> 285 ms**, **284 -> 215 ms**; byte-identical (`fb4b325a7d1e6079`), `exc=4/4`.
+    - `NamelessChurch` (3 pairs, 2/2 slots busy, 3/3 won): median **1,187 -> 949 ms** (**-239 ms, -20.1%**; best **987 -> 643 ms**); byte-identical (`5e0250e278c5f92f`), `exc=14/14`.
+    - `PlagueRootLevel` (3 pairs, 2/2 slots busy): median **1,549 -> 1,457 ms** (**-93 ms, -6.0%**; best **1,558 -> 1,309 ms**); byte-identical (`e5572d4ad40eb7ca`), `exc=16/16`.
+- **`radical#274` (`particles/gradient-default-test-and-array-alloc`, in review):** Adds a synthetic `SerializedFile`
+  loader regression test for `#264`'s omitted-`Gradient` default fix and restores fresh `T[0]` allocations for
+  `Kind::Array` fields in `managed_fields.cpp` (keeping the empty-allocation skip strictly for `List<T>` so array
+  reference identity and covariant `GetType()` always match Unity).
+
 ### Combined GPU result (`#228 + #234 + #236 + #237` vs `origin/main` vs real Unity)
 
 Interleaved 6-scene A/B (`origin/main` `f6714fc` vs local merge of `#228 + #234 + #236 + #237`, RTX 5070 Ti,
@@ -451,14 +470,12 @@ Interleaved 6-scene A/B (`origin/main` `f6714fc` vs local merge of `#228 + #234 
   arena keeps most of its ~306 draws and ~22–28 unnamed `GrabPass` copies inside the camera frustum. Further GPU
   wins there would come from dynamic sprite batching across shared materials or reducing redundant unnamed
   `GrabPass` copies when nothing drew into the target between consecutive grab objects.
-- **Load times (large scenes & boot):** On `origin/main` (`b62513f`) with the fresh `GameAssembly.dll`, boot
-  is **2.2–3.7 s** (faster than raw Unity) and 5 of 7 scenes match or beat Unity's transition span.
-  `RADICAL_PROFILE=1` on `--frames 1` (`3,250 ms` total = `350 ms` pre-profile + `2,900 ms` frame 0) shows the
-  remaining boot hotspots on the fresh `GameAssembly.dll`:
-  - `Resources.Load("ApplicationCore")`: **782 ms total** (`load MonoBehaviour` 446 ms self across 11,499 calls,
-    `load GameObject` 110 ms self across 9,747 calls, `load RectTransform` 107 ms self across 8,766 calls,
-    `load Sprite` 40 ms self — cut by `#250`).
-  - `Instantiate("ApplicationCore")` (`Internal_CloneSingle_Injected`): **500 ms total** (`271 ms` self + wake/Awake).
-  - `player: render` (frame 0): **214 ms self**.
-  - `Object.FindObjectsByType`: **138 ms self** across just 7 calls (~19.6 ms/call).
-  - Remaining ~1.3 s outside timed engine scopes (managed `Awake`/`Start` + GC).
+- **Load times (boot & `PlagueRootLevel`):** On a quiet PC with the fresh `GameAssembly.dll` and post-`#244`/`#250` `main`,
+  boot (`--frames 1`) is **1,372–1,418 ms** (**1,211 ms** with `#273`), and a quiet-PC X-ray breakdown shows:
+  - `Resources.Load("Core/ApplicationCore")`: **424.6 ms total** (down from ~1,800–2,200 ms pre-`#231`):
+    `[DB-LOAD]` `186.9 ms` across 38,712 calls (`144.2 ms` reading 49.1 MiB `resources.assets`, `33.6 ms` running programs),
+    `MonoBehaviour` construction `~69 ms` across 11,160 scripts (`ctor` `37.3 ms`, `script` `11.3 ms`, `bind` `10.7 ms`, `new` `9.9 ms`),
+    `managed_fields` `~45 ms` (`arr_new` `14.7 ms`, `plan` `8.5 ms`, `str` `5.8 ms`), plus `Sprite`/`ParticleSystem`/`Shader`.
+    (`GameObject::add_component` = `3.5 ms`, `RectTransform::refresh_active_in_hierarchy` = `1.6 ms`, `FindObjectsByType` = `8.8 ms` quiet — none of those are bottlenecks.)
+  - `Instantiate("ApplicationCore", 6,165 GOs, 7,367 MBs)`: **118.1 ms total** (`p1` `30.6 ms`, `p2` `1.1 ms`, `p3_clone` `32.9 ms`, `p4_wake` `53.5 ms` — trimmed by `#273`).
+  - Remaining largest scene-load gap is `PlagueRootLevel` (`1,621 ms` under 1-slot load / `1,309 ms` with `#273` vs `1,234 ms` Unity span), dominated by `resources.assets`/`level` I/O + Boehm GC / C# `.ctor()` across ~17k components.
