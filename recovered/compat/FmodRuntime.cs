@@ -83,6 +83,14 @@ namespace RubFmod
         internal const double Lookahead = 0.12;
         internal const double StreamLookahead = 0.5;
         const float PanWidth = 0.75f;
+        // Rubinite's FMOD mix is mastered 10-20 dB below typical console loudness (-26..-35 dBFS RMS at 100%
+        // sliders, -35..-47 dBFS at default 50%/50% sliders). On Vita, applying +10 dB makeup gain via
+        // AudioListener.volume brings max-slider loudness up to typical handheld levels while PC stays at
+        // 1.0x for FMOD parity (overrideable on either target via RUBINITE_FMOD_GAIN). Dividing per-voice
+        // AudioSource.volume by VoiceHeadroom (sized from events.json's largest positive placement gain) and
+        // compensating in AudioListener.volume keeps positive-dB SFX unclamped below Unity's [0, 1] voice cap.
+        internal const float DefaultMakeupGain = 3.1622777f; // +10 dB (Vita default)
+        internal static float VoiceHeadroom = 1f;
 
         internal static bool IsVita { get { return isVita; } }
         internal static int MaxVoices { get { return isVita ? 28 : 32; } }
@@ -178,10 +186,78 @@ namespace RubFmod
             SceneManager.sceneUnloaded += scene => SweepClips();
             SceneManager.sceneLoaded += (scene, mode) => KeepOneListener();
             BuildPool();
+            ConfigureOutputGain();
             UpdateBuses();
             Debug.Log("RUB_FMOD " + Data.events.Length + " events, " + Data.snapshots.Length + " snapshots, " +
-                      Data.clips.Length + " clips, " + MaxVoices + " voices (zero-transcode FSB5)");
+                      Data.clips.Length + " clips, " + MaxVoices + " voices (zero-transcode FSB5, gain " +
+                      (AudioListener.volume / VoiceHeadroom).ToString("F2", System.Globalization.CultureInfo.InvariantCulture) +
+                      "x, headroom " + VoiceHeadroom.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + "x)");
             return Data.events.Length > 0;
+        }
+
+        static float ComputeVoiceHeadroom(FmodData data)
+        {
+            if (data == null || data.events == null || data.instruments == null) return 1f;
+            float maxDb = 0f;
+            for (int e = 0; e < data.events.Length; e++)
+            {
+                FmodEventData ev = data.events[e];
+                if (ev == null || ev.placements == null) continue;
+                for (int p = 0; p < ev.placements.Length; p++)
+                {
+                    FmodPlacementData pl = ev.placements[p];
+                    if (pl == null || pl.instrument < 0 || pl.instrument >= data.instruments.Length) continue;
+                    FmodInstrumentData inst = data.instruments[pl.instrument];
+                    if (inst == null) continue;
+                    float leafDb = 0f;
+                    if (inst.children != null)
+                    {
+                        for (int c = 0; c < inst.children.Length; c++)
+                        {
+                            int ci = inst.children[c];
+                            if (ci >= 0 && ci < data.instruments.Length && data.instruments[ci] != null && data.instruments[ci].volume > leafDb)
+                                leafDb = data.instruments[ci].volume;
+                        }
+                    }
+                    float db = ev.volume + pl.volume + inst.volume + leafDb;
+                    if (db > maxDb) maxDb = db;
+                }
+            }
+            if (maxDb <= 0f) return 1f;
+            return Mathf.Min(32f, Mathf.Ceil(Decibels(Mathf.Min(maxDb, 24f))));
+        }
+
+        static void ConfigureOutputGain()
+        {
+            float makeup = isVita ? DefaultMakeupGain : 1f;
+            string envGain = Environment.GetEnvironmentVariable("RUBINITE_FMOD_GAIN");
+            if (!string.IsNullOrEmpty(envGain))
+            {
+                float parsed;
+                if (float.TryParse(envGain, System.Globalization.NumberStyles.Float,
+                                   System.Globalization.CultureInfo.InvariantCulture, out parsed) && parsed >= 0f)
+                    makeup = parsed;
+            }
+            if (makeup <= 0f)
+            {
+                AudioListener.volume = 0f;
+                VoiceHeadroom = 1f;
+                return;
+            }
+            float headroom = ComputeVoiceHeadroom(Data);
+            float target = makeup * headroom;
+            AudioListener.volume = target;
+            // Only divide per-voice gains when the host implements AudioListener.volume (older builds stub it
+            // and read back 0 or 1, which would attenuate voices by -14 dB).
+            if (Mathf.Abs(AudioListener.volume - target) < 0.01f)
+            {
+                VoiceHeadroom = headroom;
+            }
+            else
+            {
+                VoiceHeadroom = 1f;
+                AudioListener.volume = 1f;
+            }
         }
 
         static FmodEvent MakeEvent(FmodEventData data, int index)

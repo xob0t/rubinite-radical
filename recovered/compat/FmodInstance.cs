@@ -475,8 +475,8 @@ namespace RubFmod
                 fade *= Mathf.Clamp01((float)(1.0 - (voice.FadeInEnd - now) / Math.Max(1e-4, voice.FadeInEnd - voice.StartDsp)));
             if (voice.FadeOutEnd > 0 && now > voice.FadeOutStart)
                 fade *= Mathf.Clamp01((float)((voice.FadeOutEnd - now) / Math.Max(1e-4, voice.FadeOutEnd - voice.FadeOutStart)));
-            float volume = Mathf.Min(1f, gain * fade * Mathf.Pow(10f, db / 20f));
-            if (Math.Abs(volume - voice.Volume) > 0.002f) voice.Source.volume = voice.Volume = volume;
+            float volume = Mathf.Min(1f, gain * fade * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom);
+            if (Math.Abs(volume - voice.Volume) > 0.002f / FmodRuntime.VoiceHeadroom) voice.Source.volume = voice.Volume = volume;
             if (Math.Abs(pan - voice.Pan) > 0.01f) voice.Source.panStereo = voice.Pan = pan;
             float ratio = Mathf.Pow(2f, (semitones + randomPitch + data.pitch) / 12f) * Pitch;
             if (Math.Abs(ratio - voice.Ratio) > 0.001f) voice.Source.pitch = voice.Ratio = ratio;
@@ -875,7 +875,7 @@ namespace RubFmod
             if (loop && frames > 0) sample %= frames;
             else if (sample >= frames - MinVoice * freq / Rate) return;
             bool stream = clipData.stream;
-            FmodVoice voice = FmodRuntime.Allocate(stream, gain * Mathf.Pow(10f, db / 20f));
+            FmodVoice voice = FmodRuntime.Allocate(stream, Mathf.Min(1f, gain * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom));
             if (voice == null) return;
             voice.Owner = this;
             voice.Placement = placement;
