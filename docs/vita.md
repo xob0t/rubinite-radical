@@ -14,8 +14,10 @@ Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget
 # the user's data, the FMOD events table (made from the install's banks) and the 6000.3.23f1 schema to the Vita host
 # (build identity check first)
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
-# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 for armv7)
+# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 and generates LiveArea art for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
+# standalone LiveArea generation or injection into an already-built VPK:
+RADICAL_ROOT=<radical> python -I tools/rubinite_livearea.py [--pack-vpk work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk]
 # run on Vita3K (instance 44 by default), holding the Data and typetrees versions stage.request names
 RADICAL_ROOT=<radical> python -I scripts/vita/run.py --frames 1000 --seconds 420 \
     --env RADICAL_RENDER_SHOT=700,850,999 --env RADICAL_FIXED_DT=1 --clear-saves
@@ -263,3 +265,23 @@ flips `ApplicationCore` into dead `JoyStick` mode and breaks D-pad navigation.
   `tools/reference-capture/routes/vita-pad-prologue.txt`).
 - `RUBINITE_VITA_PAD=1` or `0` forces the native Vita pad device on or off. The choice is evaluated once at InControl
   startup.
+
+## LiveArea
+
+The PS Vita bubble icon, LiveArea background, start gate, and launch splash are declared in `recovered/livearea.json`
+and generated at build time by `tools/rubinite_livearea.py` from Rubinite's SHA-256-pinned Steam store artwork
+(app `1845250`: `library_600x900_2x.jpg`, `library_hero.jpg`, `logo_2x.png`, `capsule_616x353.jpg`, cached under
+`work/livearea-store/` and never committed). Outputs are quantized to 8-bit indexed PNGs with k-means palette refinement
+(`kmeans = 8`) and validated against Radical's `tools/web-builder/livearea.py`:
+
+- `sce_sys/icon0.png` (128x128 opaque): Ruby crop `[0, 255, 405, 660]` from `library.jpg`.
+- `sce_sys/livearea/contents/bg0.png` (840x500 opaque): crop `[700, 0, 1742, 620]` from `hero.jpg` (frames Ruby to the left of the centered start gate).
+- `sce_sys/livearea/contents/startup.png` (280x158 transparent `tRNS`): shadowed `logo_2x.png` at 0.92 scale.
+- `sce_sys/pic0.png` (960x544 opaque): cover crop from `capsule.jpg`.
+- `sce_sys/livearea/contents/template.xml`: Radical's `style="a1"` template.
+- `sce_sys/param.sfo`: `TITLE_ID=RUBI00001`, `TITLE=Rubinite`, `STITLE=Rubinite` (from `recovered/game-pack.json`'s
+  `vita` section).
+
+`recovered/build.py --arch armv7` generates `work/livearea/` and passes `--vita-livearea` automatically when building
+the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). For an already-built VPK,
+`python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates and injects the validated LiveArea set atomically.
