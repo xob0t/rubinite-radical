@@ -128,7 +128,7 @@ def parse_calls(path):
 
 
 def parse_hooks(path):
-    """The calls file's TEST-ONLY fight hooks, RubTrace.BossHp(<hp>), God(<1|0>) and NearBoss(<1|0>): [(frame, verb, value)].
+    """The calls file's TEST-ONLY fight hooks, RubTrace.BossHp(<hp>), God(<1|2|0>) and NearBoss(<1|0>): [(frame, verb, value)].
     The real game applies them through the same fields (RefCapture's Driver.Hook)."""
     hooks = []
     for raw in Path(path).read_text(encoding="utf-8").splitlines():

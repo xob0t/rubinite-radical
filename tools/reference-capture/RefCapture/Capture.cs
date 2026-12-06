@@ -492,15 +492,16 @@ namespace RefCapture
         }
 
         // TEST-ONLY fight hooks, the same as RubTrace.BossHp/God in Radical's runs: the level boss's HP set once, and the
-        // player's HP back to full under half while god is on.
+        // player's HP back to full under half (god 1) or below full (god 2) while god is on.
         static bool god, nearBoss, toExit, toExitPlaced;
+        static float godBelow = 0.5f;
 
         static void Hook(Anchored h)
         {
             try
             {
                 int v = int.Parse(h.Key, CultureInfo.InvariantCulture);
-                if (h.Verb == "god") { god = v != 0; Capture.Log("hook god " + (god ? "on" : "off")); return; }
+                if (h.Verb == "god") { god = v != 0; godBelow = v == 2 ? 1f : 0.5f; Capture.Log("hook god " + (god ? (v == 2 ? "on, below full" : "on") : "off")); return; }
                 if (h.Verb == "toexit") { toExit = v != 0; Capture.Log("hook toexit " + (toExit ? "on" : "off")); return; }
                 if (h.Verb == "nearboss") { nearBoss = v != 0; Capture.Log("hook nearboss " + (nearBoss ? "on" : "off")); return; }
                 LevelManager level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null;
@@ -595,7 +596,7 @@ namespace RefCapture
             }
             if (!god) return;
             float max = player.Attr.maxHP;
-            if (max > 0 && player.HP > 0 && player.HP < max * 0.5f) { player.HP = max; Capture.Log("hook god refill"); }
+            if (max > 0 && player.HP > 0 && player.HP < max * godBelow) { player.HP = max; Capture.Log("hook god refill"); }
         }
 
         // A route's level warp (Radical's RubTrace.LoadLevel): the game's own ApplicationCore.LoadLevel, as there.
