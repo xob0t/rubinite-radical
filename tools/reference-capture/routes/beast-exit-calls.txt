@@ -1,0 +1,11 @@
+# TEST-ONLY: the beast-exit.txt route, a BeastLevel win and the way out to the hub. RubTrace every 3 frames, the warp
+# to BeastLevel (build index 9), the player kept alive (God) at 2480, and at 2600 the boss's HP set to 3 (BossHp),
+# NearBoss on (the player kept at the body until the execution plays) and ToExit on (once the level's exit after the
+# fight, BackPoint, is active, the player is put at it until its cutscene plays).
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i);RubCompat.RubTrace.ToExit(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 9
+frame 2480 call RubCompat.RubTrace God 1
+frame 2600 call RubCompat.RubTrace BossHp 3
+frame 2600 call RubCompat.RubTrace NearBoss 1
+frame 2600 call RubCompat.RubTrace ToExit 1

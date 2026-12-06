@@ -137,11 +137,12 @@ load+700), so a difference that survives one of these comparisons is Radical's.
   compare what the real game wrote with Radical's `<run>/sandbox/Cup Dog Games/Rubinite/Release/`. Both are `ENC1:`
   (AES-256-CBC, `recovered/compat/RubSaveCrypto.cs`); compare `currentValue`s, as `lastUseTime` is a timestamp.
 - With `--calls`, the calls file's TEST-ONLY fight hooks `RubTrace.BossHp(<hp>)`, `RubTrace.God(<1|0>)` and
-  `RubTrace.NearBoss(1)` (`recovered/compat/RubTrace.cs`) are applied in the real game too, through the same fields,
+  `RubTrace.NearBoss(1)` and `RubTrace.ToExit(1)` (`recovered/compat/RubTrace.cs`) are applied in the real game too, through the same fields,
   so a win route (`routes/beast-win.txt`, `ghost-win.txt`, `guardian-win.txt` with their `-calls.txt`) can be
   compared. `refcap.log` logs them (`hook`). A long fight doesn't replay to the frame (float noise grows), so the
   Ghost and Guardian routes don't count on where or when the boss dies: NearBoss keeps the player at the body's
-  ExecutionInteractItem until the execution plays, and each round of attacks pauses for Execute.
+  ExecutionInteractItem until the execution plays, and each round of attacks pauses for Execute. `refcap.log` logs the
+  level's exit after a boss fight every 250 frames (`exit BackPoint on|off`), as Radical's trace does (`exit=`).
 
 ## Limits
 

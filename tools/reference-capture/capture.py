@@ -133,7 +133,7 @@ def parse_hooks(path):
     hooks = []
     for raw in Path(path).read_text(encoding="utf-8").splitlines():
         t = raw.split("#", 1)[0].split()
-        if len(t) >= 6 and t[0] == "frame" and t[2] == "call" and t[3] == "RubCompat.RubTrace" and t[4] in ("BossHp", "God", "NearBoss"):
+        if len(t) >= 6 and t[0] == "frame" and t[2] == "call" and t[3] == "RubCompat.RubTrace" and t[4] in ("BossHp", "God", "NearBoss", "ToExit"):
             hooks.append((int(t[1]), t[4].lower(), int(t[5])))
     return hooks
 
