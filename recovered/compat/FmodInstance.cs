@@ -24,6 +24,7 @@ namespace RubFmod
         internal float Volume = 1f, Pitch = 1f;
         internal float MinDistance = -1f, MaxDistance = -1f;
         internal FmodInstance Parent;
+        internal int ParentPlacement = -1;
         internal IntPtr UserData;
 
         bool released, paused, effectivePaused, started, virtualVoices, stopping, fading, resuming;
@@ -64,6 +65,7 @@ namespace RubFmod
             Volume = Pitch = 1f;
             MinDistance = MaxDistance = -1f;
             Parent = null;
+            ParentPlacement = -1;
             UserData = IntPtr.Zero;
             released = paused = effectivePaused = started = stopping = fading = resuming = virtualVoices = false;
             int count = ev.Data.parameters.Length;
@@ -412,6 +414,7 @@ namespace RubFmod
             if (Parent != null)
             {
                 g *= Parent.ChildAudibleGain;
+                if (ParentPlacement >= 0) g *= Parent.PlacementGain(ParentPlacement, now);
                 parentEnvelope = Parent.ChildAudibleGain > 0f ? Parent.ChildGain / Parent.ChildAudibleGain : 0f;
                 pan = Parent.ChildPan;
             }
@@ -452,6 +455,27 @@ namespace RubFmod
             for (int i = 0; i < placements.Length; i++)
                 if (placements[i].sheet && active[i] && Instrument(i).loopCount != 0) return true;
             return false;
+        }
+
+        internal float PlacementGain(int placement, double now)
+        {
+            FmodEventData data = Event.Data;
+            if (placement < 0 || placement >= data.placements.Length) return 1f;
+            FmodPlacementData where = data.placements[placement];
+            float db = where.volume;
+            float fade = 1f;
+            int[] automation = where.automation;
+            double cursor = Cursor(now);
+            for (int i = 0; i < automation.Length; i++)
+            {
+                FmodAutomationData curve = data.automation[automation[i]];
+                if (curve.property == 3) continue;
+                float x = curve.parameter < 0 ? (float)cursor : Parameter(curve.parameter);
+                float y = Evaluate(curve, x);
+                if (curve.property == 0) db += y;
+                else if (curve.property != 1) fade *= Mathf.Clamp01(y);
+            }
+            return fade * FmodRuntime.Decibels(db);
         }
 
         void Mix(FmodVoice voice, double cursor, double now)
@@ -787,6 +811,7 @@ namespace RubFmod
                 int mine = SlotOf(child.Event.Data.parameters[s]);
                 if (mine >= 0) child.SetParameter(s, Parameter(mine));
             }
+            child.ParentPlacement = placement;
             child.Volume = FmodRuntime.Decibels(instrument.volume);
             children.Add(child);
             childGenerations.Add(child.Generation);
