@@ -24,6 +24,82 @@ says how. Every other figure was measured.
 - **26 MiB of physically contiguous memory (`phycont`) stays unused for the whole run, and CDRAM has 74 MiB free at
   TitleMenu.** Both are headroom that main memory could use.
 
+## Update (2026-12-06): after Radical Round 1 & Round 2 (measured ARMv7 eboot & Vita3K)
+
+Engine-side cuts from Radical Round 1 (`#199`–`#217`, merged to `main`) and Round 2 (`#232`, `#235`, `#239`, `#241`, `#243`, stacked on `main` `10d56a0`, top of stack `28eb6bd`) were built into a real ARMv7 Vita VPK (`RUBI00001`, `--dn2cpp-trim-reflection`, `--vita-heap-mb 192`, `-O2`, incremental GC 3 ms slices, `--vita-test-controls`) and measured in Vita3K (`RADICAL_MEM_LOG=1`, `RADICAL_FIXED_DT=50`). Every eboot, relocation, PC, and Vita3K figure below is **measured directly**; only the console-derived free-memory translation (and full-gameplay additive delta on `PlagueRootLevel`) is marked *est.*
+
+### Measured ARMv7 eboot & relocations (`size.txt`, `relpack.json`)
+
+| Metric | 2026-12-04 baseline | 2026-12-06 measured (`28eb6bd`) | Change |
+|---|---|---|---|
+| `.rodata` | 54.33 MiB | **29.26 MiB** (`30,676,928` B) | **-25.07 MiB (-46.1%)** |
+| `.text` | 15.88 MiB | **13.87 MiB** (`14,542,896` B) | **-2.01 MiB (-12.7%)** |
+| `.ARM.exidx` + `.ARM.extab` | 2.48 MiB | **1.96 MiB** (`2,051,792` B) | **-0.52 MiB (-21.0%)** |
+| `.data` (incl. `dn2cpp_roots`) | 1.04 MiB | **0.78 MiB** (`821,870` B) | **-0.26 MiB (-25.0%)** |
+| `.bss` | 0.74 MiB | **0.75 MiB** (`784,512` B) | +0.01 MiB |
+| **Loaded segments (`loads[0]+loads[1]` `memsz`)** | **74.48 MiB** | **46.62 MiB** (`48,885,616` B) | **-27.86 MiB (-37.4%)** |
+| **Unpacked type-0 relocation table** | 5.57M / **63.75 MiB** | **2.95M / 33.72 MiB** (`35,358,684` B) | **-30.03 MiB (-47.1%)** |
+| **Packed relocations (`relpack`)** | **5.54 MiB** | **3.80 MiB** (`3,985,940` B, 0 crowded) | **-1.74 MiB (-31.4%)** |
+| **`eboot.bin` (compressed SELF) / `.vpk`** | **20.3 MiB** | **15.56 MiB** / **15.20 MiB** | **-4.74 MiB (-23.3%)** |
+
+- **Under the console relocation limit even before packing:** unpacked relocations dropped from `63.75 MiB` (which exceeded the real Vita console's ~52 MiB type-0 relocation limit) down to **33.72 MiB** (`2,946,557` entries, **~18 MiB below** the limit before `relpack`, and **3.80 MiB** packed).
+- **What drove the -27.86 MiB eboot reduction:**
+  - `radical#212` split 6,114 lines of `--probe` diagnostics out of `radical_runtime` into `radical_probes`.
+  - `radical#232` compacted `_rad_*` metadata descriptors (`RadicalClassDesc` 76 B, `MethodDesc`/`FieldDesc` 24 B, `TypeDesc` 16 B on ARMv7) and switched to 3-arg invokers and lazy `Il2CppClass::fields`/`methods`.
+  - `radical#235` auto-strips unused `UnityEngine.UIElements` / UI Toolkit interop (P4, dropping transpiled C++ from 432 files / 554 MiB to **321 files / 420 MiB**), narrows `HasRuntimeDispatchInterface`, drives `CachedInvokableCall<T>` from `persistent-calls.tsv`, and trims struct/state-machine method tables.
+  - `radical#239` packs static-`typeof` metadata into `md_record_*`, omits `virtualmethods_*` and `itfmethods_*` under `--trim-reflection`, pools `md_ptr_*` per metadata chunk TU, and leaves unused synthetic array interfaces marked `DN2CPP_TF_METADATA_STRIPPED`.
+
+### Measured Vita3K runs (`RADICAL_MEM_LOG=1`, 192 MiB C heap, incremental GC 3 ms)
+
+Both runs executed with `RESULT exit 0` against the staged slim data (`728,172` indexed objects in 104 files). Note that `PlagueRootLevel` was entered via `test-calls` `frame 900 load-scene 23` (loading the level directly at 183,315 objects / 50,816 GameObjects, without `ApplicationCore.LoadLevel`'s additive gameplay-controller objects that bring the PC survey run to 227,700 objects / 62,446 GameObjects — ~44k extra objects, *est.* +8–10 MiB C heap and +4–8 MiB GC on ARMv7).
+
+| Checkpoint / Metric (MiB) | 2026-12-04 baseline (Vita3K) | 2026-12-06 `TitleMenu` (1500 fr, 0 exc) | 2026-12-06 `PlagueRootLevel` (`load-scene 23`, 1550 fr) |
+|---|---|---|---|
+| `start`: C heap used / kernel user free | 0.5 / 109 (256 heap) | **0.5** / **173.0** (192 heap) | **0.5** / **173.0** (192 heap) |
+| after asset DB (`texture substitution pack`): C heap used | ~50 | **18.6** (20.0 taken) | **18.6** (20.0 taken) |
+| after `il2cpp_init`: C heap used / `phycont` free | — / 26.0 | **22.1** / **22.0** | **22.1** / **22.0** |
+| after `engine init`: C heap / GC / LPDDR / user free | — / — / — / 95.5 (256 heap) | **23.1** / **0.8** / **1.0** / **163.5** | **23.1** / **0.8** / **1.0** / **163.5** |
+| **End of run: C heap used / peak taken (of 192 MiB)** | **123** (TitleMenu) / *est. 210–250* (Plague) | **58.0 used / 63.7 peak** (128.3 idle) | **75.3 used / 92.9 peak** (99.1 idle) |
+| Breakdown: `asset_index` + `asset_types` + `read_caches` + `schemas` | ~50 + ... | **17.91** (`11.11 + 1.60 + 4.00 + 1.20`) | **17.91** (`11.11 + 1.60 + 4.00 + 1.20`) |
+| Breakdown: `assets_tables` + `object_tables` | — | **2.50 + 1.93** (59,938 moved) | **2.50 + 4.15** (158,708 moved) |
+| Breakdown: `objects` (count, B/obj) | — | **12.98** (84,610 objs, 161 B/obj) | **31.71** (183,315 objs, 181 B/obj) |
+| **GC heap (total / used)** | 37.7 (TitleMenu) | **36.3 / 35.0** (20.0 in `phycont`) | **44.3 / 37.2** (20.0 in `phycont`) |
+| **GXM CDRAM used / free** | 20.8 / 74.0 | **20.9 / 74.0** | **43.2 / 58.0** |
+| **GXM LPDDR used (peak)** | 16.0 | **16.0** | **29.9** |
+| **`phycont` free (6 MiB reserve kept by `#217`)** | 26.0 | **6.0** | **6.0** |
+| **Vita3K kernel free user main memory (192 MiB heap)** | 105.6* (at 256 heap) | **126.5** | **102.6** |
+
+- **Engine C heap cuts (`#199`–`#217`, `#241`, `#243`):**
+  - **Asset database index (`#200`, E1):** `~50 MiB → 11.11 MiB` (`ObjectInfo` 16 B + binary-searched sorted path IDs), bringing post-DB C heap from ~50 MiB down to **18.6 MiB** (**-31.4 MiB**).
+  - **Scene objects & tables (Round 1 `#201`–`#216` + Round 2 `#241` `PropValue` 120→32 B x64 / 104→24 B ARMv7 with array-capacity reuse + `#243` ref-counted interned `CompactName`, `Object` 88→64 B x64 / 68→48 B ARMv7, `PointerSet` 70% load 1.5× growth, paged instance-ID tables):**
+    - On PC (`RADICAL_MEM_LOG=1`, frame 1499, excl. GC, 13/13 screenshots byte-identical across 5 scenes, 0 managed exceptions): `TitleMenu` **46.9 MiB** (w/ 4 MiB `#126` `read_caches`), `NamelessChurch` **66.1 MiB**, `PlagueRootLevel` (full 227,700 objs) **79.4 MiB** (`objects` 46.31 MiB, `object_tables` 9.74 MiB; interned `CompactName` alone cut ~61k heap blocks / -1.8 MiB on `PlagueRootLevel` and ~29k blocks on `NamelessChurch`).
+    - On 32-bit ARMv7 (Vita3K): `TitleMenu` dropped from **123 MiB → 58.0 MiB used / 63.7 MiB peak** (**-65 MiB / -52.8%**), and `PlagueRootLevel` measured **75.3 MiB used / 92.9 MiB peak** (vs *est.* 210–250 MiB before Round 1).
+- **GC arena in `phycont` (`#217`, E2):** verified live in Vita3K — `phycont` dropped from `26.0 → 6.0 MiB`, confirming **20.0 MiB** of Boehm GC heap moved out of main memory while preserving the exact **6.0 MiB** `phycont` reserve.
+
+### Console main-memory budget derived from Vita3K measurements (*est.*)
+
+Using this study's measured Vita3K→console formula (`console_free = vita3k_free - (eboot_loaded + 11.5) + (192 - console_heap) - 5.5`) with the measured eboot loaded size **46.62 MiB** (`eboot + pre-main process = 58.1 MiB`, down from `86.0 MiB`):
+
+| | `TitleMenu` (192 MiB heap) | `PlagueRootLevel` `load-scene 23` (192 MiB heap) | `TitleMenu` (128 MiB heap) | `PlagueRootLevel` `load-scene 23` (128 MiB heap) |
+|---|---|---|---|---|
+| Vita3K measured `kernel free: user` (192 MiB heap) | **126.5** | **102.6** | **126.5** | **102.6** |
+| eboot (`46.62` measured) + pre-`main` process (`11.5`) (*est.*) | -58.1 | -58.1 | -58.1 | -58.1 |
+| console vs Vita3K `engine init` delta | -5.5 | -5.5 | -5.5 | -5.5 |
+| heap reduction (`192 → 128`) | 0 | 0 | +64.0 | +64.0 |
+| **Console main memory left (*est.*)** | **~62.9 MiB** | **~39.0 MiB** *(~25–30 full gameplay)* | **~126.9 MiB** | **~103.0 MiB** *(~90–95 full gameplay)* |
+| C heap peak taken / headroom (measured) | **63.7** / 128.3 idle | **92.9** / 99.1 idle | **63.7** / 64.3 idle | **92.9** / **35.1 idle** *(~25 full gameplay)* |
+| CDRAM free (measured) | **74.0** | **58.0** | **74.0** | **58.0** |
+| `phycont` free (measured, `#217` reserve) | **6.0** | **6.0** | **6.0** | **6.0** |
+
+**Takeaways for the next real-console run:**
+- At **192 MiB** heap, `TitleMenu` rises from **~15 MiB → ~63 MiB** free main memory and uncut `PlagueRootLevel` moves from **OOM (0 free + C-heap overflow)** to **~39 MiB** free (`~25–30 MiB` with full additive gameplay objects) with ~99 MiB of unused C heap.
+- At **128 MiB** heap, uncut `PlagueRootLevel` still has **~35 MiB of measured C-heap peak headroom** (`~25 MiB` with full additive gameplay objects) while leaving **~103 MiB** (`~90–95 MiB` full gameplay) of free main memory on console. Once verified on real hardware, **128 MiB** is a strong candidate for the port's default `VITA_HEAP_MB`.
+- **Status of ranked cuts in Section 4:** `E1` (`#200`), `E2` (`#217`), `E4` (`#201`–`#216`, `#241`, `#243`), `E6` (`#232`, `#239`), and `P4` (`#235`) are implemented and measured above. `E3` (LPDDR→CDRAM), `P2` (scene cuts), `P3` (pool caps), `P5` (`--no-root-all`), and `E7` (`-Os`/ILDiet) remain available as further headroom if needed after real-console verification.
+
+---
+
+The sections below preserve the original 2026-12-05 pre-Round-1 baseline measurements for reference.
+
 ## What was measured
 
 | Source | What it gives |
