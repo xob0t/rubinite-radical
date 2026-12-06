@@ -40,6 +40,18 @@ COMPANY, PRODUCT = "Cup Dog Games", "Rubinite"
 REG_KEY = rf"Software\{COMPANY}\{PRODUCT}"
 TRANSIENT_SCENES = ("SceneTransition",)
 FIRST_SCENE = "GameStartup"
+MUTE_WATCHDOG_S = 15.0
+
+
+def has_mute_confirmation(*paths):
+    """True once RefCapture has logged FMOD NOSOUND or master-muted confirmation."""
+    for p in paths:
+        if not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if ("FMOD setOutput" in text and "-> NOSOUND" in text) or "master muted" in text:
+            return True
+    return False
 
 
 # ------------------------------------------------------------------------------------------------ inputs
@@ -401,7 +413,9 @@ def steam_app_id(game):
 # ------------------------------------------------------------------------------------------------ build
 
 def build(dotnet, managed, work):
-    proj = HERE / "RefCapture" / "RefCapture.csproj"
+    work = Path(work).resolve()
+    managed = Path(managed).resolve()
+    proj = (HERE / "RefCapture" / "RefCapture.csproj").resolve()
     out = work / "bin"
     cmd = [str(dotnet), "build", str(proj), "-c", "Release", "-nologo", "-m:6", f"-p:GameManaged={managed}",
            f"-p:BaseIntermediateOutputPath={work / 'obj'}\\", "-o", str(out)]
@@ -412,7 +426,10 @@ def build(dotnet, managed, work):
     if r.returncode != 0:
         print(r.stdout[-4000:], r.stderr[-2000:])
         sys.exit("RefCapture build failed")
-    return out / "RefCapture.dll"
+    dll = (out / "RefCapture.dll").resolve()
+    if not dll.is_file():
+        sys.exit(f"RefCapture build succeeded but {dll} is missing")
+    return dll
 
 
 # ------------------------------------------------------------------------------------------------ main
@@ -456,15 +473,25 @@ def main():
     ap.add_argument("--dotnet")
     ap.add_argument("--work", type=Path, default=REPO / "work" / "reference-capture")
     a = ap.parse_args()
+    # Resolve every path handed to the game or build: Rubinite.exe runs with cwd=game, so a relative
+    # --doorstop-target-assembly or RUBINITE_REFCAP path fails to load RefCapture (leaving the game unmuted).
+    a.work = a.work.resolve()
+    a.out = a.out.resolve()
+    if a.route:
+        a.route = str(Path(a.route).resolve())
+    if a.calls:
+        a.calls = str(Path(a.calls).resolve())
+    if a.radical_log:
+        a.radical_log = str(Path(a.radical_log).resolve())
     if a.pace is None:
         a.pace = a.fps
     elif a.pace != a.fps and a.pace > 0:
         print(f"warning: --pace {a.pace} != --fps {a.fps}: unscaled time runs at {a.fps / a.pace:.2f}x the game's "
               "time, so fades and UI tweens on it won't line up with Radical", file=sys.stderr)
 
-    game = game_dir(a.game)
-    exe = game / "Rubinite.exe"
-    managed = game / "Rubinite_Data" / "Managed"
+    game = game_dir(a.game).resolve()
+    exe = (game / "Rubinite.exe").resolve()
+    managed = (game / "Rubinite_Data" / "Managed").resolve()
     if not exe.is_file() or not (managed / "Assembly-CSharp.dll").is_file():
         sys.exit(f"{game} isn't a Rubinite install")
     if not (game / "winhttp.dll").is_file():
@@ -495,11 +522,13 @@ def main():
     if data_dir.is_dir():
         shutil.copytree(data_dir, backup)
 
+    plan_path = (run_dir / "plan.txt").resolve()
+    player_log = (run_dir / "player.log").resolve()
     argv = [str(exe), "--doorstop-enabled", "true", "--doorstop-target-assembly", str(dll),
             "--doorstop-redirect-output-log", "false",
             "-screen-fullscreen", "0", "-popupwindow", "-screen-width", str(a.width), "-screen-height", str(a.height),
-            "-logFile", str(run_dir / "player.log")]
-    env = dict(os.environ, RUBINITE_REFCAP=str(run_dir / "plan.txt"))
+            "-logFile", str(player_log)]
+    env = dict(os.environ, RUBINITE_REFCAP=str(plan_path))
     env.pop("SteamOverlayGameId", None)
     if app_id:
         # As Steam starts its games: SteamAPI_RestartAppIfNecessary then never asks the client to relaunch the game
@@ -508,15 +537,17 @@ def main():
     print(f"run: {run_dir}", flush=True)
     t0 = time.time()
     code = None
+    mute_failed = False
     foreign, ours = set(), None
     try:
         with hidden_launch.HiddenProcess(argv, game, env=env, idle=a.idle) as proc:
             ours = proc.pid
             print(f"Rubinite pid {proc.pid} on a hidden desktop", flush=True)
-            log = run_dir / "refcap.log"
+            log = (run_dir / "refcap.log").resolve()
             seen = 0
+            muted = False
             while code is None and time.time() - t0 < a.timeout:
-                code = proc.wait(5)
+                code = proc.wait(0.5 if not muted else 5)
                 for pid in rubinite_pids():
                     if pid != proc.pid and pid not in foreign:
                         foreign.add(pid)
@@ -528,7 +559,16 @@ def main():
                         if " shot " in line or "scene loaded" in line or "quit" in line or "fail" in line:
                             print("  " + line, flush=True)
                     seen = len(lines)
-            if code is None:
+                if not muted and has_mute_confirmation(log, player_log):
+                    muted = True
+                    print(f"  RefCapture mute confirmed after {time.time() - t0:.1f} s", flush=True)
+                if not muted and code is None and time.time() - t0 >= MUTE_WATCHDOG_S:
+                    mute_failed = True
+                    print(f"ERROR: RefCapture mute line ('FMOD setOutput ... -> NOSOUND' / 'master muted') "
+                          f"did not appear within {MUTE_WATCHDOG_S:.0f} s (RefCapture may have failed to load): "
+                          f"killing Rubinite pid {proc.pid}", file=sys.stderr, flush=True)
+                    break
+            if code is None and not mute_failed:
                 print(f"timeout after {a.timeout:.0f} s: killing the game", flush=True)
     finally:
         for pid in rubinite_pids():
@@ -611,6 +651,8 @@ def main():
         shutil.copytree(sandbox, kept, dirs_exist_ok=True)
         print(f"saves kept: {kept}")
     shutil.rmtree(sandbox, ignore_errors=True)
+    if mute_failed:
+        return 2
     return 0 if copied else 1
 
 
