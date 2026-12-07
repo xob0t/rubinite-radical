@@ -1,16 +1,19 @@
 // PS Vita Low-preset cosmetic pruning & ParkCosmeticScripts for Rubinite on Radical (C# 5, zero reflection, Vita-only defaults).
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
-//   - tools/downgrade/compat/Low.cs   (light-flat, masks, glow, ambient, particles)
+//   - tools/downgrade/compat/Low.cs   (independently switchable parts: lighting-flat, ui-fold, aim, shadows/masks, glow, ambient, particles, grass)
 //   - tools/downgrade/compat/Perf8.cs (ParkCosmeticScripts: EyeMoveController, MoveOnWaterFX)
 //
-// Visual-only cuts: actors, attacks, hazards and their telegraphs, hit effects, grass (owned by ShareGrass),
-// FocusAiming cue, HUD/UICamera, and TitleMenu stay untouched by default. PC defaults are all OFF (zero hooks,
-// zero tracking, zero runner).
+// Visual-only cuts: actors, attacks, hazards and their telegraphs, hit effects, game lighting (LightMaskCamera),
+// grass (owned by ShareGrass), FocusAiming cue, HUD/UICamera grading, and TitleMenu stay untouched by default.
+// PC defaults are all OFF (zero hooks, zero tracking, zero runner).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= light-flat,masks,glow,ambient,particles); PC: "off"
-//                                            Parts: one-camera, one-camera-flat, light-flat, light-off, ui, aim, masks,
-//                                                   grass, glow, ambient, particles
+//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= shadows,glow,ambient,particles); PC: "off"
+//                                            Independently switchable parts:
+//                                              light-flat / lighting-flat / lighting (opt-in flat LUT + LightMask off),
+//                                              light-off, ui / ui-fold (opt-in), aim (opt-in),
+//                                              masks / shadows, glow, ambient, particles, grass (opt-in),
+//                                              one-camera, one-camera-flat
 //   RUBINITE_LOW_FLAT      = 0..1            Flat darkness LUT mask share for light-flat (default 0.5)
 //   RUBINITE_LOW_SHARE     = 0.05..1         Particle max/emission multiplier for decorative allowlist (default 0.5)
 //   RUBINITE_LOW_DUMP_GLOW = 1|0             Log full hierarchy path of every hidden glow renderer (default 0)

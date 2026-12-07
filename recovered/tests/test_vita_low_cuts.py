@@ -44,8 +44,8 @@ static class VitaLowCutsUnitDriver
         Assert(vitaDef == "on", "Vita default must be on, got " + vitaDef);
         VitaLowCuts.PresetConfig vitaCfg;
         Assert(VitaLowCuts.TryParsePreset(vitaDef, out vitaCfg), "Parse Vita default");
-        Assert(vitaCfg.Light == "flat", "Vita default light-flat");
-        Assert(vitaCfg.MaskCams, "Vita default masks");
+        Assert(vitaCfg.Light == "game", "Vita default must keep game lighting (light-flat is opt-in)");
+        Assert(vitaCfg.MaskCams, "Vita default shadows/masks");
         Assert(vitaCfg.Glow, "Vita default glow");
         Assert(vitaCfg.Ambient, "Vita default ambient");
         Assert(vitaCfg.Particles, "Vita default particles");
@@ -59,7 +59,12 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("0", out cfg) && cfg.PartsText == "off" && !VitaLowCuts.NeedsHook(cfg, null, null), "0 -> off");
         Assert(VitaLowCuts.TryParsePreset("false", out cfg) && cfg.PartsText == "off", "false -> off");
         Assert(VitaLowCuts.TryParsePreset("game", out cfg) && cfg.PartsText == "off", "game -> off");
-        Assert(VitaLowCuts.TryParsePreset("1", out cfg) && cfg.Light == "flat" && !cfg.Ui && !cfg.Aim && !cfg.Grass, "1 -> on");
+        Assert(VitaLowCuts.TryParsePreset("1", out cfg) && cfg.Light == "game" && cfg.MaskCams && cfg.Glow && cfg.Ambient && cfg.Particles && !cfg.Ui && !cfg.Aim && !cfg.Grass, "1 -> on");
+        Assert(VitaLowCuts.TryParsePreset("light-flat", out cfg) && cfg.Light == "flat" && !cfg.Ui && !cfg.Aim && !cfg.MaskCams && !cfg.Glow, "opt-in light-flat");
+        Assert(VitaLowCuts.TryParsePreset("lighting-flat", out cfg) && cfg.Light == "flat", "alias lighting-flat");
+        Assert(VitaLowCuts.TryParsePreset("lighting", out cfg) && cfg.Light == "flat", "alias lighting");
+        Assert(VitaLowCuts.TryParsePreset("ui-fold", out cfg) && cfg.Ui && cfg.Light == "game", "alias ui-fold");
+        Assert(VitaLowCuts.TryParsePreset("shadows", out cfg) && cfg.MaskCams && cfg.Light == "game", "alias shadows");
         Assert(VitaLowCuts.TryParsePreset("one_camera_flat", out cfg) && cfg.Light == "flat" && cfg.Ui && cfg.Aim && cfg.MaskCams, "explicit one_camera_flat");
         Assert(VitaLowCuts.TryParsePreset("one-camera", out cfg) && cfg.Light == "off" && cfg.Ui && cfg.Aim && cfg.MaskCams, "explicit one-camera");
         Assert(VitaLowCuts.TryParsePreset("grass,glow", out cfg) && cfg.Grass && cfg.Glow && !cfg.Particles && cfg.Light == "game", "explicit grass,glow");

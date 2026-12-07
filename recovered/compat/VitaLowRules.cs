@@ -9,7 +9,7 @@ namespace RubCompat
     {
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
-        public const string LowDefault = "light-flat,masks,glow,ambient,particles";
+        public const string LowDefault = "shadows,glow,ambient,particles";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -58,11 +58,15 @@ namespace RubCompat
                         case "glow": cfg.Glow = true; break;
                         case "ambient": cfg.Ambient = true; break;
                         case "particles": cfg.Particles = true; break;
-                        case "light-flat": cfg.Light = "flat"; break;
+                        case "light-flat":
+                        case "lighting-flat":
+                        case "lighting": cfg.Light = "flat"; break;
                         case "light-off": cfg.Light = "off"; break;
-                        case "ui": cfg.Ui = true; break;
+                        case "ui":
+                        case "ui-fold": cfg.Ui = true; break;
                         case "aim": cfg.Aim = true; break;
-                        case "masks": cfg.MaskCams = true; break;
+                        case "masks":
+                        case "shadows": cfg.MaskCams = true; break;
                         default: return false;
                     }
                 }
