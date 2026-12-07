@@ -1,7 +1,14 @@
-// BlendModes/SpriteDefault/Grab, pass 1, every blend mode without a program of its own in this manifest: the sprite
-// as a normal blend draws it (texture times colour, straight alpha). A stand-in for the long tail until Radical has
-// GrabPass; the log names the program each variant compiles with.
+// BlendModes/*/Grab*, pass 1, lightening and other modes without a dedicated program: normal
+// straight-alpha blend as a stand-in until GXM supports GrabPass, with alpha < 0.01 discard
+// matching DXBC (required for stencil-writing UI masks).
 uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
 float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
-    return tex2D(_MainTex, texcoord) * color;
+    float4 c = tex2D(_MainTex, texcoord) * color * _Color;
+    if (c.a - 0.01 < 0.0) discard;
+    return c;
 }

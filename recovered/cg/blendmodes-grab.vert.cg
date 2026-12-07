@@ -1,11 +1,16 @@
-// BlendModes/SpriteDefault/Grab, pass 1, vertex program (the game's DXBC): the vertex colour times _Color, the UV, and
-// the clip position again (TEXCOORD1) for the grab texture's screen UV. PIXELSNAP_ON snaps to pixels.
+// BlendModes/*/Grab*, pass 1, vertex program (the game's DXBC): the vertex colour times _Color (if present),
+// the UV (through _MainTex_ST if present), and clip position again (TEXCOORD1). PIXELSNAP_ON snaps to pixels.
 uniform float4 unity_ObjectToWorld[4];
 uniform float4 unity_MatrixVP[4];
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
 #define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#else
+#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
 #endif
 #if defined(PIXELSNAP_ON) && defined(HAS__ScreenParams)
 uniform float4 _ScreenParams;
@@ -28,5 +33,5 @@ void main(float3 position : POSITION, float4 color : COLOR, float2 texcoord : TE
     o_position = c;
     o_screen = c;
     o_color = color * _Color;
-    o_texcoord = texcoord;
+    o_texcoord = texcoord * _MainTex_ST.xy + _MainTex_ST.zw;
 }

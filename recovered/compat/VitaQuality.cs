@@ -10,7 +10,9 @@
 //   RUBINITE_PC_SETTINGS     = 0|1                   0: hide PC-only menu rows & force VSync (Vita default); 1: show all (PC default)
 //   RUBINITE_RT_CAP          = 1|0                   1: scale >screen RenderTexture assets on load (Vita default); 0: off (PC default)
 //   RUBINITE_RT_HALF         = 1|0                   1: cap mask RenderTextures at <= 0.5x screen (Vita default); 0: off (PC default)
-//   RUBINITE_QUALITY_AB      = <mode>:<seconds>      Optional in-session A-B-B-A toggler (quality, rt-cap, all) for console benchmarks
+//   RUBINITE_RT_DUMP         = 1|0                   1: log RenderTexture inventory on scene load (default 0)
+//   RUBINITE_QUALITY_BENCH   = 1|0                   Explicit opt-in gate for benchmark warp/A-B/quit harness (default 0)
+//   RUBINITE_QUALITY_AB      = <mode>:<seconds>      Optional in-session A-B-B-A toggler (quality, rt-cap, all; requires BENCH=1)
 
 using System;
 using System.Collections.Generic;
@@ -124,30 +126,33 @@ namespace RubCompat
             s_HidePcSettings = !showPcSettings;
             s_RtCap = ParseBool(GetEnv("RUBINITE_RT_CAP", "RADICAL_GAME_RT_CAP"), s_IsVita);
             s_HalfMasks = ParseBool(GetEnv("RUBINITE_RT_HALF", "RADICAL_GAME_RT_HALF"), s_IsVita);
-            s_RtDump = ParseBool(GetEnv("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP"), false) ||
-                       ParseBool(Environment.GetEnvironmentVariable("RADICAL_MEM_LOG"), false);
+            s_RtDump = ParseBool(GetEnv("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP"), false);
 
-            string ab = GetEnv("RUBINITE_QUALITY_AB", "RADICAL_GAME_QUALITY_AB");
-            if (!string.IsNullOrEmpty(ab))
+            bool benchEnabled = ParseBool(GetEnv("RUBINITE_QUALITY_BENCH", "RADICAL_GAME_QUALITY_BENCH"), false);
+            if (benchEnabled)
             {
-                string[] parts = ab.Split(':');
-                s_AbMode = parts[0].Trim().ToLowerInvariant();
-                float secs = 15f;
-                if (parts.Length >= 2)
+                string ab = GetEnv("RUBINITE_QUALITY_AB", "RADICAL_GAME_QUALITY_AB");
+                if (!string.IsNullOrEmpty(ab))
                 {
-                    float parsed;
-                    if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= 3f)
-                        secs = parsed;
+                    string[] parts = ab.Split(':');
+                    s_AbMode = parts[0].Trim().ToLowerInvariant();
+                    float secs = 15f;
+                    if (parts.Length >= 2)
+                    {
+                        float parsed;
+                        if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= 3f)
+                            secs = parsed;
+                    }
+                    s_AbSegSeconds = secs;
                 }
-                s_AbSegSeconds = secs;
+                s_WarpScene = GetEnv("RUBINITE_WARP_SCENE", "RADICAL_GAME_WARP_SCENE");
+                string quitAfterRaw = GetEnv("RUBINITE_WARP_QUIT_AFTER", "RADICAL_GAME_WARP_QUIT_AFTER");
+                int quitAfter;
+                if (!string.IsNullOrEmpty(quitAfterRaw) &&
+                    int.TryParse(quitAfterRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out quitAfter) &&
+                    quitAfter > 0)
+                    s_WarpQuitAfter = quitAfter;
             }
-            s_WarpScene = GetEnv("RUBINITE_WARP_SCENE", "RADICAL_GAME_WARP_SCENE");
-            string quitAfterRaw = GetEnv("RUBINITE_WARP_QUIT_AFTER", "RADICAL_GAME_WARP_QUIT_AFTER");
-            int quitAfter;
-            if (!string.IsNullOrEmpty(quitAfterRaw) &&
-                int.TryParse(quitAfterRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out quitAfter) &&
-                quitAfter > 0)
-                s_WarpQuitAfter = quitAfter;
             if ((!string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene) || s_WarpQuitAfter > 0 || s_RtDump) && !s_BeforeRenderHooked)
             {
                 s_BeforeRenderHooked = true;
@@ -156,7 +161,8 @@ namespace RubCompat
                 host.AddComponent<AbRunner>();
             }
 
-            SceneManager.sceneLoaded += OnSceneLoaded;
+            if (s_RtCap || !string.IsNullOrEmpty(s_AbMode) || s_RtDump)
+                SceneManager.sceneLoaded += OnSceneLoaded;
 
             Debug.Log(
                 "RubCompat.VitaQuality: target=" + target +
@@ -180,7 +186,8 @@ namespace RubCompat
         public static void Install()
         {
             EnsureInit();
-            ApplyRenderTextureScaling("Startup");
+            if (s_RtCap || s_RtDump)
+                ApplyRenderTextureScaling("Startup");
         }
 
         // Called by GraphicData.SetDefault(): Low (2) on Vita, High (0) on PC.
@@ -258,12 +265,61 @@ namespace RubCompat
             return !string.IsNullOrEmpty(name) && name.IndexOf("Lut", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        // Scales oversized fixed-size RenderTexture assets (e.g. 1920x1080 masks/fog/poison/slice RTs)
+        static void ClearRenderTexture(RenderTexture rt)
+        {
+            RenderTexture prev = RenderTexture.active;
+            RenderTexture.active = rt;
+            GL.Clear(true, true, Color.clear);
+            RenderTexture.active = prev;
+        }
+
+        static HashSet<int> CollectResizerOwnedRtIds()
+        {
+            HashSet<int> owned = null;
+            RenderTextureResizeWithScreen[] resizers;
+            try { resizers = Resources.FindObjectsOfTypeAll<RenderTextureResizeWithScreen>(); }
+            catch { return null; }
+            if (resizers == null || resizers.Length == 0) return null;
+            for (int i = 0; i < resizers.Length; i++)
+            {
+                RenderTextureResizeWithScreen r = resizers[i];
+                if (r == null || r.rt == null) continue;
+                if (owned == null) owned = new HashSet<int>();
+                owned.Add(r.rt.GetInstanceID());
+            }
+            return owned;
+        }
+
+        static void RefreshResizers()
+        {
+            RenderTextureResizeWithScreen[] resizers;
+            try { resizers = Resources.FindObjectsOfTypeAll<RenderTextureResizeWithScreen>(); }
+            catch { return; }
+            if (resizers == null) return;
+            for (int i = 0; i < resizers.Length; i++)
+            {
+                RenderTextureResizeWithScreen r = resizers[i];
+                if (r != null && r.isActiveAndEnabled && r.rt != null)
+                {
+                    try { r.ApplySizeNow(); }
+                    catch { }
+                }
+            }
+        }
+
+        // Scales oversized fixed-size RenderTexture assets (e.g. 1920x1080 fog/poison/slice RTs)
         // before GXM ever allocates GPU memory for them. Unused RTs stay uncreated (0 bytes GPU memory).
-        // Never touches 1024x32 color-grading LUT strips (BlendCacheLut / MidBlendLut).
+        // Returns immediately when s_RtCap is off (zero FindObjectsOfTypeAll scans on PC).
+        // Skips RTs owned by RenderTextureResizeWithScreen (MaskScale already sizes them cleanly)
+        // and never touches 1024x32 color-grading LUT strips (BlendCacheLut / MidBlendLut).
         public static void ApplyRenderTextureScaling(string sceneName)
         {
             EnsureInit();
+            if (!s_RtCap && string.IsNullOrEmpty(s_AbMode))
+            {
+                if (s_RtDump) DumpRenderTextures(sceneName);
+                return;
+            }
             int sw = Screen.width;
             int sh = Screen.height;
             if (sw <= 0 || sh <= 0) return;
@@ -273,6 +329,7 @@ namespace RubCompat
             catch { return; }
             if (all == null || all.Length == 0) return;
 
+            HashSet<int> resizerOwned = CollectResizerOwnedRtIds();
             float qScale = CurrentRenderScale();
             int resized = 0;
             for (int i = 0; i < all.Length; i++)
@@ -280,6 +337,7 @@ namespace RubCompat
                 RenderTexture rt = all[i];
                 if (rt == null || IsLutRt(rt)) continue;
                 int id = rt.GetInstanceID();
+                if (resizerOwned != null && resizerOwned.Contains(id)) continue;
                 RtOrigSize orig;
                 if (!s_RtOrig.TryGetValue(id, out orig))
                 {
@@ -315,12 +373,19 @@ namespace RubCompat
                             th = Mathf.Max(1, Mathf.RoundToInt(th * fit));
                         }
                     }
-                    // Scale screen-space masks and tutorial preview RT by quality / <= 0.5x.
-                    if (IsHalfMask(rt))
+                    // Keep FoucsTutorial preview readable at 0.5x (360x240) regardless of quality level;
+                    // scale other screen-space masks by quality / <= 0.5x.
+                    if (string.Equals(rt.name, "FoucsTutorial", StringComparison.Ordinal))
+                    {
+                        if (s_HalfMasks)
+                        {
+                            tw = Mathf.Max(1, Mathf.RoundToInt(tw * 0.5f));
+                            th = Mathf.Max(1, Mathf.RoundToInt(th * 0.5f));
+                        }
+                    }
+                    else if (IsHalfMask(rt))
                     {
                         float maskMult = s_HalfMasks ? Mathf.Min(qScale, 0.5f) : qScale;
-                        if (string.Equals(rt.name, "FoucsTutorial", StringComparison.Ordinal))
-                            maskMult = Mathf.Min(maskMult, 0.5f);
                         tw = Mathf.Max(1, Mathf.RoundToInt(tw * maskMult));
                         th = Mathf.Max(1, Mathf.RoundToInt(th * maskMult));
                     }
@@ -346,7 +411,11 @@ namespace RubCompat
                         rt.graphicsFormat = targetColor;
                     if (curDesc.depthStencilFormat != targetDepth)
                         rt.depthStencilFormat = targetDepth;
-                    if (wasCreated) rt.Create();
+                    if (wasCreated)
+                    {
+                        rt.Create();
+                        ClearRenderTexture(rt);
+                    }
                     resized++;
                     Debug.Log("RUB_RT [" + sceneName + "] " + rt.name + ": " + prevW + "x" + prevH + " -> " + tw + "x" + th +
                         " color=" + targetColor + " depth=" + targetDepth + " (wasCreated=" + (wasCreated ? "1" : "0") + ")");
@@ -518,6 +587,7 @@ namespace RubCompat
                     s_QualityOverride = isB ? 2 : 0;
                 }
                 ApplyRenderTextureScaling(s_AbScene + ":AB" + seg);
+                RefreshResizers();
                 Debug.Log("RUB_QUAL_AB_START seg=" + seg + " side=" + (isB ? "B(LOW)" : "A(HIGH)") +
                     " scene=" + s_AbScene + " frame=" + Time.frameCount +
                     " quality=" + QualityName(s_QualityOverride) + " rt_cap=" + (s_RtCap ? "1" : "0") + " rt_half=" + (s_HalfMasks ? "1" : "0"));

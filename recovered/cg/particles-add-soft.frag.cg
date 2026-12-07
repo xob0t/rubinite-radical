@@ -1,0 +1,8 @@
+// Legacy Shaders/Particles/Additive (Soft) fragment program (from the game's DXBC):
+// premultiplies colour by alpha for Blend One OneMinusSrcColor soft additive blending.
+uniform sampler2D _MainTex;
+
+float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0) : COLOR {
+    float4 c = tex2D(_MainTex, texcoord) * color;
+    return float4(c.rgb * c.a, c.a);
+}

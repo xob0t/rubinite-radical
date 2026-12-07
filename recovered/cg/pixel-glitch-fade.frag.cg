@@ -1,0 +1,71 @@
+// Shader Graphs/PixlelGlitchFade fragment program (adapted from the game's DXBC for SGX543):
+// pixelated Voronoi cell glitch alpha dissolve combined with a radial sphere mask.
+// Replaces Unity's 3x3 integer-XOR + sincos Voronoi with a pure-ALU cell hash and squared
+// distance comparisons to avoid SFU trig/sqrt overhead on SGX543.
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__TimeFloat
+uniform float _TimeFloat;
+#else
+#define _TimeFloat 5.0
+#endif
+#ifdef HAS__PixelScale
+uniform float2 _PixelScale;
+#else
+#define _PixelScale float2(1.0, 1.0)
+#endif
+#ifdef HAS__PixelAmount
+uniform float _PixelAmount;
+#else
+#define _PixelAmount 10.0
+#endif
+#ifdef HAS__SphereMaskRadius
+uniform float _SphereMaskRadius;
+#else
+#define _SphereMaskRadius 2.16
+#endif
+uniform sampler2D _MainTex;
+
+float2 hash22(float2 p) {
+    float2 q = frac(p * float2(0.1031, 0.1030));
+    q += dot(q, q.yx + 33.33);
+    return frac((q.xx + q.yx) * q.xy);
+}
+
+// Pure-ALU triangle wave approximating 0.5 * sin(2*pi*x) + 0.5 in [0, 1].
+float2 tri_wave(float2 x) {
+    float2 f = abs(frac(x) * 2.0 - 1.0);
+    return f * f * (3.0 - 2.0 * f);
+}
+
+float4 main(float4 uv : TEXCOORD0) : COLOR {
+    float4 c = tex2D(_MainTex, uv.xy);
+    float pa = max(_PixelAmount, 1.0);
+    float2 p = (floor(uv.xy * pa) / pa) * _PixelScale * 5.0;
+    float2 g = floor(p);
+    float2 f = frac(p);
+    float ang = _Time.y * _TimeFloat * 0.15915494;
+
+    float minD2 = 8.0;
+    float cellVal = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float2 lattice = float2((float)x, (float)y);
+            float2 h = hash22(g + lattice);
+            float2 off = tri_wave(h * ang + float2(0.0, 0.25));
+            float2 d = lattice + off - f;
+            float d2 = dot(d, d);
+            if (d2 < minD2) {
+                minD2 = d2;
+                cellVal = off.x;
+            }
+        }
+    }
+
+    float rad = length(uv.xy - float2(0.25, 0.85)) * _SphereMaskRadius * 6.283185;
+    float mask = min(max(rad, cellVal * 2.0), 1.0);
+    return float4(c.rgb, c.a * mask);
+}

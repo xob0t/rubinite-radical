@@ -1,0 +1,47 @@
+// Shader Graphs/WaterReflection pass 0 fragment program (SGX543-friendly adaptation of the game's DXBC):
+// 3-octave pure-ALU 1D/2D value noise horizontal ripple scaled by saturate(uv.y - _SlicePos.y / _TextureSize.y) * 0.5.
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__SliceSize
+uniform float2 _SliceSize;
+#else
+#define _SliceSize float2(100.0, 100.0)
+#endif
+#ifdef HAS__TextureSize
+uniform float2 _TextureSize;
+#else
+#define _TextureSize float2(105.0, 156.0)
+#endif
+#ifdef HAS__SlicePos
+uniform float2 _SlicePos;
+#else
+#define _SlicePos float2(0.0, 104.0)
+#endif
+
+float vnoise1d(float p) {
+    float i = floor(p);
+    float f = frac(p);
+    float u = f * f * (3.0 - 2.0 * f);
+    float2 ix = frac((i + float2(0.0, 1.0)) * 0.00390625);
+    float2 bx = frac(ix * 37.719 + 0.173);
+    float2 h = frac(bx * (bx * 19.31 + 11.17));
+    return lerp(h.x, h.y, u);
+}
+
+float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+    float2 uv = texcoord.xy;
+    float s = uv.y * (100.0 / max(_SliceSize.y, 1.0)) + _Time.y * 0.1;
+    float n = vnoise1d(s * 10.0) * 0.5 + vnoise1d(s * 20.0) * 0.25 + vnoise1d(s * 40.0) * 0.125;
+    float mask = saturate(uv.y - _SlicePos.y / max(_TextureSize.y, 1.0));
+    float dx = (n - 0.5) * mask * 0.5;
+    return tex2D(_MainTex, float2(uv.x + dx, uv.y)) * _Color;
+}

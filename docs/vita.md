@@ -16,7 +16,8 @@ Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
 # the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 and generates LiveArea art for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
-# standalone LiveArea generation or injection into an already-built VPK:
+# standalone LiveArea generation or injection into an already-built VPK
+# (also needed after `colab_build.py vita`, which bypasses `recovered/build.py`):
 RADICAL_ROOT=<radical> python -I tools/rubinite_livearea.py [--pack-vpk work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk]
 # run on Vita3K (instance 44 by default), holding the Data and typetrees versions stage.request names
 RADICAL_ROOT=<radical> python -I scripts/vita/run.py --frames 1000 --seconds 420 \
@@ -224,26 +225,46 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Sprites/SpriteHDR` | Sprites/Default's behaviour (the DXBC is the same) |
 | `Shader Graphs/ColorGradient` | the gradient along `_Direction`, `_Tilling`/1000, `_Offset`, `_PixelStep` steps (the light shafts) |
 | `Shader Graphs/SecondMaskEmission` | `_Color` (linear to sRGB) times `_EmissionTex`, plus `_ThirdColor` times `_ThirdEmissionTex` when `_SecondTex` is on |
-| `AllIn1SpriteShader` `DISTORT_ON` (`ATLAS_ON`) | the distortion texture scrolled by `_Time`, offsetting the sprite's UV, plus `GREYSCALE_ON`, `HITEFFECT_ON`, `OUTBASE_ON`/`ONLYOUTLINE_ON`, `FADE_ON` (with `ATLAS_ON` and distorted UV), and `GLOW_ON` |
-| `BlendModes/SpriteDefault/Grab` pass 1 `BMDarken` | black at the sprite's alpha: Radical has no GrabPass, so on PC the DXBC reads `_GrabTexture` as 0 too |
-| `Hidden/Amplify Color/Mask` passes 0, 2, 18, 20 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap), Standard (trilinear blue slice) and Mobile, with `_Exposure` on HDR passes 2/20 |
-| `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), Standard and Mobile |
-| `Shader Graphs/WaterShader` pass 0 | SGX543-friendly procedural caustics (periodic pure-ALU value noise with per-vertex fader noise and wrapped `_Time.y`) + `_Specular*` sparkle layer + 4-tap `_MainTex.r` × `_FoamTexture` shoreline foam over `_MainColour` and `_MainTex` tile mask |
-| `Shader Graphs/Fire` pass 0 | procedural pixel-art campfire flame (3-octave periodic pure-ALU value noise with screen-position phase, ellipse+circle SDF with analytic `fwidth` AA, 3-band brightness, linear-to-sRGB `_Color`) |
-| `2DxFX_Extra_Shaders/ColorOnly` pass 0 | lerps sampled RGB toward `_FillColor_Color_1.rgb` by `_FillColor_Color_1.a`, scales alpha by `_SpriteFade`, and multiplies by vertex colour (character silhouettes for `LightMaskCamera` / `MaskCamera`) |
+| `Shader Graphs/MaskEmission` pass 0 | `_MainTex` plus `_EmissionTex.r` times linear-to-sRGB `_Color` times `_EmissionValue`, alpha scaled by `_Opacity` |
+| `Shader Graphs/WaterShader` pass 0 | SGX543-friendly procedural caustics (periodic pure-ALU value noise with per-vertex fader noise and wrapped `_Time.y`) + highlight + direct shore foam (`tile.a * tile.r`) in half precision (3 texture taps, down from 8; deliberate Vita cut omitting the 5-tap textured foam blur `_FoamBlurAmount` and second specular sparkle noise pass `_SpecularColour`) |
+| `Shader Graphs/WaterCaustic`, `UI_WaterCaustic` pass 0 | loop-free 2-layer counter-scrolled cellular caustics over `_Color` (SGX543 simplification: replaces Unity's 9-cell Voronoi loop with `min()` of two rotated cell grids, zero loops/trig/`sqrt`, 4096 s time wrap) |
+| `Shader Graphs/WaterReflection` pass 0 | horizontally rippled `_MainTex` reflection over `_MaskTex` / `_WaveTex` (SGX543 simplification: 3-octave periodic pure-ALU value noise instead of Unity's integer-XOR noise) |
+| `Shader Graphs/ShadowInWaterShader`, `PoisonGroundShader`, `FogShader 1` pass 0 | `_Tex` masked by `_MaskTex.r` (`* _Tex.a`, `* _Tex.b`, or `1 - _MaskTex.r`) |
+| `Shader Graphs/Fire`, `Fire_BakedNoise` pass 0 | procedural pixel-art campfire flame (`Fire`: 2-octave periodic pure-ALU value noise, fixed-width SDF mask AA without `ddx`/`ddy`, branchless `lin_to_srgb` gamma hoisted on uniform `_Color`, half-precision output; `Fire_BakedNoise`: `_NoiseTex` lookup) |
+| `Shader Graphs/SaveSlot_FrameEffect_NGPlus` pass 0 | NG+ save-slot frame flame with 2-octave periodic pure-ALU value noise, alpha clip at 0.5, optional `UNITY_UI_CLIP_RECT`, and premultiplied UI output |
+| `Shader Graphs/TrailShader` pass 0 | animated noise-dissolved weapon/dash trail (SGX543 simplification: 3-octave periodic pure-ALU value noise replacing integer-XOR noise) |
+| `Shader Graphs/SpriteDissolve` pass 0 | noise-driven dissolve with glowing edge (SGX543 simplification: 3-octave periodic pure-ALU value noise) |
+| `Shader Graphs/AxisMove`, `SliceScreenFX`, `DottedLine`, `Tentacle`, `BlinkScreenEffect` pass 0 | exact translations of each Shader Graph's DXBC (UV-scrolled sprites, slash-line screen flash, SDF dashed bar/tentacle mask, eye-blink vignette) |
+| `Shader Graphs/PixlelGlitchFade` pass 0 | pixelated Voronoi cell dissolve + radial sphere mask (SGX543 simplification: pure-ALU 3x3 Voronoi hash + triangle wave + squared distance) |
+| `Shader Graphs/SpriteBlur` pass 0 | 5-tap sprite blur (centre + 4 diagonals) scaled by `100 / _Size * _Float` in half precision, tinted by `_Color` |
+| `2DxFX_Extra_Shaders/ColorOnly` pass 0 | half-precision lerp of sampled RGB toward `_FillColor_Color_1.rgb` by `_FillColor_Color_1.a`, alpha × `_SpriteFade`, times vertex colour (character silhouettes for `LightMaskCamera` / `MaskCamera`) |
+| `2DxFX_Extra_Shaders/DoodleDraw`, `Brightness`, `LiquidWave`, `Distortion`, `RoarDistortion` pass 0 | exact translations of each 2DxFX extra shader's DXBC (`DoodleDraw` draws UI dialogue/prompt boxes such as the "Talk" prompt background; `RoarDistortion` samples `_MainTex` directly, not a GrabPass) |
+| `2DxFX/Standard/GrassFX`, `2DxFX/Standard/Liquid`, `2DxFX/AL/Color` pass 0 | wind-swayed foliage (`GrassFX`), liquid ripple (`Liquid`, SGX543 simplification: 2-wave ripple replacing the original 27 `cos()` calls), and lit-sprite colour fill (`AL/Color`) |
 | `Alpha Masked/Sprites Alpha Masked - World Coords`, `Unlit Alpha Masked - World Coords` pass 0 | world-space (or object-space under `_SCREEN_SPACE_UI`) `_AlphaTex` mask multiply for `ToJ.Mask` FocusAiming cone |
-| `Particles/Standard Unlit` pass 1 | vertex-colored unlit particle shader with alpha clip / premultiply / soft-add modes |
-| `Shader Graphs/SpriteBlur` pass 0 | 8-tap sprite blur scaled by `100 / _Size * _Float` and tinted by `_Color` |
+| `UI/Fire` pass 0 | procedural UI flame matching `Shader Graphs/Fire` with 2-octave periodic pure-ALU value noise, vertex-computed screen phase, and optional `UNITY_UI_CLIP_RECT` / `UNITY_UI_ALPHACLIP` |
+| `TextMeshPro/Bitmap` pass 0 | pixel-snapped bitmap glyph rendering (`_FaceTex` RGB × vertex colour, `_MainTex` glyph alpha) with optional `UNITY_UI_CLIP_RECT` / `UNITY_UI_ALPHACLIP` |
+| `Particles/Standard Unlit` pass 1, `Legacy Shaders/Particles/Additive (Soft)`, `Focus/Particles/Alpha Blended (Instanced)` pass 0 | vertex-coloured unlit particles (alpha blend, alpha premultiply, soft additive; `EFFECT_BUMP` draws base particle without GrabPass) |
+| `Hovl/Particles/Blend_CenterGlow`, `Add_CenterGlow`, `AddTrail`, `Blend_TwoSides` pass 0 | multi-texture flow-distorted particles, ribbon trails, and two-sided Fresnel cutout particles |
+| `Custom/TilemapMaskWriter`, `Custom/SpriteMasked` pass 0 | alpha-cutout stencil writer (`ColorMask 0`) and stencil-masked premultiplied sprite with optional 10-slot `CHANGECOLOR_ON` palette swap |
+| `AllIn1SpriteShader` (`AllIn1SpriteShader`, `ScaledTime`, `UiMask`) | `DISTORT_ON` (`ATLAS_ON`) plus `CHROMABERR_ON`, `GREYSCALE_ON`, `COLORRAMP_ON`, `HITEFFECT_ON`, `OUTBASE_ON`/`ONLYOUTLINE_ON`, `GRADIENT_ON`/`GRADIENT2COL_ON`/`RADIALGRADIENT_ON`, `FADE_ON`, and `GLOW_ON` in the exact DXBC evaluation order (`GREYSCALE_ON` and `HITEFFECT_ON` before `GRADIENT_ON`), using `half` colour/blend arithmetic (keeping UV, `pow`, `sqrt`, and fade math in `float`) |
+| `BlendModes/{SpriteDefault, UIDefault, ParticleDefault}/{Grab, GrabShared0..3, UnifiedGrab}` pass 1 | PC reads the real GrabPass (since radical#162), whereas GXM has no mid-frame GrabPass: `BMOverlay` and `BMDarken` discard cleanly (preventing Overlay lights from washing out dark arenas and Darken from painting black boxes over light sprites), `BMMultiply` draws exact grey-sprite darkening (`rgb=0, alpha=a*(1-luma)`), and lightening/other modes draw a normal straight-alpha blend with `alpha < 0.01` discard for stencil masks |
+| `Hidden/Amplify Color/Mask` passes 0, 2, 18, 20 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap), single-tap Mobile LUT in half precision (passes 0/2 routed to Mobile, matching passes 18/20), with `_Exposure` on HDR passes 2/20 |
+| `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), single-tap Mobile LUT in half precision (passes 0/2 routed to Mobile, matching passes 18/20) |
 
-Stand-ins for the long tail, which the log names per variant: AllIn1's other effects draw the base sprite (with
-`GRADIENT_ON` / `GRADIENT2COL_ON` / `RADIALGRADIENT_ON`, `GREYSCALE_ON`, `HITEFFECT_ON`, `OUTBASE_ON` /
-`ONLYOUTLINE_ON`, `FADE_ON`, and `GLOW_ON` implemented), BlendModes' other modes a normal blend, and
-`Hidden/Amplify Color/Mask`'s unused linear/dither/tonemapping passes (odd passes, 6–17, and 24–35) fall back to
-copying the source (`amplify-copy.frag.cg`); `Base`/`Blend`/`MaskBlend`/`ProcessOnly` implement Gamma passes 0, 2, 18,
-and 20 only (dither and tonemapping passes 6+ / 24+ are unused by Rubinite and not compiled). Not ported yet (no
-program: they draw nothing, one warning each at load): `UI/Fire`, `WaterCaustic`,
-`SpriteDissolve`, `SliceScreenFX`, other 2DxFX shaders (`AL/Color`, `Brightness`, `Distortion`, `DoodleDraw`, `LiquidWave`), `TextMeshPro/Bitmap`,
-`DepthMask`/`DepthMaskBlend`, `TrailShader`, `Particles/Standard Surface`, and the shader graphs' ShadowCaster passes (which Radical's UI draws on PC).
+Thirteen Vita fragment shaders (`water`, `fire`, `sprite-blur`, `second-mask-emission`, `sprite`, `color-only`, `particles-unlit`, `allin1-base`, `allin1-distort`, and the four `amplify-{base,blend,mask,maskblend}-lut` Mobile shaders, with passes 0/2 routed to the Mobile LUTs and the four redundant `amplify-*-lut-std` files removed) use `half` colour/blend arithmetic and SGX543MP4+-friendly tap/ALU counts (`1,105` unique pre-compiled GXP jobs, down from `1,113` on `main`, all verified with `SceShaccCg`, 0 errors).
+
+Real PS Vita A-B-B-A (`RADICAL_CG_PROGRAMS` switching between `main` `3278399` and these shaders on the same VPK binary, `radical` `036251a`, `Low` quality, pre-compiled `app0:shader-cache.bin`, 181 steady frames per run):
+- `TutorialSpecialAttackLevel` (full-screen `WaterShader` + campfire `Fire` + `ShadowBlurMaster` + `AllIn1` + `Amplify Color`, A-B-B-A): `work_ms` p50 **`35.42 → 30.48 ms` (`-4.95 ms`, `-14.0%`)**, p95 **`49.76 → 45.06 ms` (`-9.4%`)**, `gpu_wait_ms` p50 **`1.60 → 0.03 ms`**, wall **`47.34 → 42.16 ms` (`21.1 → 23.7 fps`, `+12.3%`)**, 0 errors.
+- `NestlingLevel` (six HDR `CandleFire` + burning `OnFire` horizon + `AllIn1` + `Amplify Color`, A-B-B-A; CPU-bound, `gpu_wait_ms` p50 `0.03 ms`): `work_ms` p50 `46.66 → 46.90 ms` (`+0.5%`), 0 errors.
+- `TitleMenu` (HDR `TitleLogo_ForGlow` `SecondMaskEmission` + `Amplify Color/Mask` + `ColorGradient`; VSync-capped at 60 Hz): `work_ms` p50 `16.40 → 16.39 ms`, wall `16.75 → 16.65 ms` (`59.7 → 60.1 fps`), 0 errors.
+- `BeastLevel` (boss arena + `AllIn1` + `Amplify Color`; CPU-bound, `gpu_wait_ms` p50 `0.03 ms`): `work_ms` p50 `32.34 → 32.28 ms` (`-0.2%`), p95 `64.60 → 59.31 ms` (`-8.2%`), 0 errors.
+
+Stand-ins and deliberately skipped shaders:
+- **Stand-ins:** AllIn1's remaining unimplemented keywords draw the base sprite with the implemented effects above; BlendModes' non-`BMDarken` modes draw as normal blend; `Hidden/Amplify Color/Mask`'s unused linear/dither/tonemapping passes (odd passes, 6–17, and 24–35) fall back to copying the source (`amplify-copy.frag.cg`), while `Base`/`Blend`/`MaskBlend`/`ProcessOnly` implement Gamma passes 0, 2, 18, and 20 only.
+- **Skipped (never visibly drawn or GrabPass-only):**
+  - `Standard` pass 0: only used by 3 placeholder/inactive materials (`defaultMat`, `Default-Material`, `Additive`, e.g. inactive `Dimon_Mesh` in `PrisonCell`), never visibly drawn in 2D gameplay.
+  - `Game/Distortion`, `Game/Distortion_NamedGrab`, `Custom/VignetteBlur`, `Particles/Standard Surface` (`EFFECT_BUMP`): screen-space GrabPass effects (`_GrabTexture`/`_GrabTex`). Radical has no GrabPass, and `Game/Distortion` uses `Blend One Zero`, so compiling it with an unbound `_GrabTexture` would draw solid black quads over effects.
+  - Shader Graph `ShadowCaster` passes (pass 1) and unused `Hidden/Amplify Color/*` linear/dither/tonemapping passes: never rendered during 2D Gamma gameplay (only logged during warmup if queried).
 
 ## Memory
 
@@ -294,24 +315,63 @@ and generated at build time by `tools/rubinite_livearea.py` from Rubinite's SHA-
   `vita` section).
 
 `recovered/build.py --arch armv7` generates `work/livearea/` and passes `--vita-livearea` automatically when building
-the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). For an already-built VPK,
-`python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates and injects the validated LiveArea set atomically.
+the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). Note that Colab `vita`
+builds (`colab_build.py vita`) bypass `recovered/build.py`, so their VPKs do not include LiveArea assets unless injected
+afterwards. For an already-built (or Colab-built) VPK, `python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates
+and injects the validated LiveArea set atomically.
+
+## Vita Switch cuts & mask throttling
+
+`recovered/passes/VitaSwitchCuts.cs` and `recovered/compat/VitaSwitchCuts.cs` restore the six compiled-out `#if UNITY_SWITCH` performance cuts from `Assembly-CSharp` as reflection-free, Vita-only defaults (PC stays unchanged; every switch is overridable with `RUBINITE_*` or `RADICAL_GAME_*`):
+
+- **LightMask every 2nd frame (`RUBINITE_LIGHTMASK_EVERY=2`):** skips alternate `LightMaskCamera.LateUpdate` renders and disables the camera on skipped frames (state tracked per throttled camera).
+- **FocusBar throttle (`RUBINITE_FOCUS_THROTTLE=1`):** updates `FocusBar` UI redraws at reduced cadence.
+- **Cosmetic animator idle sleep (`RUBINITE_IDLE_SLEEP=1`):** sleeps idle cosmetic `Animator`s when outside transitions/motion.
+- **Cosmetic animator half-rate (`RUBINITE_ANIM_HALFRATE=1`):** steps cosmetic `Animator`s every 2nd frame with `2*dt`.
+- **PlagueRoot mask camera throttle (`RUBINITE_MASK_THROTTLE=switch`):** throttles `PlagueRootLevel` secondary mask camera renders.
+- **PlagueRoot caustic disable (`RUBINITE_CAUSTIC_DISABLE=1`):** disables the `PlagueRootLevel` water caustic overlay.
+
+### Real PS Vita console A-B-B-A (`radical` `036251a` + `rubinite-radical` `0b03763`, `444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, `RADICAL_GAME_SWITCH_AB=all:10`, balanced `(seg0+seg3)/2` vs `(seg1+seg2)/2`)
+
+| Scene | A (`OFF`) wall avg | B (`ON`) wall avg | Wall delta | `work_ms` p95 (A → B) | Errors |
+|---|---:|---:|---:|---:|---:|
+| `TutorialLevel` | 50.91 ms (19.8 fps) | **44.46 ms (22.5 fps)** | **-6.45 ms (-12.7%)** | 49.84 → 49.86 ms | 0 |
+| `BeastLevel` | 67.86 ms (15.8 fps) | **58.28 ms (17.5 fps)** | **-9.58 ms (-14.1%)** | **95.69 → 65.82 ms (-31.2%)** | 0 |
+| `PlagueRootLevel` | 17.91 ms (55.8 fps) | **17.27 ms (57.9 fps)** | **-0.64 ms (-3.6%)** | **19.45 → 17.96 ms (-7.7%)** | 0 |
+| `EyesTreeLevel` | 113.22 ms | **108.34 ms** | **-4.88 ms (-4.3%)** | **268.3 → 224.4 ms (-16.4%)** | 0 |
+
+## Vita script & animator cuts
+
+`recovered/passes/VitaScriptCuts.cs` and `recovered/compat/VitaScriptCuts.cs` apply 12 reflection-free, Vita-only script and animator optimizations across `Assembly-CSharp.dll`, `Assembly-CSharp-firstpass.dll`, and `InControl.dll` (adapted from MIT `rubinite-vita`, attributed in `THIRD_PARTY_NOTICES`; PC behavior is unchanged and every cut is overridable via `RUBINITE_*` / `RADICAL_GAME_*`):
+
+- **Input & culling:** `NoKeyboardReads` (unconditionally skips `InControl` keyboard polling when enabled), `RouteSpriteCulling` (disables custom `CullSpriteRenddereByCamera` loops in favor of engine culling).
+- **Script hot spots:** `LighterFocusItems` (`FocusItem` wall-check every 4th frame), `CachedCanvasGraphic` (caches active `Graphic` in `CanvasIdleDisabler`), `ThrottleBlendChecks` (checks blend state every 4th frame), `CacheMaskees` (`ToJ.Mask` re-collects maskees every 30th frame), `ScalerFreeze` (freezes static `CanvasScaler`s until resolution changes), `RouteBurnParticles`, `QuietHiddenIcons`.
+- **Animator idle sleep:** `SleepIdleLavas` (`NestlingLava`), `SleepIdleEyes` (`SmallEye`), `SleepScrubbedHud` (`BossUI` / `PlayerUI` / `BloodDustDisplayWithAnimator`), using Unity 6's `keepAnimatorStateOnDisable` and waking only animators put to sleep by the cut.
+
+### Real PS Vita console A-B-B-A (`radical` `10e21cb` + `rubinite-radical` `b2a1e84`, `444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, `RADICAL_GAME_SCRIPT_AB=all:10`, balanced `(seg0+seg3)/2` vs `(seg1+seg2)/2`, on top of merged `#80` + `#81`)
+
+| Scene | A (`OFF`) wall avg | B (`ON`) wall avg | Wall delta | `work_ms` p50 / p95 (A → B) | Cut errors |
+|---|---:|---:|---:|---:|---:|
+| `TutorialSpecialAttackLevel` | 28.83 ms (34.7 fps) | **27.20 ms (36.8 fps)** | **-1.63 ms (-5.6%)** | 25.74 → 25.72 / 35.03 → 34.87 ms | 0 |
+| `BeastLevel` | 74.93 ms (13.3 fps) | **43.30 ms (23.1 fps)** | **-31.63 ms (-42.2%)** | 32.93 → 36.58 / **74.45 → 49.51 ms (-33.5%)** | 0 |
+| `PlagueRootLevel` (60 Hz VSync) | 17.02 ms (58.8 fps) | 17.27 ms (57.9 fps) | +0.25 ms (+1.5%) | 16.30 → 16.29 / 17.28 → 17.29 ms | 0 |
+| `NestlingLevel` *(seg 0 walk-in; seg 1–3 active)* | seg 3: 55.23 ms (55.77 p50) | seg 1–2: 59.28 ms (**49.78–52.75 p50**) | seg 1–2 p50 **-3.0 to -6.0 ms** vs seg 3 | seg 0–3 pooled: 42.73 → 52.31 (walk-in alias) | 0 |
 
 ## Graphics quality, PC settings cleanup, and RenderTexture caps
 
-`recovered/passes/VitaQuality.cs` and `recovered/compat/VitaQuality.cs` apply four Vita-only defaults (PC stays unchanged; every switch is overridable with `RUBINITE_*` or `RADICAL_GAME_*`):
+`recovered/passes/VitaQuality.cs` and `recovered/compat/VitaQuality.cs` apply three Vita-only defaults (PC stays completely untouched — zero scene-load hooks, zero `FindObjectsOfTypeAll` scans, zero RT resizes; every switch is overridable with `RUBINITE_*` or `RADICAL_GAME_*`):
 
 1. **Default `GraphicQuality = Low (2)` on Vita (`GraphicData.SetDefault`):**
    - In Rubinite's `Assembly-CSharp`, `GraphicQuality` controls only `DataSaver.GetRenderScale()` (`High = 0 -> 1.0`, `Medium = 1 -> 0.5`, `Low = 2 -> 0.25`), consumed by `RenderTextureResizeWithScreen.ApplySize()`.
    - Fresh Vita saves now default to `Low` (`240x136` masks instead of `960x544`) and `FrameRateMode.VSync` (`0`, 60 fps target). Existing console saves with `"graphicQuality": 0` can switch to `Low` in Options -> Graphics or clear `SettingData.json` (or override at runtime via `RUBINITE_GRAPHIC_QUALITY=low`).
 2. **Hide PC-only Graphics menu rows & force VSync (`RUBINITE_PC_SETTINGS=0` on Vita):**
    - Hides the `fullScreen`, `resolution`, and `frameRate` rows in `GraphSettingPaper` and re-lays out the remaining rows (`graphicQuality`, talisman) and navigation, adapted from `rubinite-vita`'s `Menus.cs` (MIT).
-   - Forces `DataSaver.GetFrameRateMode()` to `FrameRateMode.VSync` (`0`, 60 fps).
-   - Guards `DataSaver.ApplyResolution` so it does not call `Screen.SetResolution(1920, 1080)` on Vita (previously inflating `Screen.width/height` to `1920x1080` and causing `RenderTextureResizeWithScreen` to allocate `1920x1080` masks).
+   - Forces `DataSaver.GetFrameRateMode()` to `FrameRateMode.VSync` (`0`, 60 fps). (`radical#331` pins `Screen.width/height` to `960x544` on Vita, so no `ApplyResolution` guard is needed.)
 3. **Cap fixed-size `1920x1080` RenderTexture assets & downgrade HDR/D32 formats (`RUBINITE_RT_CAP=1`, `RUBINITE_RT_HALF=1` on Vita):**
-   - Scales oversized fixed-size RT assets (`1920x1080` -> `960x544`, screen-space masks `<= 0.5x` or quality scale, leaving `1024x32` LUT strips untouched) and converts `R16G16B16A16_SFloat` -> `R8G8B8A8_UNorm` and `D32_SFloat_S8_UInt` -> `D24_UNorm_S8_UInt` before GXM allocates GPU memory.
+   - Scales oversized fixed-size RT assets (`1920x1080` -> `960x544`, screen-space masks `<= 0.5x` or quality scale, keeping `FoucsTutorial` readable at `0.5x` = `360x240` regardless of quality, skipping RTs owned by `RenderTextureResizeWithScreen` which `MaskScale` already sizes, and leaving `1024x32` LUT strips untouched) and converts `R16G16B16A16_SFloat` -> `R8G8B8A8_UNorm` and `D32_SFloat_S8_UInt` -> `D24_UNorm_S8_UInt` before GXM allocates GPU memory (clearing any already-created RT after recreation).
+   - Optional RT inventory dump (`RUBINITE_RT_DUMP=1`) and benchmark harness (`RUBINITE_QUALITY_BENCH=1` + `RUBINITE_QUALITY_AB` / `RUBINITE_WARP_SCENE`) are strictly opt-in behind port environment variables.
 
-### RenderTexture inventory & Vita3K memory before/after (`TutorialLevel`, 3,500 frames, `RADICAL_MEM_LOG=1`)
+### RenderTexture inventory & Vita3K memory before/after (`TutorialLevel`, 3,500 frames)
 
 Measured on `radical` `036251a` + `rubinite-radical` `0b03763`, `TutorialLevel` (`scripts/input/tutorial-lessons.txt`, `RADICAL_FIXED_DT=1`, 3,500 frames, `--clear-saves`):
 
@@ -322,38 +382,36 @@ Measured on `radical` `036251a` + `rubinite-radical` `0b03763`, `TutorialLevel` 
 | Peak GXM LPDDR | **24.6 MiB** | **9.0 MiB** | **-15.6 MiB (-63.4%)** |
 | Kernel free CDRAM / user RAM | 58.0 / 173.4 MiB | **74.0 / 189.3 MiB** | +16.0 / +15.9 MiB |
 
-Per-RT breakdown at frame 1200 (`TutorialLevel`):
+Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus aim, `RenderTexture 5.1 MiB device` across 14 RTs, 0 shader misses):
 
-| # | RenderTexture | Before size & format | After size & format | Created |
+| # | RenderTexture | Before (`main` High, pre-`radical#331`) | After (`Low` + RT cap) | Created |
 |---:|---|---|---|---|
-| 0 | `FoucsTutorial` | `720x480` `R8G8B8A8_UNorm` / `D32_SFloat_S8_UInt` | `180x120` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
-| 1 | `CharacterMask` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `240x136` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
-| 2 | `AimingMask_MissionFailed` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `240x136` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
-| 3 | `SliceScreenTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | `960x544` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
-| 4 | `SliceScreenLightMaskTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | `240x136` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
-| 5 | `CamMask_MemoryTransition` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `240x136` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
+| 0 | `FoucsTutorial` | `720x480` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `360x240` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`0.5x` on all qualities) | 0 |
+| 1 | `CharacterMask` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | owned by `RenderTextureResizeWithScreen` (`240x136` when created) | 0 |
+| 2 | `AimingMask_MissionFailed` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | **`240x136`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 1 |
+| 3 | `SliceScreenTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | owned by `RenderTextureResizeWithScreen` (unallocated until active) | 0 |
+| 4 | `SliceScreenLightMaskTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | owned by `RenderTextureResizeWithScreen` (unallocated until active) | 0 |
+| 5 | `CamMask_MemoryTransition` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | owned by `RenderTextureResizeWithScreen` (unallocated until active) | 0 |
 | 6 | `LightingMap` | **`1920x1080`** `R8_UNorm` / `D24_UNorm_S8_UInt` (`15.8 MiB`) | **`240x136`** `R8_UNorm` / `D24_UNorm_S8_UInt` (`0.27 MiB`) | 1 |
 | 7 | `AimingMask` | **`1920x1080`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`15.8 MiB`) | **`240x136`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`0.27 MiB`) | 1 |
 | 8–11 | `MidBlendLut` ×2, `BlendCacheLut` ×2 | `1024x32` `R8G8B8A8_UNorm` / `None` (`0.50 MiB` total) | `1024x32` `R8G8B8A8_UNorm` / `None` (`0.50 MiB` total) | 1 |
-| 12 | `TempBuffer 1 960x544` (camera temp) | `960x544` `B10G11R11_UFloatPack32` / `D24_UNorm_S8_UInt` (`4.0 MiB`) | `960x544` `B10G11R11_UFloatPack32` / `D24_UNorm_S8_UInt` (`4.0 MiB`) | 1 |
+| 12–13 | `TempBuffer 1/2 960x544` (camera temp) | `960x544` `B10G11R11_UFloatPack32` / `D24_UNorm_S8_UInt` | `960x544` `B10G11R11_UFloatPack32` / `D24_UNorm_S8_UInt` | 1 |
 
-*(Five additional `1920x1080` `D32_SFloat_S8_UInt` assets in Fog/Poison scenes — `FogRenderTexture`, `FogMaskRenderTexture`, `PoisonMaskRenderTexture`, `ShadowInPlatformMaskTexture`, `ShadowInWaterMaskTexture` — are scaled and converted by the same scene-load pass.)*
+*(Fixed-size `1920x1080` `D32_SFloat_S8_UInt` assets not owned by `RenderTextureResizeWithScreen` — such as Fog/Poison scene masks — are scaled and converted by the same scene-load pass; any already-created RT recreated on Vita is immediately cleared via `GL.Clear`.)*
 
 ## Vita 60 fps scoreboard
 
-Real PS Vita console measurements (`444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, pre-compiled `app0:shader-cache.bin`, 240 steady frames per scene after `ApplicationCore.LoadLevel` settle, target `16.67 ms/frame` = `60 fps`).
+Real PS Vita console measurements (`444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
 
-### Baseline + `perf/vita-quality-menu-and-rt-sizes` (`radical` `036251a` + `rubinite-radical` `0b03763`)
+### `perf/vita-quality-menu-and-rt-sizes` A-B-B-A (`High` vs `Low` and emulated pre-PR `1920x1088`)
 
-In-session `TutorialLevel` A-B-B-A (10 s × 4 segments, excluding 5-frame transition settle):
-- **Pre-PR (`High`, `1920x1088` RTs) vs Post-PR (`Low`, `240x136` RTs):** `work_ms` p50 **`49.74 ms` → `41.62 ms`** (**`-8.12 ms`, `-16.3%`**; wall `16.8–19.5 fps` → `23.7–24.0 fps`), peak CDRAM **`44.9 → 21.4 MiB`** (`-23.5 MiB`), peak LPDDR **`34.6 → 11.2 MiB`** (`-23.4 MiB`).
-- **`High` (`960x544`) vs `Low` (`240x136`) alone:** `work_ms` p50 **`42.80 ms` → `41.39 ms`** (`-3.3%`), CDRAM **`25.0 → 21.3 MiB`** (`-3.7 MiB`), LPDDR **`14.7 → 11.0 MiB`** (`-3.7 MiB`).
-
-| Scene | `work_ms` p50 | `work_ms` p95 | Wall avg / FPS | Peak CDRAM | Peak LPDDR | Errors |
-|---|---:|---:|---:|---:|---:|---:|
-| `TitleMenu` | **16.39 ms** | 16.49 ms | 17.66 ms (**56.6–60.0 fps**) | 19.0 MiB | 8.2 MiB | 0 |
-| `Intro` | **23.28 ms** | 25.62 ms | 24.55 ms (**40.7–43.0 fps**) | 27.5 MiB | 6.2 MiB | 0 |
-| `TutorialLevel` | **34.54 ms** | 49.79 ms | ~34.5 ms (**29.0 fps**) | 21.3 MiB | 11.0 MiB | 0 |
-| `BeastLevel` | **33.19 ms** | 51.38 ms | 37.08 ms (**27.0–30.1 fps**) | 24.2 MiB | 8.3 MiB | 0 |
-| `PlagueRootLevel` | **16.43 ms** | 20.65 ms | 18.92 ms (**52.9–60.0 fps**) | 21.0 MiB | 8.4 MiB | 0 |
-| `EyesTreeLevel` | **43.89 ms** | 87.11 ms | 55.00 ms (**18.2–22.8 fps**) | 29.2 MiB | 10.3 MiB | 0 |
+1. **Updated post-merge console A-B-B-A** (on top of merged `#69`, `#80`, `#81`, `#82`, and `radical#331`, `RADICAL_GAME_QUALITY_BENCH=1`, `RADICAL_GAME_QUALITY_AB=quality:10`, 0 errors, 0 shader misses):
+   - **`TutorialLevel` (`High` `960x544` vs `Low` `240x136` masks, A-B-B-A):**
+     - `A (High)`: `706` frames in `19.99 s` (`28.31 ms` wall, `35.3 fps`), `work_ms` p50 `23.42 ms` / avg `26.06 ms`, steady CDRAM `27.42 MiB`.
+     - `B (Low)`: `714` frames in `20.02 s` (`28.04 ms` wall, `35.7 fps`, `-1.0%`), `work_ms` p50 `23.45 ms` / avg **`24.71 ms` (`-1.35 ms`, `-5.2%`)**, steady CDRAM **`23.24 MiB` (`-4.18 MiB`)**.
+   - **`BeastLevel` (`High` `960x544` vs `Low` `240x136` masks, live arena segs 1–3 after intro texture streaming):**
+     - `B (Low)` (segs 1–2): `work_ms` p50 `31.14–31.75 ms`, p95 **`33.60–38.84 ms`**, wall `33.20–38.56 ms` (`25.9–30.1 fps`), CDRAM **`58.0–59.2 MiB`**.
+     - `A (High)` (seg 3): switching masks back to `960x544` pushes CDRAM to **`68.2 MiB` (peak `81.4 MiB`, `0.0 MiB` free CDRAM)**, spilling GXM to LPDDR and spiking `work_ms` p95 to **`94.99 ms`** and wall to **`64.26 ms` (`15.6 fps`)**.
+2. **Pre-merge baseline console A-B-B-A** (`TutorialLevel`, before `#69`/`#80`/`#81`/`#82` and `radical#331`):
+   - **`High` (`960x544`) vs `Low` (`240x136`) alone:** `work_ms` p50 **`42.80 ms` → `41.39 ms` (`-1.41 ms`, `-3.3%`)**, CDRAM **`25.0 → 21.3 MiB`** (`-3.7 MiB`), LPDDR **`14.7 → 11.0 MiB`** (`-3.7 MiB`).
+   - **Emulated pre-PR (`High`, `1920x1088` RTs before `radical#331`) vs Post-PR (`Low`, `240x136` RTs):** `work_ms` p50 **`49.74 ms` → `41.62 ms`** (`-8.12 ms`, `-16.3%`; wall `16.8–19.5 fps` → `23.7–24.0 fps`), peak CDRAM **`44.9 → 21.4 MiB`** (`-23.5 MiB`), peak LPDDR **`34.6 → 11.2 MiB`** (`-23.4 MiB`).

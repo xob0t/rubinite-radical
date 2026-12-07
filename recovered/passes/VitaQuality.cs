@@ -265,29 +265,6 @@ static class VitaQuality
             sites++;
         }
 
-        // 4. DataSaver.ApplyResolution: on fixed-screen PS Vita (960x544), skip PC Screen.SetResolution(1920, 1080)
-        // calls so Screen.width/height never jump to 1920x1080 and inflate RenderTextures to 4x native pixels.
-        MethodDefinition applyRes = saver.Methods.SingleOrDefault(m => m.Name == "ApplyResolution" && m.Parameters.Count == 3 && m.HasBody);
-        if (applyRes == null)
-        {
-            errors.Add("VitaQuality.SettingsMenu: DataSaver.ApplyResolution(int,int,bool) not found");
-        }
-        else if (CallsCompat(applyRes, "VitaQuality", "VSyncOnly"))
-        {
-            log.Add("VITAQUALITY SettingsMenu: DataSaver.ApplyResolution already guarded");
-        }
-        else
-        {
-            var vsyncOnly = new MethodReference("VSyncOnly", module.TypeSystem.Boolean, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
-            ExpandShortBranches(applyRes.Body);
-            ILProcessor il = applyRes.Body.GetILProcessor();
-            Instruction first = applyRes.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Call, vsyncOnly));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
-            sites++;
-        }
-
         log.Add("VITAQUALITY SettingsMenu: " + sites + " sites");
         return sites;
     }

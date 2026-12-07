@@ -1,0 +1,26 @@
+// UI/Fire vertex program (from the game's DXBC): transforms UI vertex to clip space, passes
+// vertex colour, UV, local position (for UNITY_UI_CLIP_RECT), and precomputes screenPhase
+// per vertex (UI canvases are orthographic, saving per-pixel division in the fragment stage).
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS__ProjectionParams
+uniform float4 _ProjectionParams;
+#else
+#define _ProjectionParams float4(1.0, 0.3, 1000.0, 0.001)
+#endif
+
+void main(float4 position : POSITION, float4 color : COLOR, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float4 o_color : COLOR0, out float2 o_uv : TEXCOORD0,
+          out float4 o_worldPos : TEXCOORD1, out float o_screenPhase : TEXCOORD2) {
+    float4 w = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+               unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    o_position = c;
+    o_color = color;
+    o_uv = texcoord;
+    o_worldPos = position;
+    float invW = 1.0 / max(abs(c.w), 1e-5);
+    float2 sp = float2(c.x, c.y * _ProjectionParams.x) * (0.5 * invW) + 0.5;
+    o_screenPhase = ((sp.x + sp.y) * 1.111111 - 0.66) * 0.8;
+}

@@ -1,0 +1,10 @@
+// Shader Graphs/FogShader 1 fragment program (from the game's DXBC): _Tex with inverted
+// _MaskTex.r alpha mask.
+uniform sampler2D _Tex;
+uniform sampler2D _MaskTex;
+
+float4 main(float4 uv : TEXCOORD0) : COLOR {
+    float4 m = tex2D(_MaskTex, uv.xy);
+    float4 t = tex2D(_Tex, uv.xy);
+    return float4(t.rgb, (1.0 - m.r) * t.a);
+}

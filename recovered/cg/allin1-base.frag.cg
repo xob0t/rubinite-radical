@@ -1,7 +1,8 @@
-// AllIn1SpriteShader, every variant without a program of its own in this manifest: base sprite
-// (texture times vertex colour, alpha times _Alpha, times _Color), plus OUTBASE_ON / ONLYOUTLINE_ON,
-// GRADIENT_ON (2-colour GRADIENT2COL_ON, 4-colour, and RADIALGRADIENT_ON), HITEFFECT_ON,
-// GREYSCALE_ON, FADE_ON (with ATLAS_ON), and GLOW_ON matching the game's DXBC.
+// AllIn1SpriteShader (and ScaledTime / UiMask), every variant without a program of its own in this
+// manifest: base sprite (texture times vertex colour, alpha times _Alpha, times _Color), plus
+// GREYSCALE_ON, COLORRAMP_ON, CHROMABERR_ON, HITEFFECT_ON, OUTBASE_ON / ONLYOUTLINE_ON,
+// GRADIENT_ON (2-colour GRADIENT2COL_ON, 4-colour, and RADIALGRADIENT_ON), FADE_ON (with ATLAS_ON),
+// and GLOW_ON in the game DXBC's exact evaluation order.
 uniform sampler2D _MainTex;
 #ifdef HAS__Color
 uniform float4 _Color;
@@ -43,6 +44,65 @@ uniform float _MinYUV;
 uniform float _MaxYUV;
 #else
 #define _MaxYUV 1.0
+#endif
+#endif
+#ifdef GREYSCALE_ON
+#ifdef HAS__GreyscaleLuminosity
+uniform float _GreyscaleLuminosity;
+#else
+#define _GreyscaleLuminosity 0.0
+#endif
+#ifdef HAS__GreyscaleBlend
+uniform float _GreyscaleBlend;
+#else
+#define _GreyscaleBlend 1.0
+#endif
+#ifdef HAS__GreyscaleTintColor
+uniform float4 _GreyscaleTintColor;
+#else
+#define _GreyscaleTintColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#endif
+#ifdef COLORRAMP_ON
+uniform sampler2D _ColorRampTex;
+#ifdef HAS__ColorRampLuminosity
+uniform float _ColorRampLuminosity;
+#else
+#define _ColorRampLuminosity 0.0
+#endif
+#ifdef HAS__ColorRampBlend
+uniform float _ColorRampBlend;
+#else
+#define _ColorRampBlend 1.0
+#endif
+#endif
+#ifdef CHROMABERR_ON
+#ifdef HAS__ChromAberrAmount
+uniform float _ChromAberrAmount;
+#else
+#define _ChromAberrAmount 0.0
+#endif
+#ifdef HAS__ChromAberrAlpha
+uniform float _ChromAberrAlpha;
+#else
+#define _ChromAberrAlpha 0.4
+#endif
+#endif
+#ifdef HITEFFECT_ON
+#ifdef HAS__HitEffectColor
+uniform float4 _HitEffectColor;
+#else
+#define _HitEffectColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__HitEffectGlow
+uniform float _HitEffectGlow;
+#else
+#define _HitEffectGlow 5.0
+#endif
+#ifdef HAS__HitEffectBlend
+uniform float _HitEffectBlend;
+#else
+#define _HitEffectBlend 0.0
 #endif
 #endif
 #ifdef OUTBASE_ON
@@ -109,57 +169,6 @@ uniform float4 _GradBotRightCol;
 #define _GradBotRightCol float4(0.0, 0.0, 0.0, 1.0)
 #endif
 #endif
-#ifdef HITEFFECT_ON
-#ifdef HAS__HitEffectColor
-uniform float4 _HitEffectColor;
-#else
-#define _HitEffectColor float4(1.0, 1.0, 1.0, 1.0)
-#endif
-#ifdef HAS__HitEffectGlow
-uniform float _HitEffectGlow;
-#else
-#define _HitEffectGlow 5.0
-#endif
-#ifdef HAS__HitEffectBlend
-uniform float _HitEffectBlend;
-#else
-#define _HitEffectBlend 0.0
-#endif
-#endif
-#ifdef GREYSCALE_ON
-#ifdef HAS__GreyscaleLuminosity
-uniform float _GreyscaleLuminosity;
-#else
-#define _GreyscaleLuminosity 0.0
-#endif
-#ifdef HAS__GreyscaleBlend
-uniform float _GreyscaleBlend;
-#else
-#define _GreyscaleBlend 1.0
-#endif
-#ifdef HAS__GreyscaleTintColor
-uniform float4 _GreyscaleTintColor;
-#else
-#define _GreyscaleTintColor float4(1.0, 1.0, 1.0, 1.0)
-#endif
-#endif
-#ifdef GLOW_ON
-#ifdef HAS__GlowColor
-uniform float4 _GlowColor;
-#else
-#define _GlowColor float4(1.0, 1.0, 1.0, 1.0)
-#endif
-#ifdef HAS__Glow
-uniform float _Glow;
-#else
-#define _Glow 0.0
-#endif
-#ifdef HAS__GlowGlobal
-uniform float _GlowGlobal;
-#else
-#define _GlowGlobal 1.0
-#endif
-#endif
 #ifdef FADE_ON
 uniform sampler2D _FadeTex;
 uniform sampler2D _FadeBurnTex;
@@ -199,23 +208,60 @@ uniform float _FadeBurnGlow;
 #define _FadeBurnGlow 2.0
 #endif
 #endif
-float4 main(float4 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+#ifdef GLOW_ON
+#ifdef HAS__GlowColor
+uniform float4 _GlowColor;
+#else
+#define _GlowColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Glow
+uniform float _Glow;
+#else
+#define _Glow 0.0
+#endif
+#ifdef HAS__GlowGlobal
+uniform float _GlowGlobal;
+#else
+#define _GlowGlobal 1.0
+#endif
+#endif
+half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float2 uv = texcoord.xy;
-    float4 raw = tex2D(_MainTex, uv);
-    float4 c = raw * color;
+    half4 raw = (half4)tex2D(_MainTex, uv);
+    half4 c = raw * color;
+#ifdef CHROMABERR_ON
+    float caOff = _ChromAberrAmount * 0.1;
+    half4 caR = (half4)tex2D(_MainTex, uv + float2(caOff, 0.0)) * color;
+    half4 caB = (half4)tex2D(_MainTex, uv - float2(caOff, 0.0)) * color;
+    c.r = caR.r * caR.a;
+    c.b = caB.b * caB.a;
+    c.a = max(c.a, max(caR.a, caB.a) * (half)_ChromAberrAlpha);
+#endif
+#ifdef GREYSCALE_ON
+    half lum = saturate(dot(c.rgb, half3(0.3, 0.59, 0.11)) + (half)_GreyscaleLuminosity);
+    c.rgb = lerp(c.rgb, lum * (half3)_GreyscaleTintColor.rgb, (half)_GreyscaleBlend);
+#endif
+#ifdef COLORRAMP_ON
+    float crLum = saturate((float)dot(c.rgb, half3(0.3, 0.59, 0.11)) + _ColorRampLuminosity);
+    half3 crCol = (half3)tex2D(_ColorRampTex, float2(crLum, 0.0)).rgb;
+    c.rgb = lerp(c.rgb, crCol, (half)_ColorRampBlend);
+#endif
+#ifdef HITEFFECT_ON
+    c.rgb = lerp(c.rgb, (half3)(_HitEffectColor.rgb * _HitEffectGlow), (half)_HitEffectBlend);
+#endif
 #ifdef OUTBASE_ON
 #ifdef OUTBASEPIXELPERF_ON
     float2 ooff = _OutlinePixelWidth * _MainTex_TexelSize.xy;
 #else
     float2 ooff = _OutlineWidth * 200.0 * _MainTex_TexelSize.xy;
 #endif
-    float aSum = saturate(
-        tex2D(_MainTex, uv + float2(ooff.x, 0.0)).a +
-        tex2D(_MainTex, uv - float2(ooff.x, 0.0)).a +
-        tex2D(_MainTex, uv + float2(0.0, ooff.y)).a +
-        tex2D(_MainTex, uv - float2(0.0, ooff.y)).a);
-    float oMask = (aSum >= 0.05 ? 1.0 : 0.0) * (1.0 - raw.a) * _OutlineAlpha;
-    float4 oCol = float4(_OutlineColor.rgb * color.a * _OutlineGlow, oMask);
+    half aSum = saturate(
+        (half)tex2D(_MainTex, uv + float2(ooff.x, 0.0)).a +
+        (half)tex2D(_MainTex, uv - float2(ooff.x, 0.0)).a +
+        (half)tex2D(_MainTex, uv + float2(0.0, ooff.y)).a +
+        (half)tex2D(_MainTex, uv - float2(0.0, ooff.y)).a);
+    half oMask = (aSum >= half(0.05) ? half(1.0) : half(0.0)) * (half(1.0) - raw.a) * (half)_OutlineAlpha;
+    half4 oCol = half4((half3)(_OutlineColor.rgb * _OutlineGlow) * color.a, oMask);
 #ifdef ONLYOUTLINE_ON
     c = oCol;
 #else
@@ -227,25 +273,18 @@ float4 main(float4 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
 #ifdef RADIALGRADIENT_ON
     float2 d = guv - float2(0.5, 0.5);
     float aspect = _MainTex_TexelSize.w / _MainTex_TexelSize.z;
-    float r = saturate((1.0 - sqrt(dot(d, d))) * aspect * _GradBoostX);
-    float4 gcol = lerp(_GradTopLeftCol, _GradBotLeftCol, r);
+    half r = (half)saturate((1.0 - sqrt(dot(d, d))) * aspect * _GradBoostX);
+    half4 gcol = lerp((half4)_GradTopLeftCol, (half4)_GradBotLeftCol, r);
 #elif defined(GRADIENT2COL_ON)
-    float gy = min(pow(max(guv.y, 0.0001), _GradBoostY), 1.0);
-    float4 gcol = lerp(_GradBotLeftCol, _GradTopLeftCol, gy);
+    half gy = (half)min(pow(max(guv.y, 0.0001), _GradBoostY), 1.0);
+    half4 gcol = lerp((half4)_GradBotLeftCol, (half4)_GradTopLeftCol, gy);
 #else
-    float2 gxy = min(pow(max(guv, float2(0.0001, 0.0001)), float2(_GradBoostX, _GradBoostY)), float2(1.0, 1.0));
-    float4 gtop = lerp(_GradTopLeftCol, _GradTopRightCol, gxy.x);
-    float4 gbot = lerp(_GradBotLeftCol, _GradBotRightCol, gxy.x);
-    float4 gcol = lerp(gbot, gtop, gxy.y);
+    half2 gxy = (half2)min(pow(max(guv, float2(0.0001, 0.0001)), float2(_GradBoostX, _GradBoostY)), float2(1.0, 1.0));
+    half4 gtop = lerp((half4)_GradTopLeftCol, (half4)_GradTopRightCol, gxy.x);
+    half4 gbot = lerp((half4)_GradBotLeftCol, (half4)_GradBotRightCol, gxy.x);
+    half4 gcol = lerp(gbot, gtop, gxy.y);
 #endif
-    c = lerp(c, gcol, _GradBlend) * c.a;
-#endif
-#ifdef HITEFFECT_ON
-    c.rgb = lerp(c.rgb, _HitEffectColor.rgb * _HitEffectGlow, _HitEffectBlend);
-#endif
-#ifdef GREYSCALE_ON
-    float lum = saturate(dot(c.rgb, float3(0.3, 0.59, 0.11)) + _GreyscaleLuminosity);
-    c.rgb = lerp(c.rgb, lum * _GreyscaleTintColor.rgb, _GreyscaleBlend);
+    c = lerp(c, gcol, (half)_GradBlend) * c.a;
 #endif
 #ifdef FADE_ON
     float2 fuv = uv * _FadeTex_ST.xy + _FadeTex_ST.zw;
@@ -258,20 +297,20 @@ float4 main(float4 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
 #endif
     float ft = tex2D(_FadeTex, fuv).r;
     float bt0 = saturate((ft - (_FadeAmount - _FadeBurnWidth)) * 10.0);
-    float bm = saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
-    float4 btex = tex2D(_FadeBurnTex, buv) * bm;
-    float4 bcol = float4(btex.rgb * _FadeBurnColor.rgb * _FadeBurnGlow, btex.a * _FadeBurnColor.a) * raw.a;
+    half bm = (half)saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
+    half4 btex = (half4)tex2D(_FadeBurnTex, buv) * bm;
+    half4 bcol = half4(btex.rgb * (half3)(_FadeBurnColor.rgb * _FadeBurnGlow), btex.a * (half)_FadeBurnColor.a) * raw.a;
     float ftr = max(_FadeBurnTransition - 0.01, 0.002);
     float ft1 = saturate((ft - (_FadeAmount + 0.01)) / ftr);
-    float fa = ft1 * ft1 * (3.0 - 2.0 * ft1);
-    float outA = c.a * fa;
-    c = float4(c.rgb, outA) + bcol * (1.0 - outA);
+    half fa = (half)(ft1 * ft1 * (3.0 - 2.0 * ft1));
+    half outA = c.a * fa;
+    c = half4(c.rgb, outA) + bcol * (half(1.0) - outA);
 #endif
 #ifdef GLOW_ON
-    float3 emission = c.rgb * (c.a * c.a * _Glow * _GlowColor.rgb);
-    c.rgb = c.rgb * _GlowGlobal + emission;
+    half3 emission = c.rgb * (c.a * c.a * (half3)(_Glow * _GlowColor.rgb));
+    c.rgb = c.rgb * (half)_GlowGlobal + emission;
 #endif
-    c.a *= _Alpha;
-    c *= _Color;
+    c.a *= (half)_Alpha;
+    c *= (half4)_Color;
     return c;
 }

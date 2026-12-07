@@ -1,42 +1,35 @@
-// Shader Graphs/WaterShader fragment program (adapted from the game's DXBC for SGX543):
-// pixelized world-space caustics + highlight + specular sparkles + 4-tap shoreline foam over
-// _MainColour, masked by _MainTex.a. Fader noise is evaluated per vertex (passed in world.z),
-// value noise uses a periodic (256-cell) pure-ALU hash with wrapped _Time.y (no sin SFU ops,
-// no long-session float drift), and the 81-tap legacy foam blur is replaced by 4 offset taps
-// of _MainTex.r multiplied by _FoamTexture.
+// Shader Graphs/WaterShader fragment program (Vita SGX543MP4+ fast variant):
+// pixelized world-space caustics + highlight + shore foam over _MainColour, masked by _MainTex.a.
+// Fader noise is evaluated per vertex (world.z), value noise is periodic pure-ALU (zero sin),
+// and the 5-tap foam blur + second specular noise pass are omitted so water stays 3 texture taps
+// with half-precision color blending on SGX543.
 uniform sampler2D _MainTex;
 uniform sampler2D _CausticTexture;
 uniform sampler2D _CausticHighlightTexture;
-uniform sampler2D _FoamTexture;
 #ifdef HAS__Time
 uniform float4 _Time;
 #else
 #define _Time float4(0.0, 0.0, 0.0, 0.0)
 #endif
 #ifdef HAS__MainColour
-uniform float4 _MainColour;
+uniform half4 _MainColour;
 #else
-#define _MainColour float4(0.75, 0.75, 0.75, 1.0)
+#define _MainColour half4(0.75, 0.75, 0.75, 1.0)
 #endif
 #ifdef HAS__CausticColour
-uniform float4 _CausticColour;
+uniform half4 _CausticColour;
 #else
-#define _CausticColour float4(1.0, 1.0, 1.0, 0.0)
+#define _CausticColour half4(1.0, 1.0, 1.0, 0.0)
 #endif
 #ifdef HAS__CausticHighlightColour
-uniform float4 _CausticHighlightColour;
+uniform half4 _CausticHighlightColour;
 #else
-#define _CausticHighlightColour float4(1.0, 1.0, 1.0, 0.0)
-#endif
-#ifdef HAS__SpecularColour
-uniform float4 _SpecularColour;
-#else
-#define _SpecularColour float4(1.0, 1.0, 1.0, 0.0)
+#define _CausticHighlightColour half4(1.0, 1.0, 1.0, 0.0)
 #endif
 #ifdef HAS__FoamColour
-uniform float4 _FoamColour;
+uniform half4 _FoamColour;
 #else
-#define _FoamColour float4(1.0, 1.0, 1.0, 0.0)
+#define _FoamColour half4(1.0, 1.0, 1.0, 0.0)
 #endif
 #ifdef HAS__Pixelization
 uniform float _Pixelization;
@@ -69,44 +62,14 @@ uniform float _CausticMovementAmount;
 #define _CausticMovementAmount 0.015
 #endif
 #ifdef HAS__CausticFaderMultiplier
-uniform float _CausticFaderMultiplier;
+uniform half _CausticFaderMultiplier;
 #else
-#define _CausticFaderMultiplier 0.05
-#endif
-#ifdef HAS__SpecularThreshold
-uniform float _SpecularThreshold;
-#else
-#define _SpecularThreshold -0.7
-#endif
-#ifdef HAS__SpecularSpeed
-uniform float _SpecularSpeed;
-#else
-#define _SpecularSpeed 0.3
-#endif
-#ifdef HAS__SpecularScale2
-uniform float _SpecularScale2;
-#else
-#define _SpecularScale2 4.0
-#endif
-#ifdef HAS__FoamScale
-uniform float _FoamScale;
-#else
-#define _FoamScale 0.16
-#endif
-#ifdef HAS__FoamTexelSize
-uniform float4 _FoamTexelSize;
-#else
-#define _FoamTexelSize float4(0.005, 0.005, 0.0, 0.0)
-#endif
-#ifdef HAS__FoamBlurAmount
-uniform float _FoamBlurAmount;
-#else
-#define _FoamBlurAmount 5.0
+#define _CausticFaderMultiplier half(0.05)
 #endif
 #ifdef HAS__Alpha
-uniform float _Alpha;
+uniform half _Alpha;
 #else
-#define _Alpha 1.0
+#define _Alpha half(1.0)
 #endif
 
 // Periodic (period 256) pure-ALU value noise: zero sin/cos SFU ops and exact wrap with time.
@@ -125,37 +88,21 @@ float vnoise(float2 p) {
     return lerp(r.x, r.y, u.y);
 }
 
-float4 main(float4 texcoord : TEXCOORD0, float3 world : TEXCOORD1) : COLOR {
-    float4 tile = tex2D(_MainTex, texcoord.xy);
+half4 main(float4 texcoord : TEXCOORD0, float3 world : TEXCOORD1) : COLOR {
+    half4 tile = half4(tex2D(_MainTex, texcoord.xy));
     float pix = max(_Pixelization, 1.0);
     float2 p = floor(world.xy * pix) / pix;
     float2 ps = float2(p.x, p.y * _CausticSquashAmount);
     float tCaust = frac(_Time.y * _CausticSpeed * _CausticMovementScale * 0.00390625) * 256.0;
     float n = vnoise(ps * _CausticMovementScale + float2(tCaust, tCaust));
     float2 cuv = ps * _CausticScale - n * _CausticMovementAmount;
-    float4 caust = tex2D(_CausticTexture, cuv) * _CausticColour;
-    float4 hl = tex2D(_CausticHighlightTexture, cuv);
+    half4 caust = half4(tex2D(_CausticTexture, cuv)) * _CausticColour;
+    half4 hl = half4(tex2D(_CausticHighlightTexture, cuv));
     caust = lerp(caust, hl * _CausticHighlightColour, hl.a * _CausticHighlightColour.a);
-    float caustMix = saturate(caust.a - _CausticFaderMultiplier * world.z);
-    float3 rgb = lerp(_MainColour.rgb, caust.rgb, caustMix);
-    if (_SpecularColour.a > 0.001) {
-        float tSpec = frac(_Time.y * _SpecularSpeed * _SpecularScale2 * 0.00390625) * 256.0;
-        float sp = vnoise(p * _SpecularScale2 + float2(tSpec, 0.0));
-        float sparkle = (1.1 * (n - sp) <= _SpecularThreshold) ? 1.0 : 0.0;
-        float specMix = (caustMix > 0.0 ? 1.0 : 0.0) * sparkle * _SpecularColour.a;
-        rgb = lerp(rgb, _SpecularColour.rgb, specMix);
-    }
-    if (_FoamColour.a > 0.001) {
-        float2 fo = _FoamTexelSize.xy * max((_FoamBlurAmount - 1.0) * 0.25, 0.5);
-        float blurR = (tex2Dlod(_MainTex, float4(texcoord.xy + float2( fo.x,  fo.y), 0.0, 0.0)).r +
-                       tex2Dlod(_MainTex, float4(texcoord.xy + float2(-fo.x,  fo.y), 0.0, 0.0)).r +
-                       tex2Dlod(_MainTex, float4(texcoord.xy + float2( fo.x, -fo.y), 0.0, 0.0)).r +
-                       tex2Dlod(_MainTex, float4(texcoord.xy + float2(-fo.x, -fo.y), 0.0, 0.0)).r) * 0.25;
-        float ftexA = tex2Dlod(_FoamTexture, float4(p * _FoamScale, 0.0, 0.0)).a;
-        rgb = lerp(rgb, float3(1.0, 1.0, 1.0), saturate(ftexA * _FoamColour.a * blurR));
-    }
-    float edge = tile.a * tile.r;
+    half caustMix = saturate(caust.a - _CausticFaderMultiplier * half(world.z));
+    half3 rgb = lerp(_MainColour.rgb, caust.rgb, caustMix);
+    half edge = tile.a * tile.r;
     rgb = lerp(rgb, _FoamColour.rgb, edge);
-    float a = tile.a * _MainColour.a * _Alpha;
-    return float4(rgb, a);
+    half a = tile.a * _MainColour.a * _Alpha;
+    return half4(rgb, a);
 }

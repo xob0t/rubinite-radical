@@ -177,8 +177,11 @@
           "UnityEngine.VideoModule.dll",
           "UnityEngine.ImageConversionModule.dll",
           "UnityEngine.InputLegacyModule.dll",
+          "UnityEngine.AnimationModule.dll",
+          "UnityEngine.ParticleSystemModule.dll",
+          "UnityEngine.UIModule.dll",
           "UnityEngine.UI.dll",
-          "UnityEngine.UIModule.dll"
+          "InControl.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -235,6 +238,9 @@
         "RubiniteFixes",
         "VideoRedirect",
         "VitaInput",
+        "VitaPerf",
+        "VitaSwitchCuts",
+        "VitaScriptCuts",
         "VitaQuality"
       ],
       "forbid": [
@@ -262,7 +268,8 @@
       "name": "Assembly-CSharp-firstpass",
       "passes": [
         "Platform",
-        "VideoRedirect"
+        "VideoRedirect",
+        "VitaScriptCuts"
       ],
       "forbid_native": [
         "steam_api64",
@@ -295,7 +302,8 @@
     {
       "name": "UniTask",
       "passes": [
-        "RubiniteFixes"
+        "RubiniteFixes",
+        "VitaPerf"
       ]
     },
     {
@@ -322,7 +330,8 @@
       "passes": [
         "Platform",
         "RubiniteFixes",
-        "VitaInput"
+        "VitaInput",
+        "VitaScriptCuts"
       ],
       "forbid_native": [
         "InControlNative",

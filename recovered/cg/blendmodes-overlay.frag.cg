@@ -1,0 +1,7 @@
+// BlendModes/*/Grab*, pass 1, BMOverlay: PC reads the real GrabPass (since radical#162) where
+// Overlay over dark stays dark; GXM has no mid-frame GrabPass, and a normal blend washes dark
+// scenes out with bright light blobs (e.g. BeastLevel's 35 Overlay lights). Discard cleanly.
+float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
+    if (texcoord.x >= -1e9) discard;
+    return float4(0.0, 0.0, 0.0, 0.0);
+}

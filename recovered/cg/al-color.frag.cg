@@ -1,0 +1,27 @@
+// 2DxFX/AL/Color pass 0 fragment program (adapted from the game's DXBC):
+// alpha = tex.a * color.a - _Alpha (discard < 0.05), tinted by _ColorX (and _LightColor0 if present).
+uniform sampler2D _MainTex;
+#ifdef HAS__ColorX
+uniform float4 _ColorX;
+#else
+#define _ColorX float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Alpha
+uniform float _Alpha;
+#else
+#define _Alpha 0.0
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#endif
+float4 main(float2 uv : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float4 t = tex2D(_MainTex, uv);
+    float a = t.a * color.a - _Alpha;
+    if (a < 0.05) discard;
+    float3 lit = _ColorX.rgb * a;
+#ifdef HAS__LightColor0
+    float3 lc = _LightColor0.rgb;
+    if (lc.r + lc.g + lc.b > 0.001) lit *= lc;
+#endif
+    return float4(lit, a);
+}
