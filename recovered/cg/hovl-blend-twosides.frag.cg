@@ -1,0 +1,116 @@
+// Hovl/Particles/Blend_TwoSides pass 0 fragment program (from the game's DXBC): alpha-cutout
+// two-sided Fresnel mesh particle with scrolling _Noise, _Mask, and _MainTex.
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#else
+#define _WorldSpaceCameraPos float3(0.0, 0.0, -10.0)
+#endif
+#ifdef HAS__SeparateFresnel
+uniform float _SeparateFresnel;
+#else
+#define _SeparateFresnel 0.0
+#endif
+#ifdef HAS__UseFresnel
+uniform float _UseFresnel;
+#else
+#define _UseFresnel 1.0
+#endif
+#ifdef HAS__FrontFacesColor
+uniform float4 _FrontFacesColor;
+#else
+#define _FrontFacesColor float4(0.0, 0.2314, 1.0, 1.0)
+#endif
+#ifdef HAS__BackFacesColor
+uniform float4 _BackFacesColor;
+#else
+#define _BackFacesColor float4(0.1098, 0.4235, 1.0, 1.0)
+#endif
+#ifdef HAS__FresnelColor
+uniform float4 _FresnelColor;
+#else
+#define _FresnelColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Fresnel
+uniform float _Fresnel;
+#else
+#define _Fresnel 1.0
+#endif
+#ifdef HAS__FresnelEmission
+uniform float _FresnelEmission;
+#else
+#define _FresnelEmission 1.0
+#endif
+#ifdef HAS__Emission
+uniform float _Emission;
+#else
+#define _Emission 2.0
+#endif
+#ifdef HAS__SeparateEmission
+uniform float _SeparateEmission;
+#else
+#define _SeparateEmission 2.0
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#else
+#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Mask_ST
+uniform float4 _Mask_ST;
+#else
+#define _Mask_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Noise_ST
+uniform float4 _Noise_ST;
+#else
+#define _Noise_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__SpeedMainTexUVNoiseZW
+uniform float4 _SpeedMainTexUVNoiseZW;
+#else
+#define _SpeedMainTexUVNoiseZW float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__UseCustomData
+uniform float _UseCustomData;
+#else
+#define _UseCustomData 0.0
+#endif
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+uniform sampler2D _MainTex;
+uniform sampler2D _Mask;
+uniform sampler2D _Noise;
+
+float4 main(float2 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, float3 normal : TEXCOORD2,
+            float3 wpos : TEXCOORD3, float4 color : COLOR0) : COLOR {
+    float2 uvNoise = uv1.xy * _Noise_ST.xy + _Noise_ST.zw + _SpeedMainTexUVNoiseZW.zw * _Time.y + uv1.w;
+    float noiseR = tex2D(_Noise, uvNoise).r;
+    float2 uvMask = uv0 * _Mask_ST.xy + _Mask_ST.zw;
+    float maskR = tex2D(_Mask, uvMask).r;
+    float customMul = 1.0 + _UseCustomData * (uv1.z - 1.0);
+    if (noiseR * maskR * customMul - _Cutoff < 0.0) discard;
+
+    float3 viewDir = normalize(_WorldSpaceCameraPos - wpos);
+    float ndv = dot(normal, viewDir);
+    float fresnel = pow(max(1.0 - ndv, 1e-5), _Fresnel);
+    float isBack = (ndv < 0.0) ? 1.0 : ((ndv > 0.0) ? 0.0 : 0.5);
+
+    float3 frontFres = _FrontFacesColor.rgb * (1.0 - fresnel) + _FresnelColor.rgb * _FresnelEmission * fresnel;
+    float3 frontCol = lerp(_FrontFacesColor.rgb, frontFres, _UseFresnel);
+    float3 sideCol = lerp(frontCol, _BackFacesColor.rgb, isBack);
+
+    float2 uvMain = uv0 * _MainTex_ST.xy + _MainTex_ST.zw + _SpeedMainTexUVNoiseZW.xy * _Time.y;
+    float3 mainRgb = tex2D(_MainTex, uvMain).rgb;
+
+    float3 baseOut = mainRgb * sideCol * _Emission * color.rgb * color.a;
+    float3 sepOut = (mainRgb * _FresnelColor.rgb * _SeparateEmission + sideCol) * _Emission * color.rgb * color.a;
+    return float4(lerp(baseOut, sepOut, _SeparateFresnel), 1.0);
+}
