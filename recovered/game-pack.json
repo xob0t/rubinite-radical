@@ -133,7 +133,10 @@
     "data": "ux0:radical-data/rubinite/Data",
     "platform": "WindowsPlayer",
     "cg_programs": "cg/cg-programs.txt",
-    "gc_time_slice_ms": 3
+    "gc_time_slice_ms": 3,
+    "env": {
+      "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "16"
+    }
   },
   "assemblies": [
     {

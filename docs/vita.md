@@ -271,12 +271,14 @@ Stand-ins and deliberately skipped shaders:
 
 ## Memory
 
-dn2cpp's metadata and the asset database (104 files, 728,172 objects) take 58 MiB of the C heap before the first
+*(Historical early Vita3K baseline before the memory cuts and texture substitution pack — see [vita-memory-budget.md](vita-memory-budget.md) for current budgets; `recovered/build.py` now defaults to a 128 MiB C heap.)* dn2cpp's metadata and the asset database (104 files, 728,172 objects) took 58 MiB of the C heap before the first
 scene. In TitleMenu, at frame 999: C heap 180 MiB in use (245.7 MiB taken), GC heap 36.3 MiB, GXM CDRAM 65.6 MiB,
 LPDDR 16 MiB, kernel user memory free 42.4 MiB, CDRAM free 36.5 MiB. With Radical's default 192 MiB heap the first
 TitleMenu frame ran out of C heap (Radical's host now logs the failing `operator new` with a backtrace), so the
-wrapper builds with 256 MiB. Eight BC7 textures and two DXT5 ones whose sides aren't powers of two are decoded to
+wrapper originally built with 256 MiB. Eight BC7 textures and two DXT5 ones whose sides aren't powers of two were decoded to
 RGBA8 at upload (GXM has no BC7, and its block formats need power-of-two sides), about 20 MiB of device memory.
+
+`recovered/game-pack.json` opts into `vita.env.RADICAL_VITA_GXM_PREWARM_LPDDR_MIB = "16"` (emitted to `app0:radical-game.txt`; overridable via `run.txt`). Radical defaults LPDDR prewarm to `0` (`radical#349`) because GXM LPDDR shares the kernel user partition with Boehm GC, whereas at the wrapper's default 128 MiB C heap (`recovered/build.py`) Rubinite peaks at ~15.2 MiB LPDDR with ~109 MiB free kernel user RAM (`PlagueRootLevel`, real console: eliminates two 54 ms runtime shared-LPDDR block allocations at `-4.0 MiB` steady-state free user RAM vs `0` MiB prewarm, with neutral fps and `work_ms` p50).
 
 ## Frame times (Vita3K, not the console)
 
