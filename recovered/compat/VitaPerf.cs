@@ -69,14 +69,15 @@ namespace RubCompat
             public int DashEnterFrame = -1;
             public int DashEnterSelectorPass = -1;
             public double DashAcceptedPressClock = double.NegativeInfinity;
+            public double DashAcceptedPressMidClock = double.NegativeInfinity;
             public int DashAcceptedPressFrame = -1;
             public int DashAcceptedPressSelectorPass = -1;
 
             public double LastPressClock = double.NegativeInfinity;
+            public double LastPressMidClock = double.NegativeInfinity;
             public int LastPressFrame = -1;
             public int LastPressSelectorPass = -1;
 
-            public int LastInputSampleFrame = -1;
             public int SelectorPassCount;
 
             public bool HurtActive;
@@ -89,6 +90,7 @@ namespace RubCompat
         static bool s_RealTimePerfectDodgeOverride;
         static int s_PdClockFrame = -1;
         static double s_PdClock;
+        static double s_PdFrameDt;
         static bool s_PdPaused;
         static readonly Dictionary<int, PlayerDodgeState> s_PlayerStates = new Dictionary<int, PlayerDodgeState>();
 
@@ -221,14 +223,21 @@ namespace RubCompat
                 if (paused)
                 {
                     s_PdPaused = true;
+                    s_PdFrameDt = 0.0;
                 }
                 else
                 {
+                    double dt = 0.0;
                     if (s_PdClockFrame >= 0 && !s_PdPaused)
                     {
                         float udt = Time.unscaledDeltaTime;
-                        if (udt > 0f) s_PdClock += udt;
+                        if (udt > 0f)
+                        {
+                            dt = udt;
+                            s_PdClock += dt;
+                        }
                     }
+                    s_PdFrameDt = dt;
                     s_PdPaused = false;
                 }
                 s_PdClockFrame = frame;
@@ -271,27 +280,29 @@ namespace RubCompat
             }
 
             // 2. Late dash: DashAction.Enter() was accepted by the normal PlayerCore.Process() selector
-            //    after impact. Apply the late deadline strictly from impact time:
-            //    - fresh press at/after impact: press within (hurtSteps - 1) * 0.016 s (~48 ms default)
-            //      and accepted on the selector's next unpaused pass (or within hurtSteps * 0.016 s);
-            //    - pre-impact buffered press (e.g. during attack recovery): entered within hurtSteps * 0.016 s (64 ms).
+            //    after impact. Apply strict impact-relative deadlines matching 60 fps:
+            //    - fresh press at/after impact: midpoint of the press frame no later than
+            //      impact + (hurtSteps - 3) / 60 s (+16.67 ms default; ties accepted), so 60 fps matches
+            //      the original game exactly (H+1 accepted, H+2 rejected) and lower FPS stays centered;
+            //    - pre-impact buffered press (e.g. during attack recovery): DashAction.Enter() within
+            //      (hurtSteps - 1) * 0.016 s (48 ms default).
             if (hurtSteps <= 0) return false;
-            double latePressWindow = (hurtSteps - 1) * 0.016;
-            double lateEnterWindow = hurtSteps * 0.016;
+            double latePressMidLimit = (hurtSteps - 3) / 60.0;
+            double lateBufferedLimit = (hurtSteps - 1) * 0.016;
 
             if (st.DashAcceptedPressFrame >= impactFrame)
             {
-                double pressDelay = st.DashAcceptedPressClock - impactClock;
-                if (pressDelay < -1e-5 || pressDelay >= latePressWindow - 1e-5)
+                double pressMidDelay = st.DashAcceptedPressMidClock - impactClock;
+                if (pressMidDelay > latePressMidLimit + 1e-5)
                     return false;
                 bool immediateSelector = st.DashAcceptedPressSelectorPass >= 0 &&
                                          st.DashEnterSelectorPass <= st.DashAcceptedPressSelectorPass;
                 double enterDelay = st.DashEnterClock - impactClock;
-                return immediateSelector || (enterDelay >= -1e-5 && enterDelay < lateEnterWindow - 1e-5);
+                return immediateSelector || (enterDelay >= -1e-5 && enterDelay < lateBufferedLimit - 1e-5);
             }
 
             double bufferedEnterDelay = st.DashEnterClock - impactClock;
-            return bufferedEnterDelay >= -1e-5 && bufferedEnterDelay < lateEnterWindow - 1e-5;
+            return bufferedEnterDelay >= -1e-5 && bufferedEnterDelay < lateBufferedLimit - 1e-5;
         }
 
         internal static void SetFixedStepMode(string mode)
@@ -304,6 +315,7 @@ namespace RubCompat
             s_TickCarry = 0f;
             s_StepTicks = 1;
             s_PdClockFrame = -1;
+            s_PdFrameDt = 0.0;
             s_PdPaused = false;
             s_PlayerStates.Clear();
             if (string.IsNullOrEmpty(mode) || string.Equals(mode, "game", StringComparison.OrdinalIgnoreCase))
@@ -439,7 +451,8 @@ namespace RubCompat
         }
 
         // Called right after ConditionTimer.Instance.Update() in ApplicationCore.Update() (FixPerfectDodgeWindow).
-        // Timestamps gameplay Dash button edges separately from impact time; ignores inputs while paused.
+        // Timestamps gameplay Dash button edges (including press-frame midpoint) separately from impact time;
+        // ignores inputs while paused and prunes destroyed PlayerCore entries.
         public static void OnInputSampled()
         {
             if (!s_Installed) Install();
@@ -447,17 +460,30 @@ namespace RubCompat
             double now = AdvancePerfectDodgeClock();
             if (IsGameplayPaused() || s_PlayerStates.Count == 0) return;
             int frame = Time.frameCount;
-            foreach (PlayerDodgeState st in s_PlayerStates.Values)
+            double frameMid = now - 0.5 * s_PdFrameDt;
+            List<int> dead = null;
+            foreach (KeyValuePair<int, PlayerDodgeState> kv in s_PlayerStates)
             {
+                PlayerDodgeState st = kv.Value;
                 PlayerCore player = st.Player;
-                if (player == null) continue;
-                st.LastInputSampleFrame = frame;
+                if (player == null)
+                {
+                    if (dead == null) dead = new List<int>();
+                    dead.Add(kv.Key);
+                    continue;
+                }
                 if (player.dashWasPressed != null && player.dashWasPressed.FalseTimer == 0f)
                 {
                     st.LastPressClock = now;
+                    st.LastPressMidClock = frameMid;
                     st.LastPressFrame = frame;
                     st.LastPressSelectorPass = st.SelectorPassCount;
                 }
+            }
+            if (dead != null)
+            {
+                for (int i = 0; i < dead.Count; i++)
+                    s_PlayerStates.Remove(dead[i]);
             }
         }
 
@@ -497,12 +523,14 @@ namespace RubCompat
             if (st.LastPressFrame >= 0 && st.LastPressClock <= now + 1e-5)
             {
                 st.DashAcceptedPressClock = st.LastPressClock;
+                st.DashAcceptedPressMidClock = st.LastPressMidClock;
                 st.DashAcceptedPressFrame = st.LastPressFrame;
                 st.DashAcceptedPressSelectorPass = st.LastPressSelectorPass;
             }
             else
             {
                 st.DashAcceptedPressClock = now;
+                st.DashAcceptedPressMidClock = now - 0.5 * s_PdFrameDt;
                 st.DashAcceptedPressFrame = frame;
                 st.DashAcceptedPressSelectorPass = st.SelectorPassCount;
             }
@@ -535,9 +563,10 @@ namespace RubCompat
         }
 
         // Called in place of `i + 1` on WaitForFixedUpdate resume in CheckHurtPerfectDodgeTime.
-        // Preserves StepTicks() cadence on no-dash hits so BeHurt timing is unchanged, while preventing
-        // multi-step catch-up physics from exhausting the hurt loop before eligible input frames are
-        // sampled and processed by the normal PlayerCore.Process() action selector.
+        // Holds ONLY while an in-window dash press has already been sampled by OnInputSampled() and is
+        // still waiting for the normal PlayerCore.Process() selector pass. Never holds when no such press
+        // is pending (leaving no-dash BeHurt timing unchanged; if a held press is rejected by the selector,
+        // BeHurt runs on the next fixed step after that selector pass).
         public static int AdvancePerfectDodgeCheck(int current, PlayerCore player, int hurtSteps)
         {
             if (!s_Installed) Install();
@@ -551,23 +580,26 @@ namespace RubCompat
             if (!s_PlayerStates.TryGetValue(player.GetInstanceID(), out st) || !st.HurtActive)
                 return next;
 
+            if (st.LastPressFrame < 0 || st.SelectorPassCount > st.LastPressSelectorPass)
+                return next;
+
             double now = AdvancePerfectDodgeClock();
-            double latePressWindow = (hurtSteps - 1) * 0.016;
-            int frame = Time.frameCount;
+            double latePressMidLimit = (hurtSteps - 3) / 60.0;
+            double lateBufferedLimit = (hurtSteps - 1) * 0.016;
+            bool hold;
+            if (st.LastPressFrame >= st.HurtImpactFrame)
+                hold = (st.LastPressMidClock - st.HurtImpactClock) <= latePressMidLimit + 1e-5;
+            else
+                hold = (now - st.HurtImpactClock) < lateBufferedLimit - 1e-5;
 
-            // Keep alive while still inside the late press window and this frame's Update hasn't sampled input yet
-            // (or the impact frame's own input hasn't been sampled yet).
-            if (st.LastInputSampleFrame < st.HurtImpactFrame ||
-                ((now - st.HurtImpactClock) < latePressWindow - 1e-5 && st.LastInputSampleFrame < frame))
+            if (hold)
             {
-                return hurtSteps - 1;
-            }
-
-            // Keep alive while an in-window press has been sampled and the normal selector hasn't run a pass yet.
-            if (st.LastPressFrame >= st.HurtImpactFrame &&
-                (st.LastPressClock - st.HurtImpactClock) < latePressWindow - 1e-5 &&
-                st.SelectorPassCount <= st.LastPressSelectorPass)
-            {
+                Debug.Log(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "RUB_PD hold f={0} impact_f={1} press_f={2} mid_ms={3:F2} now_ms={4:F2} hurt_steps={5}",
+                    Time.frameCount, st.HurtImpactFrame, st.LastPressFrame,
+                    (st.LastPressMidClock - st.HurtImpactClock) * 1000.0,
+                    (now - st.HurtImpactClock) * 1000.0, hurtSteps));
                 return hurtSteps - 1;
             }
 
