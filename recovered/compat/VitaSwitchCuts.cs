@@ -56,8 +56,17 @@ namespace RubCompat
         // SwitchAnimatorIdleSleep counter.
         static int s_IdleSlept;
 
-        // PlagueRootMaskCameraThrottle logging.
+        // PlagueRootMaskCameraThrottle logging & Low-preset integration (driven without disabling throttle scripts).
         static int s_MaskLoggedId = -1;
+        internal static bool LowForceLightMaskOff;
+        internal static bool LowDisableShadowMasks;
+        internal static int LowPoisonMaskEvery;
+        static readonly Dictionary<int, int> s_MaskCamKinds = new Dictionary<int, int>(); // 0=other, 1=shadow, 2=poison
+
+        internal static bool IsMaskThrottleManaged(int camInstanceId)
+        {
+            return s_MaskCamKinds.ContainsKey(camInstanceId);
+        }
 
         // Optional A-B-B-A harness state (zero overhead when RUBINITE_SWITCH_AB / RUBINITE_SWITCH_WARP unset).
         static string s_AbMode;
@@ -180,6 +189,7 @@ namespace RubCompat
             s_MainCam = null;
             s_MainCamFrame = -1;
             s_LightMaskStates.Clear();
+            s_MaskCamKinds.Clear();
             s_MaskLoggedId = -1;
         }
 
@@ -202,6 +212,17 @@ namespace RubCompat
             if (lightCamera == null) return false;
             int id = lightCamera.GetInstanceID();
             LightMaskState st;
+            if (LowForceLightMaskOff)
+            {
+                if (!s_LightMaskStates.TryGetValue(id, out st))
+                {
+                    st = new LightMaskState();
+                    s_LightMaskStates[id] = st;
+                }
+                st.DisabledByUs = true;
+                if (lightCamera.enabled) lightCamera.enabled = false;
+                return true;
+            }
             if (s_LightMaskEvery <= 1)
             {
                 if (s_LightMaskStates.Count > 0 && s_LightMaskStates.TryGetValue(id, out st) && st.DisabledByUs)
@@ -313,13 +334,30 @@ namespace RubCompat
         {
             EnsureInit();
             if (cam == null) return;
-            if (s_MaskEvery == 0)
+            int camId = cam.GetInstanceID();
+            int kind;
+            if (!s_MaskCamKinds.TryGetValue(camId, out kind))
+            {
+                string cname = cam.name;
+                if (cname == "ShadowInWaterMaskCamera" || cname == "ShadowInPlatformMaskCamera") kind = 1;
+                else if (cname == "PoisonGroundMaskCamera") kind = 2;
+                else kind = 0;
+                s_MaskCamKinds[camId] = kind;
+            }
+            if (LowDisableShadowMasks && kind == 1)
+            {
+                if (cam.enabled) cam.enabled = false;
+                return;
+            }
+            int lowPoisonEvery = (LowPoisonMaskEvery > 0 && kind == 2) ? LowPoisonMaskEvery : 0;
+            if (s_MaskEvery == 0 && lowPoisonEvery == 0)
             {
                 if (!cam.enabled) cam.enabled = true;
                 return;
             }
 
-            int every = Mathf.Max(1, s_MaskEvery < 0 ? componentInterval : s_MaskEvery);
+            int baseEvery = s_MaskEvery == 0 ? 1 : Mathf.Max(1, s_MaskEvery < 0 ? componentInterval : s_MaskEvery);
+            int every = lowPoisonEvery > baseEvery ? lowPoisonEvery : baseEvery;
             if (self != null)
             {
                 int id = self.GetInstanceID();
