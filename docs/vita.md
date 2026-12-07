@@ -431,11 +431,36 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 ## Vita Low-preset cosmetic pruning & `ParkCosmeticScripts`
 
-`recovered/passes/VitaLowCuts.cs` and `recovered/compat/VitaLowCuts.cs` port the `Low.cs` cosmetic preset (`light-flat,masks,glow,ambient,particles`) and `Perf8.cs`'s `ParkCosmeticScripts` (`EyeMoveController`, `MoveOnWaterFX`) from `xob0t/rubinite-vita` (MIT, attributed in `THIRD_PARTY_NOTICES`; PC unchanged by default):
+`recovered/passes/VitaLowCuts.cs`, `recovered/compat/VitaLowCuts.cs`, and `recovered/compat/VitaLowRules.cs` port the `Low.cs` cosmetic preset (split into independently switchable parts) and `Perf8.cs`'s `ParkCosmeticScripts` (`EyeMoveController`, `MoveOnWaterFX`) from `xob0t/rubinite-vita` (MIT, attributed in `THIRD_PARTY_NOTICES`; PC unchanged by default):
 
-- **`RUBINITE_LOW_PRESET=on` (Vita) / `off` (PC):** defaults to `light-flat,masks,glow,ambient,particles` (leaves `grass` visible for `ShareGrass`, keeps `UICamera` unfolded, and keeps `AimingEffectGate` active so FocusAiming preserves its mode cue). Disables `LightMaskCamera` (with a flat grey LUT mask on `AmplifyColor_Dark`), disables `ShadowInWater`/`ShadowInPlatform` mask cameras and drives `PoisonGroundMaskCamera` (interval 6, preserving `hasContent`) through `VitaSwitchCuts.MaskThrottleEntry` without disabling `PlagueRootMaskCameraThrottle`, hides purely decorative world glow sprites (excluding `(Clone)`/`Objectpool`/actor/`Collider2D`/`HurtFxGrabApplier` hierarchies and never re-hiding renderers the game turns on), hides/stops decorative ambient particles (`stopAction == None` only), and reduces an explicit allowlist of decorative particle systems (skipping all gameplay, hazard, pooled, `Collider2D`, and `stopAction != None` systems). Actors, attacks, hazards/telegraphs, hit FX, HUD, and `TitleMenu` remain untouched; zero runner or hooks when off.
+- **`RUBINITE_LOW_PRESET=on` (Vita) / `off` (PC):** Vita default is `shadows,glow,ambient,particles` — keeps the game's lighting (`LightMaskCamera`), HUD grading (`UICamera`), FocusAiming cue (`AimingEffectCore`), and grass (owned by `ShareGrass`) intact. Every part is independently switchable: `glow`, `ambient`, `particles` (conservative decorative allowlist only; skips `PoisonSmoke`, `DoThingMatchParticle`, `Combustion_Debuff`, `EllipseParticleCountControl`, `ParticleLimiter`, `PooledObject`, `Collider2D`, `EnemyCoreBase`, `PlayerCore`, `HurtFxGrabApplier`, `(Clone)`/`Objectpool*`, `Canvas`/UI, and `stopAction != None`), `shadows`/`masks` (disables `ShadowInWater`/`ShadowInPlatform` and throttles `PoisonGroundMaskCamera` to interval 6 via `VitaSwitchCuts.MaskThrottleEntry` while preserving `hasContent`), plus opt-in `light-flat`/`lighting-flat`/`lighting`, `light-off`, `ui`/`ui-fold`, `aim`, and `grass` (renderer-only). Actors, attacks, hazards/telegraphs, hit FX, HUD, and `TitleMenu` stay untouched; renderers re-enabled by the game are relinquished rather than re-hidden; zero runner or hooks when off.
 - **`RUBINITE_COSMETIC_OFF=1` (Vita) / `0` (PC):** parks purely cosmetic `EyeMoveController` (11 instances in `EyesTreeLevel`) and `MoveOnWaterFX` (14 instances) scripts on first `Update()` after verifying zero `Collider2D`s under the moved transforms, tracking only parked instances.
 - **`ThrottleParticleReads` rejected:** `PoisonSmoke.Update` disables its hazard collider based on `particleSystem.isPlaying`, and Radical's `get_isPlaying`/`get_particleCount` are O(1) C++ field reads with no job-sync stall.
+
+### Real PS Vita console benchmark (measured last on top of `#91` + `#93`, separate processes, 2 runs/state, `RADICAL_FIXED_DT=50`, `RADICAL_GAME_GRAPHIC_QUALITY=low`, no `RADICAL_LOG_SYNC`, `0` runtime shader compiles)
+
+#### Vita default (`shadows,glow,ambient,particles` + `cosmetic`, faithful lighting) vs opt-in `light-flat`
+
+| Scene (window) | `OFF` `work_ms` p50 / p90 (draws) | Vita default (`NEW_DEFAULT`) p50 / p90 (draws) | Delta vs `OFF` | Opt-in `+light-flat` (`OFF → ON`, same console) | Peak mem CDRAM / LPDDR / C / GC (MiB, `OFF → ON`) | Load-time scan (`RUB_LOW scan`) |
+|---|---:|---:|---:|---|---|---|
+| `BeastLevel` (`f134–435`, `n=300`) | `26.09` / `35.14` (`165.5`) | `23.64` / `32.98` (`130.5`) | **`-2.45 ms` (`-9.4%`), `-35.0` dr** | `25.02 → 22.59 ms` (`-2.43 ms`, `-9.7%`, `-56.5` dr) | `74.3 / 12.5 / 104.5 / 39.8 → 79.0 / 12.5 / 108.5 / 39.8` | `271 ms` over `26` frames (`+116 ms` on `frame=44` transition; `offR=35, cutPs=23`) |
+| `EyesTreeLevel` (`f200–600`, `n=400`) | `35.55` / `44.66` (`208.0`) | `30.07` / `39.71` (`194.5`) | **`-5.48 ms` (`-15.4%`), `-13.5` dr** | `36.02 → 25.61 ms` (`-10.40 ms`, `-28.9%`, `-98.0` dr) | `30.0 / 12.5 / 64.7 / 39.6 → 30.1 / 12.5 / 63.7 / 39.1` | `220 ms` over `16` frames (`+112 ms` on `frame=44` transition; `offR=40, cutPs=15, stopPs=12`) |
+| `NestlingLevel` (`f220–600`, `n=381`) | `37.06` / `39.48` (`575.5`) | `29.21` / `37.95` (`334.5`) | **`-7.85 ms` (`-21.2%`), `-241.0` dr** | `37.02 → 23.27 ms` (`-13.75 ms`, `-37.1%`, `-373.0` dr) | `27.1 / 12.5 / 54.6 / 39.1 → 27.5 / 12.5 / 57.7 / 39.6` | `216–238 ms` over `26` frames (`+92 ms` on `frame=44` transition; `offR=243`) |
+
+*(All scenes stay CPU-bound with `gpu_wait` p50 `0.03–0.04 ms`.)*
+
+#### Per-part isolated breakdown (each part measured alone vs same-console `OFF`, 2 runs/state)
+
+| Part | Default on Vita? | `BeastLevel` delta p50 (draws) | `EyesTreeLevel` delta p50 (draws) | `NestlingLevel` delta p50 (draws) | Visible change |
+|---|---|---:|---:|---:|---|
+| `glow` | **Yes** | **`-3.12 ms` (`-12.0%`), `-34.5`** | **`-1.83 ms` (`-5.1%`), `-13.0`** | **`-8.51 ms` (`-23.0%`), `-239.5`** | Hides static decorative `BlendModes/*` / glow sprites (`35`/`40`/`243`); actors/attacks/pools/HurtFx untouched |
+| `ambient` | **Yes** | `+0.27 ms` (`+1.5`, `0` stopped) | **`-4.46 ms` (`-12.6%`), `-14.0`** (`12` stopped) | `-0.06 ms` (`-18.5`, `0` stopped) | Stops decorative ambient dust/cloud/light particles (`stopAction == None`, non-fire) |
+| `particles` | **Yes** | `+1.39 ms` (`+6.5`, `23` halved) | `-0.16 ms` (`-4.5`, `15` halved) | `+0.23 ms` (`-1.0`, `0` halved) | Halves decorative allowlist particle systems only (hazards untouched) |
+| `shadows` (`masks`) | **Yes** | `-0.62 ms` (`-3.0`) | `+0.55 ms` (`+7.0`) | `-1.09 ms` (`-41.5`) | Disables water/platform shadow mask cameras & throttles PoisonGroundMask to 1/6 frames |
+| `cosmetic` | **Yes** | `+0.12 ms` (`+1.0`) | `+0.95 ms` (`-1.5`; `11` parked) | `+0.07 ms` (`+1.5`) | Parks `EyeMoveController` / `MoveOnWaterFX` (decorative background motion) |
+| `light-flat` | **Opt-in** | `-1.49 ms` (`-5.7%`), `-29.0` | `-0.48 ms` (`-1.4%`), `-29.0` | **`-6.47 ms` (`-17.4%`), `-181.5`** | Flattens darkness LUT (`0.5`) & disables `LightMaskCamera`; breaks `DarkRuby`/`Witch` lighting |
+| `ui-fold` (`ui`) | **Opt-in** | `+0.15 ms` (`0.0`) | `+0.56 ms` (`-1.0`) | `+0.45 ms` (`+20.0`) | Runs HUD through `AmplifyColor` (dimmer boss title / Focus diamonds); zero win |
+| `aim` | **Opt-in** | `-0.05 ms` (`0.0`) | `+1.15 ms` (`-3.0`) | `+0.20 ms` (`-1.5`) | Removes FocusAiming tunnel spotlight; zero steady-state win |
 
 ## Vita 60 fps scoreboard
 
