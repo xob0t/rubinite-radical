@@ -1,6 +1,7 @@
 // Shader Graphs/Fire fragment program (Vita SGX543MP4+ fast variant):
 // 2-octave periodic pure-ALU value noise (drops 3rd octave), fixed-width SDF mask AA (no ddx/ddy),
-// fast sqrt gamma approximation (no 3x pow SFU ops), and half-precision output.
+// branchless linear-to-sRGB _Color (hoisted into the GXP secondary program by SceShaccCg),
+// and half-precision output.
 #ifdef HAS__Time
 uniform float4 _Time;
 #else
@@ -37,9 +38,9 @@ uniform float _YStretch;
 #define _YStretch 1.0
 #endif
 #ifdef HAS__Color
-uniform half4 _Color;
+uniform float4 _Color;
 #else
-#define _Color half4(1.0, 1.0, 1.0, 1.0)
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
 #endif
 #ifdef HAS__Seed
 uniform float _Seed;
@@ -98,6 +99,12 @@ float vnoise(float2 p) {
     return lerp(r.x, r.y, u.y);
 }
 
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return lerp(lo, hi, step(float3(0.003131, 0.003131, 0.003131), c));
+}
+
 half4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, half4 color : COLOR0) : COLOR {
     float2 invScale = 1.0 / max(_Scale, float2(0.0001, 0.0001));
     float2 baseOff = (invScale - 1.0) * float2(-0.5, 2.0) + _Offset;
@@ -133,6 +140,6 @@ half4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, h
     half uvy = half(uv0.y);
     half fadeTop = half(1.0) - uvy * uvy * uvy;
     half alpha = saturate(emask * cmask * fadeTop) * color.a;
-    half3 srgb = sqrt(max(_Color.rgb, half3(0.0, 0.0, 0.0)));
+    half3 srgb = half3(lin_to_srgb(_Color.rgb));
     return half4(srgb * band, alpha);
 }

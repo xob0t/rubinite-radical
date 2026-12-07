@@ -1,18 +1,24 @@
-// Shader Graphs/SecondMaskEmission (SGX543MP4+ fast path: fast sqrt linear-to-sRGB + half precision,
-// eliminates 6x pow() per pixel).
-uniform half4 _Color;
-uniform half4 _ThirdColor;
+// Shader Graphs/SecondMaskEmission (SGX543MP4+ fast path):
+// branchless linear-to-sRGB _Color/_ThirdColor (uniform-only, hoisted into GXP secondary program
+// by SceShaccCg for exact HDR colour fidelity) with half-precision texture sampling and blending.
+uniform float4 _Color;
+uniform float4 _ThirdColor;
 uniform half _SecondTex;
 uniform half _SecondColor_Float;
 uniform half _ThirdColor_Float;
 uniform sampler2D _EmissionTex;
 uniform sampler2D _ThirdEmissionTex;
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return lerp(lo, hi, step(float3(0.003131, 0.003131, 0.003131), c));
+}
 half4 main(float4 texcoord : TEXCOORD0, half4 color : TEXCOORD1) : COLOR {
-    half3 c0 = sqrt(max(_Color.rgb, half3(0.0, 0.0, 0.0)));
+    half3 c0 = half3(lin_to_srgb(_Color.rgb));
     half3 first = c0 * (half)tex2D(_EmissionTex, texcoord.xy).r * _SecondColor_Float;
     half3 rgb = first;
     if (_SecondTex != half(0.0)) {
-        half3 c3 = sqrt(max(_ThirdColor.rgb, half3(0.0, 0.0, 0.0)));
+        half3 c3 = half3(lin_to_srgb(_ThirdColor.rgb));
         rgb = c3 * (half3)tex2D(_ThirdEmissionTex, texcoord.xy).rgb * _ThirdColor_Float + first;
     }
     return half4(rgb, rgb.r * color.a);

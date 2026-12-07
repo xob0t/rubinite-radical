@@ -1,5 +1,5 @@
 // Shader Graphs/SpriteBlur pass 0 fragment program (SGX543MP4+ fast path):
-// 4-tap diagonal bilinear blur in half precision (halves texture fetches vs 8-tap).
+// 5-tap blur (centre + 4 diagonals) in half precision (cuts 9 -> 5 taps without shadow ghosting).
 uniform sampler2D _MainTex;
 #ifdef HAS__Color
 uniform half4 _Color;
@@ -19,9 +19,10 @@ uniform float2 _Size;
 half4 main(float4 texcoord : TEXCOORD0) : COLOR {
     float2 r = (70.71 / max(_Size, float2(0.0001, 0.0001))) * _Float;
     float2 uv = texcoord.xy;
-    half4 s = (half4)tex2D(_MainTex, uv + float2(r.x, r.y));
+    half4 s = (half4)tex2D(_MainTex, uv);
+    s += (half4)tex2D(_MainTex, uv + float2(r.x, r.y));
     s += (half4)tex2D(_MainTex, uv + float2(-r.x, r.y));
     s += (half4)tex2D(_MainTex, uv + float2(r.x, -r.y));
     s += (half4)tex2D(_MainTex, uv + float2(-r.x, -r.y));
-    return s * _Color * half(0.25);
+    return s * _Color * half(0.2);
 }

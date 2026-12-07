@@ -1,4 +1,4 @@
-// Hidden/Amplify Color/Mask, passes 18 and 20 (Mobile quality, SGX543MP4+ half precision).
+// Hidden/Amplify Color/Mask, passes 0, 2, 18 and 20 (single-tap Mobile LUT, SGX543MP4+ half precision).
 uniform sampler2D _MainTex;
 uniform sampler2D _MaskTex;
 uniform sampler2D _RgbTex;

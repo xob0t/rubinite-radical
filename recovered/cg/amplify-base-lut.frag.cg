@@ -1,16 +1,17 @@
-// Hidden/Amplify Color/Base, passes 18 and 20 (Mobile quality, Gamma, unmasked, no tonemapping;
-// pass 20 adds _Exposure for allowHDR cameras; matches the game's DXBC).
+// Hidden/Amplify Color/Base, passes 0, 2, 18 and 20 (SGX543MP4+ Mobile LUT, Gamma, unmasked,
+// no tonemapping; passes 2/20 add _Exposure for allowHDR cameras): single-tap nearest blue slice
+// in half precision.
 uniform sampler2D _MainTex;
 uniform sampler2D _RgbTex;
 #ifdef HAS__Exposure
-uniform float _Exposure;
+uniform half _Exposure;
 #else
-#define _Exposure 1.0
+#define _Exposure half(1.0)
 #endif
-float4 main(float4 texcoord : TEXCOORD0) : COLOR {
-    float4 c = tex2D(_MainTex, texcoord.xy);
-    float3 s = min(c.rgb * _Exposure, float3(0.999, 0.999, 0.999));
-    float2 uv = float2(s.r * (31.0 / 1024.0) + 0.5 / 1024.0, s.g * (31.0 / 32.0) + 0.5 / 32.0);
-    uv.x += floor(s.b * 31.0 + 0.5) * (32.0 / 1024.0);
-    return float4(tex2D(_RgbTex, uv).rgb, c.a);
+half4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, texcoord.xy);
+    half3 s = min(c.rgb * _Exposure, half3(0.999, 0.999, 0.999));
+    float2 uv = float2(float(s.r) * (31.0 / 1024.0) + 0.5 / 1024.0, float(s.g) * (31.0 / 32.0) + 0.5 / 32.0);
+    uv.x += floor(float(s.b) * 31.0 + 0.5) * (32.0 / 1024.0);
+    return half4((half3)tex2D(_RgbTex, uv).rgb, c.a);
 }
