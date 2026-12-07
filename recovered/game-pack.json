@@ -240,7 +240,8 @@
         "VitaInput",
         "VitaPerf",
         "VitaSwitchCuts",
-        "VitaScriptCuts"
+        "VitaScriptCuts",
+        "VitaQuality"
       ],
       "forbid": [
         "Newtonsoft.Json",

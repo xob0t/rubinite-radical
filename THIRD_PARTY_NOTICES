@@ -46,6 +46,10 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
       which writes it, are new);
   - Pinned Steam store artwork hashes for LiveArea (`port.toml` `[livearea.sources]`):
       recovered/livearea.json;
+  - Vita graphics quality defaults, PC-only settings menu cleanup, and oversized RenderTexture scaling
+    (tools/downgrade/compat/Menus.cs, tools/downgrade/rewriter/Menus.cs, tools/downgrade/compat/FrameCosts.cs,
+    tools/downgrade/rewriter/Perf.cs, tools/downgrade/perf_rules.py):
+      recovered/passes/VitaQuality.cs and recovered/compat/VitaQuality.cs;
   Planned MIT reuse in later milestones:
   - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
   - Vita menu & perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,
