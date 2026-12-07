@@ -65,6 +65,12 @@ namespace UnityEngine.Rendering.PostProcessing
         // Diagnostics (set by the port from RUBINITE_POSTFX_ONLY): draw only the effects named here (settings class
         // names, comma-separated). Null: all.
         public static string only;
+        // Whether the final pass runs PPv2 dithering (true on PC; false on Vita lightweight profile).
+        public static bool dither = true;
+        // When true (Vita lightweight profile), skip Uber when no Uber effect is active, disable PostProcessRender on
+        // frames/cameras with no active effect (avoiding an extra full-screen RT + blit), and draw the last pass
+        // directly into dst without a trailing Graphics.Blit.
+        public static bool skipEmpty = false;
         // Diagnostics (RUBINITE_POSTFX_TIMING=1): the layers log their main-thread time every 500 frames.
         public static bool timing;
         // Diagnostics (set by the port from RUBINITE_POSTFX_TEST): effects (settings class names, comma-separated)
@@ -333,6 +339,26 @@ namespace UnityEngine.Rendering.PostProcessing
             m_Render = null;
         }
 
+        void LateUpdate()
+        {
+            if (!PostFxEffects.skipEmpty || m_Render == null) return;
+            PostFxEffects.EnsureBuiltins();
+            GatherVolumes();
+            bool any = false;
+            for (int i = 0; i < PostFxEffects.list.Count; i++)
+            {
+                PostFxEffect effect = PostFxEffects.list[i];
+                if (!PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
+                PostProcessEffectSettings blended = Blend(effect);
+                if (blended != null && effect.IsActive(blended))
+                {
+                    any = true;
+                    break;
+                }
+            }
+            if (m_Render.enabled != any) m_Render.enabled = any;
+        }
+
         internal void Render(RenderTexture src, RenderTexture dst)
         {
             PostFxEffects.EnsureBuiltins();
@@ -352,10 +378,85 @@ namespace UnityEngine.Rendering.PostProcessing
                 s_After.Add(effect);
                 s_AfterSettings.Add(blended);
             }
+            if (PostFxEffects.skipEmpty)
+            {
+                // Lightweight path (Vita): only run Uber when an Uber effect is active, never dither, and draw the
+                // final active effect directly into dst (zero redundant temp RT and zero trailing Graphics.Blit).
+                Material uber = PostFxEffects.Uber();
+                bool uberActive = false;
+                if (uber != null)
+                {
+                    for (int i = 0; i < PostFxEffects.list.Count; i++)
+                    {
+                        PostFxEffect effect = PostFxEffects.list[i];
+                        if (!effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
+                        PostProcessEffectSettings blended = Blend(effect);
+                        if (blended == null || !effect.IsActive(blended)) continue;
+                        drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
+                        effect.SetupUber(blended, uber, src);
+                        uberActive = true;
+                    }
+                }
+                if (!uberActive && s_After.Count == 0)
+                {
+                    Graphics.Blit(src, dst);
+                }
+                else
+                {
+                    if (uberActive)
+                    {
+                        if (s_After.Count == 0)
+                        {
+                            // When writing directly to the backbuffer (dst == null), Radical's RenderTexture source
+                            // has v=0 at the bottom while the backbuffer has clip y=+1 at the top, so disable the RT
+                            // Y-flip (_UVTransform = (1, 1, 0, 0)).
+                            if (dst == null) uber.SetVector("_UVTransform", new Vector4(1f, 1f, 0f, 0f));
+                            PostFxEffects.BlitFullscreenTriangle(src, dst, uber, 0);
+                            current = dst;
+                        }
+                        else
+                        {
+                            RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                            s_Temps.Add(next);
+                            PostFxEffects.BlitFullscreenTriangle(src, next, uber, 0);
+                            current = next;
+                        }
+                    }
+                    for (int i = 0; i < s_After.Count; i++)
+                    {
+                        drawn += (drawn.Length > 0 ? ", " : "") + s_After[i].SettingsType.Name;
+                        bool last = (i + 1 == s_After.Count);
+                        // After-stack shaders (e.g. RapidVignetteV2) hardcode RT-oriented UVs (v = -0.5*y + 0.5),
+                        // which invert vertically if drawn directly to the backbuffer (dst == null). Draw directly
+                        // into dst when dst is a RenderTexture, otherwise go through a temporary RT and Blit to dst.
+                        bool directToDst = last && dst != null;
+                        RenderTexture target = directToDst ? dst : RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                        if (!directToDst) s_Temps.Add(target);
+                        s_After[i].Render(s_AfterSettings[i], current as RenderTexture, target);
+                        current = target;
+                    }
+                    if (s_After.Count > 0 && dst == null)
+                    {
+                        Graphics.Blit(current, dst);
+                    }
+                }
+                for (int i = 0; i < s_Temps.Count; i++) RenderTexture.ReleaseTemporary(s_Temps[i]);
+                s_Temps.Clear();
+                PostFxEffects.ReleaseFrameTemporaries();
+                if (drawn != m_LastDrawn)
+                {
+                    m_LastDrawn = drawn;
+                    string vols = "";
+                    for (int i = 0; i < s_Volumes.Count; i++)
+                        vols += (i > 0 ? ", " : "") + s_Volumes[i].name + " (" + s_Volumes[i].profileRef.name + ", " + s_Weights[i] + ")";
+                    Debug.Log("PostProcessLayer on '" + name + "': " + (drawn.Length > 0 ? drawn : "nothing") + "; volumes: " + vols);
+                }
+                return;
+            }
             // The Uber pass, every frame as PPv2's: every active effect of it sets the one material up, then a single
             // draw.
-            Material uber = PostFxEffects.Uber();
-            if (uber != null)
+            Material uberFull = PostFxEffects.Uber();
+            if (uberFull != null)
             {
                 for (int i = 0; i < PostFxEffects.list.Count; i++)
                 {
@@ -364,12 +465,12 @@ namespace UnityEngine.Rendering.PostProcessing
                     PostProcessEffectSettings blended = Blend(effect);
                     if (blended == null || !effect.IsActive(blended)) continue;
                     drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
-                    effect.SetupUber(blended, uber, src);
+                    effect.SetupUber(blended, uberFull, src);
                 }
-                if (s_After.Count == 0) PostFxEffects.SetupDithering(uber, src.width, src.height);
+                if (PostFxEffects.dither && s_After.Count == 0) PostFxEffects.SetupDithering(uberFull, src.width, src.height);
                 RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 s_Temps.Add(next);
-                PostFxEffects.BlitFullscreenTriangle(src, next, uber, 0);
+                PostFxEffects.BlitFullscreenTriangle(src, next, uberFull, 0);
                 current = next;
             }
             for (int i = 0; i < s_After.Count; i++)
@@ -380,7 +481,7 @@ namespace UnityEngine.Rendering.PostProcessing
                 s_After[i].Render(s_AfterSettings[i], current as RenderTexture, next);
                 current = next;
             }
-            Material final = s_After.Count > 0 ? PostFxEffects.FinalPass() : null;
+            Material final = PostFxEffects.dither && s_After.Count > 0 ? PostFxEffects.FinalPass() : null;
             if (final != null)
             {
                 PostFxEffects.SetupDithering(final, src.width, src.height);

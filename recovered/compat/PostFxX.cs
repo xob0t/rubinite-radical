@@ -270,5 +270,10 @@ namespace RubCompat
             PostFxEffects.Register(new GlitchScanLineJitterEffect());
             PostFxEffects.Register(new GlitchTileJitterEffect());
         }
+
+        internal static void RegisterVignetteOnly()
+        {
+            PostFxEffects.Register(new RapidVignetteV2Effect());
+        }
     }
 }

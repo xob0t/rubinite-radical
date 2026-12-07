@@ -1,10 +1,14 @@
 // Rubinite's side of the post-processing replacement (recovered/postprocessing): which platforms draw it, and the
 // game's own after-stack effects. PostFx.Install runs once at start (the RubiniteFixes pass calls it from
 // ApplicationCore.Awake).
-//   - On only on the PC (Radical.Runtime.Target() "pc"); off anywhere else, the PS Vita included, until measured there.
-//     RUBINITE_POSTFX=1 or 0 overrides it (RUBINITE_POSTFX_ONLY, RUBINITE_POSTFX_TIMING=1 and RUBINITE_POSTFX_TEST
-//     are diagnostics). Off, the layers add no image effect and the game's PPv2 drivers skip their work (the platform
-//     pass guards them).
+//   - On PC (Radical.Runtime.Target() "pc"): full stack (Bloom, ColorGrading, Vignette, Grain, LensDistortion,
+//     EdgeDetectionRoberts, X-PostProcessing, dithering).
+//   - On non-PC targets (PS Vita): lightweight vignette-only subset (PPv2 Vignette via Radical's built-in
+//     Hidden/PostProcessing/Uber Cg program + X-PostProcessing RapidVignetteV2), skipping expensive effects
+//     (Bloom, ColorGrading, Grain, LensDistortion, EdgeDetectionRoberts, ColorReplace, Glitches, dithering) and
+//     disabling OnRenderImage on frames/cameras with no active vignette.
+//   - RUBINITE_POSTFX=0 disables post-processing everywhere; RUBINITE_POSTFX=1 forces it on; RUBINITE_POSTFX_ONLY,
+//     RUBINITE_POSTFX_TIMING=1 and RUBINITE_POSTFX_TEST are diagnostics.
 //   - The X-PostProcessing effects (PostFxX.cs).
 //   - EdgeDetectionRoberts (PugPostProcessing): the outline pass of the game over screen, of aiming and of the memory
 //     transitions, drawn with the game's Hidden/Pug-PostProcessing/EdgeDetectionRoberts shader.
@@ -23,23 +27,40 @@ namespace RubCompat
         {
             if (s_Installed) return;
             s_Installed = true;
-            // Fail closed: on only where Radical says it is the PC; any other target, or no answer, leaves it off.
-            bool on = false;
-            try { on = string.Equals(Radical.Runtime.Target(), "pc", StringComparison.OrdinalIgnoreCase); }
-            catch { on = false; }
+            bool isPc = false;
+            try { isPc = string.Equals(Radical.Runtime.Target(), "pc", StringComparison.OrdinalIgnoreCase); }
+            catch { isPc = false; }
+            bool on = true;
             string env = Environment.GetEnvironmentVariable("RUBINITE_POSTFX");
             if (env == "0") on = false;
             else if (env == "1") on = true;
-            PostFxEffects.only = Environment.GetEnvironmentVariable("RUBINITE_POSTFX_ONLY");
+            string envOnly = Environment.GetEnvironmentVariable("RUBINITE_POSTFX_ONLY");
+            PostFxEffects.only = envOnly;
             PostFxEffects.timing = Environment.GetEnvironmentVariable("RUBINITE_POSTFX_TIMING") == "1";
             PostFxEffects.test = Environment.GetEnvironmentVariable("RUBINITE_POSTFX_TEST");
             if (on)
             {
-                PostFxEffects.Register(new EdgeDetectionRobertsEffect());
-                PostFxX.Register();  // X-PostProcessing: RapidVignetteV2, ColorReplace, the glitches
+                if (isPc)
+                {
+                    PostFxEffects.dither = true;
+                    PostFxEffects.skipEmpty = false;
+                    PostFxEffects.Register(new EdgeDetectionRobertsEffect());
+                    PostFxX.Register();  // X-PostProcessing: RapidVignetteV2, ColorReplace, the glitches
+                }
+                else
+                {
+                    // Vita lightweight profile: vignette-only (PPv2 Vignette + X-PostProcessing RapidVignetteV2),
+                    // skipping expensive passes (Bloom, ColorGrading, Grain, LensDistortion, EdgeDetection, Glitches,
+                    // dithering) and bypassing OnRenderImage whenever no vignette is active on the camera.
+                    if (string.IsNullOrEmpty(envOnly)) PostFxEffects.only = "Vignette,RapidVignetteV2";
+                    PostFxEffects.dither = false;
+                    PostFxEffects.skipEmpty = true;
+                    PostFxX.RegisterVignetteOnly();
+                }
                 PostFxEffects.Enable();  // also catches up layers and volumes enabled before this ran
             }
-            Debug.Log("RubCompat.PostFx: post-processing " + (on ? "on" : "off"));
+            string mode = !on ? "off" : (isPc ? "on" : "vignette-only (" + PostFxEffects.only + ")");
+            Debug.Log("RubCompat.PostFx: post-processing " + mode);
         }
     }
 
