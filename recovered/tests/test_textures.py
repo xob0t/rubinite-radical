@@ -180,6 +180,17 @@ class Audit(unittest.TestCase):
         self.assertNotIn(8, approved)
         self.assertIn(9, approved)
 
+    def test_without_shape_readers_only_font_atlases_stay_kept(self):
+        self.mbs += [{"k": K(70), "cls": "TMP_FontAsset", "go": None, "hits": [K(5)], "mrefs": []}]
+        self.container = {K(107): "fx/smoke"}
+        r = audit.resolve(self.readable, self.sprites, self.g, self.mbs, self.container, include_shape_readers=False)
+        approved = {e["path_id"] for e in r["approved"]}
+        kept = {e["path_id"] for e in r["kept"]}
+        self.assertEqual(kept, {5})
+        self.assertEqual(approved, set(range(1, 10)) - {5})
+        self.assertEqual(r["readers"], [])
+        self.assertEqual(r["unresolved"], [])
+
 
 class Trim(unittest.TestCase):
     def test_a_stream_files_video_tail_is_cut(self):

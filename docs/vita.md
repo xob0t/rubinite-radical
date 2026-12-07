@@ -122,7 +122,10 @@ EncodeTo*/ImageConversion, ReadPixels, Graphics.CopyTexture, SetPixel(s), Apply 
   There are 31 of them in the data. 28 are Combustion_Debuffs: one on every boss that can burn (Beast, Dimon, Alcina,
   the Queen, the Prince, the Puppet, the Guardian, the Plague Bird, Nestling, the Apostle and the Priest) and one on
   Ruby (`GamePlayCore`). The other 3 are ShapeTextureFollowSprites on the control icons. 12 particle systems also name
-  such a sheet as a serialized shape texture.
+  such a sheet as a serialized shape texture. By default the audit approves these sheets anyway: both scripts pass
+  `null` when the texture isn't readable (what rubinite-vita's `RUB_SHAPE_TEXTURES=off` does), and Radical's particle
+  system never samples a shape texture on the CPU, so the pack's non-readable copy changes no frame and no gameplay.
+  `readable_audit.py --keep-shape-textures` keeps them out of the pack again, for when Radical samples shape textures.
 - **TMP_FontAsset atlases.** A dynamic font asset writes its atlas on the CPU. The audit doesn't parse the population
   mode, so the 4 readable atlases (SILVER, SILVER BossName, ARIAL, LiberationSans; 9 MiB) stay.
 - **Nothing else reads a shipped texture.** Mirror (ReadPixels, GetPixelData), AmplifyColor's LUTs,
@@ -149,17 +152,19 @@ Where the audit can't see who reads a texture, it keeps it, and its output's "un
 - UnityEvent persistent calls carry their object arguments as field references, so the rule above covers them.
   Reflection isn't followed: the IL scan found none on Texture2D, Sprite or ParticleSystem members.
 
-The result: **117 textures, 240.2 MiB, stay full.** The readable flags are deliberate. They are the burnable bosses'
-and Ruby's sprite sheets (Beast_Attack4 48.8 MiB, Beast_Opening 32.7, Beast_Execution 25.0, Alcina_Attack3 16.4,
-...), which Combustion_Debuff gives to the fire's particle shape. **39 are approved, 5.4 MiB**: smoke, AllIn1 colour
-ramps, the light fade circle, and a few one-off sprites. The builder cuts an
+The result: **4 textures, 9.0 MiB, stay full**: the TMP font atlases. **152 are approved, 236.6 MiB**: the burnable
+bosses' and Ruby's sprite sheets (Beast_Attack4 48.8 MiB, Beast_Opening 32.7, Beast_Execution 25.0, Alcina_Attack3
+16.4, ...) that Combustion_Debuff gives to the fire's particle shape, plus smoke, AllIn1 colour ramps, the light fade
+circle and a few one-off sprites. Loading those sheets uncompressed mid-fight froze Beast and Witch for 1.6-3.8 s on
+the console and filled CDRAM; from the pack they load as DXT. The builder cuts an
 approved texture's inline texels out of a copy of its serialized file (`tools/textures/strip_inline.py`: its image
 data becomes 0 bytes, objects after it move down, and the copy is read back and checked object by object against the
 game's file). Radical takes such an asset as the pack's only in data bound to the pack.
 
 ### What the stager stages
 
-The pack: 78.6 MiB stored (LZ4), 454.1 MiB of texels (DXT1A 193.2, DXT5 171.5, DXT1 72.5, A8 12.3, RGBA8 4.6).
+The pack: 1,883 textures, 81.9 MiB stored (LZ4), 471.2 MiB of texels (DXT1A 208.7, DXT5 173.1, DXT1 72.5, A8 12.3,
+RGBA8 4.6).
 The stager leaves out what it stands in for and writes `radical-textures.required` (the manifest's SHA-256), so
 Radical runs that data only with that very pack:
 
@@ -169,10 +174,10 @@ Radical runs that data only with that very pack:
 | 45 `.resS` files only listed textures read (Radical never opens them) | -3072.5 |
 | 2 `.resource` files only VideoClips read (Radical plays no video) | -127.9 |
 | the video at the end of `resources.resource`, after its two AudioClips (`staging.json` "trimmed") | -58.9 |
-| the approved readable textures' inline texels, cut from 4 serialized files ("stripped") | -5.4 |
+| the approved readable textures' inline texels, cut from 13 serialized files ("stripped") | -236.6 |
 | the FMOD banks no clip of the events table names (`Queen&King.bank`, `Master.strings.bank`) | -2.4 |
-| the pack and its marker | +78.9 |
-| **staged** | **772.7** (747.0 at 1024 cap) |
+| the pack and its marker | +82.2 |
+| **staged** | **545.4** (as staged on `ux0:`; 747.0 before the shape-texture sheets joined the pack) |
 
 The builder writes the cut copies (`stripped/`, `trimmed/`) beside the pack, and the stager sends them in place of the
 game's files after checking both against the SHA-256s the builder recorded. The video cut works because Radical reads
@@ -184,11 +189,11 @@ Before it stages, it checks every file right in `Rubinite_Data` against the size
 (`staging.json` "files"): what to leave out was worked out from those files, so a changed, missing or new file stops
 it. Names compare without letter case, as Radical opens them.
 
-### What's left (747.0 MiB)
+### What's left (545.4 MiB)
 
 | kind | MiB | how it could shrink | saving |
 |---|---|---|---|
-| readable sprite sheets the fire's particle shape reads, and textures the audit can't trace | 240.2 | Option one: a small CPU copy of each sheet for the particle shape (an eighth of the size is plenty to place particles), once Radical has a ParticleSystem with shape textures. Option two: a port patch so Combustion_Debuff and ShapeTextureFollowSprite pass no texture, which changes the fire's emission shape. Radical draws no particles today, so neither changes a frame yet. | about 210 (the sheets go into the pack at 1024: about 25 MiB) |
+| the 4 readable TMP font atlases (a dynamic font asset writes its atlas on the CPU) | 9.0 | into the pack only if the audit learns to read the fonts' population mode and they turn out static | at most 9 |
 | FMOD banks (FSB5 Vorbis, 48 kHz, 125 kbit/s on average) | 208.9 | drop the subsounds no clip plays (WitchCore 19.7, Memory 14.5, Ghost 2.1, ...), rewriting the FSB5 and the events table's indices. First check that no programmer instrument or audio table plays them | about 51 |
 | | | re-encode as lower-rate Vorbis (about 64 kbit/s, 32 kHz for SFX). This needs Radical's FSB5 reader to take setup headers other than FMOD's four, plus listening checks | about 100 more |
 | scene objects (level23 16.6, level35 11.5, level45 10.4, ...) | 116.5 | prune inactive objects nothing enables, as rubinite-vita's `scene_rules.py` did (199k objects). That rewrites scenes, so every reference has to be checked | 30-60 (a guess) |

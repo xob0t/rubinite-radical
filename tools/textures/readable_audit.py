@@ -204,7 +204,7 @@ def scan_refs(job):
     return out
 
 
-def audit(data_dir, jobs=2):
+def audit(data_dir, jobs=2, include_shape_readers=False):
     names = serialized_files(data_dir)
     with ProcessPoolExecutor(max_workers=jobs) as pool:
         first = list(pool.map(scan_assets, [(str(data_dir), n) for n in names]))
@@ -224,14 +224,20 @@ def audit(data_dir, jobs=2):
         for k in g:
             g[k].update(s[k])
         mbs += s["mb"]
-    return resolve(readable, sprites, g, mbs, container)
+    return resolve(readable, sprites, g, mbs, container, include_shape_readers=include_shape_readers)
 
 
-def resolve(readable, sprites, g, mbs, container):
+def resolve(readable, sprites, g, mbs, container, include_shape_readers=True):
     """The audit's verdict from what the passes found: {"approved", "kept", "readers", "unresolved"}. `readable`:
     {key: entry}; `sprites`: {sprite key: texture key}; `g`: {"name", "parent", "sr", "ps", "anim", "ctrl", "ovr",
     "clip"} by object key; `mbs`: MonoBehaviour records ({"k", "cls", "go", "hits", "mrefs"}, "sr" for a
-    Combustion_Debuff); `container`: {key: Resources path}. Keys are (lower-case file name, path ID)."""
+    Combustion_Debuff); `container`: {key: Resources path}. Keys are (lower-case file name, path ID).
+
+    With `include_shape_readers=False`, ParticleSystem shape-texture readers (Combustion_Debuff,
+    ShapeTextureFollowSprite, and serialized ShapeModule.m_Texture) do not keep textures readable: both scripts
+    guard `shape.texture` with `texture.isReadable` (passing null when non-readable, matching rubinite-vita's
+    RUB_SHAPE_TEXTURES=off) and Radical's ParticleSystem does not sample shape textures on the CPU. Only
+    TMP_FontAsset atlases remain kept."""
     go_of_tr = {t: go for t, (go, _) in g["parent"].items()}
     parent = {go: go_of_tr.get(father) for go, father in g["parent"].values() if father}
     children = collections.defaultdict(list)
@@ -314,60 +320,62 @@ def resolve(readable, sprites, g, mbs, container):
 
     by_go_ps = {ps_go: sr for ps_go, sr, _ in g["ps"].values()}
     fail_closed = None
-    for m in mbs:
-        if m["cls"] not in READERS:
-            continue
-        sr = m.get("sr") if m["cls"] == "Combustion_Debuff" else by_go_ps.get(m["go"])
-        renderer = g["sr"].get(tuple(sr) if sr else None, (None,))[0]
-        where = f"{m['cls']} on '{g['name'].get(m['go'], '?')}' ({m['k'][0]} {m['k'][1]})"
-        if renderer is None:
-            if not m["go"]:
-                fail_closed = f"{where}: on no GameObject, so nothing it can read is known"
-                unresolved.append(fail_closed)
+    if include_shape_readers:
+        for m in mbs:
+            if m["cls"] not in READERS:
                 continue
-            root = top(tuple(m["go"]))
-            unresolved.append(f"{where}: its renderer isn't in the data (set at run time); everything under "
-                              f"'{g['name'].get(root, '?')}' is kept")
-            readers.append({"reader": where, "renderer": None, "root": g["name"].get(root, "?")})
-            keep_root(root, f"{where} (renderer unknown), under '{g['name'].get(root, '?')}'")
-            continue
-        root = top(renderer)
-        readers.append({"reader": where, "renderer": g["name"].get(renderer, "?"), "root": g["name"].get(root, "?")})
-        keep_root(root, f"{where}, under '{g['name'].get(root, '?')}'")
-    for k, (go, _, tex) in g["ps"].items():
-        t = texture(tex) if tex else None
-        if t:
-            kept[t].add(f"the particle system shape texture of '{g['name'].get(go, '?')}' ({k[0]})")
+            sr = m.get("sr") if m["cls"] == "Combustion_Debuff" else by_go_ps.get(m["go"])
+            renderer = g["sr"].get(tuple(sr) if sr else None, (None,))[0]
+            where = f"{m['cls']} on '{g['name'].get(m['go'], '?')}' ({m['k'][0]} {m['k'][1]})"
+            if renderer is None:
+                if not m["go"]:
+                    fail_closed = f"{where}: on no GameObject, so nothing it can read is known"
+                    unresolved.append(fail_closed)
+                    continue
+                root = top(tuple(m["go"]))
+                unresolved.append(f"{where}: its renderer isn't in the data (set at run time); everything under "
+                                  f"'{g['name'].get(root, '?')}' is kept")
+                readers.append({"reader": where, "renderer": None, "root": g["name"].get(root, "?")})
+                keep_root(root, f"{where} (renderer unknown), under '{g['name'].get(root, '?')}'")
+                continue
+            root = top(renderer)
+            readers.append({"reader": where, "renderer": g["name"].get(renderer, "?"), "root": g["name"].get(root, "?")})
+            keep_root(root, f"{where}, under '{g['name'].get(root, '?')}'")
+        for k, (go, _, tex) in g["ps"].items():
+            t = texture(tex) if tex else None
+            if t:
+                kept[t].add(f"the particle system shape texture of '{g['name'].get(go, '?')}' ({k[0]})")
     for m in mbs:
         if m["cls"] == FONT_ASSET:
             for h in m["hits"]:
                 t = texture(h)
                 if t:
                     kept[t].add(f"an atlas of a TMP_FontAsset ({m['k'][0]} {m['k'][1]})")
-    # Fail closed on what the audit can't follow.
-    untraced = collections.defaultdict(set)
-    for m in mbs:
-        if m["cls"] in DRAW_ONLY or m["cls"] == FONT_ASSET or tuple(m["k"]) in reached_scripts:
-            continue
-        for h in m["hits"]:
-            t = texture(h)
+    if include_shape_readers:
+        # Fail closed on what the audit can't follow into a dynamic sprite-shape reader.
+        untraced = collections.defaultdict(set)
+        for m in mbs:
+            if m["cls"] in DRAW_ONLY or m["cls"] == FONT_ASSET or tuple(m["k"]) in reached_scripts:
+                continue
+            for h in m["hits"]:
+                t = texture(h)
+                if t:
+                    untraced[t].add(m["cls"])
+                    kept[t].add(f"a {m['cls']} names it ({m['k'][0]} {m['k'][1]}); where a script sends it isn't traced")
+        for r, path in container.items():
+            t = texture(r)
             if t:
-                untraced[t].add(m["cls"])
-                kept[t].add(f"a {m['cls']} names it ({m['k'][0]} {m['k'][1]}); where a script sends it isn't traced")
-    for r, path in container.items():
-        t = texture(r)
-        if t:
-            kept[t].add(f"loadable by path from Resources ('{path}')")
-    for cl, hits in g["clip"].items():
-        if cl in played:
-            continue
-        for h in hits:
-            t = texture(h)
-            if t:
-                kept[t].add(f"a clip no Animator's controller plays ({cl[0]} {cl[1]}): Timeline or a script")
-    if untraced:
-        unresolved.append(f"{len(untraced)} readable textures named by script fields outside every reader's "
-                          f"hierarchy ({', '.join(sorted({c for cs in untraced.values() for c in cs})[:12])}): kept")
+                kept[t].add(f"loadable by path from Resources ('{path}')")
+        for cl, hits in g["clip"].items():
+            if cl in played:
+                continue
+            for h in hits:
+                t = texture(h)
+                if t:
+                    kept[t].add(f"a clip no Animator's controller plays ({cl[0]} {cl[1]}): Timeline or a script")
+        if untraced:
+            unresolved.append(f"{len(untraced)} readable textures named by script fields outside every reader's "
+                              f"hierarchy ({', '.join(sorted({c for cs in untraced.values() for c in cs})[:12])}): kept")
 
     entry = lambda k: {key: readable[k][key] for key in ("file", "path_id", "name", "size", "inline")}  # noqa: E731
     approved = [] if fail_closed else sorted(set(readable) - set(kept))
@@ -385,18 +393,27 @@ def main(argv=None):
     ap.add_argument("--game", type=Path, default=locate.default_game())
     ap.add_argument("--out", type=Path, default=HERE / "readable_allowlist.json")
     ap.add_argument("--jobs", type=int, default=2)
+    ap.add_argument("--keep-shape-textures", action="store_true",
+                    help="keep readable sprite sheets referenced by Combustion_Debuff / ShapeTextureFollowSprite / "
+                         "ParticleSystem.shape.texture out of the texture substitution pack")
     a = ap.parse_args(argv)
     try:
         build_name, _ = port_build_module().verify_build_pins(a.game)
     except ValueError as e:
         sys.exit(f"build identity check failed, nothing read: {e}")
-    result = audit(a.game / "Rubinite_Data", a.jobs)
+    result = audit(a.game / "Rubinite_Data", a.jobs, include_shape_readers=a.keep_shape_textures)
     mib = lambda lst: sum(e["size"] for e in lst) / 2**20  # noqa: E731
     doc = {
         "comment": "Readable Texture2Ds of Rubinite the port approves for texture substitution: nothing in the game "
-                   "reads their pixels on the CPU (tools/textures/readable_audit.py wrote this; docs/vita.md, "
-                   "\"Readable textures\"). build_pack.py reads \"approved\" (file, path_id, name); \"kept\", "
-                   "\"readers\" and \"unresolved\" (what it couldn't follow, kept) are the audit's record.",
+                   "reads their pixels on the CPU except TMP_FontAsset atlases (kept)"
+                   + (" and ParticleSystem shape-texture readers (Combustion_Debuff / ShapeTextureFollowSprite; kept "
+                      "with --keep-shape-textures)" if a.keep_shape_textures else
+                      ". ParticleSystem shape-texture readers (Combustion_Debuff / ShapeTextureFollowSprite) guard "
+                      "shape.texture with isReadable, matching rubinite-vita's RUB_SHAPE_TEXTURES=off, and Radical "
+                      "does not sample shape textures on the CPU, so their sheets are approved")
+                   + ". tools/textures/readable_audit.py wrote this (docs/vita.md, \"Readable textures\"). "
+                   "build_pack.py reads \"approved\" (file, path_id, name); \"kept\", \"readers\" and \"unresolved\" "
+                   "(what it couldn't follow, kept) are the audit's record.",
         "build": build_name,
         **result,
     }
