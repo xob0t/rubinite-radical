@@ -31,6 +31,7 @@ namespace UnityEngine.Rendering.PostProcessing
     {
         public bool active = true;
         public BoolParameter enabled = new BoolParameter { overrideState = true, value = false };
+        [NonSerialized] internal ParameterOverride[] m_CachedParams;
 
         // Every parameter, in a fixed order (for copies and blending); null where the replacement doesn't know the
         // class (a game's own settings class answers through its registered PostFxEffect).
@@ -52,7 +53,9 @@ namespace UnityEngine.Rendering.PostProcessing
 
         internal override ParameterOverride[] GetParameters()
         {
-            return new ParameterOverride[] { enabled, mode, color, center, intensity, smoothness, roundness, rounded, mask, opacity };
+            if (m_CachedParams == null)
+                m_CachedParams = new ParameterOverride[] { enabled, mode, color, center, intensity, smoothness, roundness, rounded, mask, opacity };
+            return m_CachedParams;
         }
     }
 
@@ -72,7 +75,9 @@ namespace UnityEngine.Rendering.PostProcessing
 
         internal override ParameterOverride[] GetParameters()
         {
-            return new ParameterOverride[] { enabled, intensity, threshold, softKnee, clamp, diffusion, anamorphicRatio, color, fastMode, dirtTexture, dirtIntensity };
+            if (m_CachedParams == null)
+                m_CachedParams = new ParameterOverride[] { enabled, intensity, threshold, softKnee, clamp, diffusion, anamorphicRatio, color, fastMode, dirtTexture, dirtIntensity };
+            return m_CachedParams;
         }
     }
 
@@ -86,7 +91,9 @@ namespace UnityEngine.Rendering.PostProcessing
 
         internal override ParameterOverride[] GetParameters()
         {
-            return new ParameterOverride[] { enabled, colored, intensity, size, lumContrib };
+            if (m_CachedParams == null)
+                m_CachedParams = new ParameterOverride[] { enabled, colored, intensity, size, lumContrib };
+            return m_CachedParams;
         }
     }
 
@@ -102,7 +109,9 @@ namespace UnityEngine.Rendering.PostProcessing
 
         internal override ParameterOverride[] GetParameters()
         {
-            return new ParameterOverride[] { enabled, intensity, intensityX, intensityY, centerX, centerY, scale };
+            if (m_CachedParams == null)
+                m_CachedParams = new ParameterOverride[] { enabled, intensity, intensityX, intensityY, centerX, centerY, scale };
+            return m_CachedParams;
         }
     }
 
@@ -116,7 +125,9 @@ namespace UnityEngine.Rendering.PostProcessing
 
         internal override ParameterOverride[] GetParameters()
         {
-            return new ParameterOverride[] { enabled, focusDistance, aperture, focalLength, kernelSize };
+            if (m_CachedParams == null)
+                m_CachedParams = new ParameterOverride[] { enabled, focusDistance, aperture, focalLength, kernelSize };
+            return m_CachedParams;
         }
     }
 
@@ -165,7 +176,9 @@ namespace UnityEngine.Rendering.PostProcessing
 
         internal override ParameterOverride[] GetParameters()
         {
-            return new ParameterOverride[] { enabled, gradingMode, externalLut, tonemapper, toneCurveToeStrength, toneCurveToeLength, toneCurveShoulderStrength, toneCurveShoulderLength, toneCurveShoulderAngle, toneCurveGamma, ldrLut, ldrLutContribution, temperature, tint, colorFilter, hueShift, saturation, brightness, postExposure, contrast, mixerRedOutRedIn, mixerRedOutGreenIn, mixerRedOutBlueIn, mixerGreenOutRedIn, mixerGreenOutGreenIn, mixerGreenOutBlueIn, mixerBlueOutRedIn, mixerBlueOutGreenIn, mixerBlueOutBlueIn, lift, gamma, gain, masterCurve, redCurve, greenCurve, blueCurve, hueVsHueCurve, hueVsSatCurve, satVsSatCurve, lumVsSatCurve };
+            if (m_CachedParams == null)
+                m_CachedParams = new ParameterOverride[] { enabled, gradingMode, externalLut, tonemapper, toneCurveToeStrength, toneCurveToeLength, toneCurveShoulderStrength, toneCurveShoulderLength, toneCurveShoulderAngle, toneCurveGamma, ldrLut, ldrLutContribution, temperature, tint, colorFilter, hueShift, saturation, brightness, postExposure, contrast, mixerRedOutRedIn, mixerRedOutGreenIn, mixerRedOutBlueIn, mixerGreenOutRedIn, mixerGreenOutGreenIn, mixerGreenOutBlueIn, mixerBlueOutRedIn, mixerBlueOutGreenIn, mixerBlueOutBlueIn, lift, gamma, gain, masterCurve, redCurve, greenCurve, blueCurve, hueVsHueCurve, hueVsSatCurve, satVsSatCurve, lumVsSatCurve };
+            return m_CachedParams;
         }
     }
 
@@ -173,6 +186,38 @@ namespace UnityEngine.Rendering.PostProcessing
     {
         public List<PostProcessEffectSettings> settings = new List<PostProcessEffectSettings>();
         [NonSerialized] public bool isDirty = true;
+        [NonSerialized] internal int m_RelevantVersion = -1;
+        [NonSerialized] internal int m_RelevantCount = -1;
+        [NonSerialized] internal bool m_HasRelevant;
+        [NonSerialized] internal bool m_LoggedUndrawn;
+
+        internal bool HasRelevantEffect()
+        {
+            int count = settings != null ? settings.Count : 0;
+            if (m_RelevantVersion == PostFxEffects.s_FilterVersion && m_RelevantCount == count) return m_HasRelevant;
+            m_RelevantVersion = PostFxEffects.s_FilterVersion;
+            m_RelevantCount = count;
+            m_HasRelevant = false;
+            if (settings != null)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    PostProcessEffectSettings s = settings[i];
+                    if (s == null) continue;
+                    Type t = s.GetType();
+                    for (int k = 0; k < PostFxEffects.list.Count; k++)
+                    {
+                        PostFxEffect fx = PostFxEffects.list[k];
+                        if (fx.SettingsType == t && PostFxEffects.Allowed(fx.SettingsType.Name))
+                        {
+                            m_HasRelevant = true;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
 
         public bool TryGetSettings<T>(out T outSetting) where T : PostProcessEffectSettings
         {

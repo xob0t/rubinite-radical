@@ -20,5 +20,5 @@ float4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
     float len = sqrt(dot(d, d));
     float t = saturate((len * (_VignetteIndensity + _VignetteSharpness) - 0.8) / (_VignetteSharpness * 0.799 - 0.8));
     float v = t * t * (3.0 - 2.0 * t);
-    return tex2D(_MainTex, uv) * v;
+    return tex2D(_MainTex, uv_stereo) * v;
 }

@@ -35,6 +35,8 @@ namespace UnityEngine.Rendering.PostProcessing
         public abstract bool IsActive(PostProcessEffectSettings blended);
         // Draws src into dst through the effect (an after-stack effect).
         public abstract void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst);
+        // Whether Render() handles direct-to-backbuffer (dst == null) Y-orientation itself on Vita.
+        public virtual bool CanDrawDirectToBackbuffer { get { return false; } }
         // An effect of the Uber pass sets the shared Uber material up for the frame (keywords, parameters, the textures
         // it drew from src) instead of drawing.
         public virtual bool InUber { get { return false; } }
@@ -42,6 +44,13 @@ namespace UnityEngine.Rendering.PostProcessing
         // Diagnostics (RUBINITE_POSTFX_TEST): settings the effect is drawn with when forced on, values a profile of
         // the game uses; null for an effect that can't be forced.
         public virtual PostProcessEffectSettings TestSettings() { return null; }
+
+        internal ParameterOverride[] CachedParameters(PostProcessEffectSettings settings)
+        {
+            if (settings == null) return null;
+            if (settings.m_CachedParams == null) settings.m_CachedParams = Parameters(settings);
+            return settings.m_CachedParams;
+        }
 
         internal PostProcessEffectSettings defaults, blended;
     }
@@ -51,6 +60,8 @@ namespace UnityEngine.Rendering.PostProcessing
         // Off unless the port turns it on (fail closed) through Enable, which also catches up layers and volumes enabled
         // before it ran.
         public static bool enabled;
+        // True when EdgeDetectionRoberts is active (PC full stack; false on Vita vignette-only so PugPostProcessingEdgeValueChange stays guarded).
+        public static bool edgeEnabled;
 
         // Turns post-processing on and runs the enable path of every layer and volume already enabled: those whose
         // OnEnable ran while it was off (before the port's start-up hook) would otherwise never draw or register.
@@ -62,9 +73,57 @@ namespace UnityEngine.Rendering.PostProcessing
             foreach (PostProcessVolume volume in UnityEngine.Object.FindObjectsByType<PostProcessVolume>(FindObjectsSortMode.None))
                 if (volume.isActiveAndEnabled) volume.Register();
         }
+        static string s_Only;
+        static Dictionary<string, bool> s_OnlySet;
+        static string s_Test;
+        static Dictionary<string, bool> s_TestSet;
+        internal static int s_FilterVersion;
+
+        static Dictionary<string, bool> ParseNameSet(string csv)
+        {
+            if (csv == null) return null;
+            var set = new Dictionary<string, bool>(StringComparer.Ordinal);
+            string[] parts = csv.Split(',');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string t = parts[i].Trim();
+                if (t.Length > 0) set[t] = true;
+            }
+            return set;
+        }
+
         // Diagnostics (set by the port from RUBINITE_POSTFX_ONLY): draw only the effects named here (settings class
-        // names, comma-separated). Null: all.
-        public static string only;
+        // names, comma-separated). Null: all. Parsed once into a Dictionary for zero-alloc per-frame Allowed() checks.
+        public static string only
+        {
+            get { return s_Only; }
+            set
+            {
+                s_Only = value;
+                s_OnlySet = ParseNameSet(value);
+                s_FilterVersion++;
+            }
+        }
+
+        // Sets the allowed effect set directly (an empty set allows nothing; null allows all registered effects).
+        public static void SetAllowed(IEnumerable<string> names, string label)
+        {
+            s_Only = label;
+            if (names == null)
+            {
+                s_OnlySet = null;
+            }
+            else
+            {
+                s_OnlySet = new Dictionary<string, bool>(StringComparer.Ordinal);
+                foreach (string n in names)
+                    if (!string.IsNullOrEmpty(n)) s_OnlySet[n] = true;
+            }
+            s_FilterVersion++;
+        }
+
+        // True only when the user explicitly set RUBINITE_POSTFX_ONLY (gates LocalFactor diagnostic logs).
+        public static bool logLocalFactor;
         // Whether the final pass runs PPv2 dithering (true on PC; false on Vita lightweight profile).
         public static bool dither = true;
         // When true (Vita lightweight profile), skip Uber when no Uber effect is active, disable PostProcessRender on
@@ -75,22 +134,26 @@ namespace UnityEngine.Rendering.PostProcessing
         public static bool timing;
         // Diagnostics (set by the port from RUBINITE_POSTFX_TEST): effects (settings class names, comma-separated)
         // drawn on every camera with a layer, with game values (PostFxEffect.TestSettings), whatever the volumes say.
-        public static string test;
+        public static string test
+        {
+            get { return s_Test; }
+            set
+            {
+                s_Test = value;
+                s_TestSet = ParseNameSet(value);
+            }
+        }
+
+        internal static bool hasForced { get { return s_TestSet != null && s_TestSet.Count > 0; } }
 
         internal static bool Forced(string name)
         {
-            if (test == null) return false;
-            foreach (string n in test.Split(','))
-                if (n.Trim() == name) return true;
-            return false;
+            return s_TestSet != null && s_TestSet.ContainsKey(name);
         }
 
         internal static bool Allowed(string name)
         {
-            if (only == null) return true;
-            foreach (string n in only.Split(','))
-                if (n.Trim() == name) return true;
-            return false;
+            return s_OnlySet == null || s_OnlySet.ContainsKey(name);
         }
 
         internal static readonly List<PostFxEffect> list = new List<PostFxEffect>();
@@ -104,6 +167,15 @@ namespace UnityEngine.Rendering.PostProcessing
             int at = list.Count;
             while (at > 0 && list[at - 1].Order > effect.Order) at--;
             list.Insert(at, effect);
+            s_FilterVersion++;
+        }
+
+        // Vita lightweight profile: register only PPv2 Vignette (skipping LensDistortion, Bloom, Grain, ColorGrading).
+        public static void RegisterVitaBuiltins()
+        {
+            if (s_Builtins) return;
+            s_Builtins = true;
+            Register(new VignetteEffect());
         }
 
         internal static void EnsureBuiltins()
@@ -125,7 +197,7 @@ namespace UnityEngine.Rendering.PostProcessing
             if (own != null) return own;
             Type type = settings.GetType();
             for (int i = 0; i < list.Count; i++)
-                if (list[i].SettingsType == type) return list[i].Parameters(settings);
+                if (list[i].SettingsType == type) return list[i].CachedParameters(settings);
             return null;
         }
 
@@ -281,6 +353,11 @@ namespace UnityEngine.Rendering.PostProcessing
         // PPv2's BlitFullscreenTriangle: its shaders take clip-space positions from a triangle covering the screen.
         public static void BlitFullscreenTriangle(Texture src, RenderTexture dst, Material material, int pass)
         {
+            BlitFullscreenTriangle(src, dst, material, pass, 1f);
+        }
+
+        public static void BlitFullscreenTriangle(Texture src, RenderTexture dst, Material material, int pass, float viewportScale)
+        {
             if (s_Triangle == null)
             {
                 s_Triangle = new Mesh();
@@ -291,7 +368,7 @@ namespace UnityEngine.Rendering.PostProcessing
             // viewport scale its vertex shaders multiply the UVs by.
             material.SetTexture("_MainTex", src);
             Shader.SetGlobalTexture("_MainTex", src);
-            Shader.SetGlobalFloat("_RenderViewportScaleFactor", 1f);
+            Shader.SetGlobalFloat("_RenderViewportScaleFactor", viewportScale);
             if (src != null)
             {
                 Vector4 texel = new Vector4(1f / src.width, 1f / src.height, src.width, src.height);
@@ -303,6 +380,7 @@ namespace UnityEngine.Rendering.PostProcessing
             GL.Clear(true, true, Color.clear);
             if (material.SetPass(pass)) Graphics.DrawMeshNow(s_Triangle, Matrix4x4.identity);
             RenderTexture.active = previous;
+            if (viewportScale != 1f) Shader.SetGlobalFloat("_RenderViewportScaleFactor", 1f);
         }
     }
 
@@ -318,9 +396,16 @@ namespace UnityEngine.Rendering.PostProcessing
         static readonly List<RenderTexture> s_Temps = new List<RenderTexture>();
         static readonly List<PostFxEffect> s_After = new List<PostFxEffect>();
         static readonly List<PostProcessEffectSettings> s_AfterSettings = new List<PostProcessEffectSettings>();
+        static PostProcessLayer s_LastBlendedLayer;
 
         PostProcessRender m_Render;
         string m_LastDrawn = "";
+        int m_LastDrawnMask;
+        int m_EvalFrame = -1;
+        readonly List<PostFxEffect> m_ActiveUber = new List<PostFxEffect>(2);
+        readonly List<PostProcessEffectSettings> m_ActiveUberSettings = new List<PostProcessEffectSettings>(2);
+        readonly List<PostFxEffect> m_ActiveAfter = new List<PostFxEffect>(2);
+        readonly List<PostProcessEffectSettings> m_ActiveAfterSettings = new List<PostProcessEffectSettings>(2);
 
         // The image effect is a component of its own, added only while on: a camera counts its image effects by
         // their OnRenderImage, and one that never draws would still cost a full-size target and a blit every frame.
@@ -331,73 +416,104 @@ namespace UnityEngine.Rendering.PostProcessing
             if (!PostFxEffects.enabled || m_Render != null) return;
             m_Render = gameObject.AddComponent<PostProcessRender>();
             m_Render.layer = this;
+            if (PostFxEffects.skipEmpty) m_Render.enabled = false;
         }
 
         void OnDisable()
         {
             if (m_Render != null) Destroy(m_Render);
             m_Render = null;
+            if (s_LastBlendedLayer == this) s_LastBlendedLayer = null;
+        }
+
+        bool HasAnyRelevantVolume()
+        {
+            int mask = volumeLayer.value;
+            List<PostProcessVolume> active = PostProcessVolume.s_Active;
+            for (int i = 0; i < active.Count; i++)
+            {
+                PostProcessVolume v = active[i];
+                if (v == null || !v.enabled || !v.gameObject.activeInHierarchy || v.weight <= 0f) continue;
+                if ((mask & (1 << v.gameObject.layer)) == 0) continue;
+                PostProcessProfile prof = v.profileRef;
+                if (prof != null && prof.HasRelevantEffect()) return true;
+            }
+            return false;
+        }
+
+        // Vita lightweight evaluation: gathers only volumes with a relevant effect and blends active effects ONCE per
+        // frame, caching results for Render() so neither GatherVolumes nor Blend runs twice in the same frame.
+        bool EvaluateLightweight()
+        {
+            PostFxEffects.EnsureBuiltins();
+            m_EvalFrame = Time.frameCount;
+            m_ActiveUber.Clear();
+            m_ActiveUberSettings.Clear();
+            m_ActiveAfter.Clear();
+            m_ActiveAfterSettings.Clear();
+            if (!HasAnyRelevantVolume() && !PostFxEffects.hasForced) return false;
+            GatherVolumes(true);
+            if (s_Volumes.Count == 0 && !PostFxEffects.hasForced) return false;
+            List<PostFxEffect> effects = PostFxEffects.list;
+            for (int i = 0; i < effects.Count; i++)
+            {
+                PostFxEffect effect = effects[i];
+                if (!PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
+                PostProcessEffectSettings blended = Blend(effect);
+                if (blended == null || !effect.IsActive(blended)) continue;
+                if (effect.InUber)
+                {
+                    m_ActiveUber.Add(effect);
+                    m_ActiveUberSettings.Add(blended);
+                }
+                else
+                {
+                    m_ActiveAfter.Add(effect);
+                    m_ActiveAfterSettings.Add(blended);
+                }
+            }
+            if (m_ActiveUber.Count > 0 || m_ActiveAfter.Count > 0)
+            {
+                s_LastBlendedLayer = this;
+                return true;
+            }
+            return false;
         }
 
         void LateUpdate()
         {
             if (!PostFxEffects.skipEmpty || m_Render == null) return;
-            PostFxEffects.EnsureBuiltins();
-            GatherVolumes();
-            bool any = false;
-            for (int i = 0; i < PostFxEffects.list.Count; i++)
-            {
-                PostFxEffect effect = PostFxEffects.list[i];
-                if (!PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
-                PostProcessEffectSettings blended = Blend(effect);
-                if (blended != null && effect.IsActive(blended))
-                {
-                    any = true;
-                    break;
-                }
-            }
+            bool any = EvaluateLightweight();
             if (m_Render.enabled != any) m_Render.enabled = any;
         }
 
         internal void Render(RenderTexture src, RenderTexture dst)
         {
-            PostFxEffects.EnsureBuiltins();
-            GatherVolumes();
-            LogUndrawn();
-            Texture current = src;
-            string drawn = "";
-            // The after-stack effects to draw: with any, the dithering moves from the Uber pass to a last FinalPass.
-            s_After.Clear();
-            s_AfterSettings.Clear();
-            for (int i = 0; i < PostFxEffects.list.Count; i++)
-            {
-                PostFxEffect effect = PostFxEffects.list[i];
-                if (effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
-                PostProcessEffectSettings blended = Blend(effect);
-                if (blended == null || !effect.IsActive(blended)) continue;
-                s_After.Add(effect);
-                s_AfterSettings.Add(blended);
-            }
             if (PostFxEffects.skipEmpty)
             {
-                // Lightweight path (Vita): only run Uber when an Uber effect is active, never dither, and draw the
-                // final active effect directly into dst (zero redundant temp RT and zero trailing Graphics.Blit).
-                Material uber = PostFxEffects.Uber();
-                bool uberActive = false;
+                // Lightweight path (Vita): reuse LateUpdate's single-pass evaluation when still valid, only run Uber
+                // when an Uber effect is active, never dither, and draw directly into dst (zero redundant temp RT and
+                // zero trailing Graphics.Blit).
+                if (m_EvalFrame != Time.frameCount || s_LastBlendedLayer != this)
+                    EvaluateLightweight();
+                int drawnMask = 0;
+                bool uberActive = m_ActiveUber.Count > 0;
+                Material uber = uberActive ? PostFxEffects.Uber() : null;
                 if (uber != null)
                 {
-                    for (int i = 0; i < PostFxEffects.list.Count; i++)
+                    for (int i = 0; i < m_ActiveUber.Count; i++)
                     {
-                        PostFxEffect effect = PostFxEffects.list[i];
-                        if (!effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
-                        PostProcessEffectSettings blended = Blend(effect);
-                        if (blended == null || !effect.IsActive(blended)) continue;
-                        drawn += (drawn.Length > 0 ? ", " : "") + effect.SettingsType.Name;
-                        effect.SetupUber(blended, uber, src);
-                        uberActive = true;
+                        m_ActiveUber[i].SetupUber(m_ActiveUberSettings[i], uber, src);
+                        int idx = PostFxEffects.list.IndexOf(m_ActiveUber[i]);
+                        if (idx >= 0 && idx < 31) drawnMask |= 1 << idx;
                     }
                 }
-                if (!uberActive && s_After.Count == 0)
+                else
+                {
+                    uberActive = false;
+                }
+                Texture current = src;
+                if (!uberActive && m_ActiveAfter.Count == 0)
                 {
                     Graphics.Blit(src, dst);
                 }
@@ -405,7 +521,7 @@ namespace UnityEngine.Rendering.PostProcessing
                 {
                     if (uberActive)
                     {
-                        if (s_After.Count == 0)
+                        if (m_ActiveAfter.Count == 0)
                         {
                             // When writing directly to the backbuffer (dst == null), Radical's RenderTexture source
                             // has v=0 at the bottom while the backbuffer has clip y=+1 at the top, so disable the RT
@@ -422,36 +538,56 @@ namespace UnityEngine.Rendering.PostProcessing
                             current = next;
                         }
                     }
-                    for (int i = 0; i < s_After.Count; i++)
+                    bool needFinalBlit = false;
+                    for (int i = 0; i < m_ActiveAfter.Count; i++)
                     {
-                        drawn += (drawn.Length > 0 ? ", " : "") + s_After[i].SettingsType.Name;
-                        bool last = (i + 1 == s_After.Count);
-                        // After-stack shaders (e.g. RapidVignetteV2) hardcode RT-oriented UVs (v = -0.5*y + 0.5),
-                        // which invert vertically if drawn directly to the backbuffer (dst == null). Draw directly
-                        // into dst when dst is a RenderTexture, otherwise go through a temporary RT and Blit to dst.
-                        bool directToDst = last && dst != null;
+                        PostFxEffect after = m_ActiveAfter[i];
+                        int idx = PostFxEffects.list.IndexOf(after);
+                        if (idx >= 0 && idx < 31) drawnMask |= 1 << idx;
+                        bool last = (i + 1 == m_ActiveAfter.Count);
+                        bool directToDst = last && (dst != null || after.CanDrawDirectToBackbuffer);
                         RenderTexture target = directToDst ? dst : RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                         if (!directToDst) s_Temps.Add(target);
-                        s_After[i].Render(s_AfterSettings[i], current as RenderTexture, target);
+                        after.Render(m_ActiveAfterSettings[i], current as RenderTexture, target);
                         current = target;
+                        if (last && !directToDst) needFinalBlit = true;
                     }
-                    if (s_After.Count > 0 && dst == null)
-                    {
-                        Graphics.Blit(current, dst);
-                    }
+                    if (needFinalBlit) Graphics.Blit(current, dst);
                 }
                 for (int i = 0; i < s_Temps.Count; i++) RenderTexture.ReleaseTemporary(s_Temps[i]);
                 s_Temps.Clear();
                 PostFxEffects.ReleaseFrameTemporaries();
-                if (drawn != m_LastDrawn)
+                if (drawnMask != m_LastDrawnMask)
                 {
-                    m_LastDrawn = drawn;
+                    m_LastDrawnMask = drawnMask;
+                    string drawnNames = "";
+                    for (int i = 0; i < m_ActiveUber.Count; i++)
+                        drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveUber[i].SettingsType.Name;
+                    for (int i = 0; i < m_ActiveAfter.Count; i++)
+                        drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveAfter[i].SettingsType.Name;
                     string vols = "";
                     for (int i = 0; i < s_Volumes.Count; i++)
                         vols += (i > 0 ? ", " : "") + s_Volumes[i].name + " (" + s_Volumes[i].profileRef.name + ", " + s_Weights[i] + ")";
-                    Debug.Log("PostProcessLayer on '" + name + "': " + (drawn.Length > 0 ? drawn : "nothing") + "; volumes: " + vols);
+                    Debug.Log("PostProcessLayer on '" + name + "': " + (drawnNames.Length > 0 ? drawnNames : "nothing") + "; volumes: " + vols);
                 }
                 return;
+            }
+            PostFxEffects.EnsureBuiltins();
+            GatherVolumes(false);
+            LogUndrawn();
+            Texture currentFull = src;
+            string drawn = "";
+            // The after-stack effects to draw: with any, the dithering moves from the Uber pass to a last FinalPass.
+            s_After.Clear();
+            s_AfterSettings.Clear();
+            for (int i = 0; i < PostFxEffects.list.Count; i++)
+            {
+                PostFxEffect effect = PostFxEffects.list[i];
+                if (effect.InUber || !PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
+                PostProcessEffectSettings blended = Blend(effect);
+                if (blended == null || !effect.IsActive(blended)) continue;
+                s_After.Add(effect);
+                s_AfterSettings.Add(blended);
             }
             // The Uber pass, every frame as PPv2's: every active effect of it sets the one material up, then a single
             // draw.
@@ -471,15 +607,15 @@ namespace UnityEngine.Rendering.PostProcessing
                 RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 s_Temps.Add(next);
                 PostFxEffects.BlitFullscreenTriangle(src, next, uberFull, 0);
-                current = next;
+                currentFull = next;
             }
             for (int i = 0; i < s_After.Count; i++)
             {
                 drawn += (drawn.Length > 0 ? ", " : "") + s_After[i].SettingsType.Name;
                 RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 s_Temps.Add(next);
-                s_After[i].Render(s_AfterSettings[i], current as RenderTexture, next);
-                current = next;
+                s_After[i].Render(s_AfterSettings[i], currentFull as RenderTexture, next);
+                currentFull = next;
             }
             Material final = PostFxEffects.dither && s_After.Count > 0 ? PostFxEffects.FinalPass() : null;
             if (final != null)
@@ -487,10 +623,10 @@ namespace UnityEngine.Rendering.PostProcessing
                 PostFxEffects.SetupDithering(final, src.width, src.height);
                 RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 s_Temps.Add(next);
-                PostFxEffects.BlitFullscreenTriangle(current, next, final, 0);
-                current = next;
+                PostFxEffects.BlitFullscreenTriangle(currentFull, next, final, 0);
+                currentFull = next;
             }
-            Graphics.Blit(current, dst);
+            Graphics.Blit(currentFull, dst);
             for (int i = 0; i < s_Temps.Count; i++) RenderTexture.ReleaseTemporary(s_Temps[i]);
             s_Temps.Clear();
             PostFxEffects.ReleaseFrameTemporaries();
@@ -513,7 +649,8 @@ namespace UnityEngine.Rendering.PostProcessing
             for (int i = 0; i < s_Volumes.Count; i++)
             {
                 PostProcessProfile profile = s_Volumes[i].profileRef;
-                if (profile == null || profile.settings == null) continue;
+                if (profile == null || profile.m_LoggedUndrawn || profile.settings == null) continue;
+                profile.m_LoggedUndrawn = true;
                 for (int j = 0; j < profile.settings.Count; j++)
                 {
                     PostProcessEffectSettings fx = profile.settings[j];
@@ -530,7 +667,7 @@ namespace UnityEngine.Rendering.PostProcessing
             }
         }
 
-        void GatherVolumes()
+        void GatherVolumes(bool filterRelevant)
         {
             s_Volumes.Clear();
             s_Weights.Clear();
@@ -540,7 +677,10 @@ namespace UnityEngine.Rendering.PostProcessing
             {
                 PostProcessVolume v = active[i];
                 if (v == null || !v.enabled || !v.gameObject.activeInHierarchy || v.weight <= 0f) continue;
-                if ((mask & (1 << v.gameObject.layer)) == 0 || v.profileRef == null) continue;
+                if ((mask & (1 << v.gameObject.layer)) == 0) continue;
+                PostProcessProfile prof = v.profileRef;
+                if (prof == null) continue;
+                if (filterRelevant && !prof.HasRelevantEffect()) continue;
                 float w = Mathf.Clamp01(v.weight);
                 if (!v.isGlobal)
                 {
@@ -577,7 +717,7 @@ namespace UnityEngine.Rendering.PostProcessing
             s_Colliders.Clear();
             float blend = v.blendDistance * v.blendDistance;
             float factor = float.IsPositiveInfinity(closest) || closest > blend ? 0f : (blend > 0f ? 1f - closest / blend : 1f);
-            if (PostFxEffects.only != null && v.m_LoggedFactor != (factor > 0f ? 1 : 0))  // diagnostics
+            if (PostFxEffects.logLocalFactor && v.m_LoggedFactor != (factor > 0f ? 1 : 0))  // diagnostics (RUBINITE_POSTFX_ONLY)
             {
                 v.m_LoggedFactor = factor > 0f ? 1 : 0;
                 Debug.Log("PostFx local volume '" + v.name + "': " + found + " collider(s), closest^2 " + closest + ", blend^2 " + blend +
@@ -594,8 +734,8 @@ namespace UnityEngine.Rendering.PostProcessing
                 effect.blended = effect.CreateSettings();
                 if (effect.defaults == null || effect.blended == null) return null;
             }
-            ParameterOverride[] target = effect.Parameters(effect.blended);
-            ParameterOverride[] defaults = effect.Parameters(effect.defaults);
+            ParameterOverride[] target = effect.CachedParameters(effect.blended);
+            ParameterOverride[] defaults = effect.CachedParameters(effect.defaults);
             for (int p = 0; p < target.Length; p++)
             {
                 target[p].CopyFrom(defaults[p]);
@@ -611,7 +751,7 @@ namespace UnityEngine.Rendering.PostProcessing
                 {
                     PostProcessEffectSettings source = settings[s];
                     if (source == null || !source.active || source.GetType() != effect.SettingsType) continue;
-                    ParameterOverride[] from = effect.Parameters(source);
+                    ParameterOverride[] from = effect.CachedParameters(source);
                     for (int p = 0; p < target.Length && p < from.Length; p++)
                     {
                         if (from[p] == null || !from[p].overrideState) continue;
@@ -626,7 +766,7 @@ namespace UnityEngine.Rendering.PostProcessing
                 PostProcessEffectSettings forced = effect.TestSettings();
                 if (forced != null)
                 {
-                    ParameterOverride[] from = effect.Parameters(forced);
+                    ParameterOverride[] from = effect.CachedParameters(forced);
                     for (int p = 0; p < target.Length && p < from.Length; p++)
                         if (from[p] != null && from[p].overrideState) target[p].CopyFrom(from[p]);
                     any = true;

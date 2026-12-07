@@ -39,6 +39,7 @@ namespace RubCompat
         protected abstract ParameterOverride[] Of(T s);
         protected virtual bool Active(T s) { return true; }
         protected abstract int Setup(T s, Material m, RenderTexture src);  // the pass to draw
+        protected virtual float ViewportScale(RenderTexture dst) { return 1f; }
 
         public override void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst)
         {
@@ -49,7 +50,7 @@ namespace RubCompat
                 m_Material = new Material(shader);
             }
             int pass = Setup((T)blended, m_Material, src);
-            PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, pass);
+            PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, pass, ViewportScale(dst));
         }
 
         protected static void Keyword(Material m, string keyword, bool on)
@@ -62,6 +63,15 @@ namespace RubCompat
     sealed class RapidVignetteV2Effect : XEffect<RapidVignetteV2>
     {
         public RapidVignetteV2Effect() : base("Hidden/X-PostProcessing/RapidVignetteV2") { }
+
+        public override bool CanDrawDirectToBackbuffer { get { return true; } }
+
+        // Negative _RenderViewportScaleFactor tells rapid-vignette-v2.vert.cg to flip sampled V for direct-to-backbuffer
+        // draws on Vita (dst == null), eliminating an extra full-screen temp RT and trailing Graphics.Blit.
+        protected override float ViewportScale(RenderTexture dst)
+        {
+            return (dst == null && PostFxEffects.skipEmpty) ? -1f : 1f;
+        }
 
         protected override ParameterOverride[] Of(RapidVignetteV2 s)
         {

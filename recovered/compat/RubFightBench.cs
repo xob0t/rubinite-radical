@@ -1,0 +1,671 @@
+// TEST-ONLY fight-load benchmark and A/B timing harness for PS Vita & PC perf measurement.
+// Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
+//   - tools/downgrade/compat/GameSpeed.cs (Stopwatch process clock vs Time.deltaTime at timeScale 1)
+//   - tools/downgrade/compat/Autoplay.cs (fight loop, sensor warp, god + bossfloor)
+// Completely dormant unless RUBINITE_BENCH_SCENE is set in the environment.
+//
+// Env vars (all TEST-ONLY):
+//   RUBINITE_BENCH_SCENE=<name>              Scene to warp to (e.g. BeastLevel, EyesTreeLevel, NestlingLevel, PlagueRootLevel)
+//   RUBINITE_BENCH_AB=<cut>:<sec>:<cycles>   In-session A-B-B-A segments inside one fight (default: none:30:1)
+//       cuts: none, fixed-step, fps, unitask, locks, all-pr1
+//       cycles=2 -> 4 segments (off, on, on, off); cycles=1 -> 2 segments (off, on) or 1 for "none"
+//   RUBINITE_BENCH_WARMUP=<sec>              Warmup settle seconds after each toggle (default: 3)
+//   RUBINITE_BENCH_QUIT=<1|0>                Quit cleanly via Application.Quit(0) when done (default: 1)
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using InControl;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using Debug = UnityEngine.Debug;
+
+namespace RubCompat
+{
+    sealed class BenchPadDevice : InputDevice
+    {
+        internal Vector2 StickL;
+        internal Vector2 StickR;
+        internal bool Cross, Circle, Square, Triangle, L1, R1, Start, PadUp;
+
+        public BenchPadDevice() : base("RubBenchPad")
+        {
+            DeviceClass = InputDeviceClass.Controller;
+            DeviceStyle = InputDeviceStyle.PlayStationVita;
+            AddControl(InputControlType.LeftStickLeft, "Left Stick Left", 0.2f, 0.9f);
+            AddControl(InputControlType.LeftStickRight, "Left Stick Right", 0.2f, 0.9f);
+            AddControl(InputControlType.LeftStickUp, "Left Stick Up", 0.2f, 0.9f);
+            AddControl(InputControlType.LeftStickDown, "Left Stick Down", 0.2f, 0.9f);
+            AddControl(InputControlType.RightStickLeft, "Right Stick Left", 0.2f, 0.9f);
+            AddControl(InputControlType.RightStickRight, "Right Stick Right", 0.2f, 0.9f);
+            AddControl(InputControlType.RightStickUp, "Right Stick Up", 0.2f, 0.9f);
+            AddControl(InputControlType.RightStickDown, "Right Stick Down", 0.2f, 0.9f);
+            AddControl(InputControlType.Action1, "Cross");
+            AddControl(InputControlType.Action2, "Circle");
+            AddControl(InputControlType.Action3, "Square");
+            AddControl(InputControlType.Action4, "Triangle");
+            AddControl(InputControlType.LeftBumper, "Left Bumper");
+            AddControl(InputControlType.LeftTrigger, "L1");
+            AddControl(InputControlType.RightBumper, "Right Bumper");
+            AddControl(InputControlType.RightTrigger, "R1");
+            AddControl(InputControlType.Start, "Start");
+            AddControl(InputControlType.DPadUp, "DPad Up");
+        }
+
+        public override void Update(ulong updateTick, float deltaTime)
+        {
+            UpdateLeftStickWithValue(StickL, updateTick, deltaTime);
+            UpdateRightStickWithValue(StickR, updateTick, deltaTime);
+            UpdateWithState(InputControlType.Action1, Cross, updateTick, deltaTime);
+            UpdateWithState(InputControlType.Action2, Circle, updateTick, deltaTime);
+            UpdateWithState(InputControlType.Action3, Square, updateTick, deltaTime);
+            UpdateWithState(InputControlType.Action4, Triangle, updateTick, deltaTime);
+            UpdateWithState(InputControlType.LeftBumper, L1, updateTick, deltaTime);
+            UpdateWithState(InputControlType.LeftTrigger, L1, updateTick, deltaTime);
+            UpdateWithState(InputControlType.RightBumper, R1, updateTick, deltaTime);
+            UpdateWithState(InputControlType.RightTrigger, R1, updateTick, deltaTime);
+            UpdateWithState(InputControlType.Start, Start, updateTick, deltaTime);
+            UpdateWithState(InputControlType.DPadUp, PadUp, updateTick, deltaTime);
+            Commit(updateTick, deltaTime);
+        }
+    }
+
+    [DefaultExecutionOrder(-29000)]
+    public sealed class RubFightBench : MonoBehaviour
+    {
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        static RubFightBench s_Instance;
+
+        string targetScene;
+        string abCut = "none";
+        float segSeconds = 30f;
+        float warmupSeconds = 3f;
+        bool quitWhenDone = true;
+        bool[] abOrder;
+        int segIndex = -1;
+        bool inWarmup;
+        double segStartSec;
+        int segStartFrame;
+
+        bool warpedToScene;
+        bool padAttached;
+        BenchPadDevice pad;
+        float sceneLoadedAt;
+        string lastScene = "";
+        bool sensorWarped;
+
+        // Fight state
+        readonly System.Random rng = new System.Random(1);
+        float bossStartHP;
+        float lastBossHP = -1f;
+        float totalBossDmg;
+        int godRefills, bossRefills, attackPresses;
+        float nextAttack, nextDodge, nextAim, aimUntil, nextSkip, nextBeat;
+        int dodgeFrames, attackFrames, critFrames, healFrames;
+        Vector2 dodgeDir;
+
+        // Process-clock GameSpeed + frame timing (Stopwatch)
+        readonly Stopwatch clock = Stopwatch.StartNew();
+        long lastTick = -1;
+        float lastTimeScale = 1f;
+        readonly List<float> segFrameMs = new List<float>(2048);
+        double segGame1, segReal1, segAllReal;
+        int segSteps1, segClamped;
+        float segDistSum;
+        int segDistSamples;
+        float segDmgStart;
+
+        // Totals across A (off) and B (on) segments
+        readonly List<float> allOffMs = new List<float>(4096);
+        readonly List<float> allOnMs = new List<float>(4096);
+        double offGame1, offReal1, onGame1, onReal1;
+        int offSteps1, onSteps1;
+
+        public static void Install(string sceneName)
+        {
+            if (s_Instance != null || string.IsNullOrEmpty(sceneName)) return;
+            var go = new GameObject("RubFightBench");
+            DontDestroyOnLoad(go);
+            s_Instance = go.AddComponent<RubFightBench>();
+            s_Instance.Init(sceneName);
+        }
+
+        void Init(string sceneName)
+        {
+            targetScene = sceneName;
+            string ab = VitaPerf.ReadEnv("RUBINITE_BENCH_AB", "RADICAL_GAME_BENCH_AB");
+            int cycles = 1;
+            if (!string.IsNullOrEmpty(ab))
+            {
+                string[] parts = ab.Split(':');
+                if (parts.Length >= 1 && parts[0].Length > 0) abCut = parts[0].Trim().ToLowerInvariant();
+                float s;
+                if (parts.Length >= 2 && float.TryParse(parts[1], NumberStyles.Float, Inv, out s) && s >= 5f) segSeconds = s;
+                int c;
+                if (parts.Length >= 3 && int.TryParse(parts[2], NumberStyles.Integer, Inv, out c) && c >= 1 && c <= 6) cycles = c;
+            }
+            string warm = VitaPerf.ReadEnv("RUBINITE_BENCH_WARMUP", "RADICAL_GAME_BENCH_WARMUP");
+            float w;
+            if (!string.IsNullOrEmpty(warm) && float.TryParse(warm, NumberStyles.Float, Inv, out w) && w >= 0f) warmupSeconds = w;
+            string q = VitaPerf.ReadEnv("RUBINITE_BENCH_QUIT", "RADICAL_GAME_BENCH_QUIT");
+            if (q == "0") quitWhenDone = false;
+
+            if (abCut == "none")
+            {
+                abOrder = new bool[cycles];
+                for (int i = 0; i < cycles; i++) abOrder[i] = true;
+            }
+            else if (cycles == 1)
+            {
+                abOrder = new[] { false, true };
+            }
+            else
+            {
+                // Symmetric A B B A ... ordering to cancel fight-phase drift.
+                abOrder = new bool[cycles * 2];
+                for (int i = 0; i < cycles; i++)
+                {
+                    bool firstOn = (i & 1) == 1;
+                    abOrder[i * 2] = firstOn;
+                    abOrder[i * 2 + 1] = !firstOn;
+                }
+            }
+            Debug.Log("RUB_BENCH_FIGHT init scene=" + targetScene + " ab=" + abCut +
+                      " seg=" + segSeconds.ToString("F0", Inv) + "s warmup=" + warmupSeconds.ToString("F0", Inv) +
+                      "s segments=" + abOrder.Length + " quit=" + (quitWhenDone ? "1" : "0"));
+        }
+
+        double NowSec()
+        {
+            return clock.ElapsedTicks / (double)Stopwatch.Frequency;
+        }
+
+        void FixedUpdate()
+        {
+            if (segIndex >= 0 && !inWarmup && Time.timeScale == 1f)
+                segSteps1++;
+        }
+
+        void EnsurePad()
+        {
+            if (padAttached || !InputManager.IsSetup) return;
+            pad = new BenchPadDevice();
+            InputManager.AttachDevice(pad);
+            padAttached = true;
+            Debug.Log("RUB_BENCH_FIGHT attached virtual InControl device");
+        }
+
+        void ClearPad()
+        {
+            if (pad == null) return;
+            pad.StickL = Vector2.zero;
+            pad.StickR = Vector2.zero;
+            pad.Cross = pad.Circle = pad.Square = pad.Triangle = pad.L1 = pad.R1 = pad.Start = pad.PadUp = false;
+        }
+
+        void ApplyAbState(bool on)
+        {
+            if (abCut == "fixed-step")
+                VitaPerf.SetFixedStepMode(on ? "auto" : "game");
+            else if (abCut == "fps")
+                VitaPerf.SetFpsMode(on ? "30" : "60");
+            else if (abCut == "unitask")
+                VitaPerf.SetSkipIdleUniTask(on);
+            else if (abCut == "locks")
+                VitaPerf.SetElideLocks(on);
+            else if (abCut == "all-pr1")
+            {
+                VitaPerf.SetFixedStepMode(on ? "auto" : "game");
+                VitaPerf.SetFpsMode(on ? "30" : "60");
+                VitaPerf.SetSkipIdleUniTask(on);
+                VitaPerf.SetElideLocks(on);
+            }
+            Debug.Log("RUB_BENCH_FIGHT toggle seg=" + (segIndex + 1) + "/" + abOrder.Length +
+                      " cut=" + abCut + " state=" + (on ? "ON" : "OFF") +
+                      " f=" + Time.frameCount +
+                      " fixed_step=" + VitaPerf.DescribeFixedStep() +
+                      " fps=" + VitaPerf.DescribeFps());
+        }
+
+        void StartSegment(int idx, double nowSec)
+        {
+            segIndex = idx;
+            ApplyAbState(abOrder[idx]);
+            inWarmup = warmupSeconds > 0f;
+            segStartSec = nowSec;
+            segStartFrame = Time.frameCount;
+            segFrameMs.Clear();
+            segGame1 = segReal1 = segAllReal = 0;
+            segSteps1 = segClamped = 0;
+            segDistSum = 0f;
+            segDistSamples = 0;
+            segDmgStart = totalBossDmg;
+        }
+
+        static float Percentile(List<float> values, double q)
+        {
+            if (values.Count == 0) return 0f;
+            var copy = new List<float>(values);
+            copy.Sort();
+            int idx = (int)(q * (copy.Count - 1) + 0.5);
+            if (idx < 0) idx = 0;
+            if (idx >= copy.Count) idx = copy.Count - 1;
+            return copy[idx];
+        }
+
+        static float Mean(List<float> values)
+        {
+            if (values.Count == 0) return 0f;
+            double sum = 0;
+            for (int i = 0; i < values.Count; i++) sum += values[i];
+            return (float)(sum / values.Count);
+        }
+
+        void FinishSegment(double nowSec)
+        {
+            bool on = abOrder[segIndex];
+            int n = segFrameMs.Count;
+            float p50 = Percentile(segFrameMs, 0.50);
+            float p95 = Percentile(segFrameMs, 0.95);
+            float p99 = Percentile(segFrameMs, 0.99);
+            float mean = Mean(segFrameMs);
+            double fps = segAllReal > 0 ? n / segAllReal : 0;
+            double speed = segReal1 > 0 ? segGame1 / segReal1 : 0;
+            double steps = segGame1 > 0 ? segSteps1 / segGame1 : 0;
+            float avgDist = segDistSamples > 0 ? segDistSum / segDistSamples : -1f;
+            float dmg = totalBossDmg - segDmgStart;
+
+            Debug.Log("RUB_PERF_SEG seg=" + (segIndex + 1) + "/" + abOrder.Length +
+                      " scene=" + targetScene + " cut=" + abCut + " state=" + (on ? "ON" : "OFF") +
+                      " frames=" + segStartFrame + "-" + Time.frameCount + " n=" + n +
+                      " fps=" + fps.ToString("F2", Inv) +
+                      " mean=" + mean.ToString("F2", Inv) +
+                      " p50=" + p50.ToString("F2", Inv) +
+                      " p95=" + p95.ToString("F2", Inv) +
+                      " p99=" + p99.ToString("F2", Inv) +
+                      " speed=" + speed.ToString("F3", Inv) +
+                      " speedS=" + segReal1.ToString("F1", Inv) +
+                      " steps=" + steps.ToString("F1", Inv) +
+                      " clamped=" + segClamped +
+                      " bossDist=" + avgDist.ToString("F1", Inv) +
+                      " bossDmg=" + dmg.ToString("F1", Inv) +
+                      " attacks=" + attackPresses +
+                      " god=" + godRefills + " bossfloor=" + bossRefills);
+
+            if (on)
+            {
+                allOnMs.AddRange(segFrameMs);
+                onGame1 += segGame1;
+                onReal1 += segReal1;
+                onSteps1 += segSteps1;
+            }
+            else
+            {
+                allOffMs.AddRange(segFrameMs);
+                offGame1 += segGame1;
+                offReal1 += segReal1;
+                offSteps1 += segSteps1;
+            }
+
+            if (segIndex + 1 < abOrder.Length)
+            {
+                StartSegment(segIndex + 1, nowSec);
+            }
+            else
+            {
+                LogSummary();
+                segIndex = abOrder.Length;
+                if (quitWhenDone)
+                {
+                    Debug.Log("RUB_BENCH_FIGHT done, calling Application.Quit(0)");
+                    Application.Quit(0);
+                }
+            }
+        }
+
+        void LogSummary()
+        {
+            var sb = new StringBuilder();
+            sb.Append("RUB_PERF_SUMMARY scene=").Append(targetScene).Append(" cut=").Append(abCut);
+            if (allOffMs.Count > 0)
+            {
+                double offSpeed = offReal1 > 0 ? offGame1 / offReal1 : 0;
+                double offSteps = offGame1 > 0 ? offSteps1 / offGame1 : 0;
+                sb.Append(" OFF(n=").Append(allOffMs.Count)
+                  .Append(" mean=").Append(Mean(allOffMs).ToString("F2", Inv))
+                  .Append(" p50=").Append(Percentile(allOffMs, 0.50).ToString("F2", Inv))
+                  .Append(" p95=").Append(Percentile(allOffMs, 0.95).ToString("F2", Inv))
+                  .Append(" speed=").Append(offSpeed.ToString("F3", Inv))
+                  .Append(" steps=").Append(offSteps.ToString("F1", Inv)).Append(')');
+            }
+            if (allOnMs.Count > 0)
+            {
+                double onSpeed = onReal1 > 0 ? onGame1 / onReal1 : 0;
+                double onSteps = onGame1 > 0 ? onSteps1 / onGame1 : 0;
+                sb.Append(" ON(n=").Append(allOnMs.Count)
+                  .Append(" mean=").Append(Mean(allOnMs).ToString("F2", Inv))
+                  .Append(" p50=").Append(Percentile(allOnMs, 0.50).ToString("F2", Inv))
+                  .Append(" p95=").Append(Percentile(allOnMs, 0.95).ToString("F2", Inv))
+                  .Append(" speed=").Append(onSpeed.ToString("F3", Inv))
+                  .Append(" steps=").Append(onSteps.ToString("F1", Inv)).Append(')');
+            }
+            sb.Append(" calls(fixed=").Append(VitaPerf.FixedStepCalls)
+              .Append(" ticks=").Append(VitaPerf.StepTickCalls)
+              .Append(" unitask=").Append(VitaPerf.UniTaskChecks).Append(')');
+            Debug.Log(sb.ToString());
+        }
+
+        void Update()
+        {
+            EnsurePad();
+            ClearPad();
+
+            long nowTick = clock.ElapsedTicks;
+            double nowSec = nowTick / (double)Stopwatch.Frequency;
+            double realDt = lastTick >= 0 ? (nowTick - lastTick) / (double)Stopwatch.Frequency : 0;
+            lastTick = nowTick;
+
+            string scene = SceneManager.GetActiveScene().name;
+            if (scene != lastScene)
+            {
+                Debug.Log("RUB_BENCH_FIGHT scene " + lastScene + " -> " + scene + " at f=" + Time.frameCount + " rt=" + nowSec.ToString("F1", Inv));
+                lastScene = scene;
+                sceneLoadedAt = (float)nowSec;
+                sensorWarped = false;
+                bossStartHP = 0f;
+                lastBossHP = -1f;
+            }
+
+            // Warp to targetScene once ApplicationCore is ready (after frame 10).
+            if (!warpedToScene && Time.frameCount >= 10)
+            {
+                ApplicationCore app = null;
+                try { app = PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance; } catch { }
+                if (app != null)
+                {
+                    warpedToScene = true;
+                    Debug.Log("RUB_BENCH_FIGHT warping to " + targetScene + " at f=" + Time.frameCount);
+                    app.LoadLevel(targetScene);
+                    return;
+                }
+            }
+
+            if (scene != targetScene) return;
+            if (segIndex >= abOrder.Length) return;
+
+            GamePlayCore gp = null;
+            try { gp = GamePlayCore.Instance; } catch { }
+            PlayerCore player = gp != null ? gp.player : null;
+            LevelManager level = gp != null ? gp.levelManager : null;
+            EnemyCoreBase boss = level != null ? level.boss : null;
+
+            bool cutscene = gp != null && gp.isCutSceneMode;
+            bool canMove = gp == null || gp.enablePlayerMovement;
+
+            // Keep player & boss alive during benchmark fights.
+            if (level != null && level.enableDead != null && level.enableDead.activeSelf)
+                level.enableDead.SetActive(false);
+
+            if (player != null && player.Attr != null)
+            {
+                float maxHp = player.Attr.maxHP;
+                if (maxHp > 0f && player.state != PlayerCore.State.Dead && player.HP < maxHp * 0.5f)
+                {
+                    player.HP = maxHp;
+                    godRefills++;
+                }
+            }
+
+            if (boss != null && boss.gameObject.activeInHierarchy && !boss.isDead)
+            {
+                float hp = boss.HP;
+                if (bossStartHP <= 0f && hp > 1f) bossStartHP = hp;
+                if (lastBossHP > 0f && hp < lastBossHP) totalBossDmg += (lastBossHP - hp);
+                if (bossStartHP > 0f && hp < bossStartHP * 0.25f)
+                {
+                    boss.HP = bossStartHP * 0.55f;
+                    hp = boss.HP;
+                    bossRefills++;
+                }
+                lastBossHP = hp;
+            }
+
+            // Hold Start during cutscenes to skip boss intro quickly.
+            if (cutscene || !canMove)
+            {
+                if (pad != null)
+                {
+                    pad.Start = true;
+                    if (nowSec >= nextSkip)
+                    {
+                        nextSkip = (float)nowSec + 0.5f;
+                        pad.Cross = true;
+                    }
+                }
+                lastTimeScale = Time.timeScale;
+                return;
+            }
+
+            // Pick target: boss (or nearest active EnemyCoreBase if boss is indirect/inactive).
+            EnemyCoreBase target = PickTarget(player, boss, level);
+
+            // If no target is active yet, warp into the first PlayerSensor trigger to start the fight.
+            if (target == null && player != null && !sensorWarped && nowSec - sceneLoadedAt > 1.5f)
+            {
+                WarpToSensor(player);
+            }
+
+            bool inFight = player != null && target != null && target.gameObject.activeInHierarchy && !target.isDead;
+            bool isWalkScene = targetScene == "NamelessChurch";
+
+            if (inFight && player != null && pad != null)
+            {
+                DriveFight(player, target, (float)nowSec);
+            }
+            else if (isWalkScene && player != null && pad != null)
+            {
+                float dir = ((int)(nowSec / 2.5)) % 2 == 0 ? 1f : -1f;
+                pad.StickL = new Vector2(dir, 0f);
+            }
+
+            // Start / advance A/B segments once in active fight (or walking in hub).
+            if (inFight || (isWalkScene && player != null))
+            {
+                if (segIndex < 0)
+                {
+                    StartSegment(0, nowSec);
+                }
+                else
+                {
+                    double elapsed = nowSec - segStartSec;
+                    if (inWarmup)
+                    {
+                        if (elapsed >= warmupSeconds)
+                        {
+                            inWarmup = false;
+                            segStartSec = nowSec;
+                            segStartFrame = Time.frameCount;
+                            segFrameMs.Clear();
+                            segGame1 = segReal1 = segAllReal = 0;
+                            segSteps1 = segClamped = 0;
+                            segDistSum = 0f;
+                            segDistSamples = 0;
+                            segDmgStart = totalBossDmg;
+                        }
+                    }
+                    else
+                    {
+                        if (realDt > 0 && realDt <= 1.0)
+                        {
+                            segFrameMs.Add((float)(realDt * 1000.0));
+                            segAllReal += realDt;
+                            float ts = Time.timeScale;
+                            if (ts == 1f && lastTimeScale == 1f)
+                            {
+                                segReal1 += realDt;
+                                segGame1 += Time.deltaTime;
+                            }
+                            if (Time.unscaledDeltaTime >= Time.maximumDeltaTime - 1e-4f)
+                                segClamped++;
+                        }
+                        if (target != null && player != null)
+                        {
+                            segDistSum += Vector2.Distance(player.transform.position, target.transform.position);
+                            segDistSamples++;
+                        }
+                        if (nowSec >= nextBeat)
+                        {
+                            nextBeat = (float)nowSec + 5f;
+                            float dist = target != null && player != null ? Vector2.Distance(player.transform.position, target.transform.position) : -1f;
+                            Debug.Log("RUB_BENCH_FIGHT beat seg=" + (segIndex + 1) + "/" + abOrder.Length +
+                                      " state=" + (abOrder[segIndex] ? "ON" : "OFF") +
+                                      " n=" + segFrameMs.Count +
+                                      " t=" + elapsed.ToString("F1", Inv) + "/" + segSeconds.ToString("F0", Inv) + "s" +
+                                      " boss=" + (target != null ? target.name : "none") +
+                                      " dist=" + dist.ToString("F1", Inv) +
+                                      " hp=" + (target != null ? target.HP.ToString("F0", Inv) : "-") +
+                                      " dmg=" + totalBossDmg.ToString("F1", Inv));
+                        }
+                        if (elapsed >= segSeconds)
+                        {
+                            FinishSegment(nowSec);
+                        }
+                    }
+                }
+            }
+
+            lastTimeScale = Time.timeScale;
+        }
+
+        void WarpToSensor(PlayerCore player)
+        {
+            sensorWarped = true;
+            foreach (var col in FindObjectsByType<Collider2D>(FindObjectsSortMode.None))
+            {
+                if (!col.isTrigger) continue;
+                bool isSensor = false;
+                foreach (var mb in col.GetComponents<MonoBehaviour>())
+                {
+                    if (mb != null && mb.GetType().Name.IndexOf("PlayerSensor", StringComparison.Ordinal) >= 0)
+                    {
+                        isSensor = true;
+                        break;
+                    }
+                }
+                if (!isSensor) continue;
+                Vector3 dst = col.bounds.center;
+                dst.z = player.transform.position.z;
+                Debug.Log("RUB_BENCH_FIGHT sensor warp -> " + col.name + " at " + dst.ToString("F1"));
+                player.transform.position = dst;
+                var rb = player.GetComponent<Rigidbody2D>();
+                if (rb != null) rb.position = dst;
+                return;
+            }
+        }
+
+        static EnemyCoreBase PickTarget(PlayerCore player, EnemyCoreBase boss, LevelManager level)
+        {
+            if (boss != null && boss.gameObject.activeInHierarchy && !boss.isDead && boss.HP > 0f)
+            {
+                // PlagueRootCore is hit through its snake bodies (PlagueRootBodyManager)
+                if (boss.GetType().Name != "PlagueRootCore")
+                    return boss;
+            }
+            if (player == null) return boss;
+            EnemyCoreBase best = null;
+            float bestDist = float.MaxValue;
+            Vector3 from = player.transform.position;
+            foreach (var e in FindObjectsByType<EnemyCoreBase>(FindObjectsSortMode.None))
+            {
+                if (e == null || e == boss || !e.gameObject.activeInHierarchy || e.isDead || e.HP <= 0f) continue;
+                float d = (e.transform.position - from).sqrMagnitude;
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = e;
+                }
+            }
+            return best ?? boss;
+        }
+
+        void DriveFight(PlayerCore player, EnemyCoreBase target, float now)
+        {
+            Vector3 pPos = player.center != null ? player.center.position : player.transform.position;
+            Vector3 tPos = target.transform.position;
+            Vector2 delta = new Vector2(tPos.x - pPos.x, tPos.y - pPos.y);
+            float dist = delta.magnitude;
+            Vector2 dir = dist > 0.01f ? delta / dist : Vector2.right;
+
+            // Move toward boss while outside melee range (~2.2 units), strafe slightly inside.
+            if (dodgeFrames > 0)
+            {
+                pad.StickL = dodgeDir;
+                pad.Cross = true;
+                dodgeFrames--;
+            }
+            else if (dist > 2.2f)
+            {
+                pad.StickL = dir;
+            }
+            else
+            {
+                pad.StickL = new Vector2(-dir.y, dir.x) * 0.4f + dir * 0.6f;
+            }
+            pad.StickR = dir;
+
+            // Periodic dash/dodge every 2.5-3.5s
+            if (now >= nextDodge)
+            {
+                nextDodge = now + 2.5f + (float)rng.NextDouble();
+                dodgeFrames = 3;
+                float sign = rng.Next(2) == 0 ? 1f : -1f;
+                dodgeDir = new Vector2(-dir.y * sign, dir.x * sign);
+            }
+
+            // Periodic Focus aiming (R1) + Critical Strike (L1) / Shoot (Circle) to exercise aiming masks & focus items
+            if (now >= nextAim)
+            {
+                nextAim = now + 6.5f;
+                aimUntil = now + 1.1f;
+            }
+            if (now < aimUntil)
+            {
+                pad.R1 = true;
+                if (aimUntil - now < 0.2f)
+                {
+                    critFrames = 3;
+                    pad.Circle = true;
+                }
+            }
+            if (critFrames > 0)
+            {
+                pad.L1 = true;
+                critFrames--;
+            }
+
+            // Regular melee attacks when near boss (every 0.25s)
+            if (dist < 4.5f && now >= nextAttack)
+            {
+                nextAttack = now + 0.25f;
+                attackFrames = 3;
+                attackPresses++;
+            }
+            if (attackFrames > 0)
+            {
+                pad.Square = true;
+                attackFrames--;
+            }
+
+            // Heal if low
+            if (player.HPBottleCount > 0 && player.Attr != null && player.HP < player.Attr.maxHP * 0.6f && healFrames == 0)
+                healFrames = 3;
+            if (healFrames > 0)
+            {
+                pad.PadUp = true;
+                healFrames--;
+            }
+        }
+    }
+}
