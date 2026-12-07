@@ -399,9 +399,60 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 ## Vita 60 fps scoreboard
 
-Real PS Vita console measurements (`444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
+Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
+
+### Full baseline: all 9 boss fights + 4 key scenes (`radical` `1817803` + `rubinite-radical` `f062c45`, 2026-12-07)
+
+Build & runtime config: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, `1,105/1,105` precompiled GXPs, `0` runtime shader compiles, `libshacccg.suprx` never loaded), default Vita settings (`VitaQuality` `Low` quality + `960x544` RT caps, `VitaSwitchCuts` all ON with `lightmask_every=2`, `VitaScriptCuts` all ON, `RUB_PERF` `fixed_step=auto(max=0.0333)` `unitask_idle=skip` `elide_locks=1`), `RADICAL_FIXED_DT=50`, **no** `RADICAL_LOG_SYNC`, saves sandboxed via `RADICAL_TEST_CALLS`. Unprofiled runs measure wall fps (`RUB_PERF_SEG` real `Stopwatch` for boss runs; `1000 / mean(work_ms + host_ms)` for non-bench scenes); matching `RADICAL_PROFILE=1` runs were collected separately for breakdown.
+
+#### Boss fights (sorted worst → best by `work_ms` p50)
+
+| Boss scene | Fight verification (first fight frame, active window) | Wall fps | `work_ms` p50 / p90 / p99 | `gpu_wait` / `cpu_act` p50 | Draws p50 | Bound | Peak mem CDRAM / LPDDR / C / GC (MiB) | GC stop max (ms) | Hitches `>50 ms` (max) |
+|---|---|---:|---:|---:|---:|---|---:|---:|---:|
+| `PlagueRootLevel` | Verified (`f501`, `f510–1000`, `n=491`): `PlagueRootBodyManager_3` active & slithering across arena | **17.7** | **54.1** / 70.8 / 86.3 | 0.04 / 54.1 | 94 | **CPU** (166 MHz A/B) | 28.7 / 12.6 / 77.0 / 48.0 | 5.19 (win 0.00) | 317 (203.5 ms) |
+| `NestlingLevel` | Egg arena (`f152`, `f204–575`, `n=372`): `NestlingCore` active (`Appear`), 522 draws/f *(egg pushed into north lava ring `(0.53,6.86)` in a separate pure Vita-pad run `f1700–2199`, `n=500`: **20.1 fps**, `work_ms` **49.8** / 66.5 / 86.3 ms, 507 draws/f)* | **24.7** | **39.0** / 43.2 / 86.5 | 0.03 / 39.0 | **522** | **CPU** (166 MHz A/B) | 27.2 / 12.5 / 53.5 / 40.0 | 2.12 (win 2.12) | 11 (110.3 ms) |
+| `EyesTreeLevel` | Verified (`f113`, `f163–524`, `n=362`): `EyesTree` `Attack2`/`NoisyAttack`, HP `400→390.4`, player `100→70`, 66 attacks | **24.0** | **37.6** / 48.4 / 110.8 | 0.03 / 37.6 | 212 | **CPU** (166 MHz A/B) | 30.1 / 12.5 / 51.8 / 40.0 | 2.14 (win 0.00) | 32 (229.0 ms) |
+| `BeastLevel` | Verified (`f92`, `f134–451`, `n=318`): `BeastCore` `FindingPlayer`/`Attack1`, HP `200→195.2`, player `100→65`, 26 attacks | **29.5** | **30.5** / 39.6 / 106.6 | 0.03 / 30.4 | 230 | **CPU** | **74.5** (`0.0` free) / 12.5 / **100.6** / 40.0 | 2.11 (win 0.00) | 23 (**2,707.6 ms**) |
+| `WitchLevel` | Verified (`f182`, `f230–632`, `n=403`): `WitchCore` `SubTreeNode`, HP `660→649.2`, player `100→50`, 49 attacks | **33.3** | **26.9** / 34.2 / 99.1 | 0.03 / 26.9 | 130 | **CPU** | 49.0 / 12.5 / 76.7 / 39.3 | 3.85 (win 0.00) | 19 (**2,953.5 ms**) |
+| `GuardianLevel` | Verified (`f92`, `f144–823`, `n=680`): `Guardian` `SpawnSword`/`SwordBack`, HP `200→188`, 59 attacks | **45.2** | **19.0** / 27.9 / 83.7 | 0.03 / 18.9 | 108 | **CPU** | 25.8 / 12.5 / 58.4 / 40.0 | 2.53 (win 2.53) | 19 (120.3 ms) |
+| `GhostLevel` | Verified (`f1097`, `f1201–2016`, `n=816`): `Ghost` `IntoPuppet` (Knight Puppet stage), moving & damaging player, 51 attacks | **54.3** | **17.7** / 20.9 / 24.3 | 0.03 / 17.7 | 69 | **CPU** (near 60) | 31.9 / 10.5 / 65.2 / 39.9 | 2.16 (win 0.00) | 3 (108.6 ms) |
+| `MasterLevel` | Verified (`f1176`, `f1324–2133`, `n=810`): `MasterCore` Phase 1 `Struggle`/`Attack1`, grab `SpecialAnimation`, player `100→60`, 68 attacks | **53.9** | **16.5** / 21.8 / 46.9 | 0.03 / 16.1 | 84 | **CPU** (near 60) | 46.7 / 16.4 / 59.8 / 40.0 | 2.09 (win 0.00) | 6 (255.6 ms) |
+| `QueenLevel` | Verified (`f742`, `f843–1699`, `n=857`): `KingCore` `WaitingForPuppetAttack`/`GrabAttack`, HP `420→406.8`, player `100→50`, 69 attacks | **57.0** | **16.4** / 18.1 / 51.3 | 0.87 / 14.4 | 67 | **VSync / light CPU** | 40.6 / 10.5 / 58.8 / 40.0 | 2.13 (win 0.00) | 11 (96.4 ms) |
+
+#### Key non-boss scenes
+
+| Scene | Window | Wall fps | `work_ms` p50 / p90 / p99 | `gpu_wait` / `cpu_act` p50 | Draws p50 | Bound | Peak mem CDRAM / LPDDR / C / GC (MiB) | GC stop max (ms) | Hitches `>50 ms` (max) |
+|---|---|---:|---:|---:|---:|---|---:|---:|---:|
+| `SettingsMenu` | `f1000–1799` (`n=800`): `Game` 44.7 / `Audio` 42.0 / `Graphics` 44.1 fps | **43.1** | **16.5** / 33.2 / 33.2 *(mean 23.2)* | **6.14** / 11.1 | 80 | **GPU** (166 MHz A/B) | 28.1 / 10.3 / 45.6 / 39.4 | 2.14 (win 0.00) | 2 (211.4 ms, tab switches) |
+| `TutorialLevel` | `f1600–2199` (`n=600`): live tutorial room | **48.8** | **18.8** / 25.9 / 33.2 | 0.03 / 18.6 | 185 | **CPU** | 34.0 / 11.2 / 49.1 / 39.5 | 2.15 (win 0.00) | 3 (206.7 ms) |
+| `Intro` | `f1600–2199` (`n=600`): opening cutscene | **53.8** | **16.5** / 33.1 / 33.2 *(mean 18.5)* | 3.47 / 13.1 | 105 | **VSync / light GPU** | 30.3 / 10.5 / 44.4 / 39.4 | 2.15 (win 0.00) | 0 (33.2 ms) |
+| `TitleMenu` | `f750–1199` (`n=450`): idle title screen | **60.5** | **16.5** / 16.5 / 16.6 | 10.70 / 5.8 | 57 | **60 Hz VSync** | 17.7 / 10.3 / 41.8 / 39.5 | 2.13 (win 0.00) | 0 (16.6 ms) |
+
+#### GPU vs CPU bound check (`222 MHz` vs `166 MHz` GPU clock A/B, same VPK)
+
+| Scene | `222 MHz` wall fps (mean / p50 ms) | `166 MHz` wall fps (mean / p50 ms) | Mean delta | `gpu_wait` p50 (222 → 166) | `cpu_act` p50 (222 → 166) | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| `PlagueRootLevel` | 17.7 fps (55.53 / 54.09) | 17.7 fps (55.83 / 54.96) | +0.5% | 0.04 → 0.04 ms | 54.05 → 54.93 ms | **CPU-bound** |
+| `NestlingLevel` | 24.7 fps (40.16 / 39.02) | 24.6 fps (40.48 / 39.21) | +0.8% | 0.03 → 0.03 ms | 38.98 → 39.18 ms | **CPU-bound** |
+| `EyesTreeLevel` | 24.0 fps (41.30 / 37.59) | 23.1 fps (42.84 / 39.19) | +3.7% | 0.03 → 0.03 ms | 37.55 → 39.14 ms | **CPU-bound** |
+| `SettingsMenu` | **43.1 fps** (23.15 / 16.50) | **32.6 fps** (30.62 / 33.15) | **+32.3%** | **6.14 → 21.64 ms** | 11.05 → 11.18 ms | **GPU-bound** (222/166 = +33.7%) |
+
+#### Key findings from `RADICAL_PROFILE=1` and steady-state diagnostics
+
+- **All 9 boss fights are CPU-bound** (`gpu_wait_ms` p50 `0.03–0.04 ms` on the 8 slowest bosses; `0.87 ms` on `QueenLevel`). Only `SettingsMenu` is GPU-bound (the full `TitleMenu` scene — `LightMask`, HDR `TitleLogo`, `Amplify Color` LUT — keeps rendering behind the opaque full-screen parchment overlay, pushing SGX543 over 16.67 ms at 222 MHz).
+- **GC is not a bottleneck:** steady-state allocation is only `0.4–1.9 KiB/frame`, `0–1` GC collections per fight window, and max stop-the-world pause is `2.09–5.19 ms` across all 13 runs (including scene loads).
+- **Major mid-fight hitches (`> 50 ms`) are synchronous I/O and GXM block allocations, not GC:**
+  - **2.7–3.5 s freezes** in `BeastLevel` (`f146` `3,087 ms`, `f235` `1,602 ms`, `f357` `1,617 ms`) and `WitchLevel` (`f283` `3,532 ms`): synchronous `io: read` inside `anim: animators` / `render: scene_sprites` lazily loading massive uncompressed readable boss sprite sheets kept out of the texture pack for `Combustion_Debuff` (also exhausting CDRAM in `BeastLevel` at `74.5 MiB` used, `0.0 MiB` free).
+  - **50–150 ms spikes** across fights: first-play synchronous `Radical.Audio::CreateFsb5Clip` (`io: open` + `io: read` `30–85 ms` on the main thread) and GXM `gxm_block_ms` (`31–55 ms`).
+  - **UI tab-switch spikes** in `SettingsMenu`: `243 ms` (`f1240`: `render: overlay_canvases` `121 ms` + `prepare_canvases` `22 ms` + `SetActive` `19 ms`) and `162 ms` (`f1460`: `SetActive` `69 ms`).
+- **Idle-thread CPU (`CPU by thread`):** `radical_log` (`0.3–0.8%`), `radical_console` (`0.1–0.5%`), `radical_resume` (`0.04–0.05%`), and `radical_frames` (`0.0–0.1%`) are quiet. The SCE bootstrap thread `RUBI00001` (`pthread_join` in `hosts/vita/game_main.cpp`) accounts for `7.1–8.3%` of one core and an idle prio-191 `pthread` accounts for `1.5%`.
+- **Top remaining steady-state CPU costs:**
+  - *Engine (generic `radical`):* `player: Update and LateUpdate` self (`6–15 ms/f`), `render: scene_sprites` (`18.0 ms/f` in `NestlingLevel` at **522 draws/f**; `5.9–8.4 ms/f` in `PlagueRoot`/`EyesTree`/`Beast`/`Witch`), `player: FixedUpdate` (`14.1 ms/f` in `PlagueRoot`, `6.3–6.4 ms/f` in `EyesTree`/`Beast`), `anim: animators` (`10.1 ms/f` in `PlagueRoot`, `4.3 ms/f` in `Nestling`), `render: cull_and_sort` (`4.9 ms/f` in `Nestling`, `2.0–3.2 ms/f` in `PlagueRoot`/`EyesTree`/`Beast`/`Witch`), `render: overlay_canvases` (`2.0–4.6 ms/f` every frame across all fights — rebuilds HUD canvas vertex batches even when static), `render: scene_particles` (`2.5–3.5 ms/f` in `PlagueRoot`/`EyesTree`/`Witch`), `render: scene_shapes` (`2.1 ms/f` in `Witch`), `render: scene_tilemaps` (`5.2 ms/f` in `TutorialLevel`), `render: scene_canvases` (`4.1–6.4 ms/f` in `TutorialLevel`/`Intro`), `GameObject::SetActive` / `FindObjectsByType` / `Internal_CloneSingle`.
+  - *Game code (port rewrite candidates):* `_2dxFX_GrassFX.Update` (`178/f` in `EyesTree`, `156/f` in `Beast` → `711–797` `Material::SetFloatImpl` + `180` `Renderer::GetSharedMaterial` calls/frame), `ColliderTrigger.Update` (`68.7/f` in `Nestling` → `Physics2D.OverlapCollider` every frame), `BezierPoint.Update` (`28/f` run-wide / ~`60/f` in `PlagueRoot` fight) + per-segment `PlagueRootBody.{Update,FixedUpdate,LateUpdate}` + `Shaker.Update`, `BrokenExplosion.Update` (`50/f` in `Beast`, `27/f` in `EyesTree`, `20/f` in `Witch` → `SpriteRenderer.get_color` + `AnimationCurve.Evaluate`), `BlendModes.BlendModeEffect.LateUpdate` (`12–45/f`), `AroundPoint.Update` (`18.5/f` in `Nestling`), `ParallaxObject.LateUpdate` (`8–18/f` calling `Camera.main`), `RenderTextureResizeWithScreen.Update` + `VariableString/Int/Bool.Update` (`~20–25/f` everywhere), `FloatEffect.Update` (`TutorialLevel`), `ChangeAllInOneValue.Update` (`Intro`), and `SettingsMenu` pausing/hiding the background `TitleMenu` camera while the opaque settings sheet is open.
 
 ### `perf/vita-quality-menu-and-rt-sizes` A-B-B-A (`High` vs `Low` and emulated pre-PR `1920x1088`)
+
+*(Historical pre-scoreboard A-B-B-A from PR #79, with `RADICAL_LOG_SYNC=1`.)*
 
 1. **Updated post-merge console A-B-B-A** (on top of merged `#69`, `#80`, `#81`, `#82`, and `radical#331`, `RADICAL_GAME_QUALITY_BENCH=1`, `RADICAL_GAME_QUALITY_AB=quality:10`, 0 errors, 0 shader misses):
    - **`TutorialLevel` (`High` `960x544` vs `Low` `240x136` masks, A-B-B-A):**
