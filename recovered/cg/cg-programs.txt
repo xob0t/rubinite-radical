@@ -14,19 +14,127 @@ radical-cg-programs 1
 program	Sprites/SpriteHDR	0	-	sprite.vert.cg	sprite.frag.cg
 program	Shader Graphs/ColorGradient	0	-	shadergraph-unlit.vert.cg	color-gradient.frag.cg
 program	Shader Graphs/SecondMaskEmission	0	-	shadergraph-unlit.vert.cg	second-mask-emission.frag.cg
+program	Shader Graphs/WaterShader	0	-	water.vert.cg	water.frag.cg
+program	Shader Graphs/Fire	0	-	fire.vert.cg	fire.frag.cg
+program	Shader Graphs/Fire_BakedNoise	0	-	fire.vert.cg	fire-baked-noise.frag.cg
+program	Shader Graphs/SpriteBlur	0	-	shadergraph-unlit.vert.cg	sprite-blur.frag.cg
+program	Shader Graphs/TrailShader	0	-	shadergraph-unlit.vert.cg	trail-shader.frag.cg
+program	Shader Graphs/AxisMove	0	-	shadergraph-unlit.vert.cg	axis-move.frag.cg
+program	Shader Graphs/SpriteDissolve	0	-	shadergraph-unlit.vert.cg	sprite-dissolve.frag.cg
+program	Shader Graphs/SliceScreenFX	0	-	shadergraph-unlit.vert.cg	slice-screen-fx.frag.cg
+program	Shader Graphs/WaterCaustic	0	-	shadergraph-unlit.vert.cg	water-caustic.frag.cg
+program	Shader Graphs/UI_WaterCaustic	0	-	ui-shadergraph.vert.cg	ui-water-caustic.frag.cg
+program	Shader Graphs/SaveSlot_FrameEffect_NGPlus	0	-	ui-shadergraph.vert.cg	saveslot-fire.frag.cg
+program	Shader Graphs/WaterReflection	0	-	shadergraph-unlit.vert.cg	water-reflection.frag.cg
+program	Shader Graphs/DottedLine	0	-	shadergraph-unlit.vert.cg	dotted-line.frag.cg
+program	Shader Graphs/Tentacle	0	-	shadergraph-unlit.vert.cg	tentacle.frag.cg
+program	Shader Graphs/BlinkScreenEffect	0	-	shadergraph-unlit.vert.cg	blink-screen.frag.cg
+program	Shader Graphs/ShadowInWaterShader	0	-	shadergraph-unlit.vert.cg	shadow-in-water.frag.cg
+program	Shader Graphs/PoisonGroundShader	0	-	shadergraph-unlit.vert.cg	poison-ground.frag.cg
+program	Shader Graphs/FogShader 1	0	-	shadergraph-unlit.vert.cg	fog-mask.frag.cg
+program	Shader Graphs/MaskEmission	0	-	shadergraph-unlit.vert.cg	mask-emission.frag.cg
+program	Shader Graphs/PixlelGlitchFade	0	-	shadergraph-unlit.vert.cg	pixel-glitch-fade.frag.cg
+program	2DxFX_Extra_Shaders/ColorOnly	0	-	color-only.vert.cg	color-only.frag.cg
+program	2DxFX_Extra_Shaders/DoodleDraw	0	-	color-only.vert.cg	doodle-draw.frag.cg
+program	2DxFX_Extra_Shaders/Brightness	0	-	color-only.vert.cg	brightness.frag.cg
+program	2DxFX_Extra_Shaders/LiquidWave	0	-	color-only.vert.cg	liquid-wave.frag.cg
+program	2DxFX_Extra_Shaders/Distortion	0	-	color-only.vert.cg	distortion-2dxfx.frag.cg
+program	2DxFX_Extra_Shaders/RoarDistortion	0	-	color-only.vert.cg	roar-distortion.frag.cg
+program	2DxFX/Standard/GrassFX	0	-	color-only.vert.cg	grass-fx.frag.cg
+program	2DxFX/Standard/Liquid	0	-	color-only.vert.cg	liquid-2dxfx.frag.cg
+program	2DxFX/AL/Color	0	-	al-color.vert.cg	al-color.frag.cg
+program	Alpha Masked/Sprites Alpha Masked - World Coords	0	-	alpha-masked-sprites.vert.cg	alpha-masked-sprites.frag.cg
+program	Alpha Masked/Unlit Alpha Masked - World Coords	0	-	alpha-masked-unlit.vert.cg	alpha-masked-unlit.frag.cg
+program	UI/Fire	0	-	ui-fire.vert.cg	ui-fire.frag.cg
+program	TextMeshPro/Bitmap	0	-	tmp-bitmap.vert.cg	tmp-bitmap.frag.cg
+program	Particles/Standard Unlit	1	-	particles-unlit.vert.cg	particles-unlit.frag.cg
+program	Legacy Shaders/Particles/Additive (Soft)	0	-	particles-unlit.vert.cg	particles-add-soft.frag.cg
+program	Focus/Particles/Alpha Blended (Instanced)	0	-	particles-unlit.vert.cg	particles-alpha-simple.frag.cg
+program	Hovl/Particles/Blend_CenterGlow	0	-	hovl-particles.vert.cg	hovl-blend-centerglow.frag.cg
+program	Hovl/Particles/Add_CenterGlow	0	-	hovl-particles.vert.cg	hovl-add-centerglow.frag.cg
+program	Hovl/Particles/AddTrail	0	-	hovl-particles.vert.cg	hovl-add-trail.frag.cg
+program	Hovl/Particles/Blend_TwoSides	0	-	hovl-twosides.vert.cg	hovl-blend-twosides.frag.cg
+program	Custom/TilemapMaskWriter	0	-	custom-mask.vert.cg	tilemap-mask-writer.frag.cg
+program	Custom/SpriteMasked	0	-	custom-mask.vert.cg	sprite-masked.frag.cg
 program	AllIn1SpriteShader/AllIn1SpriteShader	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
 program	AllIn1SpriteShader/AllIn1SpriteShader	0	-	allin1.vert.cg	allin1-base.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShaderScaledTime	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShaderScaledTime	0	-	allin1.vert.cg	allin1-base.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShaderUiMask	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShaderUiMask	0	-	allin1.vert.cg	allin1-base.frag.cg
 program	BlendModes/SpriteDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/SpriteDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/SpriteDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
 program	BlendModes/SpriteDefault/Grab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/SpriteDefault/GrabShared0	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/SpriteDefault/GrabShared0	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/SpriteDefault/GrabShared0	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/GrabShared0	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/SpriteDefault/GrabShared1	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/SpriteDefault/GrabShared1	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/SpriteDefault/GrabShared1	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/GrabShared1	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/SpriteDefault/GrabShared2	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/SpriteDefault/GrabShared2	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/SpriteDefault/GrabShared2	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/GrabShared2	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/SpriteDefault/GrabShared3	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/SpriteDefault/GrabShared3	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/SpriteDefault/GrabShared3	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/GrabShared3	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/UnifiedGrab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/UIDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/UIDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/UIDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/UIDefault/Grab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/UIDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/UIDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/UIDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/UIDefault/UnifiedGrab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/ParticleDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/ParticleDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/ParticleDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/Grab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/ParticleDefault/GrabShared0	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/ParticleDefault/GrabShared0	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/ParticleDefault/GrabShared0	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/GrabShared0	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/ParticleDefault/GrabShared1	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/ParticleDefault/GrabShared1	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/ParticleDefault/GrabShared1	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/GrabShared1	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/ParticleDefault/GrabShared2	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/ParticleDefault/GrabShared2	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/ParticleDefault/GrabShared2	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/GrabShared2	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/ParticleDefault/GrabShared3	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/ParticleDefault/GrabShared3	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/ParticleDefault/GrabShared3	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/GrabShared3	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/UnifiedGrab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
 program	Hidden/Amplify Color/BlendCache	0	-	amplify-mask.vert.cg	amplify-blendcache.frag.cg
 program	Hidden/Amplify Color/Base	0	-	amplify-mask.vert.cg	amplify-base-lut-std.frag.cg
 program	Hidden/Amplify Color/Base	2	-	amplify-mask.vert.cg	amplify-base-lut-std.frag.cg
 program	Hidden/Amplify Color/Base	18	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg
 program	Hidden/Amplify Color/Base	20	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg
+program	Hidden/Amplify Color/Blend	0	-	amplify-mask.vert.cg	amplify-blend-lut-std.frag.cg
+program	Hidden/Amplify Color/Blend	2	-	amplify-mask.vert.cg	amplify-blend-lut-std.frag.cg
+program	Hidden/Amplify Color/Blend	18	-	amplify-mask.vert.cg	amplify-blend-lut.frag.cg
+program	Hidden/Amplify Color/Blend	20	-	amplify-mask.vert.cg	amplify-blend-lut.frag.cg
 program	Hidden/Amplify Color/MaskBlend	0	-	amplify-mask.vert.cg	amplify-maskblend-lut-std.frag.cg
 program	Hidden/Amplify Color/MaskBlend	2	-	amplify-mask.vert.cg	amplify-maskblend-lut-std.frag.cg
 program	Hidden/Amplify Color/MaskBlend	18	-	amplify-mask.vert.cg	amplify-maskblend-lut.frag.cg
 program	Hidden/Amplify Color/MaskBlend	20	-	amplify-mask.vert.cg	amplify-maskblend-lut.frag.cg
+program	Hidden/Amplify Color/ProcessOnly	0	-	amplify-mask.vert.cg	amplify-processonly-std.frag.cg
+program	Hidden/Amplify Color/ProcessOnly	2	-	amplify-mask.vert.cg	amplify-processonly-std.frag.cg
+program	Hidden/Amplify Color/ProcessOnly	18	-	amplify-mask.vert.cg	amplify-processonly.frag.cg
+program	Hidden/Amplify Color/ProcessOnly	20	-	amplify-mask.vert.cg	amplify-processonly.frag.cg
 program	Hidden/Amplify Color/Mask	0	-	amplify-mask.vert.cg	amplify-mask-lut-std.frag.cg
 program	Hidden/Amplify Color/Mask	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
 program	Hidden/Amplify Color/Mask	2	-	amplify-mask.vert.cg	amplify-mask-lut-std.frag.cg

@@ -14,8 +14,10 @@ Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget
 # the user's data, the FMOD events table (made from the install's banks) and the 6000.3.23f1 schema to the Vita host
 # (build identity check first)
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
-# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 for armv7)
+# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 and generates LiveArea art for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
+# standalone LiveArea generation or injection into an already-built VPK:
+RADICAL_ROOT=<radical> python -I tools/rubinite_livearea.py [--pack-vpk work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk]
 # run on Vita3K (instance 44 by default), holding the Data and typetrees versions stage.request names
 RADICAL_ROOT=<radical> python -I scripts/vita/run.py --frames 1000 --seconds 420 \
     --env RADICAL_RENDER_SHOT=700,850,999 --env RADICAL_FIXED_DT=1 --clear-saves
@@ -222,15 +224,38 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Sprites/SpriteHDR` | Sprites/Default's behaviour (the DXBC is the same) |
 | `Shader Graphs/ColorGradient` | the gradient along `_Direction`, `_Tilling`/1000, `_Offset`, `_PixelStep` steps (the light shafts) |
 | `Shader Graphs/SecondMaskEmission` | `_Color` (linear to sRGB) times `_EmissionTex`, plus `_ThirdColor` times `_ThirdEmissionTex` when `_SecondTex` is on |
-| `AllIn1SpriteShader` `DISTORT_ON` (`ATLAS_ON`) | the distortion texture scrolled by `_Time`, offsetting the sprite's UV |
-| `BlendModes/SpriteDefault/Grab` pass 1 `BMDarken` | black at the sprite's alpha: Radical has no GrabPass, so on PC the DXBC reads `_GrabTexture` as 0 too |
-| `Hidden/Amplify Color/Mask` pass 18 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap) |
+| `Shader Graphs/MaskEmission` pass 0 | `_MainTex` plus `_EmissionTex.r` times linear-to-sRGB `_Color` times `_EmissionValue`, alpha scaled by `_Opacity` |
+| `Shader Graphs/WaterShader` pass 0 | SGX543-friendly procedural caustics (periodic pure-ALU value noise with per-vertex fader noise and wrapped `_Time.y`) + `_Specular*` sparkle layer + 4-tap `_MainTex.r` × `_FoamTexture` shoreline foam over `_MainColour` and `_MainTex` tile mask |
+| `Shader Graphs/WaterCaustic`, `UI_WaterCaustic` pass 0 | loop-free 2-layer counter-scrolled cellular caustics over `_Color` (SGX543 simplification: replaces Unity's 9-cell Voronoi loop with `min()` of two rotated cell grids, zero loops/trig/`sqrt`, 4096 s time wrap) |
+| `Shader Graphs/WaterReflection` pass 0 | horizontally rippled `_MainTex` reflection over `_MaskTex` / `_WaveTex` (SGX543 simplification: 3-octave periodic pure-ALU value noise instead of Unity's integer-XOR noise) |
+| `Shader Graphs/ShadowInWaterShader`, `PoisonGroundShader`, `FogShader 1` pass 0 | `_Tex` masked by `_MaskTex.r` (`* _Tex.a`, `* _Tex.b`, or `1 - _MaskTex.r`) |
+| `Shader Graphs/Fire`, `Fire_BakedNoise` pass 0 | procedural pixel-art campfire flame (`Fire`: 3-octave periodic pure-ALU value noise; `Fire_BakedNoise`: `_NoiseTex` lookup), ellipse+circle SDF with analytic `fwidth` AA, 3-band brightness, branchless linear-to-sRGB `_Color` (uniform-only terms hoisted into the GXP secondary program by `SceShaccCg`) |
+| `Shader Graphs/SaveSlot_FrameEffect_NGPlus` pass 0 | NG+ save-slot frame flame with 2-octave periodic pure-ALU value noise, alpha clip at 0.5, optional `UNITY_UI_CLIP_RECT`, and premultiplied UI output |
+| `Shader Graphs/TrailShader` pass 0 | animated noise-dissolved weapon/dash trail (SGX543 simplification: 3-octave periodic pure-ALU value noise replacing integer-XOR noise) |
+| `Shader Graphs/SpriteDissolve` pass 0 | noise-driven dissolve with glowing edge (SGX543 simplification: 3-octave periodic pure-ALU value noise) |
+| `Shader Graphs/AxisMove`, `SliceScreenFX`, `DottedLine`, `Tentacle`, `BlinkScreenEffect` pass 0 | exact translations of each Shader Graph's DXBC (UV-scrolled sprites, slash-line screen flash, SDF dashed bar/tentacle mask, eye-blink vignette) |
+| `Shader Graphs/PixlelGlitchFade` pass 0 | pixelated Voronoi cell dissolve + radial sphere mask (SGX543 simplification: pure-ALU 3x3 Voronoi hash + triangle wave + squared distance) |
+| `Shader Graphs/SpriteBlur` pass 0 | 8-tap sprite blur scaled by `100 / _Size * _Float` and tinted by `_Color` |
+| `2DxFX_Extra_Shaders/ColorOnly` pass 0 | lerps sampled RGB toward `_FillColor_Color_1.rgb` by `_FillColor_Color_1.a`, scales alpha by `_SpriteFade`, and multiplies by vertex colour (character silhouettes for `LightMaskCamera` / `MaskCamera`) |
+| `2DxFX_Extra_Shaders/DoodleDraw`, `Brightness`, `LiquidWave`, `Distortion`, `RoarDistortion` pass 0 | exact translations of each 2DxFX extra shader's DXBC (`DoodleDraw` draws UI dialogue/prompt boxes such as the "Talk" prompt background; `RoarDistortion` samples `_MainTex` directly, not a GrabPass) |
+| `2DxFX/Standard/GrassFX`, `2DxFX/Standard/Liquid`, `2DxFX/AL/Color` pass 0 | wind-swayed foliage (`GrassFX`), liquid ripple (`Liquid`, SGX543 simplification: 2-wave ripple replacing the original 27 `cos()` calls), and lit-sprite colour fill (`AL/Color`) |
+| `Alpha Masked/Sprites Alpha Masked - World Coords`, `Unlit Alpha Masked - World Coords` pass 0 | world-space (or object-space under `_SCREEN_SPACE_UI`) `_AlphaTex` mask multiply for `ToJ.Mask` FocusAiming cone |
+| `UI/Fire` pass 0 | procedural UI flame matching `Shader Graphs/Fire` with 2-octave periodic pure-ALU value noise, vertex-computed screen phase, and optional `UNITY_UI_CLIP_RECT` / `UNITY_UI_ALPHACLIP` |
+| `TextMeshPro/Bitmap` pass 0 | pixel-snapped bitmap glyph rendering (`_FaceTex` RGB × vertex colour, `_MainTex` glyph alpha) with optional `UNITY_UI_CLIP_RECT` / `UNITY_UI_ALPHACLIP` |
+| `Particles/Standard Unlit` pass 1, `Legacy Shaders/Particles/Additive (Soft)`, `Focus/Particles/Alpha Blended (Instanced)` pass 0 | vertex-coloured unlit particles (alpha blend, alpha premultiply, soft additive; `EFFECT_BUMP` draws base particle without GrabPass) |
+| `Hovl/Particles/Blend_CenterGlow`, `Add_CenterGlow`, `AddTrail`, `Blend_TwoSides` pass 0 | multi-texture flow-distorted particles, ribbon trails, and two-sided Fresnel cutout particles |
+| `Custom/TilemapMaskWriter`, `Custom/SpriteMasked` pass 0 | alpha-cutout stencil writer (`ColorMask 0`) and stencil-masked premultiplied sprite with optional 10-slot `CHANGECOLOR_ON` palette swap |
+| `AllIn1SpriteShader` (`AllIn1SpriteShader`, `ScaledTime`, `UiMask`) | `DISTORT_ON` (`ATLAS_ON`) plus `CHROMABERR_ON`, `GREYSCALE_ON`, `COLORRAMP_ON`, `HITEFFECT_ON`, `OUTBASE_ON`/`ONLYOUTLINE_ON`, `GRADIENT_ON`/`GRADIENT2COL_ON`/`RADIALGRADIENT_ON`, `FADE_ON`, and `GLOW_ON` in the exact DXBC evaluation order (`GREYSCALE_ON` and `HITEFFECT_ON` before `GRADIENT_ON`) |
+| `BlendModes/{SpriteDefault, UIDefault, ParticleDefault}/{Grab, GrabShared0..3, UnifiedGrab}` pass 1 | PC reads the real GrabPass (since radical#162), whereas GXM has no mid-frame GrabPass: `BMOverlay` and `BMDarken` discard cleanly (preventing Overlay lights from washing out dark arenas and Darken from painting black boxes over light sprites), `BMMultiply` draws exact grey-sprite darkening (`rgb=0, alpha=a*(1-luma)`), and lightening/other modes draw a normal straight-alpha blend with `alpha < 0.01` discard for stencil masks |
+| `Hidden/Amplify Color/Mask` passes 0, 2, 18, 20 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap), Standard (trilinear blue slice) and Mobile, with `_Exposure` on HDR passes 2/20 |
+| `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), Standard and Mobile |
 
-Stand-ins for the long tail, which the log names per variant: AllIn1's other effects draw the base sprite,
-BlendModes' other modes a normal blend, and Amplify Color's other passes copy the source. Not ported yet (no program:
-they draw nothing, one warning each at load): `UI/Fire`, `Shader Graphs/Fire`, `WaterCaustic`, `SpriteDissolve`,
-`SpriteBlur`, `SliceScreenFX`, the 2DxFX shaders, `TextMeshPro/Bitmap`, Amplify Color's other shaders, and the shader
-graphs' ShadowCaster passes (which Radical's UI draws on PC).
+Stand-ins and deliberately skipped shaders:
+- **Stand-ins:** AllIn1's remaining unimplemented keywords draw the base sprite with the implemented effects above; BlendModes' non-`BMDarken` modes draw as normal blend; `Hidden/Amplify Color/Mask`'s unused linear/dither/tonemapping passes (odd passes, 6–17, and 24–35) fall back to copying the source (`amplify-copy.frag.cg`), while `Base`/`Blend`/`MaskBlend`/`ProcessOnly` implement Gamma passes 0, 2, 18, and 20 only.
+- **Skipped (never visibly drawn or GrabPass-only):**
+  - `Standard` pass 0: only used by 3 placeholder/inactive materials (`defaultMat`, `Default-Material`, `Additive`, e.g. inactive `Dimon_Mesh` in `PrisonCell`), never visibly drawn in 2D gameplay.
+  - `Game/Distortion`, `Game/Distortion_NamedGrab`, `Custom/VignetteBlur`, `Particles/Standard Surface` (`EFFECT_BUMP`): screen-space GrabPass effects (`_GrabTexture`/`_GrabTex`). Radical has no GrabPass, and `Game/Distortion` uses `Blend One Zero`, so compiling it with an unbound `_GrabTexture` would draw solid black quads over effects.
+  - Shader Graph `ShadowCaster` passes (pass 1) and unused `Hidden/Amplify Color/*` linear/dither/tonemapping passes: never rendered during 2D Gamma gameplay (only logged during warmup if queried).
 
 ## Memory
 
@@ -263,3 +288,23 @@ flips `ApplicationCore` into dead `JoyStick` mode and breaks D-pad navigation.
   `tools/reference-capture/routes/vita-pad-prologue.txt`).
 - `RUBINITE_VITA_PAD=1` or `0` forces the native Vita pad device on or off. The choice is evaluated once at InControl
   startup.
+
+## LiveArea
+
+The PS Vita bubble icon, LiveArea background, start gate, and launch splash are declared in `recovered/livearea.json`
+and generated at build time by `tools/rubinite_livearea.py` from Rubinite's SHA-256-pinned Steam store artwork
+(app `1845250`: `library_600x900_2x.jpg`, `library_hero.jpg`, `logo_2x.png`, `capsule_616x353.jpg`, cached under
+`work/livearea-store/` and never committed). Outputs are quantized to 8-bit indexed PNGs with k-means palette refinement
+(`kmeans = 8`) and validated against Radical's `tools/web-builder/livearea.py`:
+
+- `sce_sys/icon0.png` (128x128 opaque): Ruby crop `[0, 255, 405, 660]` from `library.jpg`.
+- `sce_sys/livearea/contents/bg0.png` (840x500 opaque): crop `[700, 0, 1742, 620]` from `hero.jpg` (frames Ruby to the left of the centered start gate).
+- `sce_sys/livearea/contents/startup.png` (280x158 transparent `tRNS`): shadowed `logo_2x.png` at 0.92 scale.
+- `sce_sys/pic0.png` (960x544 opaque): cover crop from `capsule.jpg`.
+- `sce_sys/livearea/contents/template.xml`: Radical's `style="a1"` template.
+- `sce_sys/param.sfo`: `TITLE_ID=RUBI00001`, `TITLE=Rubinite`, `STITLE=Rubinite` (from `recovered/game-pack.json`'s
+  `vita` section).
+
+`recovered/build.py --arch armv7` generates `work/livearea/` and passes `--vita-livearea` automatically when building
+the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). For an already-built VPK,
+`python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates and injects the validated LiveArea set atomically.

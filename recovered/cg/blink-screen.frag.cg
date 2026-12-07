@@ -1,0 +1,28 @@
+// Shader Graphs/BlinkScreenEffect fragment program (from the game's DXBC): eye-blink vignette
+// mask over _MainTex tinted by _Color.
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__EyeSize
+uniform float2 _EyeSize;
+#else
+#define _EyeSize float2(1.0, 1.0)
+#endif
+#ifdef HAS__Scale
+uniform float _Scale;
+#else
+#define _Scale 0.5
+#endif
+uniform sampler2D _MainTex;
+
+float4 main(float4 uv : TEXCOORD0) : COLOR {
+    float2 es = max(_EyeSize, float2(1e-5, 1e-5));
+    float2 p = (uv.xy - 0.5) * pow(es, _EyeSize);
+    float dist = length(p);
+    float t = saturate((_Scale - dist) * 6.25);
+    float mask = 1.0 - t * t * (3.0 - 2.0 * t);
+    float4 c = tex2D(_MainTex, uv.xy);
+    return float4(c.rgb * _Color.rgb, mask * c.r);
+}

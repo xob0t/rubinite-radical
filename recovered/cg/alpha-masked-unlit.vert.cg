@@ -1,0 +1,40 @@
+// Alpha Masked/Unlit Alpha Masked - World Coords vertex program (matches the game's DXBC).
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS__WorldToMask
+uniform float4 _WorldToMask[4];
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#else
+#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__AlphaTex_ST
+uniform float4 _AlphaTex_ST;
+#else
+#define _AlphaTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Enabled
+uniform float _Enabled;
+#else
+#define _Enabled 0.0
+#endif
+void main(float4 position : POSITION, float2 texcoord : TEXCOORD0, float4 color : COLOR,
+          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_color : COLOR0) {
+    float4 w = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+    float4 wp = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+                unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3] * position.w;
+    o_position = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+                 unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    o_uv.xy = texcoord * _MainTex_ST.xy + _MainTex_ST.zw;
+#ifdef HAS__WorldToMask
+    float2 muv = (_WorldToMask[0].xy * wp.x + _WorldToMask[1].xy * wp.y +
+                  _WorldToMask[2].xy * wp.z + _WorldToMask[3].xy * wp.w) + float2(0.5, 0.5);
+    muv = muv * _AlphaTex_ST.xy + _AlphaTex_ST.zw;
+    o_uv.zw = (_Enabled == 1.0) ? muv : float2(0.0, 0.0);
+#else
+    o_uv.zw = float2(0.0, 0.0);
+#endif
+    o_color = color;
+}

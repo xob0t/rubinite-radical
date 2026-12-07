@@ -1,0 +1,20 @@
+// 2DxFX_Extra_Shaders/ColorOnly fragment program (matches the game's DXBC):
+// blends sampled RGB toward _FillColor_Color_1.rgb by _FillColor_Color_1.a, scales alpha by _SpriteFade,
+// and multiplies by vertex colour. Used by CharacterLightMask sprites in MaskCamera / LightMaskCamera.
+uniform sampler2D _MainTex;
+#ifdef HAS__FillColor_Color_1
+uniform float4 _FillColor_Color_1;
+#else
+#define _FillColor_Color_1 float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__SpriteFade
+uniform float _SpriteFade;
+#else
+#define _SpriteFade 1.0
+#endif
+float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float4 c = tex2D(_MainTex, texcoord);
+    c.rgb = lerp(c.rgb, _FillColor_Color_1.rgb, _FillColor_Color_1.a);
+    c.a *= _SpriteFade;
+    return c * color;
+}

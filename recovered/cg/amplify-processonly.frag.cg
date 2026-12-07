@@ -1,0 +1,12 @@
+// Hidden/Amplify Color/ProcessOnly, passes 18 and 20 (Mobile quality, Gamma, no LUT, no tonemapping;
+// pass 20 applies _Exposure for allowHDR cameras; matches the game's DXBC).
+uniform sampler2D _MainTex;
+#ifdef HAS__Exposure
+uniform float _Exposure;
+#else
+#define _Exposure 1.0
+#endif
+float4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    float4 c = tex2D(_MainTex, texcoord.xy);
+    return float4(min(c.rgb * _Exposure, float3(0.999, 0.999, 0.999)), c.a);
+}

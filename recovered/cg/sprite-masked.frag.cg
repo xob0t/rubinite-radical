@@ -1,0 +1,98 @@
+// Custom/SpriteMasked fragment program (from the game's DXBC): stencil-masked premultiplied-alpha
+// sprite with optional CHANGECOLOR_ON palette-swap slots (CHANGECOLOR1_ON..CHANGECOLOR10_ON).
+uniform sampler2D _MainTex;
+
+#ifdef CHANGECOLOR_ON
+#ifdef HAS__ColorChangeLuminosity
+uniform float _ColorChangeLuminosity;
+#else
+#define _ColorChangeLuminosity 0.0
+#endif
+#ifdef HAS__ChangeColorBeforeTint
+uniform float _ChangeColorBeforeTint;
+#else
+#define _ChangeColorBeforeTint 0.0
+#endif
+#define DECL_CC_SLOT(N, T, NC, TOL) \
+    uniform float4 T; \
+    uniform float4 NC; \
+    uniform float TOL;
+#if defined(CHANGECOLOR1_ON) && defined(HAS__ColorChangeTarget)
+DECL_CC_SLOT(1, _ColorChangeTarget, _ColorChangeNewCol, _ColorChangeTolerance)
+#endif
+#if defined(CHANGECOLOR2_ON) && defined(HAS__ColorChangeTarget2)
+DECL_CC_SLOT(2, _ColorChangeTarget2, _ColorChangeNewCol2, _ColorChangeTolerance2)
+#endif
+#if defined(CHANGECOLOR3_ON) && defined(HAS__ColorChangeTarget3)
+DECL_CC_SLOT(3, _ColorChangeTarget3, _ColorChangeNewCol3, _ColorChangeTolerance3)
+#endif
+#if defined(CHANGECOLOR4_ON) && defined(HAS__ColorChangeTarget4)
+DECL_CC_SLOT(4, _ColorChangeTarget4, _ColorChangeNewCol4, _ColorChangeTolerance4)
+#endif
+#if defined(CHANGECOLOR5_ON) && defined(HAS__ColorChangeTarget5)
+DECL_CC_SLOT(5, _ColorChangeTarget5, _ColorChangeNewCol5, _ColorChangeTolerance5)
+#endif
+#if defined(CHANGECOLOR6_ON) && defined(HAS__ColorChangeTarget6)
+DECL_CC_SLOT(6, _ColorChangeTarget6, _ColorChangeNewCol6, _ColorChangeTolerance6)
+#endif
+#if defined(CHANGECOLOR7_ON) && defined(HAS__ColorChangeTarget7)
+DECL_CC_SLOT(7, _ColorChangeTarget7, _ColorChangeNewCol7, _ColorChangeTolerance7)
+#endif
+#if defined(CHANGECOLOR8_ON) && defined(HAS__ColorChangeTarget8)
+DECL_CC_SLOT(8, _ColorChangeTarget8, _ColorChangeNewCol8, _ColorChangeTolerance8)
+#endif
+#if defined(CHANGECOLOR9_ON) && defined(HAS__ColorChangeTarget9)
+DECL_CC_SLOT(9, _ColorChangeTarget9, _ColorChangeNewCol9, _ColorChangeTolerance9)
+#endif
+#if defined(CHANGECOLOR10_ON) && defined(HAS__ColorChangeTarget10)
+DECL_CC_SLOT(10, _ColorChangeTarget10, _ColorChangeNewCol10, _ColorChangeTolerance10)
+#endif
+
+float3 apply_cc(float3 rgb, float3 satRgb, float lum, float4 target, float4 newCol, float tol) {
+    float3 d = abs(satRgb - target.rgb);
+    float m = (1.0 - min(d.r + d.g + d.b, 1.0)) - tol;
+    return (m > 0.0) ? (lum * newCol.rgb) : rgb;
+}
+#endif
+
+float4 main(float2 uv : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float4 c = tex2D(_MainTex, uv) * color;
+#ifdef CHANGECOLOR_ON
+    float3 tintDiv = lerp(float3(1.0, 1.0, 1.0), max(color.rgb, float3(0.0001, 0.0001, 0.0001)), _ChangeColorBeforeTint);
+    float3 rgb = c.rgb / tintDiv;
+    float3 satRgb = saturate(rgb);
+    float lum = saturate(dot(satRgb, float3(0.30, 0.59, 0.11)) + _ColorChangeLuminosity);
+#if defined(CHANGECOLOR1_ON) && defined(HAS__ColorChangeTarget)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget, _ColorChangeNewCol, _ColorChangeTolerance);
+#endif
+#if defined(CHANGECOLOR2_ON) && defined(HAS__ColorChangeTarget2)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget2, _ColorChangeNewCol2, _ColorChangeTolerance2);
+#endif
+#if defined(CHANGECOLOR3_ON) && defined(HAS__ColorChangeTarget3)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget3, _ColorChangeNewCol3, _ColorChangeTolerance3);
+#endif
+#if defined(CHANGECOLOR4_ON) && defined(HAS__ColorChangeTarget4)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget4, _ColorChangeNewCol4, _ColorChangeTolerance4);
+#endif
+#if defined(CHANGECOLOR5_ON) && defined(HAS__ColorChangeTarget5)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget5, _ColorChangeNewCol5, _ColorChangeTolerance5);
+#endif
+#if defined(CHANGECOLOR6_ON) && defined(HAS__ColorChangeTarget6)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget6, _ColorChangeNewCol6, _ColorChangeTolerance6);
+#endif
+#if defined(CHANGECOLOR7_ON) && defined(HAS__ColorChangeTarget7)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget7, _ColorChangeNewCol7, _ColorChangeTolerance7);
+#endif
+#if defined(CHANGECOLOR8_ON) && defined(HAS__ColorChangeTarget8)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget8, _ColorChangeNewCol8, _ColorChangeTolerance8);
+#endif
+#if defined(CHANGECOLOR9_ON) && defined(HAS__ColorChangeTarget9)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget9, _ColorChangeNewCol9, _ColorChangeTolerance9);
+#endif
+#if defined(CHANGECOLOR10_ON) && defined(HAS__ColorChangeTarget10)
+    rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget10, _ColorChangeNewCol10, _ColorChangeTolerance10);
+#endif
+    c.rgb = rgb * tintDiv;
+#endif
+    return float4(c.rgb * c.a, c.a);
+}

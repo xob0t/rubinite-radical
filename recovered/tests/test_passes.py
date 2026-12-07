@@ -60,6 +60,8 @@ static class PassTestDriver
             // The kept PPv2 drivers skip their work while the replacement is off: six guards.
             int guards = log.Count(l => l.StartsWith("PLATFORM guard PPv2 "));
             if (guards != 6) throw new Exception("Expected 6 PPv2 driver guards, got " + guards);
+            int coalesced = log.Count(l => l.StartsWith("PLATFORM save-coalesce "));
+            if (coalesced != 4) throw new Exception("Expected 4 DataSaver save-coalesce sites, got " + coalesced);
         }
         foreach (string e in errors) Console.WriteLine("  ERROR: " + e);
         if (errors.Count > 0) throw new Exception(name + " failed with " + errors.Count + " errors");
@@ -87,7 +89,7 @@ static class PassTestDriver
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
             if (fSites != 5) throw new Exception("Expected 5 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
-            // VideoRedirect: DemoEnd's, the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
+            // VideoRedirect: the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);

@@ -88,6 +88,12 @@ namespace RubCompat
             PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(LevelNames[buildIndex]);
         }
 
+        // TEST-ONLY: plays one FMOD event by its events.json index (for offline real-FMOD parity checks).
+        public static void PlayFmodEvent(int eventIndex)
+        {
+            RubFmod.FmodNative.PlayOneShotIndex(eventIndex);
+        }
+
         public static void BossHp(int hp)
         {
             LevelManager level = null;
@@ -95,6 +101,19 @@ namespace RubCompat
             if (level == null || level.boss == null)
             {
                 Debug.Log("RUB_TRACE BossHp: no level boss");
+                return;
+            }
+            if (level.boss is PlagueRootCore)
+            {
+                int n = 0;
+                foreach (var w in FindObjectsByType<PlagueRootBodyManager>(FindObjectsSortMode.None))
+                {
+                    if (w.isDead) continue;
+                    Debug.Log("RUB_TRACE TEST-ONLY boss hp: " + w.name + " " + w.HP.ToString("0.#") + " -> " + hp);
+                    w.HP = hp;
+                    n++;
+                }
+                if (n == 0) Debug.Log("RUB_TRACE BossHp: no active PlagueRootBodyManager");
                 return;
             }
             Debug.Log("RUB_TRACE TEST-ONLY boss hp: " + level.boss.name + " " + level.boss.HP.ToString("0.#") + " -> " + hp);
@@ -221,6 +240,7 @@ namespace RubCompat
                 }
             }
             if (!god) return;
+            if (player.poison_Debuff != null) try { player.poison_Debuff.Clear(); } catch (Exception) { }
             float max = player.Attr.maxHP;
             if (max > 0 && player.HP > 0 && player.HP < max * godBelow)
             {
@@ -336,6 +356,15 @@ namespace RubCompat
                 {
                     sb.Append(" bossnodes=");
                     foreach (var n in bbt.tree.CurrentNodes) sb.Append(n != null ? n.GetType().Name : "null").Append(';');
+                }
+                if (b is PlagueRootCore)
+                {
+                    sb.Append(" worms=");
+                    foreach (var w in FindObjectsByType<PlagueRootBodyManager>(FindObjectsSortMode.None))
+                    {
+                        var pos = w.bodies != null && w.bodies.Count > 0 && w.bodies[0] != null ? w.bodies[0].transform.position : w.transform.position;
+                        sb.Append(w.name).Append(':').Append(w.HP.ToString("0.#")).Append(w.isDead ? "(d)" : "").Append('@').Append(V(pos)).Append(',');
+                    }
                 }
             }
             InteractItem levelExit = Exit();

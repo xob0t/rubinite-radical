@@ -1,0 +1,36 @@
+// 2DxFX_Extra_Shaders/DoodleDraw fragment program (matches the game's DXBC):
+// stepped hand-drawn UV wobble for UI prompt boxes (InteractTip BackBlock), logos, and frames.
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__SpriteFade
+uniform float _SpriteFade;
+#else
+#define _SpriteFade 1.0
+#endif
+#ifdef HAS_DoodleUV_Size_1
+uniform float DoodleUV_Size_1;
+#else
+#define DoodleUV_Size_1 7.0
+#endif
+#ifdef HAS_DoodleUV_Frame_1
+uniform float DoodleUV_Frame_1;
+#else
+#define DoodleUV_Frame_1 5.0
+#endif
+#ifdef HAS__LerpUV_Fade_1
+uniform float _LerpUV_Fade_1;
+#else
+#define _LerpUV_Fade_1 0.445
+#endif
+float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float f = floor(DoodleUV_Frame_1 * _Time.x * 20.0);
+    float2 p = frac(((texcoord * DoodleUV_Size_1 + f) * 4.0) * 0.15915494) * 6.2831853;
+    float2 off = float2(sin(p.x), cos(p.y)) * (DoodleUV_Size_1 * 0.0005);
+    float4 c = tex2D(_MainTex, texcoord + _LerpUV_Fade_1 * off);
+    c.a *= _SpriteFade;
+    return c * color;
+}

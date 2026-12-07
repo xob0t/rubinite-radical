@@ -210,8 +210,11 @@ class GamePackTest(unittest.TestCase):
 
     def test_wrapper_checks_the_apis_a_build_uses(self):
         self.assertEqual(build.needs(["tools"]), ("pipeline", "port_helpers"))
-        self.assertEqual(build.needs(["--arch", "armv7", "all"]), ("pipeline", "port_helpers", "vita_target"))
-        self.assertEqual(build.needs(["--arch=armv7"]), ("pipeline", "port_helpers", "vita_target"))
+        self.assertEqual(build.needs(["--arch", "armv7"]), ("pipeline", "port_helpers", "vita_target", "web_builder"))
+        self.assertEqual(build.needs(["--arch=armv7"]), ("pipeline", "port_helpers", "vita_target", "web_builder"))
+        self.assertEqual(build.needs(["--arch", "armv7", "vpk"]), ("pipeline", "port_helpers", "vita_target", "web_builder"))
+        self.assertEqual(build.needs(["--arch", "armv7", "link"]), ("pipeline", "port_helpers", "vita_target"))
+        self.assertEqual(build.needs(["--arch", "armv7", "--no-livearea", "vpk"]), ("pipeline", "port_helpers", "vita_target"))
         self.assertEqual(build.needs(["--", "--arch", "armv7"]), ("pipeline", "port_helpers"))
 
     def test_verify_build_pins_on_steam_install(self):

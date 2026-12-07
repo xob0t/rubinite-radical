@@ -1,0 +1,78 @@
+// 2DxFX/Standard/Liquid fragment program (SGX543-friendly adaptation of the game's DXBC):
+// replaces the 27-cosine 3x9-direction procedural wave loop with a 2-wave ripple + scroll +
+// specular crest highlight (preserving UV scroll, EValue blend, Light specular, _Color, and 1 - _Alpha).
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Distortion
+uniform float _Distortion;
+#else
+#define _Distortion 0.0
+#endif
+#ifdef HAS__Alpha
+uniform float _Alpha;
+#else
+#define _Alpha 0.0
+#endif
+#ifdef HAS__Speed
+uniform float _Speed;
+#else
+#define _Speed 1.0
+#endif
+#ifdef HAS_EValue
+uniform float EValue;
+#else
+#define EValue 1.0
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS_Light
+uniform float Light;
+#else
+#define Light 1.0
+#endif
+#ifdef HAS_XScroll
+uniform float XScroll;
+#else
+#define XScroll 0.0
+#endif
+#ifdef HAS_YScroll
+uniform float YScroll;
+#else
+#define YScroll 0.0
+#endif
+#ifdef HAS_XOffset
+uniform float XOffset;
+#else
+#define XOffset 0.0
+#endif
+#ifdef HAS_YOffset
+uniform float YOffset;
+#else
+#define YOffset 0.0
+#endif
+#ifdef HAS_TimeOffset
+uniform float TimeOffset;
+#else
+#define TimeOffset 0.0
+#endif
+float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float t = frac((_Time.x * 10.0 * _Speed) * 0.15915494) * 6.2831853;
+    float p1 = texcoord.x * 18.0 + texcoord.y * 12.0 + t;
+    float p2 = texcoord.x * 11.0 - texcoord.y * 21.0 - t * 1.3;
+    float wx = cos(p1) * 0.6 + sin(p2) * 0.4;
+    float wy = sin(p1) * 0.6 - cos(p2) * 0.4;
+    float2 scroll = float2(XOffset + TimeOffset * XScroll, YOffset + TimeOffset * YScroll);
+    float2 warped = texcoord + scroll + float2(wx, wy) * 0.025;
+    float2 uv = lerp(texcoord, warped, EValue);
+    float spec = 1.0 + max(wx * wy, 0.0) * Light * 0.35;
+    float4 c = tex2D(_MainTex, uv) * spec * color * _Color;
+    c.a *= (1.0 - _Alpha);
+    return c;
+}

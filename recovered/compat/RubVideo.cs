@@ -7,7 +7,7 @@
 //   stubs, so whatever isn't redirected keeps doing nothing.
 // - The timing comes from each clip's length (its frame count over its frame rate) and the player's time update
 //   mode (game time, or unscaled), so scripts that poll isPlaying, wait for loopPointReached or count on the length
-//   (DemoEnd's WaitTrailerEnd, VideoPlayerAudioSync's started) fire when the real game's would.
+//   (such as VideoPlayerAudioSync's started callback and the Intro/tutorial players) fire when the real game's would.
 // - The picture is the clip's stills, one every couple of seconds, which tools/video/video_rules.py extracts at port
 //   build time (videos.tsv and <clip>/NNN.jpg, staged with the data, never committed): drawn on the camera's far or
 //   near plane (on the first sorting layer at the lowest order, or the last at the highest, so it is behind or in front
@@ -34,6 +34,7 @@ namespace RubCompat
         {
             public string name;
             public double length;
+            public double frameRate = 60.0;
             public string[] stills;
         }
 
@@ -49,6 +50,7 @@ namespace RubCompat
             public bool looping;
             public int timeUpdateMode;
             public float playbackSpeed;
+            public bool skipOnDrop = true;
         }
 
         internal sealed class State
@@ -60,6 +62,7 @@ namespace RubCompat
             public bool playing, paused, prepared, startPending, wasActive, warnedCamera;
             public double time;
             public bool looping;
+            public bool skipOnDrop = true;
             public float speed = 1f;
             public VideoPlayer.EventHandler started, loopPointReached, prepareCompleted;
             public int shownStill = -1;
@@ -111,7 +114,8 @@ namespace RubCompat
                 {
                     s_Clips[f[1]] = new ClipInfo {
                         name = f[1], length = ParseDouble(f[2]),
-                        stills = f[3].Length > 0 ? f[3].Split(',') : new string[0] };
+                        stills = f[3].Length > 0 ? f[3].Split(',') : new string[0],
+                        frameRate = f.Length >= 5 ? ParseDouble(f[4]) : 60.0 };
                 }
                 else if (f.Length >= 11 && f[0] == "player")
                 {
@@ -119,7 +123,8 @@ namespace RubCompat
                         buildIndex = int.Parse(f[1]), path = f[2], clip = f[3] == "-" ? null : f[3],
                         renderMode = int.Parse(f[4]), targetTexture = f[5] == "-" ? null : f[5],
                         targetCamera = f[6] == "-" ? null : f[6], playOnAwake = f[7] == "1", looping = f[8] == "1",
-                        timeUpdateMode = int.Parse(f[9]), playbackSpeed = (float)ParseDouble(f[10]) });
+                        timeUpdateMode = int.Parse(f[9]), playbackSpeed = (float)ParseDouble(f[10]),
+                        skipOnDrop = f.Length < 12 || f[11] == "1" });
                 }
             }
             Debug.Log("RubVideo: " + s_Clips.Count + " clips, " + s_Configs.Count + " players from " + table);
@@ -146,6 +151,7 @@ namespace RubCompat
             {
                 s.clipName = s.config.clip;
                 s.looping = s.config.looping;
+                s.skipOnDrop = s.config.skipOnDrop;
                 s.speed = s.config.playbackSpeed;
             }
             s_States[id] = s;
@@ -234,7 +240,15 @@ namespace RubCompat
                 return;
             }
             bool unscaled = s.config == null || s.config.timeUpdateMode != 1;
-            s.time += (unscaled ? Time.unscaledDeltaTime : Time.deltaTime) * s.speed;
+            double dt = (unscaled ? Time.unscaledDeltaTime : Time.deltaTime) * s.speed;
+            if (!s.skipOnDrop)
+            {
+                // With skipOnDrop=false, Unity never skips video frames: each rendered game frame advances playback
+                // by at most one clip frame (1 / frameRate), so a 60 fps clip at a 50 fps game clock plays at 50/60x.
+                double fps = FrameRate(s.clipName);
+                if (fps > 0.0 && dt > 1.0 / fps) dt = 1.0 / fps;
+            }
+            s.time += dt;
             double length = Length(s);
             if (length > 0 && s.time >= length)
             {
@@ -494,6 +508,8 @@ namespace RubCompat
         public static void VideoPlayer_set_isLooping(VideoPlayer self, bool value) { State s = Get(self); if (s != null) s.looping = value; }
         public static float VideoPlayer_get_playbackSpeed(VideoPlayer self) { State s = Get(self); return s != null ? s.speed : 1f; }
         public static void VideoPlayer_set_playbackSpeed(VideoPlayer self, float value) { State s = Get(self); if (s != null) s.speed = value; }
+        public static bool VideoPlayer_get_skipOnDrop(VideoPlayer self) { State s = Get(self); return s == null || s.skipOnDrop; }
+        public static void VideoPlayer_set_skipOnDrop(VideoPlayer self, bool value) { State s = Get(self); if (s != null) s.skipOnDrop = value; }
 
         public static void VideoPlayer_add_started(VideoPlayer self, VideoPlayer.EventHandler value)
         { State s = Get(self); if (s != null) s.started = (VideoPlayer.EventHandler)Delegate.Combine(s.started, value); }
@@ -522,8 +538,11 @@ namespace RubCompat
             return self != null ? (ulong)Math.Round(VideoClip_get_length(self) * FrameRate(self.name)) : 0UL;
         }
 
-        // All of Rubinite's clips are 60 fps; the table keeps the length, which is what the scripts use.
-        static double FrameRate(string clip) { return clip != null && s_Clips.ContainsKey(clip) ? 60.0 : 0.0; }
+        static double FrameRate(string clip)
+        {
+            ClipInfo c;
+            return clip != null && s_Clips.TryGetValue(clip, out c) ? c.frameRate : 0.0;
+        }
     }
 
     // Steps every known VideoPlayer once a frame, starts play-on-awake ones as their GameObject becomes active and

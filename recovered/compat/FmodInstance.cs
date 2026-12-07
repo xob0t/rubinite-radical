@@ -29,6 +29,12 @@ namespace RubFmod
 
         bool released, paused, effectivePaused, started, virtualVoices, stopping, fading, resuming;
         float gain = 1f, audibleGain = 1f, pan, distance;
+        float localGain = 1f, routedLocalGain = 1f, effectiveBusGain = 1f, effectiveBelowBusGain = 1f;
+        int effectiveMixerBusId, eventBusId;
+        bool eventBusTried;
+        int[] trackBusIds;
+        float lastEventBusGain = -1f, lastEventBusPost = -1f;
+        float[] lastTrackBusPost;
         float[] parameters = new float[0];
         bool[] active = new bool[0];
         double[] spawnAt = new double[0];
@@ -50,6 +56,9 @@ namespace RubFmod
 
         internal float ChildGain { get { return gain; } }
         internal float ChildAudibleGain { get { return audibleGain; } }
+        internal int ChildBusId { get { return eventBusId > 0 ? eventBusId : effectiveMixerBusId; } }
+        internal float ChildRoutedGain { get { return eventBusId > 0 ? 1f : routedLocalGain; } }
+        internal float ChildBusGain { get { return effectiveBusGain; } }
         internal void MarkInternal() { released = true; }
         internal float ChildPan { get { return pan; } }
         internal bool Released { get { return released; } }
@@ -87,6 +96,32 @@ namespace RubFmod
             childGenerations.Clear();
             childPlacements.Clear();
             ownSnapshot = null;
+            ReleaseDynamicBuses();
+            effectiveMixerBusId = 0;
+            localGain = routedLocalGain = effectiveBusGain = effectiveBelowBusGain = 1f;
+        }
+
+        void ReleaseDynamicBuses()
+        {
+            if (trackBusIds != null)
+            {
+                for (int i = 0; i < trackBusIds.Length; i++)
+                {
+                    if (trackBusIds[i] > 0)
+                    {
+                        FmodRuntime.ReleaseDynamicBus(trackBusIds[i]);
+                        trackBusIds[i] = 0;
+                    }
+                    if (lastTrackBusPost != null && i < lastTrackBusPost.Length) lastTrackBusPost[i] = -1f;
+                }
+            }
+            if (eventBusId > 0)
+            {
+                FmodRuntime.ReleaseDynamicBus(eventBusId);
+                eventBusId = 0;
+            }
+            eventBusTried = false;
+            lastEventBusGain = lastEventBusPost = -1f;
         }
 
         // ------------------------------------------------------------ parameters
@@ -304,6 +339,7 @@ namespace RubFmod
             childGenerations.Clear();
             childPlacements.Clear();
             for (int i = 0; i < snapshotUses.Length; i++) RemoveSnapshot(i);
+            ReleaseDynamicBuses();
         }
 
         void RemoveSnapshot(int placement)
@@ -410,17 +446,36 @@ namespace RubFmod
             FmodEventData data = Event.Data;
             float g = Event.Gain * Volume * FmodRuntime.Decibels(randomDb);
             float parentEnvelope = 1f;
+            float busGain = 1f;
+            float belowBusGain = 1f;
             pan = 0f;
+            effectiveMixerBusId = 0;
+            float ownEnv = 1f;
+            if (data.attack > 0f) ownEnv *= Mathf.Clamp01((float)(now - startDsp) / data.attack);
+            if (fading) ownEnv *= Mathf.Clamp01((float)((fadeEnd - now) / Math.Max(1e-4, fadeEnd - fadeStart)));
             if (Parent != null)
             {
-                g *= Parent.ChildAudibleGain;
-                if (ParentPlacement >= 0) g *= Parent.PlacementGain(ParentPlacement, now);
+                float placeGain = ParentPlacement >= 0 ? Parent.PlacementGain(ParentPlacement, Math.Max(now, startDsp)) : 1f;
+                float ownLocal = g * placeGain;
+                g = ownLocal * Parent.ChildAudibleGain;
                 parentEnvelope = Parent.ChildAudibleGain > 0f ? Parent.ChildGain / Parent.ChildAudibleGain : 0f;
                 pan = Parent.ChildPan;
+                effectiveMixerBusId = Parent.ChildBusId;
+                busGain = Parent.ChildBusGain;
+                localGain = ownLocal * Parent.ChildRoutedGain * ownEnv;
+                routedLocalGain = localGain;
             }
             else
             {
-                if (Event.Bus != null) g *= Event.Bus.Gain;
+                if (Event.Bus != null)
+                {
+                    busGain = Event.Bus.Gain;
+                    if (FmodRuntime.BusDspAvailable && Event.Bus.EffectiveMixerBus != null)
+                    {
+                        effectiveMixerBusId = Event.Bus.EffectiveMixerBus.MixerBusId;
+                        belowBusGain = Event.Bus.GainBelowNativeBus;
+                    }
+                }
                 if (data.is3D)
                 {
                     float min = MinDistance >= 0 ? MinDistance : data.minDistance;
@@ -428,17 +483,91 @@ namespace RubFmod
                     g *= FmodRuntime.Spatialize(min, max, data.rolloff, Position, out pan, out distance);
                 }
                 else distance = DistanceTo();
+                localGain = g * ownEnv;
+                routedLocalGain = localGain * belowBusGain;
+                g *= busGain;
             }
+            effectiveBusGain = busGain;
+            effectiveBelowBusGain = belowBusGain;
             for (int s = 0; s < data.parameters.Length; s++)
             {
                 FmodParameterData p = FmodRuntime.Data.parameters[data.parameters[s]];
                 if (p.distance) parameters[s] = Mathf.Clamp(distance, p.minimum, p.maximum);
             }
             audibleGain = g;
-            g *= parentEnvelope;
-            if (data.attack > 0f) g *= Mathf.Clamp01((float)(now - startDsp) / data.attack);
-            if (fading) g *= Mathf.Clamp01((float)((fadeEnd - now) / Math.Max(1e-4, fadeEnd - fadeStart)));
-            gain = g;
+            gain = g * parentEnvelope * ownEnv;
+            SyncDynamicBuses();
+        }
+
+        void SyncDynamicBuses()
+        {
+            if (!FmodRuntime.BusDspAvailable) return;
+            if (Event.HasActiveDynamics)
+            {
+                float pre = localGain;
+                float post = effectiveMixerBusId > 0
+                    ? effectiveBelowBusGain
+                    : (FmodRuntime.VoiceHeadroom > 0f ? effectiveBusGain / FmodRuntime.VoiceHeadroom : 0f);
+                if (eventBusId <= 0)
+                {
+                    if (!eventBusTried && voices.Count == 0)
+                    {
+                        eventBusTried = true;
+                        eventBusId = FmodRuntime.AcquireDynamicBus(effectiveMixerBusId, pre, post, Event.Data.dynamics);
+                        lastEventBusGain = pre;
+                        lastEventBusPost = post;
+                    }
+                }
+                else if (Math.Abs(pre - lastEventBusGain) > 1e-4f || Math.Abs(post - lastEventBusPost) > 1e-4f)
+                {
+                    lastEventBusGain = pre;
+                    lastEventBusPost = post;
+                    FmodRuntime.UpdateDynamicBus(eventBusId, effectiveMixerBusId, pre, post);
+                }
+            }
+            if (trackBusIds != null)
+            {
+                int tParent = eventBusId > 0 ? eventBusId : effectiveMixerBusId;
+                float tPost = eventBusId > 0
+                    ? 1f
+                    : (effectiveMixerBusId > 0
+                        ? routedLocalGain
+                        : (FmodRuntime.VoiceHeadroom > 0f ? gain / FmodRuntime.VoiceHeadroom : 0f));
+                for (int i = 0; i < trackBusIds.Length; i++)
+                {
+                    if (trackBusIds[i] <= 0) continue;
+                    if (Math.Abs(tPost - lastTrackBusPost[i]) > 1e-4f)
+                    {
+                        lastTrackBusPost[i] = tPost;
+                        FmodRuntime.UpdateDynamicBus(trackBusIds[i], tParent, 1f, tPost);
+                    }
+                }
+            }
+        }
+
+        int EnsureTrackBus(int tdIdx)
+        {
+            if (!FmodRuntime.BusDspAvailable) return 0;
+            FmodTrackDynamicsData[] tds = Event.Data.trackDynamics;
+            if (tds == null || tdIdx < 0 || tdIdx >= tds.Length || !FmodRuntime.HasActiveDynamics(tds[tdIdx].dynamics)) return 0;
+            if (trackBusIds == null || trackBusIds.Length != tds.Length)
+            {
+                trackBusIds = new int[tds.Length];
+                lastTrackBusPost = new float[tds.Length];
+                for (int i = 0; i < lastTrackBusPost.Length; i++) lastTrackBusPost[i] = -1f;
+            }
+            if (trackBusIds[tdIdx] <= 0)
+            {
+                int tParent = eventBusId > 0 ? eventBusId : effectiveMixerBusId;
+                float tPost = eventBusId > 0
+                    ? 1f
+                    : (effectiveMixerBusId > 0
+                        ? routedLocalGain
+                        : (FmodRuntime.VoiceHeadroom > 0f ? gain / FmodRuntime.VoiceHeadroom : 0f));
+                trackBusIds[tdIdx] = FmodRuntime.AcquireDynamicBus(tParent, 1f, tPost, tds[tdIdx].dynamics);
+                lastTrackBusPost[tdIdx] = tPost;
+            }
+            return trackBusIds[tdIdx];
         }
 
         float DistanceTo()
@@ -499,7 +628,14 @@ namespace RubFmod
                 fade *= Mathf.Clamp01((float)(1.0 - (voice.FadeInEnd - now) / Math.Max(1e-4, voice.FadeInEnd - voice.StartDsp)));
             if (voice.FadeOutEnd > 0 && now > voice.FadeOutStart)
                 fade *= Mathf.Clamp01((float)((voice.FadeOutEnd - now) / Math.Max(1e-4, voice.FadeOutEnd - voice.FadeOutStart)));
-            float volume = Mathf.Min(1f, gain * fade * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom);
+            float baseGain;
+            if (voice.BusId <= 0) baseGain = gain;
+            else if ((voice.TrackDynamics >= 0 && trackBusIds != null && voice.TrackDynamics < trackBusIds.Length
+                      && voice.BusId == trackBusIds[voice.TrackDynamics])
+                     || (eventBusId > 0 && voice.BusId == eventBusId))
+                baseGain = 1f;
+            else baseGain = routedLocalGain;
+            float volume = Mathf.Min(1f, baseGain * fade * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom);
             if (Math.Abs(volume - voice.Volume) > 0.002f / FmodRuntime.VoiceHeadroom) voice.Source.volume = voice.Volume = volume;
             if (Math.Abs(pan - voice.Pan) > 0.01f) voice.Source.panStereo = voice.Pan = pan;
             float ratio = Mathf.Pow(2f, (semitones + randomPitch + data.pitch) / 12f) * Pitch;
@@ -577,7 +713,10 @@ namespace RubFmod
                     FmodInstrumentData instrument = Instrument(i);
                     if (instrument.kind == 3)
                     {
-                        if (inside) SeekChildren(i, jumpDsp, destination - p.start);
+                        if (inside)
+                        {
+                            if (!p.async) SeekChildren(i, jumpDsp, destination - p.start);
+                        }
                         else EndPlacement(i, jumpDsp, fadeOut);
                         continue;
                     }
@@ -785,7 +924,7 @@ namespace RubFmod
                     spawnAt[placement] = dsp;
                     return;
                 case 3:
-                    StartChild(placement, instrument, dsp, offset);
+                    StartChild(placement, instrument, dsp, where.async || where.sheet ? 0 : offset);
                     return;
                 case 4:
                     if (snapshotUses[placement] == null && instrument.snapshot >= 0)
@@ -904,6 +1043,17 @@ namespace RubFmod
             if (voice == null) return;
             voice.Owner = this;
             voice.Placement = placement;
+            int targetBus = 0;
+            int tdIdx = -1;
+            if (FmodRuntime.BusDspAvailable)
+            {
+                int trackBus = where.trackDynamics >= 0 ? EnsureTrackBus(where.trackDynamics) : 0;
+                if (trackBus > 0) { targetBus = trackBus; tdIdx = where.trackDynamics; }
+                else if (eventBusId > 0) targetBus = eventBusId;
+                else if (effectiveMixerBusId > 0) targetBus = effectiveMixerBusId;
+            }
+            voice.TrackDynamics = tdIdx;
+            FmodRuntime.RouteVoice(voice, targetBus, targetBus > 0 ? FmodRuntime.VoiceHeadroom : 1f);
             voice.Stream = stream;
             voice.Sync = sync;
             voice.Db = db;

@@ -1,0 +1,77 @@
+// Shader Graphs/TrailShader pass 0 fragment program (SGX543-friendly adaptation of the game's DXBC):
+// 3-octave pure-ALU value noise dissolve + scrolling _MainTex + _Color_Ahead -> _Color_Back gradient (lin->sRGB).
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Color_Ahead
+uniform float4 _Color_Ahead;
+#else
+#define _Color_Ahead float4(1.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__Color_Back
+uniform float4 _Color_Back;
+#else
+#define _Color_Back float4(1.0, 0.0, 1.0, 1.0)
+#endif
+#ifdef HAS__DissolveScale
+uniform float _DissolveScale;
+#else
+#define _DissolveScale 33.0
+#endif
+#ifdef HAS__DissolveSpped
+uniform float2 _DissolveSpped;
+#else
+#define _DissolveSpped float2(0.3, 0.0)
+#endif
+#ifdef HAS__MainTexSpeed
+uniform float2 _MainTexSpeed;
+#else
+#define _MainTexSpeed float2(0.2, 0.0)
+#endif
+#ifdef HAS__NoiseTilling
+uniform float2 _NoiseTilling;
+#else
+#define _NoiseTilling float2(1.0, 1.0)
+#endif
+#ifdef HAS__FadePos
+uniform float _FadePos;
+#else
+#define _FadePos 0.72
+#endif
+
+float vnoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float2 ix = frac((i.x + float2(0.0, 1.0)) * 0.00390625);
+    float2 iy = frac((i.y + float2(0.0, 1.0)) * 0.00390625);
+    float2 bx = frac(ix * 37.719 + 0.173);
+    float2 by = frac(iy * 59.371 + 0.317);
+    float4 x4 = bx.xyxy;
+    float4 y4 = by.xxyy;
+    float4 h = frac((x4 + y4) * (x4 * 19.31 + y4 * 31.73 + 11.17));
+    float2 r = lerp(h.xz, h.yw, u.x);
+    return lerp(r.x, r.y, u.y);
+}
+
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return float3(c.x <= 0.003131 ? lo.x : hi.x,
+                  c.y <= 0.003131 ? lo.y : hi.y,
+                  c.z <= 0.003131 ? lo.z : hi.z);
+}
+
+float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+    float2 uv = texcoord.xy;
+    float2 np = (uv * _NoiseTilling + _Time.y * _DissolveSpped) * _DissolveScale;
+    float n = vnoise(np * 0.25) * 0.5 + vnoise(np * 0.5) * 0.25 + vnoise(np) * 0.125;
+    float m = n + _FadePos - 2.0 * uv.x;
+    float4 t = tex2D(_MainTex, uv + _Time.y * _MainTexSpeed);
+    float3 c = m * t.rgb;
+    float3 grad = lerp(lin_to_srgb(_Color_Ahead.rgb), lin_to_srgb(_Color_Back.rgb), uv.x);
+    return float4(c * grad, saturate(c.x));
+}

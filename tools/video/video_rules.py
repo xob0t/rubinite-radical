@@ -12,8 +12,8 @@ RubVideo reads:
 
 The clips are the game's own (VP8 WebM in the .resource files next to the serialized files); ffmpeg decodes them.
 The table doesn't need ffmpeg: the clips' lengths come from the VideoClip assets (UnityPy), so without ffmpeg, or when
-a clip fails to decode, that clip just has no stills and RubVideo keeps its timing (DemoEnd's trailer still ends, the
-Intro still waits out its clip). Nothing here is committed: the output goes under work/ and is staged with the game
+a clip fails to decode, that clip just has no stills and RubVideo keeps its timing (the Intro and tutorial windows
+still run on schedule). Nothing here is committed: the output goes under work/ and is staged with the game
 data (stage_data.py).
 
     python -I tools/video/video_rules.py [--game <install>] [--out work/video] [--step 2] [--width 640] [--quality 6]
@@ -34,6 +34,9 @@ sys.path.insert(0, str(HERE.parent.parent / "scripts"))
 
 # VideoRenderMode, VideoTimeUpdateMode: the values RubVideo understands.
 RENDER_MODES = {0: "CameraFarPlane", 1: "CameraNearPlane", 2: "RenderTexture", 3: "MaterialOverride", 4: "APIOnly"}
+# Demo-only scenes and clips skipped at export time (build index 13 = DemoEnd and its launch trailer).
+SKIP_BUILD_INDICES = frozenset({13})
+SKIP_CLIP_NAMES = frozenset({"Rubinite_Official Launch Trailer"})
 
 
 def serialized_files(data_dir):
@@ -112,15 +115,19 @@ def collect(data_dir):
         for o in objs.values():
             if o.type.name != "VideoPlayer":
                 continue
+            build_index = int(name[5:]) if name.startswith("level") else -1
+            if build_index in SKIP_BUILD_INDICES:
+                continue
             d = o.read_typetree()
             entry = {
-                "buildIndex": int(name[5:]) if name.startswith("level") else -1,
+                "buildIndex": build_index,
                 "path": go_path(objs, d["m_GameObject"]["m_PathID"]),
                 "renderMode": int(d["m_RenderMode"]),
                 "playOnAwake": bool(d["m_PlayOnAwake"]),
                 "looping": bool(d["m_Looping"]),
                 "timeUpdateMode": int(d["m_TimeUpdateMode"]),
                 "playbackSpeed": float(d["m_PlaybackSpeed"]),
+                "skipOnDrop": bool(d.get("m_SkipOnDrop", True)),
             }
             cfile, clip = files.resolve(name, d["m_VideoClip"])
             if clip is not None:
@@ -178,16 +185,18 @@ def main():
 def tsv(table):
     """The table as RubVideo reads it, one tab-separated record a line (names never hold tabs or newlines):
       step    <seconds between stills>
-      clip    <name> <length s> <still>,<still>,...
+      clip    <name> <length s> <still>,<still>,... <frame rate>
       player  <build index or -1> <GameObject path> <clip or -> <render mode> <target texture or -> <target camera
-              path or -> <play on awake 0/1> <looping 0/1> <time update mode> <playback speed>"""
+              path or -> <play on awake 0/1> <looping 0/1> <time update mode> <playback speed> <skip on drop 0/1>"""
     lines = [f"step\t{table['step']}"]
     for name, c in table["clips"].items():
-        lines.append("\t".join(["clip", name, repr(round(c["length"], 4)), ",".join(c["stills"])]))
+        lines.append("\t".join(["clip", name, repr(round(c["length"], 4)), ",".join(c["stills"]),
+                                repr(round(c.get("frameRate", 60.0), 4))]))
     for p in table["players"]:
         lines.append("\t".join(["player", str(p["buildIndex"]), p["path"], p.get("clip", "-"), str(p["renderMode"]),
                                 p.get("targetTexture", "-"), p.get("targetCamera", "-"), str(int(p["playOnAwake"])),
-                                str(int(p["looping"])), str(p["timeUpdateMode"]), repr(p["playbackSpeed"])]))
+                                str(int(p["looping"])), str(p["timeUpdateMode"]), repr(p["playbackSpeed"]),
+                                str(int(p.get("skipOnDrop", True)))]))
     return "\n".join(lines) + "\n"
 
 
@@ -205,6 +214,8 @@ def export(game, out, step=2.0, width=640, quality=6, ffmpeg=None):
     if not ffmpeg:
         problems.append("ffmpeg not found: no stills")
     for key, clip in sorted(clips.items(), key=lambda kv: kv[1]["name"]):
+        if clip["name"] in SKIP_CLIP_NAMES:
+            continue
         length = clip["frameCount"] / clip["frameRate"] if clip["frameRate"] > 0 else 0.0
         stills = []
         if ffmpeg:
@@ -225,9 +236,10 @@ def export(game, out, step=2.0, width=640, quality=6, ffmpeg=None):
     (out / "videos.json").write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
     (out / "videos.tsv").write_text(tsv(table), encoding="utf-8")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
+    kept_clips = {k for k, c in clips.items() if c["name"] not in SKIP_CLIP_NAMES}
     table["summary"] = {"clips": len(table["clips"]), "players": len(table["players"]),
                         "stills": sum(len(c["stills"]) for c in table["clips"].values()),
-                        "bytes": size, "unused clips": len(clips) - len(used), "problems": problems}
+                        "bytes": size, "unused clips": len(kept_clips - used), "problems": problems}
     return table
 
 

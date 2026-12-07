@@ -1,0 +1,77 @@
+// Hovl/Particles/Add_CenterGlow fragment program (from the game's DXBC): additive flow-distorted
+// _MainTex * _Noise premultiplied by combined alpha, with optional centre-glow mask and _Emission.
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#else
+#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Noise_ST
+uniform float4 _Noise_ST;
+#else
+#define _Noise_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Flow_ST
+uniform float4 _Flow_ST;
+#else
+#define _Flow_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Mask_ST
+uniform float4 _Mask_ST;
+#else
+#define _Mask_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__SpeedMainTexUVNoiseZW
+uniform float4 _SpeedMainTexUVNoiseZW;
+#else
+#define _SpeedMainTexUVNoiseZW float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__DistortionSpeedXYPowerZ
+uniform float4 _DistortionSpeedXYPowerZ;
+#else
+#define _DistortionSpeedXYPowerZ float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Usecenterglow
+uniform float _Usecenterglow;
+#else
+#define _Usecenterglow 0.0
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(0.5, 0.5, 0.5, 1.0)
+#endif
+#ifdef HAS__Emission
+uniform float _Emission;
+#else
+#define _Emission 2.0
+#endif
+uniform sampler2D _MainTex;
+uniform sampler2D _Noise;
+uniform sampler2D _Flow;
+uniform sampler2D _Mask;
+
+float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
+    float2 uvFlow = uv.xy * _Flow_ST.xy + _Flow_ST.zw + _Time.y * _DistortionSpeedXYPowerZ.xy;
+    float4 flow = tex2D(_Flow, uvFlow);
+
+    float2 uvMask = uv.xy * _Mask_ST.xy + _Mask_ST.zw;
+    float4 mask = tex2D(_Mask, uvMask);
+
+    float2 uvMain = uv.xy * _MainTex_ST.xy + _MainTex_ST.zw + _Time.y * _SpeedMainTexUVNoiseZW.xy;
+    uvMain -= (flow.xy * mask.xy) * _DistortionSpeedXYPowerZ.z;
+    float4 mainCol = tex2D(_MainTex, uvMain);
+
+    float2 uvNoise = uv.xy * _Noise_ST.xy + _Noise_ST.zw + _Time.y * _SpeedMainTexUVNoiseZW.zw;
+    float4 noise = tex2D(_Noise, uvNoise);
+
+    float4 c = mainCol * noise * _Color * color;
+    c *= mainCol.a * noise.a * _Color.a * color.a;
+    float4 cg = saturate(saturate(mask - (1.0 - uv.z)) * mask);
+    c = lerp(c, c * cg, _Usecenterglow);
+    return c * _Emission;
+}
