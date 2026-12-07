@@ -30,6 +30,9 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
       recovered/passes/VitaScriptCuts.cs and recovered/compat/VitaScriptCuts.cs;
   - PS Vita Render ShareGrass material deduplication (adapted from tools/downgrade/compat/Render.cs):
       recovered/passes/VitaRenderCuts.cs and recovered/compat/VitaRenderCuts.cs;
+  - PS Vita Low-preset cosmetic pruning & ParkCosmeticScripts (adapted from
+    tools/downgrade/compat/Low.cs, tools/downgrade/rewriter/Perf8.cs, and tools/downgrade/compat/Perf8.cs):
+      recovered/passes/VitaLowCuts.cs and recovered/compat/VitaLowCuts.cs;
   - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
       recovered/compat/RubBench.cs;
   - Vita game-level performance passes, runtime controls & fight benchmark harness:

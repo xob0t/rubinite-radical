@@ -243,6 +243,7 @@
         "VitaSwitchCuts",
         "VitaScriptCuts",
         "VitaRenderCuts",
+        "VitaLowCuts",
         "VitaQuality"
       ],
       "forbid": [
