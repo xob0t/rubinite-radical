@@ -102,9 +102,9 @@ static class PassTestDriver
             if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
-            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(10, incl. MoveStepSoundTrigger) + HoldFrameRate(4) = 17 sites, idempotent.
+            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(10, incl. MoveStepSoundTrigger) + FixPerfectDodgeWindow(4) + HoldFrameRate(4) = 21 sites, idempotent.
             int vpSites = RunPass("VitaPerf(Assembly-CSharp)", mod, VitaPerf.Run);
-            if (vpSites != 17) throw new Exception("Expected 17 VitaPerf sites on Assembly-CSharp, got " + vpSites);
+            if (vpSites != 21) throw new Exception("Expected 21 VitaPerf sites on Assembly-CSharp, got " + vpSites);
             int vpAgain = RunPass("VitaPerf(Assembly-CSharp, again)", mod, VitaPerf.Run);
             if (vpAgain != 0) throw new Exception("VitaPerf(Assembly-CSharp) not idempotent: " + vpAgain);
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
@@ -132,6 +132,18 @@ static class PassTestDriver
                 throw new Exception("VitaScriptCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaQuality(Assembly-CSharp, again)", check, VitaQuality.Run) != 0)
                 throw new Exception("VitaQuality on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaPerf(Assembly-CSharp, again)", check, VitaPerf.Run) != 0)
+                throw new Exception("VitaPerf on Assembly-CSharp must be idempotent");
+            MethodDefinition dashEnter = check.GetType("DashAction").Methods.Single(m => m.Name == "Enter" && !m.HasParameters);
+            if (!dashEnter.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "OnDashEnter"))
+                throw new Exception("DashAction.Enter missing VitaPerf.OnDashEnter call");
+            TypeDefinition pdIter = check.GetType("PlayerCore").NestedTypes.Single(t => t.Name.Contains("<CheckHurtPerfectDodgeTime>"));
+            MethodDefinition pdMoveNext = pdIter.Methods.Single(m => m.Name == "MoveNext");
+            foreach (string helper in new[] { "BeginPerfectDodgeCheck", "PerfectDashInWindow", "FinalPerfectDodgeCheck", "StepTicks" })
+            {
+                if (!pdMoveNext.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == helper))
+                    throw new Exception("CheckHurtPerfectDodgeTime.MoveNext missing VitaPerf." + helper + " call");
+            }
         }
 
         // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82) + VitaPerf (SkipIdleUniTaskRunners = 1)
