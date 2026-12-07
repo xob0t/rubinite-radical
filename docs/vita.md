@@ -1,9 +1,6 @@
 # Rubinite on the PS Vita (Radical)
 
-The full game (`RUBI00001`, dn2cpp ARMv7) boots to TitleMenu on Vita3K and draws it: the sanctuary background with
-AmplifyColor's darkness, the logo, the three menu buttons, the version text and the Discord icon (2026-12-04, run
-`work/vita/emu/20261204-040741-i44`, `shot-999-backbuffer.png`; `RESULT exit 0`, 1000 frames). It hasn't run on a
-console yet.
+The full game (`RUBI00001`, dn2cpp ARMv7) runs on both Vita3K and real PS Vita hardware across `TitleMenu`, tutorial scenes (`TutorialLevel`, `TutorialSpecialAttackLevel`), and boss arenas (`BeastLevel`, `NestlingLevel`, `PlagueRootLevel`, `EyesTreeLevel`) with precompiled Cg shaders (`app0:shader-cache.bin`), whole-texture substitution, native Vita pad input, and LiveArea. (First Vita3K TitleMenu boot: 2026-12-04, `shot-999-backbuffer.png`, `RESULT exit 0`.)
 
 Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget per scene and the cuts ranked:
 [vita-memory-budget.md](vita-memory-budget.md).
@@ -325,7 +322,7 @@ and injects the validated LiveArea set atomically.
 
 `recovered/passes/VitaSwitchCuts.cs` and `recovered/compat/VitaSwitchCuts.cs` restore the six compiled-out `#if UNITY_SWITCH` performance cuts from `Assembly-CSharp` as reflection-free, Vita-only defaults (PC stays unchanged; every switch is overridable with `RUBINITE_*` or `RADICAL_GAME_*`):
 
-- **LightMask every 2nd frame (`RUBINITE_LIGHTMASK_EVERY=2`):** skips alternate `LightMaskCamera.LateUpdate` renders and disables the camera on skipped frames.
+- **LightMask every 2nd frame (`RUBINITE_LIGHTMASK_EVERY=2`):** skips alternate `LightMaskCamera.LateUpdate` renders and disables the camera on skipped frames (state tracked per throttled camera).
 - **FocusBar throttle (`RUBINITE_FOCUS_THROTTLE=1`):** updates `FocusBar` UI redraws at reduced cadence.
 - **Cosmetic animator idle sleep (`RUBINITE_IDLE_SLEEP=1`):** sleeps idle cosmetic `Animator`s when outside transitions/motion.
 - **Cosmetic animator half-rate (`RUBINITE_ANIM_HALFRATE=1`):** steps cosmetic `Animator`s every 2nd frame with `2*dt`.
@@ -340,3 +337,79 @@ and injects the validated LiveArea set atomically.
 | `BeastLevel` | 67.86 ms (15.8 fps) | **58.28 ms (17.5 fps)** | **-9.58 ms (-14.1%)** | **95.69 → 65.82 ms (-31.2%)** | 0 |
 | `PlagueRootLevel` | 17.91 ms (55.8 fps) | **17.27 ms (57.9 fps)** | **-0.64 ms (-3.6%)** | **19.45 → 17.96 ms (-7.7%)** | 0 |
 | `EyesTreeLevel` | 113.22 ms | **108.34 ms** | **-4.88 ms (-4.3%)** | **268.3 → 224.4 ms (-16.4%)** | 0 |
+
+## Vita script & animator cuts
+
+`recovered/passes/VitaScriptCuts.cs` and `recovered/compat/VitaScriptCuts.cs` apply 12 reflection-free, Vita-only script and animator optimizations across `Assembly-CSharp.dll`, `Assembly-CSharp-firstpass.dll`, and `InControl.dll` (adapted from MIT `rubinite-vita`, attributed in `THIRD_PARTY_NOTICES`; PC behavior is unchanged and every cut is overridable via `RUBINITE_*` / `RADICAL_GAME_*`):
+
+- **Input & culling:** `NoKeyboardReads` (unconditionally skips `InControl` keyboard polling when enabled), `RouteSpriteCulling` (disables custom `CullSpriteRenddereByCamera` loops in favor of engine culling).
+- **Script hot spots:** `LighterFocusItems` (`FocusItem` wall-check every 4th frame), `CachedCanvasGraphic` (caches active `Graphic` in `CanvasIdleDisabler`), `ThrottleBlendChecks` (checks blend state every 4th frame), `CacheMaskees` (`ToJ.Mask` re-collects maskees every 30th frame), `ScalerFreeze` (freezes static `CanvasScaler`s until resolution changes), `RouteBurnParticles`, `QuietHiddenIcons`.
+- **Animator idle sleep:** `SleepIdleLavas` (`NestlingLava`), `SleepIdleEyes` (`SmallEye`), `SleepScrubbedHud` (`BossUI` / `PlayerUI` / `BloodDustDisplayWithAnimator`), using Unity 6's `keepAnimatorStateOnDisable` and waking only animators put to sleep by the cut.
+
+### Real PS Vita console A-B-B-A (`radical` `10e21cb` + `rubinite-radical` `b2a1e84`, `444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, `RADICAL_GAME_SCRIPT_AB=all:10`, balanced `(seg0+seg3)/2` vs `(seg1+seg2)/2`, on top of merged `#80` + `#81`)
+
+| Scene | A (`OFF`) wall avg | B (`ON`) wall avg | Wall delta | `work_ms` p50 / p95 (A → B) | Cut errors |
+|---|---:|---:|---:|---:|---:|
+| `TutorialSpecialAttackLevel` | 28.83 ms (34.7 fps) | **27.20 ms (36.8 fps)** | **-1.63 ms (-5.6%)** | 25.74 → 25.72 / 35.03 → 34.87 ms | 0 |
+| `BeastLevel` | 74.93 ms (13.3 fps) | **43.30 ms (23.1 fps)** | **-31.63 ms (-42.2%)** | 32.93 → 36.58 / **74.45 → 49.51 ms (-33.5%)** | 0 |
+| `PlagueRootLevel` (60 Hz VSync) | 17.02 ms (58.8 fps) | 17.27 ms (57.9 fps) | +0.25 ms (+1.5%) | 16.30 → 16.29 / 17.28 → 17.29 ms | 0 |
+| `NestlingLevel` *(seg 0 walk-in; seg 1–3 active)* | seg 3: 55.23 ms (55.77 p50) | seg 1–2: 59.28 ms (**49.78–52.75 p50**) | seg 1–2 p50 **-3.0 to -6.0 ms** vs seg 3 | seg 0–3 pooled: 42.73 → 52.31 (walk-in alias) | 0 |
+
+## Graphics quality, PC settings cleanup, and RenderTexture caps
+
+`recovered/passes/VitaQuality.cs` and `recovered/compat/VitaQuality.cs` apply three Vita-only defaults (PC stays completely untouched — zero scene-load hooks, zero `FindObjectsOfTypeAll` scans, zero RT resizes; every switch is overridable with `RUBINITE_*` or `RADICAL_GAME_*`):
+
+1. **Default `GraphicQuality = Low (2)` on Vita (`GraphicData.SetDefault`):**
+   - In Rubinite's `Assembly-CSharp`, `GraphicQuality` controls only `DataSaver.GetRenderScale()` (`High = 0 -> 1.0`, `Medium = 1 -> 0.5`, `Low = 2 -> 0.25`), consumed by `RenderTextureResizeWithScreen.ApplySize()`.
+   - Fresh Vita saves now default to `Low` (`240x136` masks instead of `960x544`) and `FrameRateMode.VSync` (`0`, 60 fps target). Existing console saves with `"graphicQuality": 0` can switch to `Low` in Options -> Graphics or clear `SettingData.json` (or override at runtime via `RUBINITE_GRAPHIC_QUALITY=low`).
+2. **Hide PC-only Graphics menu rows & force VSync (`RUBINITE_PC_SETTINGS=0` on Vita):**
+   - Hides the `fullScreen`, `resolution`, and `frameRate` rows in `GraphSettingPaper` and re-lays out the remaining rows (`graphicQuality`, talisman) and navigation, adapted from `rubinite-vita`'s `Menus.cs` (MIT).
+   - Forces `DataSaver.GetFrameRateMode()` to `FrameRateMode.VSync` (`0`, 60 fps). (`radical#331` pins `Screen.width/height` to `960x544` on Vita, so no `ApplyResolution` guard is needed.)
+3. **Cap fixed-size `1920x1080` RenderTexture assets & downgrade HDR/D32 formats (`RUBINITE_RT_CAP=1`, `RUBINITE_RT_HALF=1` on Vita):**
+   - Scales oversized fixed-size RT assets (`1920x1080` -> `960x544`, screen-space masks `<= 0.5x` or quality scale, keeping `FoucsTutorial` readable at `0.5x` = `360x240` regardless of quality, skipping RTs owned by `RenderTextureResizeWithScreen` which `MaskScale` already sizes, and leaving `1024x32` LUT strips untouched) and converts `R16G16B16A16_SFloat` -> `R8G8B8A8_UNorm` and `D32_SFloat_S8_UInt` -> `D24_UNorm_S8_UInt` before GXM allocates GPU memory (clearing any already-created RT after recreation).
+   - Optional RT inventory dump (`RUBINITE_RT_DUMP=1`) and benchmark harness (`RUBINITE_QUALITY_BENCH=1` + `RUBINITE_QUALITY_AB` / `RUBINITE_WARP_SCENE`) are strictly opt-in behind port environment variables.
+
+### RenderTexture inventory & Vita3K memory before/after (`TutorialLevel`, 3,500 frames)
+
+Measured on `radical` `036251a` + `rubinite-radical` `0b03763`, `TutorialLevel` (`scripts/input/tutorial-lessons.txt`, `RADICAL_FIXED_DT=1`, 3,500 frames, `--clear-saves`):
+
+| Metric | Before (`main`: High, 1080p) | After (`perf-quality-rt`: Low + RT cap) | Delta |
+|---|---:|---:|---:|
+| Peak RenderTextures device memory (13 RTs) | **36.1 MiB** | **5.0 MiB** | **-31.1 MiB (-86.1%)** |
+| Peak GXM CDRAM | **40.3 MiB** | **24.7 MiB** | **-15.6 MiB (-38.7%)** |
+| Peak GXM LPDDR | **24.6 MiB** | **9.0 MiB** | **-15.6 MiB (-63.4%)** |
+| Kernel free CDRAM / user RAM | 58.0 / 173.4 MiB | **74.0 / 189.3 MiB** | +16.0 / +15.9 MiB |
+
+Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus aim, `RenderTexture 5.1 MiB device` across 14 RTs, 0 shader misses):
+
+| # | RenderTexture | Before (`main` High, pre-`radical#331`) | After (`Low` + RT cap) | Created |
+|---:|---|---|---|---|
+| 0 | `FoucsTutorial` | `720x480` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `360x240` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`0.5x` on all qualities) | 0 |
+| 1 | `CharacterMask` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | owned by `RenderTextureResizeWithScreen` (`240x136` when created) | 0 |
+| 2 | `AimingMask_MissionFailed` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | **`240x136`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 1 |
+| 3 | `SliceScreenTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | owned by `RenderTextureResizeWithScreen` (unallocated until active) | 0 |
+| 4 | `SliceScreenLightMaskTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | owned by `RenderTextureResizeWithScreen` (unallocated until active) | 0 |
+| 5 | `CamMask_MemoryTransition` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | owned by `RenderTextureResizeWithScreen` (unallocated until active) | 0 |
+| 6 | `LightingMap` | **`1920x1080`** `R8_UNorm` / `D24_UNorm_S8_UInt` (`15.8 MiB`) | **`240x136`** `R8_UNorm` / `D24_UNorm_S8_UInt` (`0.27 MiB`) | 1 |
+| 7 | `AimingMask` | **`1920x1080`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`15.8 MiB`) | **`240x136`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`0.27 MiB`) | 1 |
+| 8–11 | `MidBlendLut` ×2, `BlendCacheLut` ×2 | `1024x32` `R8G8B8A8_UNorm` / `None` (`0.50 MiB` total) | `1024x32` `R8G8B8A8_UNorm` / `None` (`0.50 MiB` total) | 1 |
+| 12–13 | `TempBuffer 1/2 960x544` (camera temp) | `960x544` `B10G11R11_UFloatPack32` / `D24_UNorm_S8_UInt` | `960x544` `B10G11R11_UFloatPack32` / `D24_UNorm_S8_UInt` | 1 |
+
+*(Fixed-size `1920x1080` `D32_SFloat_S8_UInt` assets not owned by `RenderTextureResizeWithScreen` — such as Fog/Poison scene masks — are scaled and converted by the same scene-load pass; any already-created RT recreated on Vita is immediately cleared via `GL.Clear`.)*
+
+## Vita 60 fps scoreboard
+
+Real PS Vita console measurements (`444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
+
+### `perf/vita-quality-menu-and-rt-sizes` A-B-B-A (`High` vs `Low` and emulated pre-PR `1920x1088`)
+
+1. **Updated post-merge console A-B-B-A** (on top of merged `#69`, `#80`, `#81`, `#82`, and `radical#331`, `RADICAL_GAME_QUALITY_BENCH=1`, `RADICAL_GAME_QUALITY_AB=quality:10`, 0 errors, 0 shader misses):
+   - **`TutorialLevel` (`High` `960x544` vs `Low` `240x136` masks, A-B-B-A):**
+     - `A (High)`: `706` frames in `19.99 s` (`28.31 ms` wall, `35.3 fps`), `work_ms` p50 `23.42 ms` / avg `26.06 ms`, steady CDRAM `27.42 MiB`.
+     - `B (Low)`: `714` frames in `20.02 s` (`28.04 ms` wall, `35.7 fps`, `-1.0%`), `work_ms` p50 `23.45 ms` / avg **`24.71 ms` (`-1.35 ms`, `-5.2%`)**, steady CDRAM **`23.24 MiB` (`-4.18 MiB`)**.
+   - **`BeastLevel` (`High` `960x544` vs `Low` `240x136` masks, live arena segs 1–3 after intro texture streaming):**
+     - `B (Low)` (segs 1–2): `work_ms` p50 `31.14–31.75 ms`, p95 **`33.60–38.84 ms`**, wall `33.20–38.56 ms` (`25.9–30.1 fps`), CDRAM **`58.0–59.2 MiB`**.
+     - `A (High)` (seg 3): switching masks back to `960x544` pushes CDRAM to **`68.2 MiB` (peak `81.4 MiB`, `0.0 MiB` free CDRAM)**, spilling GXM to LPDDR and spiking `work_ms` p95 to **`94.99 ms`** and wall to **`64.26 ms` (`15.6 fps`)**.
+2. **Pre-merge baseline console A-B-B-A** (`TutorialLevel`, before `#69`/`#80`/`#81`/`#82` and `radical#331`):
+   - **`High` (`960x544`) vs `Low` (`240x136`) alone:** `work_ms` p50 **`42.80 ms` → `41.39 ms` (`-1.41 ms`, `-3.3%`)**, CDRAM **`25.0 → 21.3 MiB`** (`-3.7 MiB`), LPDDR **`14.7 → 11.0 MiB`** (`-3.7 MiB`).
+   - **Emulated pre-PR (`High`, `1920x1088` RTs before `radical#331`) vs Post-PR (`Low`, `240x136` RTs):** `work_ms` p50 **`49.74 ms` → `41.62 ms`** (`-8.12 ms`, `-16.3%`; wall `16.8–19.5 fps` → `23.7–24.0 fps`), peak CDRAM **`44.9 → 21.4 MiB`** (`-23.5 MiB`), peak LPDDR **`34.6 → 11.2 MiB`** (`-23.4 MiB`).

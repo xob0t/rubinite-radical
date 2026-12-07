@@ -25,6 +25,9 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
   - PS Vita Switch cuts & LightMask camera throttle (adapted from tools/downgrade/rewriter/Perf.cs,
     tools/downgrade/rewriter/Perf4.cs, tools/downgrade/compat/FrameCosts.cs, tools/downgrade/compat/Perf4.cs):
       recovered/passes/VitaSwitchCuts.cs and recovered/compat/VitaSwitchCuts.cs;
+  - PS Vita hot-script & idle-animator cuts (adapted from tools/downgrade/rewriter/Perf{,3,4,8}.cs
+    and tools/downgrade/compat/{FrameCosts,Perf3,Perf4,Perf8}.cs):
+      recovered/passes/VitaScriptCuts.cs and recovered/compat/VitaScriptCuts.cs;
   - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
       recovered/compat/RubBench.cs;
   - Vita game-level performance passes, runtime controls & fight benchmark harness:
@@ -43,6 +46,10 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
       which writes it, are new);
   - Pinned Steam store artwork hashes for LiveArea (`port.toml` `[livearea.sources]`):
       recovered/livearea.json;
+  - Vita graphics quality defaults, PC-only settings menu cleanup, and oversized RenderTexture scaling
+    (tools/downgrade/compat/Menus.cs, tools/downgrade/rewriter/Menus.cs, tools/downgrade/compat/FrameCosts.cs,
+    tools/downgrade/rewriter/Perf.cs, tools/downgrade/perf_rules.py):
+      recovered/passes/VitaQuality.cs and recovered/compat/VitaQuality.cs;
   Planned MIT reuse in later milestones:
   - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
   - Vita menu & perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,

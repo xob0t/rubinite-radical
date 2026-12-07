@@ -15,6 +15,7 @@
 //   RUBINITE_SWITCH_WARP     = <SceneName>   Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using UnityEngine;
@@ -38,14 +39,18 @@ namespace RubCompat
         static Camera s_MainCam;
         static int s_MainCamFrame = -1;
 
-        // LightMaskCamera state.
-        static Vector3 s_LightMaskPos;
-        static float s_LightMaskSize;
-        static RenderTexture s_LightMaskTarget;
-        static int s_LightMaskW;
-        static int s_LightMaskH;
-        static int s_LightMaskFrame = -1;
-        static bool s_LightMaskDisabledAny;
+        // Per-camera LightMaskCamera throttle state (keyed by Camera.GetInstanceID()).
+        sealed class LightMaskState
+        {
+            public Vector3 LastPos;
+            public float LastSize;
+            public RenderTexture LastTarget;
+            public int LastW;
+            public int LastH;
+            public int LastFrame = -1;
+            public bool DisabledByUs;
+        }
+        static readonly Dictionary<int, LightMaskState> s_LightMaskStates = new Dictionary<int, LightMaskState>();
         static int s_LightMaskSkipped;
 
         // SwitchAnimatorIdleSleep counter.
@@ -174,8 +179,7 @@ namespace RubCompat
         {
             s_MainCam = null;
             s_MainCamFrame = -1;
-            s_LightMaskFrame = -1;
-            s_LightMaskTarget = null;
+            s_LightMaskStates.Clear();
             s_MaskLoggedId = -1;
         }
 
@@ -196,14 +200,22 @@ namespace RubCompat
         {
             EnsureInit();
             if (lightCamera == null) return false;
+            int id = lightCamera.GetInstanceID();
+            LightMaskState st;
             if (s_LightMaskEvery <= 1)
             {
-                if (s_LightMaskDisabledAny)
+                if (s_LightMaskStates.Count > 0 && s_LightMaskStates.TryGetValue(id, out st) && st.DisabledByUs)
                 {
-                    s_LightMaskDisabledAny = false;
+                    st.DisabledByUs = false;
                     if (!lightCamera.enabled) lightCamera.enabled = true;
                 }
                 return false;
+            }
+
+            if (!s_LightMaskStates.TryGetValue(id, out st))
+            {
+                st = new LightMaskState();
+                s_LightMaskStates[id] = st;
             }
 
             Camera main = MainCamera();
@@ -212,33 +224,34 @@ namespace RubCompat
             {
                 Vector3 pos = main.transform.position;
                 float size = main.orthographicSize;
-                moved = (pos != s_LightMaskPos || size != s_LightMaskSize);
-                s_LightMaskPos = pos;
-                s_LightMaskSize = size;
+                moved = (st.LastFrame < 0 || pos != st.LastPos || size != st.LastSize);
+                st.LastPos = pos;
+                st.LastSize = size;
             }
 
             RenderTexture rt = lightCamera.targetTexture;
             int w = rt != null ? rt.width : 0;
             int h = rt != null ? rt.height : 0;
-            bool targetChanged = (rt != s_LightMaskTarget || w != s_LightMaskW || h != s_LightMaskH);
+            bool targetChanged = (st.LastFrame < 0 || rt != st.LastTarget || w != st.LastW || h != st.LastH);
             if (targetChanged)
             {
-                s_LightMaskTarget = rt;
-                s_LightMaskW = w;
-                s_LightMaskH = h;
+                st.LastTarget = rt;
+                st.LastW = w;
+                st.LastH = h;
             }
 
             int frame = Time.frameCount;
-            bool draw = moved || targetChanged || s_LightMaskFrame < 0 ||
-                        (frame - s_LightMaskFrame) >= s_LightMaskEvery || frame < s_LightMaskFrame;
+            bool draw = moved || targetChanged || st.LastFrame < 0 ||
+                        (frame - st.LastFrame) >= s_LightMaskEvery || frame < st.LastFrame;
             if (draw)
             {
-                s_LightMaskFrame = frame;
+                st.LastFrame = frame;
+                st.DisabledByUs = false;
             }
             else
             {
                 s_LightMaskSkipped++;
-                s_LightMaskDisabledAny = true;
+                st.DisabledByUs = true;
             }
             if (lightCamera.enabled != draw)
                 lightCamera.enabled = draw;

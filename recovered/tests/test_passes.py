@@ -96,6 +96,10 @@ static class PassTestDriver
             if (viSites != 3) throw new Exception("Expected 3 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
             if (vsSites != 8) throw new Exception("Expected 8 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
+            int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
+            if (scSites < 14) throw new Exception("Expected >= 14 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
+            int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
+            if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(10, incl. MoveStepSoundTrigger) + HoldFrameRate(4) = 17 sites, idempotent.
@@ -124,6 +128,10 @@ static class PassTestDriver
                 throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
             if (RunPass("VitaSwitchCuts(Assembly-CSharp, again)", check, VitaSwitchCuts.Run) != 0)
                 throw new Exception("VitaSwitchCuts on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaScriptCuts(Assembly-CSharp, again)", check, VitaScriptCuts.Run) != 0)
+                throw new Exception("VitaScriptCuts on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaQuality(Assembly-CSharp, again)", check, VitaQuality.Run) != 0)
+                throw new Exception("VitaQuality on Assembly-CSharp must be idempotent");
         }
 
         // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82) + VitaPerf (SkipIdleUniTaskRunners = 1)
@@ -221,6 +229,8 @@ static class PassTestDriver
             if (fixSites < 4) throw new Exception("Expected >= 4 lock elisions on InControl, got " + fixSites);
             int vitaSites = RunPass("VitaInput(InControl)", mod, VitaInput.Run);
             if (vitaSites != 4) throw new Exception("Expected 4 VitaInput sites on InControl, got " + vitaSites);
+            int scInSites = RunPass("VitaScriptCuts(InControl)", mod, VitaScriptCuts.Run);
+            if (scInSites != 1) throw new Exception("Expected 1 VitaScriptCuts site on InControl, got " + scInSites);
             string outPath = Path.Combine(outDir, "InControl.dll");
             mod.Write(outPath);
 
@@ -233,6 +243,8 @@ static class PassTestDriver
                 throw new Exception("Written InControl missing RubVitaInputDevice.Setup/Update");
             if (RunPass("VitaInput(InControl, again)", check, VitaInput.Run) != 0)
                 throw new Exception("VitaInput on InControl must be idempotent");
+            if (RunPass("VitaScriptCuts(InControl, again)", check, VitaScriptCuts.Run) != 0)
+                throw new Exception("VitaScriptCuts on InControl must be idempotent");
         }
 
         // 5c. Assembly-CSharp-firstpass: Platform. I2.Loc's HTTP translation jobs are born Failed and
@@ -243,6 +255,13 @@ static class PassTestDriver
             RunPass("Platform(firstpass)", mod, Platform.Run);
             int vSites = RunPass("VideoRedirect(firstpass)", mod, VideoRedirect.Run);
             if (vSites != 3) throw new Exception("Expected 3 VideoRedirect sites on firstpass, got " + vSites);
+            int scFpSites = RunPass("VitaScriptCuts(firstpass)", mod, VitaScriptCuts.Run);
+            if (scFpSites < 2) throw new Exception("Expected >= 2 VitaScriptCuts sites on firstpass, got " + scFpSites);
+            string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");
+            mod.Write(fpOut);
+            ModuleDefinition fpCheck = ReadMod(fpOut, managed);
+            if (RunPass("VitaScriptCuts(firstpass, again)", fpCheck, VitaScriptCuts.Run) != 0)
+                throw new Exception("VitaScriptCuts on firstpass must be idempotent");
             if (VideoCalls(mod, "get_clip", "set_clip", "Play") != 0) throw new Exception("VideoRedirect left firstpass VideoPlayer calls");
             FieldDefinition state = mod.GetType("I2.Loc.TranslationJob").Fields.First(f => f.Name == "mJobState");
             int failed = Convert.ToInt32(state.FieldType.Resolve().Fields.First(f => f.Name == "Failed").Constant);
@@ -276,7 +295,7 @@ static class PassTestDriver
             var rp = new ReaderParameters { AssemblyResolver = bindResolver, ReadingMode = ReadingMode.Immediate, InMemory = true };
 
             int checkedCalls = 0;
-            foreach (string dllName in new[] { "Assembly-CSharp.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll", "UniTask.dll" })
+            foreach (string dllName in new[] { "Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll", "UniTask.dll" })
             {
                 ModuleDefinition m = ModuleDefinition.ReadModule(Path.Combine(outDir, dllName), rp);
                 foreach (TypeDefinition t in m.GetTypes())
@@ -355,6 +374,8 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VitaInput.cs"),
                 str(PASSES / "VitaPerf.cs"),
                 str(PASSES / "VitaSwitchCuts.cs"),
+                str(PASSES / "VitaScriptCuts.cs"),
+                str(PASSES / "VitaQuality.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
@@ -412,6 +433,7 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.ImageConversionModule.dll'}",
                 f"/r:{managed / 'UnityEngine.InputLegacyModule.dll'}",
                 f"/r:{managed / 'UnityEngine.AnimationModule.dll'}",
+                f"/r:{managed / 'UnityEngine.ParticleSystemModule.dll'}",
                 f"/r:{managed / 'UnityEngine.UIModule.dll'}",
                 f"/r:{managed / 'UnityEngine.UI.dll'}",
                 f"/r:{managed / 'InControl.dll'}",
@@ -434,6 +456,8 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "VitaPerf.cs"),
                 str(compat_dir / "RubFightBench.cs"),
                 str(compat_dir / "VitaSwitchCuts.cs"),
+                str(compat_dir / "VitaScriptCuts.cs"),
+                str(compat_dir / "VitaQuality.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")
