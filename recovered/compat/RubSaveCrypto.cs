@@ -1,17 +1,25 @@
 // Clean-room pure-C# AES-256-CBC + PKCS7 helper for Rubinite's ENC1: save format.
+// Word-oriented T-table AES-256 (FIPS-197 + Equivalent Inverse Cipher) with pooled buffers
+// and zero per-block or intermediate allocations.
 // Zero System.Security.Cryptography dependency (for clean dn2cpp AOT on PC and PS Vita).
 // Plaintext JSON inputs pass through unchanged on Decrypt, matching SaveCrypto.Decrypt.
 //
 // Copyright (c) 2026 xob0t (MIT License).
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace RubCompat
 {
     public static class RubSaveCrypto
     {
         public const string Header = "ENC1:";
+
+        // Cap pooled buffer retention so a one-off giant input never pins memory permanently.
+        const int MaxPooledBytes = 512 * 1024;
 
         // Rubinite's shipped SaveCrypto AES-256 key (32 bytes).
         static readonly byte[] DefaultKey = new byte[32]
@@ -43,12 +51,73 @@ namespace RubCompat
         };
 
         static readonly byte[] InvSBox = new byte[256];
-        static readonly byte[] DefaultRoundKeys;
+        static readonly uint[] Te0 = new uint[256];
+        static readonly uint[] Te1 = new uint[256];
+        static readonly uint[] Te2 = new uint[256];
+        static readonly uint[] Te3 = new uint[256];
+        static readonly uint[] Td0 = new uint[256];
+        static readonly uint[] Td1 = new uint[256];
+        static readonly uint[] Td2 = new uint[256];
+        static readonly uint[] Td3 = new uint[256];
+        static readonly sbyte[] B64Dec = new sbyte[128];
+
+        static readonly uint[] DefaultEncKeys;
+        static readonly uint[] DefaultDecKeys;
+
+        static byte[] s_pooledBytes;
+
+        // Per-path write coalescing cache for DataSaver.WriteEncrypted and DataSaver.AtomicWriteAllText.
+        // Safe because every save-file write/delete in Rubinite funnels through DataSaver (which calls
+        // InvalidatePath / InvalidateUnder on IO_WriteFile, IO_DeleteFile, IO_DeleteDir and AtomicWriteAllText),
+        // no code inspects file mtimes, and every skip verifies File.Exists(path) before returning true.
+        static readonly object s_cacheLock = new object();
+        static readonly Dictionary<string, string> s_lastEncryptedPlain = new Dictionary<string, string>(StringComparer.Ordinal);
+        static readonly Dictionary<string, string> s_lastRawText = new Dictionary<string, string>(StringComparer.Ordinal);
+        static string s_lastLargePlain;
+        public static int CoalescedEncryptedWrites;
+        public static int CoalescedRawWrites;
 
         static RubSaveCrypto()
         {
-            for (int i = 0; i < 256; i++) InvSBox[SBox[i]] = (byte)i;
-            DefaultRoundKeys = ExpandKey256(DefaultKey);
+            for (int i = 0; i < 256; i++)
+            {
+                byte s = SBox[i];
+                InvSBox[s] = (byte)i;
+                byte s2 = Mul2(s);
+                byte s3 = (byte)(s2 ^ s);
+                uint te = ((uint)s2 << 24) | ((uint)s << 16) | ((uint)s << 8) | (uint)s3;
+                Te0[i] = te;
+                Te1[i] = (te >> 8) | (te << 24);
+                Te2[i] = (te >> 16) | (te << 16);
+                Te3[i] = (te >> 24) | (te << 8);
+            }
+
+            for (int i = 0; i < 256; i++)
+            {
+                byte isb = InvSBox[i];
+                byte s2 = Mul2(isb);
+                byte s4 = Mul2(s2);
+                byte s8 = Mul2(s4);
+                byte s9 = (byte)(s8 ^ isb);
+                byte s11 = (byte)(s9 ^ s2);
+                byte s13 = (byte)(s8 ^ s4 ^ isb);
+                byte s14 = (byte)(s8 ^ s4 ^ s2);
+                uint td = ((uint)s14 << 24) | ((uint)s9 << 16) | ((uint)s13 << 8) | (uint)s11;
+                Td0[i] = td;
+                Td1[i] = (td >> 8) | (td << 24);
+                Td2[i] = (td >> 16) | (td << 16);
+                Td3[i] = (td >> 24) | (td << 8);
+            }
+
+            for (int i = 0; i < 128; i++) B64Dec[i] = -1;
+            for (int i = 'A'; i <= 'Z'; i++) B64Dec[i] = (sbyte)(i - 'A');
+            for (int i = 'a'; i <= 'z'; i++) B64Dec[i] = (sbyte)(i - 'a' + 26);
+            for (int i = '0'; i <= '9'; i++) B64Dec[i] = (sbyte)(i - '0' + 52);
+            B64Dec['+'] = 62;
+            B64Dec['/'] = 63;
+
+            DefaultEncKeys = ExpandEncKeys256(DefaultKey);
+            DefaultDecKeys = MakeDecKeys256(DefaultEncKeys);
         }
 
         public static string Encrypt(string plainText)
@@ -69,66 +138,102 @@ namespace RubCompat
         {
             if (string.IsNullOrEmpty(plainText)) return plainText;
             if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes", "iv");
-            byte[] plain = Encoding.UTF8.GetBytes(plainText);
-            byte[] cipher = EncryptCbc(plain, DefaultRoundKeys, iv);
-            byte[] payload = new byte[16 + cipher.Length];
-            Buffer.BlockCopy(iv, 0, payload, 0, 16);
-            Buffer.BlockCopy(cipher, 0, payload, 16, cipher.Length);
-            return Header + Convert.ToBase64String(payload);
+
+            int utf8Len = Encoding.UTF8.GetByteCount(plainText);
+            int pad = 16 - (utf8Len & 15);
+            int cipherLen = utf8Len + pad;
+            int payloadLen = 16 + cipherLen;
+            int b64Len = ((payloadLen + 2) / 3) * 4;
+            int totalChars = 5 + b64Len;
+
+            byte[] buf = RentBytes(payloadLen);
+            char[] chars = new char[totalChars];
+            try
+            {
+                Buffer.BlockCopy(iv, 0, buf, 0, 16);
+                Encoding.UTF8.GetBytes(plainText, 0, plainText.Length, buf, 16);
+                byte padByte = (byte)pad;
+                int padStart = 16 + utf8Len;
+                for (int i = padStart; i < payloadLen; i++) buf[i] = padByte;
+
+                EncryptCbcInPlace(buf, 16, cipherLen, DefaultEncKeys, buf, 0);
+
+                chars[0] = 'E';
+                chars[1] = 'N';
+                chars[2] = 'C';
+                chars[3] = '1';
+                chars[4] = ':';
+                int written = Convert.ToBase64CharArray(buf, 0, payloadLen, chars, 5);
+                return new string(chars, 0, 5 + written);
+            }
+            finally
+            {
+                ReturnBytes(buf);
+            }
         }
 
         public static string Decrypt(string content)
         {
             if (string.IsNullOrEmpty(content) || !content.StartsWith(Header, StringComparison.Ordinal))
                 return content;
-            byte[] payload = Convert.FromBase64String(content.Substring(Header.Length));
-            if (payload.Length < 32 || (payload.Length - 16) % 16 != 0)
-                throw new FormatException("Invalid ENC1 payload length: " + payload.Length);
-            byte[] iv = new byte[16];
-            Buffer.BlockCopy(payload, 0, iv, 0, 16);
-            byte[] plain = DecryptCbc(payload, 16, payload.Length - 16, DefaultRoundKeys, iv);
-            return Encoding.UTF8.GetString(plain);
+
+            int srcLen = content.Length - 5;
+            int maxDecoded = ((srcLen + 3) / 4) * 3;
+            byte[] buf = RentBytes(maxDecoded < 32 ? 32 : maxDecoded);
+            try
+            {
+                int payloadLen = DecodeBase64FromString(content, 5, buf);
+                if (payloadLen < 32 || ((payloadLen - 16) & 15) != 0)
+                    throw new FormatException("Invalid ENC1 payload length: " + payloadLen);
+
+                int cipherLen = payloadLen - 16;
+                DecryptCbcInPlace(buf, 16, cipherLen, DefaultDecKeys, buf, 0);
+
+                int pad = buf[payloadLen - 1];
+                if (pad < 1 || pad > 16) throw new FormatException("Invalid PKCS7 padding");
+                int plainEnd = payloadLen - pad;
+                for (int i = plainEnd; i < payloadLen; i++)
+                    if (buf[i] != pad) throw new FormatException("Invalid PKCS7 padding byte");
+
+                return Encoding.UTF8.GetString(buf, 16, cipherLen - pad);
+            }
+            finally
+            {
+                ReturnBytes(buf);
+            }
         }
 
-        // Low-level AES-256-CBC helpers (also usable directly for FIPS-197 unit tests).
+        // Low-level AES-256-CBC helpers (also usable directly for FIPS-197 / NIST SP 800-38A unit tests).
         public static byte[] EncryptCbc(byte[] plain, byte[] roundKeys, byte[] iv)
         {
-            int pad = 16 - (plain.Length % 16);
+            if (plain == null) throw new ArgumentNullException("plain");
+            if (roundKeys == null || roundKeys.Length != 240) throw new ArgumentException("AES-256 round keys must be 240 bytes", "roundKeys");
+            if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes", "iv");
+
+            int pad = 16 - (plain.Length & 15);
             int total = plain.Length + pad;
-            byte[] padded = new byte[total];
-            Buffer.BlockCopy(plain, 0, padded, 0, plain.Length);
-            for (int i = plain.Length; i < total; i++) padded[i] = (byte)pad;
-
             byte[] output = new byte[total];
-            byte[] prev = new byte[16];
-            byte[] block = new byte[16];
-            Buffer.BlockCopy(iv, 0, prev, 0, 16);
+            Buffer.BlockCopy(plain, 0, output, 0, plain.Length);
+            byte padByte = (byte)pad;
+            for (int i = plain.Length; i < total; i++) output[i] = padByte;
 
-            for (int off = 0; off < total; off += 16)
-            {
-                for (int i = 0; i < 16; i++) block[i] = (byte)(padded[off + i] ^ prev[i]);
-                EncryptBlock(block, roundKeys);
-                Buffer.BlockCopy(block, 0, output, off, 16);
-                Buffer.BlockCopy(block, 0, prev, 0, 16);
-            }
+            uint[] ek = BytesToWords(roundKeys);
+            EncryptCbcInPlace(output, 0, total, ek, iv, 0);
             return output;
         }
 
         public static byte[] DecryptCbc(byte[] cipher, int offset, int length, byte[] roundKeys, byte[] iv)
         {
+            if (cipher == null) throw new ArgumentNullException("cipher");
+            if (roundKeys == null || roundKeys.Length != 240) throw new ArgumentException("AES-256 round keys must be 240 bytes", "roundKeys");
+            if (iv == null || iv.Length != 16) throw new ArgumentException("IV must be 16 bytes", "iv");
             if (length <= 0 || (length & 15) != 0) throw new FormatException("Invalid ciphertext block length");
-            byte[] output = new byte[length];
-            byte[] prev = new byte[16];
-            byte[] block = new byte[16];
-            Buffer.BlockCopy(iv, 0, prev, 0, 16);
 
-            for (int off = 0; off < length; off += 16)
-            {
-                Buffer.BlockCopy(cipher, offset + off, block, 0, 16);
-                DecryptBlock(block, roundKeys);
-                for (int i = 0; i < 16; i++) output[off + i] = (byte)(block[i] ^ prev[i]);
-                Buffer.BlockCopy(cipher, offset + off, prev, 0, 16);
-            }
+            byte[] output = new byte[length];
+            Buffer.BlockCopy(cipher, offset, output, 0, length);
+
+            uint[] dk = MakeDecKeys256(BytesToWords(roundKeys));
+            DecryptCbcInPlace(output, 0, length, dk, iv, 0);
 
             int pad = output[length - 1];
             if (pad < 1 || pad > 16) throw new FormatException("Invalid PKCS7 padding");
@@ -142,129 +247,519 @@ namespace RubCompat
 
         public static byte[] ExpandKey256(byte[] key)
         {
-            if (key == null || key.Length != 32) throw new ArgumentException("AES-256 key must be 32 bytes", "key");
-            byte[] rk = new byte[240]; // 15 round keys * 16 bytes
-            Buffer.BlockCopy(key, 0, rk, 0, 32);
-            byte rcon = 1;
-            int bytes = 32;
-            while (bytes < 240)
+            uint[] ek = ExpandEncKeys256(key);
+            byte[] rk = new byte[240];
+            for (int i = 0; i < 60; i++)
             {
-                byte t0 = rk[bytes - 4], t1 = rk[bytes - 3], t2 = rk[bytes - 2], t3 = rk[bytes - 1];
-                if ((bytes & 31) == 0)
-                {
-                    byte rot = t0;
-                    t0 = (byte)(SBox[t1] ^ rcon);
-                    t1 = SBox[t2];
-                    t2 = SBox[t3];
-                    t3 = SBox[rot];
-                    rcon = Mul2(rcon);
-                }
-                else if ((bytes & 31) == 16)
-                {
-                    t0 = SBox[t0]; t1 = SBox[t1]; t2 = SBox[t2]; t3 = SBox[t3];
-                }
-                rk[bytes] = (byte)(rk[bytes - 32] ^ t0);
-                rk[bytes + 1] = (byte)(rk[bytes - 31] ^ t1);
-                rk[bytes + 2] = (byte)(rk[bytes - 30] ^ t2);
-                rk[bytes + 3] = (byte)(rk[bytes - 29] ^ t3);
-                bytes += 4;
+                uint w = ek[i];
+                int o = i * 4;
+                rk[o] = (byte)(w >> 24);
+                rk[o + 1] = (byte)(w >> 16);
+                rk[o + 2] = (byte)(w >> 8);
+                rk[o + 3] = (byte)w;
             }
             return rk;
         }
 
         public static void EncryptBlock(byte[] s, byte[] rk)
         {
-            AddRoundKey(s, rk, 0);
-            for (int round = 1; round <= 13; round++)
-            {
-                for (int i = 0; i < 16; i++) s[i] = SBox[s[i]];
-                ShiftRows(s);
-                MixColumns(s);
-                AddRoundKey(s, rk, round * 16);
-            }
-            for (int i = 0; i < 16; i++) s[i] = SBox[s[i]];
-            ShiftRows(s);
-            AddRoundKey(s, rk, 14 * 16);
+            if (s == null || s.Length < 16) throw new ArgumentException("Block must be at least 16 bytes", "s");
+            if (rk == null || rk.Length != 240) throw new ArgumentException("AES-256 round keys must be 240 bytes", "rk");
+            uint[] ek = BytesToWords(rk);
+            EncryptBlockWords(s, 0, ek);
         }
 
         public static void DecryptBlock(byte[] s, byte[] rk)
         {
-            AddRoundKey(s, rk, 14 * 16);
-            for (int round = 13; round >= 1; round--)
+            if (s == null || s.Length < 16) throw new ArgumentException("Block must be at least 16 bytes", "s");
+            if (rk == null || rk.Length != 240) throw new ArgumentException("AES-256 round keys must be 240 bytes", "rk");
+            uint[] dk = MakeDecKeys256(BytesToWords(rk));
+            DecryptBlockWords(s, 0, dk);
+        }
+
+        // ---------------------------------------------------------------- key schedule (word-oriented)
+
+        static uint[] ExpandEncKeys256(byte[] key)
+        {
+            if (key == null || key.Length != 32) throw new ArgumentException("AES-256 key must be 32 bytes", "key");
+            uint[] w = new uint[60]; // 15 round keys * 4 words
+            for (int i = 0; i < 8; i++)
             {
-                InvShiftRows(s);
-                for (int i = 0; i < 16; i++) s[i] = InvSBox[s[i]];
-                AddRoundKey(s, rk, round * 16);
-                InvMixColumns(s);
+                int o = i * 4;
+                w[i] = ((uint)key[o] << 24) | ((uint)key[o + 1] << 16) | ((uint)key[o + 2] << 8) | (uint)key[o + 3];
             }
-            InvShiftRows(s);
-            for (int i = 0; i < 16; i++) s[i] = InvSBox[s[i]];
-            AddRoundKey(s, rk, 0);
-        }
-
-        static void AddRoundKey(byte[] s, byte[] rk, int off)
-        {
-            for (int i = 0; i < 16; i++) s[i] ^= rk[off + i];
-        }
-
-        static void ShiftRows(byte[] s)
-        {
-            byte t;
-            t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
-            t = s[2]; s[2] = s[10]; s[10] = t;
-            t = s[6]; s[6] = s[14]; s[14] = t;
-            t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
-        }
-
-        static void InvShiftRows(byte[] s)
-        {
-            byte t;
-            t = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
-            t = s[2]; s[2] = s[10]; s[10] = t;
-            t = s[6]; s[6] = s[14]; s[14] = t;
-            t = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
-        }
-
-        static void MixColumns(byte[] s)
-        {
-            for (int c = 0; c < 16; c += 4)
+            byte[] sb = SBox;
+            byte rcon = 1;
+            for (int i = 8; i < 60; i++)
             {
-                byte a0 = s[c], a1 = s[c + 1], a2 = s[c + 2], a3 = s[c + 3];
-                byte x = (byte)(a0 ^ a1 ^ a2 ^ a3);
-                s[c] = (byte)(a0 ^ x ^ Mul2((byte)(a0 ^ a1)));
-                s[c + 1] = (byte)(a1 ^ x ^ Mul2((byte)(a1 ^ a2)));
-                s[c + 2] = (byte)(a2 ^ x ^ Mul2((byte)(a2 ^ a3)));
-                s[c + 3] = (byte)(a3 ^ x ^ Mul2((byte)(a3 ^ a0)));
+                uint temp = w[i - 1];
+                if ((i & 7) == 0)
+                {
+                    temp = ((uint)(sb[(temp >> 16) & 0xff] ^ rcon) << 24)
+                         | ((uint)sb[(temp >> 8) & 0xff] << 16)
+                         | ((uint)sb[temp & 0xff] << 8)
+                         | (uint)sb[temp >> 24];
+                    rcon = Mul2(rcon);
+                }
+                else if ((i & 7) == 4)
+                {
+                    temp = ((uint)sb[temp >> 24] << 24)
+                         | ((uint)sb[(temp >> 16) & 0xff] << 16)
+                         | ((uint)sb[(temp >> 8) & 0xff] << 8)
+                         | (uint)sb[temp & 0xff];
+                }
+                w[i] = w[i - 8] ^ temp;
+            }
+            return w;
+        }
+
+        static uint[] MakeDecKeys256(uint[] ek)
+        {
+            uint[] dk = new uint[60];
+            // Reverse round order: dk[0..3] = ek[56..59], dk[56..59] = ek[0..3].
+            dk[0] = ek[56]; dk[1] = ek[57]; dk[2] = ek[58]; dk[3] = ek[59];
+            dk[56] = ek[0]; dk[57] = ek[1]; dk[58] = ek[2]; dk[59] = ek[3];
+
+            // Equivalent Inverse Cipher: apply InvMixColumns to intermediate round keys (rounds 1..13).
+            byte[] sb = SBox;
+            uint[] td0 = Td0, td1 = Td1, td2 = Td2, td3 = Td3;
+            for (int r = 1; r <= 13; r++)
+            {
+                int src = (14 - r) * 4;
+                int dst = r * 4;
+                for (int j = 0; j < 4; j++)
+                {
+                    uint w = ek[src + j];
+                    dk[dst + j] = td0[sb[w >> 24]]
+                                ^ td1[sb[(w >> 16) & 0xff]]
+                                ^ td2[sb[(w >> 8) & 0xff]]
+                                ^ td3[sb[w & 0xff]];
+                }
+            }
+            return dk;
+        }
+
+        static uint[] BytesToWords(byte[] rk)
+        {
+            uint[] w = new uint[60];
+            for (int i = 0; i < 60; i++)
+            {
+                int o = i * 4;
+                w[i] = ((uint)rk[o] << 24) | ((uint)rk[o + 1] << 16) | ((uint)rk[o + 2] << 8) | (uint)rk[o + 3];
+            }
+            return w;
+        }
+
+        // ---------------------------------------------------------------- T-table AES-256 core
+
+        static void EncryptCbcInPlace(byte[] buf, int offset, int length, uint[] ek, byte[] iv, int ivOffset)
+        {
+            uint[] te0 = Te0, te1 = Te1, te2 = Te2, te3 = Te3;
+            byte[] sb = SBox;
+
+            uint c0 = ((uint)iv[ivOffset] << 24) | ((uint)iv[ivOffset + 1] << 16) | ((uint)iv[ivOffset + 2] << 8) | (uint)iv[ivOffset + 3];
+            uint c1 = ((uint)iv[ivOffset + 4] << 24) | ((uint)iv[ivOffset + 5] << 16) | ((uint)iv[ivOffset + 6] << 8) | (uint)iv[ivOffset + 7];
+            uint c2 = ((uint)iv[ivOffset + 8] << 24) | ((uint)iv[ivOffset + 9] << 16) | ((uint)iv[ivOffset + 10] << 8) | (uint)iv[ivOffset + 11];
+            uint c3 = ((uint)iv[ivOffset + 12] << 24) | ((uint)iv[ivOffset + 13] << 16) | ((uint)iv[ivOffset + 14] << 8) | (uint)iv[ivOffset + 15];
+
+            uint k0 = ek[0], k1 = ek[1], k2 = ek[2], k3 = ek[3];
+            uint kf0 = ek[56], kf1 = ek[57], kf2 = ek[58], kf3 = ek[59];
+
+            int end = offset + length;
+            for (int off = offset; off < end; off += 16)
+            {
+                uint s0 = (((uint)buf[off] << 24) | ((uint)buf[off + 1] << 16) | ((uint)buf[off + 2] << 8) | (uint)buf[off + 3]) ^ c0 ^ k0;
+                uint s1 = (((uint)buf[off + 4] << 24) | ((uint)buf[off + 5] << 16) | ((uint)buf[off + 6] << 8) | (uint)buf[off + 7]) ^ c1 ^ k1;
+                uint s2 = (((uint)buf[off + 8] << 24) | ((uint)buf[off + 9] << 16) | ((uint)buf[off + 10] << 8) | (uint)buf[off + 11]) ^ c2 ^ k2;
+                uint s3 = (((uint)buf[off + 12] << 24) | ((uint)buf[off + 13] << 16) | ((uint)buf[off + 14] << 8) | (uint)buf[off + 15]) ^ c3 ^ k3;
+
+                uint t0, t1, t2, t3;
+                // Rounds 1..12 (6 unrolled pairs)
+                for (int r = 4; r < 52; r += 8)
+                {
+                    t0 = te0[s0 >> 24] ^ te1[(s1 >> 16) & 0xff] ^ te2[(s2 >> 8) & 0xff] ^ te3[s3 & 0xff] ^ ek[r];
+                    t1 = te0[s1 >> 24] ^ te1[(s2 >> 16) & 0xff] ^ te2[(s3 >> 8) & 0xff] ^ te3[s0 & 0xff] ^ ek[r + 1];
+                    t2 = te0[s2 >> 24] ^ te1[(s3 >> 16) & 0xff] ^ te2[(s0 >> 8) & 0xff] ^ te3[s1 & 0xff] ^ ek[r + 2];
+                    t3 = te0[s3 >> 24] ^ te1[(s0 >> 16) & 0xff] ^ te2[(s1 >> 8) & 0xff] ^ te3[s2 & 0xff] ^ ek[r + 3];
+
+                    s0 = te0[t0 >> 24] ^ te1[(t1 >> 16) & 0xff] ^ te2[(t2 >> 8) & 0xff] ^ te3[t3 & 0xff] ^ ek[r + 4];
+                    s1 = te0[t1 >> 24] ^ te1[(t2 >> 16) & 0xff] ^ te2[(t3 >> 8) & 0xff] ^ te3[t0 & 0xff] ^ ek[r + 5];
+                    s2 = te0[t2 >> 24] ^ te1[(t3 >> 16) & 0xff] ^ te2[(t0 >> 8) & 0xff] ^ te3[t1 & 0xff] ^ ek[r + 6];
+                    s3 = te0[t3 >> 24] ^ te1[(t0 >> 16) & 0xff] ^ te2[(t1 >> 8) & 0xff] ^ te3[t2 & 0xff] ^ ek[r + 7];
+                }
+
+                // Round 13
+                t0 = te0[s0 >> 24] ^ te1[(s1 >> 16) & 0xff] ^ te2[(s2 >> 8) & 0xff] ^ te3[s3 & 0xff] ^ ek[52];
+                t1 = te0[s1 >> 24] ^ te1[(s2 >> 16) & 0xff] ^ te2[(s3 >> 8) & 0xff] ^ te3[s0 & 0xff] ^ ek[53];
+                t2 = te0[s2 >> 24] ^ te1[(s3 >> 16) & 0xff] ^ te2[(s0 >> 8) & 0xff] ^ te3[s1 & 0xff] ^ ek[54];
+                t3 = te0[s3 >> 24] ^ te1[(s0 >> 16) & 0xff] ^ te2[(s1 >> 8) & 0xff] ^ te3[s2 & 0xff] ^ ek[55];
+
+                // Round 14 (final, no MixColumns)
+                c0 = (((uint)sb[t0 >> 24] << 24) | ((uint)sb[(t1 >> 16) & 0xff] << 16) | ((uint)sb[(t2 >> 8) & 0xff] << 8) | (uint)sb[t3 & 0xff]) ^ kf0;
+                c1 = (((uint)sb[t1 >> 24] << 24) | ((uint)sb[(t2 >> 16) & 0xff] << 16) | ((uint)sb[(t3 >> 8) & 0xff] << 8) | (uint)sb[t0 & 0xff]) ^ kf1;
+                c2 = (((uint)sb[t2 >> 24] << 24) | ((uint)sb[(t3 >> 16) & 0xff] << 16) | ((uint)sb[(t0 >> 8) & 0xff] << 8) | (uint)sb[t1 & 0xff]) ^ kf2;
+                c3 = (((uint)sb[t3 >> 24] << 24) | ((uint)sb[(t0 >> 16) & 0xff] << 16) | ((uint)sb[(t1 >> 8) & 0xff] << 8) | (uint)sb[t2 & 0xff]) ^ kf3;
+
+                buf[off] = (byte)(c0 >> 24); buf[off + 1] = (byte)(c0 >> 16); buf[off + 2] = (byte)(c0 >> 8); buf[off + 3] = (byte)c0;
+                buf[off + 4] = (byte)(c1 >> 24); buf[off + 5] = (byte)(c1 >> 16); buf[off + 6] = (byte)(c1 >> 8); buf[off + 7] = (byte)c1;
+                buf[off + 8] = (byte)(c2 >> 24); buf[off + 9] = (byte)(c2 >> 16); buf[off + 10] = (byte)(c2 >> 8); buf[off + 11] = (byte)c2;
+                buf[off + 12] = (byte)(c3 >> 24); buf[off + 13] = (byte)(c3 >> 16); buf[off + 14] = (byte)(c3 >> 8); buf[off + 15] = (byte)c3;
             }
         }
 
-        static void InvMixColumns(byte[] s)
+        static void DecryptCbcInPlace(byte[] buf, int offset, int length, uint[] dk, byte[] iv, int ivOffset)
         {
-            for (int c = 0; c < 16; c += 4)
+            uint[] td0 = Td0, td1 = Td1, td2 = Td2, td3 = Td3;
+            byte[] isb = InvSBox;
+
+            uint c0 = ((uint)iv[ivOffset] << 24) | ((uint)iv[ivOffset + 1] << 16) | ((uint)iv[ivOffset + 2] << 8) | (uint)iv[ivOffset + 3];
+            uint c1 = ((uint)iv[ivOffset + 4] << 24) | ((uint)iv[ivOffset + 5] << 16) | ((uint)iv[ivOffset + 6] << 8) | (uint)iv[ivOffset + 7];
+            uint c2 = ((uint)iv[ivOffset + 8] << 24) | ((uint)iv[ivOffset + 9] << 16) | ((uint)iv[ivOffset + 10] << 8) | (uint)iv[ivOffset + 11];
+            uint c3 = ((uint)iv[ivOffset + 12] << 24) | ((uint)iv[ivOffset + 13] << 16) | ((uint)iv[ivOffset + 14] << 8) | (uint)iv[ivOffset + 15];
+
+            uint k0 = dk[0], k1 = dk[1], k2 = dk[2], k3 = dk[3];
+            uint kf0 = dk[56], kf1 = dk[57], kf2 = dk[58], kf3 = dk[59];
+
+            int end = offset + length;
+            for (int off = offset; off < end; off += 16)
             {
-                byte a0 = s[c], a1 = s[c + 1], a2 = s[c + 2], a3 = s[c + 3];
-                s[c] = (byte)(Mul(a0, 14) ^ Mul(a1, 11) ^ Mul(a2, 13) ^ Mul(a3, 9));
-                s[c + 1] = (byte)(Mul(a0, 9) ^ Mul(a1, 14) ^ Mul(a2, 11) ^ Mul(a3, 13));
-                s[c + 2] = (byte)(Mul(a0, 13) ^ Mul(a1, 9) ^ Mul(a2, 14) ^ Mul(a3, 11));
-                s[c + 3] = (byte)(Mul(a0, 11) ^ Mul(a1, 13) ^ Mul(a2, 9) ^ Mul(a3, 14));
+                uint in0 = ((uint)buf[off] << 24) | ((uint)buf[off + 1] << 16) | ((uint)buf[off + 2] << 8) | (uint)buf[off + 3];
+                uint in1 = ((uint)buf[off + 4] << 24) | ((uint)buf[off + 5] << 16) | ((uint)buf[off + 6] << 8) | (uint)buf[off + 7];
+                uint in2 = ((uint)buf[off + 8] << 24) | ((uint)buf[off + 9] << 16) | ((uint)buf[off + 10] << 8) | (uint)buf[off + 11];
+                uint in3 = ((uint)buf[off + 12] << 24) | ((uint)buf[off + 13] << 16) | ((uint)buf[off + 14] << 8) | (uint)buf[off + 15];
+
+                uint s0 = in0 ^ k0;
+                uint s1 = in1 ^ k1;
+                uint s2 = in2 ^ k2;
+                uint s3 = in3 ^ k3;
+
+                uint t0, t1, t2, t3;
+                // Rounds 1..12 (6 unrolled pairs)
+                for (int r = 4; r < 52; r += 8)
+                {
+                    t0 = td0[s0 >> 24] ^ td1[(s3 >> 16) & 0xff] ^ td2[(s2 >> 8) & 0xff] ^ td3[s1 & 0xff] ^ dk[r];
+                    t1 = td0[s1 >> 24] ^ td1[(s0 >> 16) & 0xff] ^ td2[(s3 >> 8) & 0xff] ^ td3[s2 & 0xff] ^ dk[r + 1];
+                    t2 = td0[s2 >> 24] ^ td1[(s1 >> 16) & 0xff] ^ td2[(s0 >> 8) & 0xff] ^ td3[s3 & 0xff] ^ dk[r + 2];
+                    t3 = td0[s3 >> 24] ^ td1[(s2 >> 16) & 0xff] ^ td2[(s1 >> 8) & 0xff] ^ td3[s0 & 0xff] ^ dk[r + 3];
+
+                    s0 = td0[t0 >> 24] ^ td1[(t3 >> 16) & 0xff] ^ td2[(t2 >> 8) & 0xff] ^ td3[t1 & 0xff] ^ dk[r + 4];
+                    s1 = td0[t1 >> 24] ^ td1[(t0 >> 16) & 0xff] ^ td2[(t3 >> 8) & 0xff] ^ td3[t2 & 0xff] ^ dk[r + 5];
+                    s2 = td0[t2 >> 24] ^ td1[(t1 >> 16) & 0xff] ^ td2[(t0 >> 8) & 0xff] ^ td3[t3 & 0xff] ^ dk[r + 6];
+                    s3 = td0[t3 >> 24] ^ td1[(t2 >> 16) & 0xff] ^ td2[(t1 >> 8) & 0xff] ^ td3[t0 & 0xff] ^ dk[r + 7];
+                }
+
+                // Round 13
+                t0 = td0[s0 >> 24] ^ td1[(s3 >> 16) & 0xff] ^ td2[(s2 >> 8) & 0xff] ^ td3[s1 & 0xff] ^ dk[52];
+                t1 = td0[s1 >> 24] ^ td1[(s0 >> 16) & 0xff] ^ td2[(s3 >> 8) & 0xff] ^ td3[s2 & 0xff] ^ dk[53];
+                t2 = td0[s2 >> 24] ^ td1[(s1 >> 16) & 0xff] ^ td2[(s0 >> 8) & 0xff] ^ td3[s3 & 0xff] ^ dk[54];
+                t3 = td0[s3 >> 24] ^ td1[(s2 >> 16) & 0xff] ^ td2[(s1 >> 8) & 0xff] ^ td3[s0 & 0xff] ^ dk[55];
+
+                // Round 14 (final, no InvMixColumns) + CBC XOR with previous ciphertext block
+                uint p0 = (((uint)isb[t0 >> 24] << 24) | ((uint)isb[(t3 >> 16) & 0xff] << 16) | ((uint)isb[(t2 >> 8) & 0xff] << 8) | (uint)isb[t1 & 0xff]) ^ kf0 ^ c0;
+                uint p1 = (((uint)isb[t1 >> 24] << 24) | ((uint)isb[(t0 >> 16) & 0xff] << 16) | ((uint)isb[(t3 >> 8) & 0xff] << 8) | (uint)isb[t2 & 0xff]) ^ kf1 ^ c1;
+                uint p2 = (((uint)isb[t2 >> 24] << 24) | ((uint)isb[(t1 >> 16) & 0xff] << 16) | ((uint)isb[(t0 >> 8) & 0xff] << 8) | (uint)isb[t3 & 0xff]) ^ kf2 ^ c2;
+                uint p3 = (((uint)isb[t3 >> 24] << 24) | ((uint)isb[(t2 >> 16) & 0xff] << 16) | ((uint)isb[(t1 >> 8) & 0xff] << 8) | (uint)isb[t0 & 0xff]) ^ kf3 ^ c3;
+
+                c0 = in0; c1 = in1; c2 = in2; c3 = in3;
+
+                buf[off] = (byte)(p0 >> 24); buf[off + 1] = (byte)(p0 >> 16); buf[off + 2] = (byte)(p0 >> 8); buf[off + 3] = (byte)p0;
+                buf[off + 4] = (byte)(p1 >> 24); buf[off + 5] = (byte)(p1 >> 16); buf[off + 6] = (byte)(p1 >> 8); buf[off + 7] = (byte)p1;
+                buf[off + 8] = (byte)(p2 >> 24); buf[off + 9] = (byte)(p2 >> 16); buf[off + 10] = (byte)(p2 >> 8); buf[off + 11] = (byte)p2;
+                buf[off + 12] = (byte)(p3 >> 24); buf[off + 13] = (byte)(p3 >> 16); buf[off + 14] = (byte)(p3 >> 8); buf[off + 15] = (byte)p3;
             }
+        }
+
+        static void EncryptBlockWords(byte[] buf, int off, uint[] ek)
+        {
+            uint[] te0 = Te0, te1 = Te1, te2 = Te2, te3 = Te3;
+            byte[] sb = SBox;
+
+            uint s0 = (((uint)buf[off] << 24) | ((uint)buf[off + 1] << 16) | ((uint)buf[off + 2] << 8) | (uint)buf[off + 3]) ^ ek[0];
+            uint s1 = (((uint)buf[off + 4] << 24) | ((uint)buf[off + 5] << 16) | ((uint)buf[off + 6] << 8) | (uint)buf[off + 7]) ^ ek[1];
+            uint s2 = (((uint)buf[off + 8] << 24) | ((uint)buf[off + 9] << 16) | ((uint)buf[off + 10] << 8) | (uint)buf[off + 11]) ^ ek[2];
+            uint s3 = (((uint)buf[off + 12] << 24) | ((uint)buf[off + 13] << 16) | ((uint)buf[off + 14] << 8) | (uint)buf[off + 15]) ^ ek[3];
+
+            uint t0, t1, t2, t3;
+            for (int r = 4; r < 52; r += 8)
+            {
+                t0 = te0[s0 >> 24] ^ te1[(s1 >> 16) & 0xff] ^ te2[(s2 >> 8) & 0xff] ^ te3[s3 & 0xff] ^ ek[r];
+                t1 = te0[s1 >> 24] ^ te1[(s2 >> 16) & 0xff] ^ te2[(s3 >> 8) & 0xff] ^ te3[s0 & 0xff] ^ ek[r + 1];
+                t2 = te0[s2 >> 24] ^ te1[(s3 >> 16) & 0xff] ^ te2[(s0 >> 8) & 0xff] ^ te3[s1 & 0xff] ^ ek[r + 2];
+                t3 = te0[s3 >> 24] ^ te1[(s0 >> 16) & 0xff] ^ te2[(s1 >> 8) & 0xff] ^ te3[s2 & 0xff] ^ ek[r + 3];
+
+                s0 = te0[t0 >> 24] ^ te1[(t1 >> 16) & 0xff] ^ te2[(t2 >> 8) & 0xff] ^ te3[t3 & 0xff] ^ ek[r + 4];
+                s1 = te0[t1 >> 24] ^ te1[(t2 >> 16) & 0xff] ^ te2[(t3 >> 8) & 0xff] ^ te3[t0 & 0xff] ^ ek[r + 5];
+                s2 = te0[t2 >> 24] ^ te1[(t3 >> 16) & 0xff] ^ te2[(t0 >> 8) & 0xff] ^ te3[t1 & 0xff] ^ ek[r + 6];
+                s3 = te0[t3 >> 24] ^ te1[(t0 >> 16) & 0xff] ^ te2[(t1 >> 8) & 0xff] ^ te3[t2 & 0xff] ^ ek[r + 7];
+            }
+
+            t0 = te0[s0 >> 24] ^ te1[(s1 >> 16) & 0xff] ^ te2[(s2 >> 8) & 0xff] ^ te3[s3 & 0xff] ^ ek[52];
+            t1 = te0[s1 >> 24] ^ te1[(s2 >> 16) & 0xff] ^ te2[(s3 >> 8) & 0xff] ^ te3[s0 & 0xff] ^ ek[53];
+            t2 = te0[s2 >> 24] ^ te1[(s3 >> 16) & 0xff] ^ te2[(s0 >> 8) & 0xff] ^ te3[s1 & 0xff] ^ ek[54];
+            t3 = te0[s3 >> 24] ^ te1[(s0 >> 16) & 0xff] ^ te2[(s1 >> 8) & 0xff] ^ te3[s2 & 0xff] ^ ek[55];
+
+            s0 = (((uint)sb[t0 >> 24] << 24) | ((uint)sb[(t1 >> 16) & 0xff] << 16) | ((uint)sb[(t2 >> 8) & 0xff] << 8) | (uint)sb[t3 & 0xff]) ^ ek[56];
+            s1 = (((uint)sb[t1 >> 24] << 24) | ((uint)sb[(t2 >> 16) & 0xff] << 16) | ((uint)sb[(t3 >> 8) & 0xff] << 8) | (uint)sb[t0 & 0xff]) ^ ek[57];
+            s2 = (((uint)sb[t2 >> 24] << 24) | ((uint)sb[(t3 >> 16) & 0xff] << 16) | ((uint)sb[(t0 >> 8) & 0xff] << 8) | (uint)sb[t1 & 0xff]) ^ ek[58];
+            s3 = (((uint)sb[t3 >> 24] << 24) | ((uint)sb[(t0 >> 16) & 0xff] << 16) | ((uint)sb[(t1 >> 8) & 0xff] << 8) | (uint)sb[t2 & 0xff]) ^ ek[59];
+
+            buf[off] = (byte)(s0 >> 24); buf[off + 1] = (byte)(s0 >> 16); buf[off + 2] = (byte)(s0 >> 8); buf[off + 3] = (byte)s0;
+            buf[off + 4] = (byte)(s1 >> 24); buf[off + 5] = (byte)(s1 >> 16); buf[off + 6] = (byte)(s1 >> 8); buf[off + 7] = (byte)s1;
+            buf[off + 8] = (byte)(s2 >> 24); buf[off + 9] = (byte)(s2 >> 16); buf[off + 10] = (byte)(s2 >> 8); buf[off + 11] = (byte)s2;
+            buf[off + 12] = (byte)(s3 >> 24); buf[off + 13] = (byte)(s3 >> 16); buf[off + 14] = (byte)(s3 >> 8); buf[off + 15] = (byte)s3;
+        }
+
+        static void DecryptBlockWords(byte[] buf, int off, uint[] dk)
+        {
+            uint[] td0 = Td0, td1 = Td1, td2 = Td2, td3 = Td3;
+            byte[] isb = InvSBox;
+
+            uint s0 = (((uint)buf[off] << 24) | ((uint)buf[off + 1] << 16) | ((uint)buf[off + 2] << 8) | (uint)buf[off + 3]) ^ dk[0];
+            uint s1 = (((uint)buf[off + 4] << 24) | ((uint)buf[off + 5] << 16) | ((uint)buf[off + 6] << 8) | (uint)buf[off + 7]) ^ dk[1];
+            uint s2 = (((uint)buf[off + 8] << 24) | ((uint)buf[off + 9] << 16) | ((uint)buf[off + 10] << 8) | (uint)buf[off + 11]) ^ dk[2];
+            uint s3 = (((uint)buf[off + 12] << 24) | ((uint)buf[off + 13] << 16) | ((uint)buf[off + 14] << 8) | (uint)buf[off + 15]) ^ dk[3];
+
+            uint t0, t1, t2, t3;
+            for (int r = 4; r < 52; r += 8)
+            {
+                t0 = td0[s0 >> 24] ^ td1[(s3 >> 16) & 0xff] ^ td2[(s2 >> 8) & 0xff] ^ td3[s1 & 0xff] ^ dk[r];
+                t1 = td0[s1 >> 24] ^ td1[(s0 >> 16) & 0xff] ^ td2[(s3 >> 8) & 0xff] ^ td3[s2 & 0xff] ^ dk[r + 1];
+                t2 = td0[s2 >> 24] ^ td1[(s1 >> 16) & 0xff] ^ td2[(s0 >> 8) & 0xff] ^ td3[s3 & 0xff] ^ dk[r + 2];
+                t3 = td0[s3 >> 24] ^ td1[(s2 >> 16) & 0xff] ^ td2[(s1 >> 8) & 0xff] ^ td3[s0 & 0xff] ^ dk[r + 3];
+
+                s0 = td0[t0 >> 24] ^ td1[(t3 >> 16) & 0xff] ^ td2[(t2 >> 8) & 0xff] ^ td3[t1 & 0xff] ^ dk[r + 4];
+                s1 = td0[t1 >> 24] ^ td1[(t0 >> 16) & 0xff] ^ td2[(t3 >> 8) & 0xff] ^ td3[t2 & 0xff] ^ dk[r + 5];
+                s2 = td0[t2 >> 24] ^ td1[(t1 >> 16) & 0xff] ^ td2[(t0 >> 8) & 0xff] ^ td3[t3 & 0xff] ^ dk[r + 6];
+                s3 = td0[t3 >> 24] ^ td1[(t2 >> 16) & 0xff] ^ td2[(t1 >> 8) & 0xff] ^ td3[t0 & 0xff] ^ dk[r + 7];
+            }
+
+            t0 = td0[s0 >> 24] ^ td1[(s3 >> 16) & 0xff] ^ td2[(s2 >> 8) & 0xff] ^ td3[s1 & 0xff] ^ dk[52];
+            t1 = td0[s1 >> 24] ^ td1[(s0 >> 16) & 0xff] ^ td2[(s3 >> 8) & 0xff] ^ td3[s2 & 0xff] ^ dk[53];
+            t2 = td0[s2 >> 24] ^ td1[(s1 >> 16) & 0xff] ^ td2[(s0 >> 8) & 0xff] ^ td3[s3 & 0xff] ^ dk[54];
+            t3 = td0[s3 >> 24] ^ td1[(s2 >> 16) & 0xff] ^ td2[(s1 >> 8) & 0xff] ^ td3[s0 & 0xff] ^ dk[55];
+
+            s0 = (((uint)isb[t0 >> 24] << 24) | ((uint)isb[(t3 >> 16) & 0xff] << 16) | ((uint)isb[(t2 >> 8) & 0xff] << 8) | (uint)isb[t1 & 0xff]) ^ dk[56];
+            s1 = (((uint)isb[t1 >> 24] << 24) | ((uint)isb[(t0 >> 16) & 0xff] << 16) | ((uint)isb[(t3 >> 8) & 0xff] << 8) | (uint)isb[t2 & 0xff]) ^ dk[57];
+            s2 = (((uint)isb[t2 >> 24] << 24) | ((uint)isb[(t1 >> 16) & 0xff] << 16) | ((uint)isb[(t0 >> 8) & 0xff] << 8) | (uint)isb[t3 & 0xff]) ^ dk[58];
+            s3 = (((uint)isb[t3 >> 24] << 24) | ((uint)isb[(t2 >> 16) & 0xff] << 16) | ((uint)isb[(t1 >> 8) & 0xff] << 8) | (uint)isb[t0 & 0xff]) ^ dk[59];
+
+            buf[off] = (byte)(s0 >> 24); buf[off + 1] = (byte)(s0 >> 16); buf[off + 2] = (byte)(s0 >> 8); buf[off + 3] = (byte)s0;
+            buf[off + 4] = (byte)(s1 >> 24); buf[off + 5] = (byte)(s1 >> 16); buf[off + 6] = (byte)(s1 >> 8); buf[off + 7] = (byte)s1;
+            buf[off + 8] = (byte)(s2 >> 24); buf[off + 9] = (byte)(s2 >> 16); buf[off + 10] = (byte)(s2 >> 8); buf[off + 11] = (byte)s2;
+            buf[off + 12] = (byte)(s3 >> 24); buf[off + 13] = (byte)(s3 >> 16); buf[off + 14] = (byte)(s3 >> 8); buf[off + 15] = (byte)s3;
+        }
+
+        // ---------------------------------------------------------------- Base64 decode into pooled buffer
+
+        // Decodes Base64 directly from s[start..s.Length) into dst without allocating a Substring or byte[].
+        // Skips ASCII whitespace and enforces RFC 4648 / .NET Convert.FromBase64String padding rules.
+        static int DecodeBase64FromString(string s, int start, byte[] dst)
+        {
+            sbyte[] dec = B64Dec;
+            int len = s.Length;
+            int outPos = 0;
+            int q0 = 0, q1 = 0, q2 = 0, q3 = 0;
+            int qCount = 0;
+            int padCount = 0;
+            bool ended = false;
+
+            for (int i = start; i < len; i++)
+            {
+                char c = s[i];
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+                if (ended) throw new FormatException("Invalid Base64 character after padding");
+
+                if (c == '=')
+                {
+                    if (qCount < 2) throw new FormatException("Invalid Base64 padding position");
+                    padCount++;
+                    qCount++;
+                    if (qCount == 4)
+                    {
+                        if (padCount == 1)
+                        {
+                            dst[outPos++] = (byte)((q0 << 2) | (q1 >> 4));
+                            dst[outPos++] = (byte)((q1 << 4) | (q2 >> 2));
+                        }
+                        else // padCount == 2
+                        {
+                            dst[outPos++] = (byte)((q0 << 2) | (q1 >> 4));
+                        }
+                        qCount = 0;
+                        ended = true;
+                    }
+                    continue;
+                }
+
+                if (padCount != 0) throw new FormatException("Invalid Base64 data after '='");
+                if (c >= 128) throw new FormatException("Invalid Base64 character");
+                int v = dec[c];
+                if (v < 0) throw new FormatException("Invalid Base64 character");
+
+                if (qCount == 0) { q0 = v; qCount = 1; }
+                else if (qCount == 1) { q1 = v; qCount = 2; }
+                else if (qCount == 2) { q2 = v; qCount = 3; }
+                else
+                {
+                    q3 = v;
+                    dst[outPos++] = (byte)((q0 << 2) | (q1 >> 4));
+                    dst[outPos++] = (byte)((q1 << 4) | (q2 >> 2));
+                    dst[outPos++] = (byte)((q2 << 6) | q3);
+                    qCount = 0;
+                }
+            }
+
+            if (qCount != 0) throw new FormatException("Truncated Base64 input");
+            return outPos;
+        }
+
+        // ---------------------------------------------------------------- per-path write coalescing
+
+        public static bool TrySkipEncryptedWrite(string path, string plainText)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            bool match;
+            lock (s_cacheLock)
+            {
+                string prev;
+                match = s_lastEncryptedPlain.TryGetValue(path, out prev) && string.Equals(prev, plainText, StringComparison.Ordinal);
+            }
+            if (!match) return false;
+            if (!File.Exists(path))
+            {
+                InvalidatePath(path);
+                return false;
+            }
+            Interlocked.Increment(ref CoalescedEncryptedWrites);
+            return true;
+        }
+
+        public static void RecordEncryptedWrite(string path, string plainText)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            lock (s_cacheLock)
+            {
+                string stored = plainText;
+                if (plainText != null)
+                {
+                    // Share a single string instance when primary and backup saves write identical large JSON.
+                    if (string.Equals(s_lastLargePlain, plainText, StringComparison.Ordinal))
+                        stored = s_lastLargePlain;
+                    else if (plainText.Length >= 1024)
+                        s_lastLargePlain = plainText;
+                }
+                s_lastEncryptedPlain[path] = stored;
+                s_lastRawText.Remove(path);
+            }
+        }
+
+        public static bool TrySkipRawWrite(string path, string content)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (content != null && content.StartsWith(Header, StringComparison.Ordinal)) return false;
+            bool match;
+            lock (s_cacheLock)
+            {
+                string prev;
+                match = s_lastRawText.TryGetValue(path, out prev) && string.Equals(prev, content, StringComparison.Ordinal);
+            }
+            if (!match) return false;
+            if (!File.Exists(path))
+            {
+                InvalidatePath(path);
+                return false;
+            }
+            Interlocked.Increment(ref CoalescedRawWrites);
+            return true;
+        }
+
+        public static void RecordRawWrite(string path, string content)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            if (content != null && content.StartsWith(Header, StringComparison.Ordinal)) return;
+            lock (s_cacheLock)
+            {
+                s_lastRawText[path] = content;
+                s_lastEncryptedPlain.Remove(path);
+            }
+        }
+
+        public static void InvalidatePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            lock (s_cacheLock)
+            {
+                string removed;
+                if (s_lastEncryptedPlain.TryGetValue(path, out removed))
+                {
+                    s_lastEncryptedPlain.Remove(path);
+                    if (ReferenceEquals(removed, s_lastLargePlain))
+                        s_lastLargePlain = null;
+                }
+                s_lastRawText.Remove(path);
+            }
+        }
+
+        public static void InvalidateUnder(string prefix)
+        {
+            if (string.IsNullOrEmpty(prefix)) return;
+            lock (s_cacheLock)
+            {
+                RemoveKeysWithPrefix(s_lastEncryptedPlain, prefix);
+                RemoveKeysWithPrefix(s_lastRawText, prefix);
+                s_lastLargePlain = null;
+            }
+        }
+
+        public static void ResetWriteCache()
+        {
+            lock (s_cacheLock)
+            {
+                s_lastEncryptedPlain.Clear();
+                s_lastRawText.Clear();
+                s_lastLargePlain = null;
+                CoalescedEncryptedWrites = 0;
+                CoalescedRawWrites = 0;
+            }
+        }
+
+        static void RemoveKeysWithPrefix(Dictionary<string, string> dict, string prefix)
+        {
+            if (dict.Count == 0) return;
+            List<string> toRemove = null;
+            foreach (string k in dict.Keys)
+            {
+                if (k.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    if (toRemove == null) toRemove = new List<string>();
+                    toRemove.Add(k);
+                }
+            }
+            if (toRemove != null)
+            {
+                for (int i = 0; i < toRemove.Count; i++) dict.Remove(toRemove[i]);
+            }
+        }
+
+        // ---------------------------------------------------------------- pooled buffers & GF(2^8)
+
+        static byte[] RentBytes(int minSize)
+        {
+            byte[] buf = Interlocked.Exchange(ref s_pooledBytes, null);
+            if (buf != null && buf.Length >= minSize) return buf;
+            int cap = minSize < 1024 ? 1024 : minSize;
+            return new byte[cap];
+        }
+
+        static void ReturnBytes(byte[] buf)
+        {
+            if (buf != null && buf.Length <= MaxPooledBytes)
+                Interlocked.Exchange(ref s_pooledBytes, buf);
         }
 
         static byte Mul2(byte b)
         {
             return (byte)((b << 1) ^ ((b & 0x80) != 0 ? 0x1b : 0));
-        }
-
-        static byte Mul(byte a, byte b)
-        {
-            byte p = 0;
-            for (int i = 0; i < 8; i++)
-            {
-                if ((b & 1) != 0) p ^= a;
-                a = Mul2(a);
-                b >>= 1;
-            }
-            return p;
         }
     }
 }

@@ -60,6 +60,8 @@ static class PassTestDriver
             // The kept PPv2 drivers skip their work while the replacement is off: six guards.
             int guards = log.Count(l => l.StartsWith("PLATFORM guard PPv2 "));
             if (guards != 6) throw new Exception("Expected 6 PPv2 driver guards, got " + guards);
+            int coalesced = log.Count(l => l.StartsWith("PLATFORM save-coalesce "));
+            if (coalesced != 4) throw new Exception("Expected 4 DataSaver save-coalesce sites, got " + coalesced);
         }
         foreach (string e in errors) Console.WriteLine("  ERROR: " + e);
         if (errors.Count > 0) throw new Exception(name + " failed with " + errors.Count + " errors");

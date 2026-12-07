@@ -1,0 +1,19 @@
+// 2DxFX_Extra_Shaders/Brightness fragment program (matches the game's DXBC):
+// adds _Brightness_Fade_1 to RGB, scales alpha by _SpriteFade, multiplies by vertex colour.
+uniform sampler2D _MainTex;
+#ifdef HAS__SpriteFade
+uniform float _SpriteFade;
+#else
+#define _SpriteFade 1.0
+#endif
+#ifdef HAS__Brightness_Fade_1
+uniform float _Brightness_Fade_1;
+#else
+#define _Brightness_Fade_1 0.5
+#endif
+float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float4 c = tex2D(_MainTex, texcoord);
+    c.rgb += _Brightness_Fade_1;
+    c.a *= _SpriteFade;
+    return c * color;
+}

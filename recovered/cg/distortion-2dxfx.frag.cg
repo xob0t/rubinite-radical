@@ -1,0 +1,52 @@
+// 2DxFX_Extra_Shaders/Distortion fragment program (matches the game's DXBC):
+// coupled sin/cos UV wave distortion with _Effect_Fade and _SpriteFade.
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__SpriteFade
+uniform float _SpriteFade;
+#else
+#define _SpriteFade 1.0
+#endif
+#ifdef HAS_DistortionUV_WaveX_1
+uniform float DistortionUV_WaveX_1;
+#else
+#define DistortionUV_WaveX_1 10.0
+#endif
+#ifdef HAS_DistortionUV_WaveY_1
+uniform float DistortionUV_WaveY_1;
+#else
+#define DistortionUV_WaveY_1 10.0
+#endif
+#ifdef HAS_DistortionUV_DistanceX_1
+uniform float DistortionUV_DistanceX_1;
+#else
+#define DistortionUV_DistanceX_1 0.3
+#endif
+#ifdef HAS_DistortionUV_DistanceY_1
+uniform float DistortionUV_DistanceY_1;
+#else
+#define DistortionUV_DistanceY_1 0.3
+#endif
+#ifdef HAS_DistortionUV_Speed_1
+uniform float DistortionUV_Speed_1;
+#else
+#define DistortionUV_Speed_1 1.0
+#endif
+#ifdef HAS__Effect_Fade
+uniform float _Effect_Fade;
+#else
+#define _Effect_Fade 1.0
+#endif
+float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float t = frac((DistortionUV_Speed_1 * _Time.x * 100.0) * 0.15915494) * 6.2831853;
+    float nx = texcoord.x + sin(texcoord.y * DistortionUV_WaveX_1 + t) * DistortionUV_DistanceX_1 * 0.05;
+    float ny = texcoord.y + cos(nx * DistortionUV_WaveY_1 + t) * DistortionUV_DistanceY_1 * 0.05;
+    float2 uv = lerp(texcoord, float2(nx, ny), _Effect_Fade);
+    float4 c = tex2D(_MainTex, uv);
+    c.a *= _SpriteFade;
+    return c * color;
+}

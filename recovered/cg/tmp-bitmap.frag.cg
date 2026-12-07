@@ -1,0 +1,26 @@
+// TextMeshPro/Bitmap fragment program (from the game's DXBC): bitmap glyph alpha from _MainTex
+// and face colour from _FaceTex * vertex colour, with optional UNITY_UI_CLIP_RECT / ALPHACLIP.
+uniform sampler2D _MainTex;
+uniform sampler2D _FaceTex;
+#if defined(UNITY_UI_CLIP_RECT) && defined(HAS__ClipRect)
+uniform float4 _ClipRect;
+#endif
+
+float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0, float4 mask : TEXCOORD1) : COLOR {
+    float4 face = tex2D(_FaceTex, uv.zw);
+    float4 glyph = tex2D(_MainTex, uv.xy);
+    float4 col = float4(face.rgb * color.rgb, glyph.a * color.a);
+#if defined(UNITY_UI_CLIP_RECT) && defined(HAS__ClipRect)
+    float2 m = saturate((_ClipRect.zw - _ClipRect.xy - abs(mask.xy)) * mask.zw);
+    float clipMul = m.x * m.y;
+#ifdef UNITY_UI_ALPHACLIP
+    if (col.a * clipMul - 0.001 < 0.0) discard;
+#endif
+    col *= clipMul;
+#else
+#ifdef UNITY_UI_ALPHACLIP
+    if (col.a - 0.001 < 0.0) discard;
+#endif
+#endif
+    return col;
+}

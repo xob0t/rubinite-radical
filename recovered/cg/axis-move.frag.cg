@@ -1,0 +1,42 @@
+// Shader Graphs/AxisMove pass 0 fragment program (matches the game's DXBC):
+// scrolls _MainTex by _Speed * _Time.y, tinted by _Color_HDR (lin->sRGB) when _HDR_Color != 0 else _Color.
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Color_HDR
+uniform float4 _Color_HDR;
+#else
+#define _Color_HDR float4(1.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__HDR_Color
+uniform float _HDR_Color;
+#else
+#define _HDR_Color 0.0
+#endif
+#ifdef HAS__Speed
+uniform float2 _Speed;
+#else
+#define _Speed float2(-0.5, 0.0)
+#endif
+
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return float3(c.x <= 0.003131 ? lo.x : hi.x,
+                  c.y <= 0.003131 ? lo.y : hi.y,
+                  c.z <= 0.003131 ? lo.z : hi.z);
+}
+
+float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+    float3 tint = (_HDR_Color != 0.0) ? lin_to_srgb(_Color_HDR.rgb) : _Color.rgb;
+    float4 t = tex2D(_MainTex, texcoord.xy + _Speed * _Time.y);
+    return float4(tint * t.rgb, t.r);
+}
