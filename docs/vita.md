@@ -296,3 +296,20 @@ and generated at build time by `tools/rubinite_livearea.py` from Rubinite's SHA-
 `recovered/build.py --arch armv7` generates `work/livearea/` and passes `--vita-livearea` automatically when building
 the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). For an already-built VPK,
 `python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates and injects the validated LiveArea set atomically.
+
+## Vita script & animator cuts
+
+`recovered/passes/VitaScriptCuts.cs` and `recovered/compat/VitaScriptCuts.cs` apply 15 reflection-free, Vita-only script and animator optimizations across `Assembly-CSharp.dll`, `Assembly-CSharp-firstpass.dll`, and `InControl.dll` (adapted from MIT `rubinite-vita`, attributed in `THIRD_PARTY_NOTICES`; PC behavior is unchanged and every cut is overridable via `RUBINITE_*` / `RADICAL_GAME_*`):
+
+- **Input & culling:** `NoKeyboardReads` (skips keyboard polling in `InControl` when Vita pad is active), `RouteSpriteCulling` (disables custom `CullSpriteRenddereByCamera` loops in favor of engine culling).
+- **Script hot spots:** `ThrottleHazardTriggers` (throttles static hazard `ColliderTrigger` scans to every 3rd frame), `LighterFocusItems` (focus-lite item updates), `CachedCanvasGraphic` (caches active `Graphic` in `CanvasIdleDisabler`), `ThrottleBlendChecks` (checks blend state every 4th frame), `SkipStillBezierPoints`, `FlipOnlyOnChange`, `CacheMaskees`, `CineLate` (moves `CinemachineBrain` updates to `LateUpdate`), `ScalerFreeze` (freezes static `CanvasScaler`s until resolution changes), `RouteBurnParticles`, `QuietHiddenIcons`.
+- **Animator idle sleep:** `SleepIdleLavas` (`NestlingLava`), `SleepIdleEyes` (`SmallEye`), `SleepScrubbedHud` (`BossUI` / `PlayerUI` / `BloodDustDisplayWithAnimator`), using Unity 6's `keepAnimatorStateOnDisable`.
+
+### Real PS Vita console A-B-B-A (`radical` `036251a` + `rubinite-radical` `0b03763`, `444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, `RADICAL_GAME_SCRIPT_AB=all:10`, balanced `(seg0+seg3)/2` vs `(seg1+seg2)/2`)
+
+| Scene | A (`OFF`) wall avg | B (`ON`) wall avg | Wall delta | `work_ms` p50 / p95 (A → B) | Errors |
+|---|---:|---:|---:|---:|---:|
+| `TutorialLevel` | 50.52 ms (19.9 fps) | **46.96 ms (21.3 fps)** | **-3.56 ms (-7.0%)** | 49.74 → 49.73 / 49.84 → 49.84 ms | 0 |
+| `BeastLevel` | 75.87 ms | **47.51 ms** | **-28.36 ms (-37.4%)** | **44.25 → 38.64 (-12.7%) / 106.18 → 50.92 ms (-52.0%)** | 0 |
+| `PlagueRootLevel` | 17.73 ms (56.4 fps) | **17.58 ms (56.9 fps)** | -0.15 ms (-0.8%) | 16.26 → 16.26 / **19.15 → 18.84 ms (-1.6%)** | 0 |
+| `EyesTreeLevel` | *wave-aliased* (74.5–113.2 ms quiet) | *wave-aliased* (71.4–79.2 ms quiet) | Boss wave peaked at 337.8 ms across seg 2/3 boundary | 0 exceptions | 0 |

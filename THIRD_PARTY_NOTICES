@@ -22,6 +22,9 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
       recovered/passes/RubiniteFixes.cs (TrimUniTaskRecursion, TrimUniTaskWhenAll,
       ElideMainThreadLocks, TalkNodeListenerFirst, RouteForceFriction,
       PlotWalkArrives) and recovered/compat/RubFixes.cs;
+  - PS Vita hot-script & idle-animator cuts (adapted from tools/downgrade/rewriter/Perf*.cs
+    and tools/downgrade/compat/{FrameCosts,Perf3,Perf4,Perf8,Perf9}.cs):
+      recovered/passes/VitaScriptCuts.cs and recovered/compat/VitaScriptCuts.cs;
   - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
       recovered/compat/RubBench.cs;
   - The PS Vita texture rules and their measurements (tools/downgrade/asset_rules.py,

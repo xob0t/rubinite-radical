@@ -176,7 +176,11 @@
           "Unity.Postprocessing.Runtime.dll",
           "UnityEngine.VideoModule.dll",
           "UnityEngine.ImageConversionModule.dll",
-          "UnityEngine.InputLegacyModule.dll"
+          "UnityEngine.InputLegacyModule.dll",
+          "UnityEngine.AnimationModule.dll",
+          "UnityEngine.ParticleSystemModule.dll",
+          "UnityEngine.UIModule.dll",
+          "UnityEngine.UI.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -232,7 +236,8 @@
         "Platform",
         "RubiniteFixes",
         "VideoRedirect",
-        "VitaInput"
+        "VitaInput",
+        "VitaScriptCuts"
       ],
       "forbid": [
         "Newtonsoft.Json",
@@ -259,7 +264,8 @@
       "name": "Assembly-CSharp-firstpass",
       "passes": [
         "Platform",
-        "VideoRedirect"
+        "VideoRedirect",
+        "VitaScriptCuts"
       ],
       "forbid_native": [
         "steam_api64",
@@ -319,7 +325,8 @@
       "passes": [
         "Platform",
         "RubiniteFixes",
-        "VitaInput"
+        "VitaInput",
+        "VitaScriptCuts"
       ],
       "forbid_native": [
         "InControlNative",
