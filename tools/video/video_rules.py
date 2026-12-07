@@ -8,7 +8,7 @@ RubVideo reads:
   <out>/videos.tsv    the same, one tab-separated record a line: what RubVideo reads (videos.json is for people)
   <out>/videos.json   clips (length, frame rate, frame count, the stills and their times) and players (where each
                       scene's or prefab's VideoPlayer draws, its clip, play-on-awake, looping, time update mode)
-  <out>/<clip>/NNN.jpg  the stills, one every --step seconds of the clip, --width wide
+  <out>/<clip>.rvid   the clip's stills packed into one indexed JPEG archive, one every --step seconds, --width wide
 
 The clips are the game's own (VP8 WebM in the .resource files next to the serialized files); ffmpeg decodes them.
 The table doesn't need ffmpeg: the clips' lengths come from the VideoClip assets (UnityPy), so without ffmpeg, or when
@@ -16,7 +16,7 @@ a clip fails to decode, that clip just has no stills and RubVideo keeps its timi
 still run on schedule). Nothing here is committed: the output goes under work/ and is staged with the game
 data (stage_data.py).
 
-    python -I tools/video/video_rules.py [--game <install>] [--out work/video] [--step 2] [--width 640] [--quality 6]
+    python -I tools/video/video_rules.py [--game <install>] [--out work/video] [--step 0.083333] [--width 360] [--quality 6]
 """
 
 import argparse
@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,14 @@ RENDER_MODES = {0: "CameraFarPlane", 1: "CameraNearPlane", 2: "RenderTexture", 3
 # Demo-only scenes and clips skipped at export time (build index 13 = DemoEnd and its launch trailer).
 SKIP_BUILD_INDICES = frozenset({13})
 SKIP_CLIP_NAMES = frozenset({"Rubinite_Official Launch Trailer"})
+
+# Defaults sized for Rubinite's 13 short tutorial/skillbook loops (~102 s total): 12 fps at 360 px wide
+# matches the FoucsTutorial RenderTexture's display size on Vita's 960x544 screen (720/1920 * 960 = 360 px),
+# packed into one .rvid file per clip so ux0:'s 128 KiB cluster size doesn't multiply ~1,200 tiny JPEGs.
+DEFAULT_STEP = round(1.0 / 12.0, 6)
+DEFAULT_WIDTH = 360
+DEFAULT_QUALITY = 6
+RVID_MAGIC = b"RVID"
 
 
 def serialized_files(data_dir):
@@ -143,36 +152,85 @@ def collect(data_dir):
     return clips, players
 
 
+def pack_rvid(frame_paths, out_path):
+    """Packs ordered JPEG files into an indexed RVID archive:
+      [0..3]  b"RVID"
+      [4..7]  uint32 little-endian frame count N
+      [8..]   N * (uint32 offset, uint32 size)
+      [...]   concatenated JPEG payloads
+    """
+    payloads = [Path(p).read_bytes() for p in frame_paths]
+    count = len(payloads)
+    offset = 8 + count * 8
+    header = bytearray(struct.pack("<4sI", RVID_MAGIC, count))
+    for blob in payloads:
+        header.extend(struct.pack("<II", offset, len(blob)))
+        offset += len(blob)
+    with open(out_path, "wb") as f:
+        f.write(header)
+        for blob in payloads:
+            f.write(blob)
+    return count
+
+
+def fps_expr(step):
+    """Exact rational/integer fps string for ffmpeg when 1/step is an integer (e.g. 12 for 1/12)."""
+    rate = 1.0 / step
+    nearest = round(rate)
+    if nearest > 0 and abs(rate - nearest) < 1e-4:
+        return str(nearest)
+    return f"1/{step}"
+
+
+def remove_clip_outputs(out_dir, clip_name):
+    """Removes any previous .rvid archive or legacy loose-still folder for a clip."""
+    stem = safe(clip_name)
+    legacy_folder = out_dir / stem
+    if legacy_folder.is_dir():
+        shutil.rmtree(legacy_folder)
+    archive = out_dir / f"{stem}.rvid"
+    if archive.exists():
+        archive.unlink()
+
+
 def extract_frames(data_dir, clip, out_dir, step, width, quality, ffmpeg):
-    """The clip's stills at 0, step, 2*step... seconds; their file names (relative to out_dir's parent)."""
+    """The clip's stills at 0, step, 2*step... seconds, packed into <clip>.rvid; returns (length, [archive], count)."""
     length = clip["frameCount"] / clip["frameRate"] if clip["frameRate"] > 0 else 0.0
-    folder = out_dir / safe(clip["name"])
-    if folder.exists():
-        shutil.rmtree(folder)
-    folder.mkdir(parents=True)
+    stem = safe(clip["name"])
+    remove_clip_outputs(out_dir, clip["name"])
+    archive = out_dir / f"{stem}.rvid"
     with open(data_dir / clip["source"], "rb") as src:
         src.seek(clip["offset"])
         data = src.read(clip["size"])
     with tempfile.TemporaryDirectory() as tmp:
-        movie = Path(tmp) / "clip.webm"
+        tmp_path = Path(tmp)
+        movie = tmp_path / "clip.webm"
         movie.write_bytes(data)
-        # fps=1/step keeps the frame shown at each step boundary (round down), so still i stands for [i*step, ...).
+        frames_dir = tmp_path / "frames"
+        frames_dir.mkdir()
+        # start_time=0:round=up maps pts=0 to still 0 and each still i to the latest source frame at or before i*step
+        # (round=down shifted still 0 forward to ~step, e.g. frame 4/5 at 60 fps).
         cmd = [ffmpeg, "-v", "error", "-y", "-i", str(movie), "-vf",
-               f"fps=1/{step}:round=down,scale={width}:-2:flags=area", "-q:v", str(quality),
-               str(folder / "%03d.jpg")]
+               f"fps={fps_expr(step)}:start_time=0:round=up,scale={width}:-2:flags=area", "-q:v", str(quality),
+               str(frames_dir / "%05d.jpg")]
         subprocess.run(cmd, check=True)
-    stills = sorted(p.name for p in folder.glob("*.jpg"))
-    # ffmpeg numbers from 001; RubVideo reads them in order.
-    return length, [f"{folder.name}/{n}" for n in stills]
+        jpgs = sorted(frames_dir.glob("*.jpg"))
+        if not jpgs:
+            return length, [], 0
+        count = pack_rvid(jpgs, archive)
+    return length, [archive.name], count
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--game", help="the game install (default: the pack's game.install)")
     ap.add_argument("--out", type=Path, help="output folder (default: work/video)")
-    ap.add_argument("--step", type=float, default=2.0, help="seconds between stills (default 2)")
-    ap.add_argument("--width", type=int, default=640, help="still width in pixels (default 640)")
-    ap.add_argument("--quality", type=int, default=6, help="JPEG quality for ffmpeg's -q:v, 2 best .. 31 worst")
+    ap.add_argument("--step", type=float, default=DEFAULT_STEP,
+                    help=f"seconds between stills (default {DEFAULT_STEP}, 12 fps)")
+    ap.add_argument("--width", type=int, default=DEFAULT_WIDTH,
+                    help=f"still width in pixels (default {DEFAULT_WIDTH})")
+    ap.add_argument("--quality", type=int, default=DEFAULT_QUALITY,
+                    help=f"JPEG quality for ffmpeg's -q:v, 2 best .. 31 worst (default {DEFAULT_QUALITY})")
     ap.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
     a = ap.parse_args()
     import locate  # noqa: E402
@@ -185,10 +243,10 @@ def main():
 def tsv(table):
     """The table as RubVideo reads it, one tab-separated record a line (names never hold tabs or newlines):
       step    <seconds between stills>
-      clip    <name> <length s> <still>,<still>,... <frame rate>
+      clip    <name> <length s> <archive.rvid or still,still,...> <frame rate>
       player  <build index or -1> <GameObject path> <clip or -> <render mode> <target texture or -> <target camera
               path or -> <play on awake 0/1> <looping 0/1> <time update mode> <playback speed> <skip on drop 0/1>"""
-    lines = [f"step\t{table['step']}"]
+    lines = [f"step\t{round(table['step'], 6)}"]
     for name, c in table["clips"].items():
         lines.append("\t".join(["clip", name, repr(round(c["length"], 4)), ",".join(c["stills"]),
                                 repr(round(c.get("frameRate", 60.0), 4))]))
@@ -200,16 +258,16 @@ def tsv(table):
     return "\n".join(lines) + "\n"
 
 
-def export(game, out, step=2.0, width=640, quality=6, ffmpeg=None):
-    """Writes out/videos.tsv, out/videos.json and the stills; returns the table (with a "summary"). Without ffmpeg
-    (or for a clip ffmpeg fails on) the table is still written, with no stills for those clips."""
+def export(game, out, step=DEFAULT_STEP, width=DEFAULT_WIDTH, quality=DEFAULT_QUALITY, ffmpeg=None):
+    """Writes out/videos.tsv, out/videos.json and the packed .rvid archives; returns the table (with a "summary").
+    Without ffmpeg (or for a clip ffmpeg fails on) the table is still written, with no stills for those clips."""
     ffmpeg = ffmpeg or shutil.which("ffmpeg")
     data_dir = Path(game) / "Rubinite_Data"
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     clips, players = collect(data_dir)
     used = {p["clipKey"] for p in players if "clipKey" in p}
-    table = {"version": 1, "step": step, "clips": {}, "players": []}
+    table = {"version": 2, "step": step, "clips": {}, "players": []}
     problems = []
     if not ffmpeg:
         problems.append("ffmpeg not found: no stills")
@@ -217,15 +275,18 @@ def export(game, out, step=2.0, width=640, quality=6, ffmpeg=None):
         if clip["name"] in SKIP_CLIP_NAMES:
             continue
         length = clip["frameCount"] / clip["frameRate"] if clip["frameRate"] > 0 else 0.0
-        stills = []
+        stills, still_count = [], 0
         if ffmpeg:
             try:
-                length, stills = extract_frames(data_dir, clip, out, step, width, quality, ffmpeg)
+                length, stills, still_count = extract_frames(data_dir, clip, out, step, width, quality, ffmpeg)
             except Exception as e:  # noqa: BLE001 - a clip without stills still keeps its timing
+                remove_clip_outputs(out, clip["name"])
                 problems.append(f"{clip['name']}: no stills ({type(e).__name__}: {e})")
+        else:
+            remove_clip_outputs(out, clip["name"])
         table["clips"][clip["name"]] = {"length": length, "frameRate": clip["frameRate"],
                                         "frameCount": clip["frameCount"], "width": clip["width"],
-                                        "height": clip["height"], "stills": stills}
+                                        "height": clip["height"], "stills": stills, "stillCount": still_count}
     for p in players:
         p = dict(p)
         key = p.pop("clipKey", None)
@@ -238,7 +299,7 @@ def export(game, out, step=2.0, width=640, quality=6, ffmpeg=None):
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     kept_clips = {k for k, c in clips.items() if c["name"] not in SKIP_CLIP_NAMES}
     table["summary"] = {"clips": len(table["clips"]), "players": len(table["players"]),
-                        "stills": sum(len(c["stills"]) for c in table["clips"].values()),
+                        "stills": sum(c.get("stillCount", len(c["stills"])) for c in table["clips"].values()),
                         "bytes": size, "unused clips": len(kept_clips - used), "problems": problems}
     return table
 
