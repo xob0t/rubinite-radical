@@ -1,21 +1,17 @@
-// Shader Graphs/ColorGradient (the title's light shafts and the memory items' gradients; the game's DXBC): the UV
-// projected on the direction _Direction (degrees) through the quad's centre, scaled by _Tilling / 1000 and moved by
-// _Offset, clamped, then cut into _PixelStep steps; _Color1 to _Color2 along it, the alpha times _Alpha and the vertex
-// alpha. Straight alpha (the pass blends SrcAlpha OneMinusSrcAlpha).
-uniform float4 _Color1;
-uniform float4 _Color2;
+// Shader Graphs/ColorGradient (SGX543MP4+ half-precision color math).
+uniform half4 _Color1;
+uniform half4 _Color2;
 uniform float _Direction;
 uniform float _Tilling;
 uniform float _Offset;
-uniform float _PixelStep;
-uniform float _Alpha;
-float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+uniform half _PixelStep;
+uniform half _Alpha;
+half4 main(float4 texcoord : TEXCOORD0, half4 color : TEXCOORD1) : COLOR {
     float a = _Direction * 0.017453292;
     float2 d = float2(cos(a), sin(a));
-    float t = dot(texcoord.xy - 0.5, d) + 0.5;
-    t = saturate(t * abs(_Tilling) * 0.001 + _Offset);
+    half t = (half)saturate((dot(texcoord.xy - 0.5, d) + 0.5) * abs(_Tilling) * 0.001 + _Offset);
     t = floor(t * _PixelStep) / _PixelStep;
-    float4 c = lerp(_Color1, _Color2, t);
+    half4 c = lerp(_Color1, _Color2, t);
     c.a *= _Alpha * color.a;
     return c;
 }

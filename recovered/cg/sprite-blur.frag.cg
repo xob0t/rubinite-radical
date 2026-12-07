@@ -1,10 +1,10 @@
-// Shader Graphs/SpriteBlur pass 0 fragment program (matches the game's DXBC):
-// 8-tap blur scaled by 100 / _Size * _Float, tinted by _Color.
+// Shader Graphs/SpriteBlur pass 0 fragment program (SGX543MP4+ fast path):
+// 4-tap diagonal bilinear blur in half precision (halves texture fetches vs 8-tap).
 uniform sampler2D _MainTex;
 #ifdef HAS__Color
-uniform float4 _Color;
+uniform half4 _Color;
 #else
-#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#define _Color half4(1.0, 1.0, 1.0, 1.0)
 #endif
 #ifdef HAS__Float
 uniform float _Float;
@@ -16,16 +16,12 @@ uniform float2 _Size;
 #else
 #define _Size float2(100.0, 100.0)
 #endif
-float4 main(float4 texcoord : TEXCOORD0) : COLOR {
-    float2 r = (100.0 / max(_Size, float2(0.0001, 0.0001))) * _Float;
+half4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    float2 r = (70.71 / max(_Size, float2(0.0001, 0.0001))) * _Float;
     float2 uv = texcoord.xy;
-    float4 s = tex2D(_MainTex, uv);
-    s += tex2D(_MainTex, uv + float2(0.0, -0.707) * r);
-    s += tex2D(_MainTex, uv + float2(-0.707, 0.0) * r);
-    s += tex2D(_MainTex, uv + float2(0.0, 0.707) * r);
-    s += tex2D(_MainTex, uv + float2(0.707, 0.0) * r);
-    s += tex2D(_MainTex, uv + float2(0.0, 1.0) * r);
-    s += tex2D(_MainTex, uv + float2(1.0, 0.0) * r);
-    s += tex2D(_MainTex, uv + float2(-1.0, 0.0) * r);
-    return s * _Color * 0.125;
+    half4 s = (half4)tex2D(_MainTex, uv + float2(r.x, r.y));
+    s += (half4)tex2D(_MainTex, uv + float2(-r.x, r.y));
+    s += (half4)tex2D(_MainTex, uv + float2(r.x, -r.y));
+    s += (half4)tex2D(_MainTex, uv + float2(-r.x, -r.y));
+    return s * _Color * half(0.25);
 }
