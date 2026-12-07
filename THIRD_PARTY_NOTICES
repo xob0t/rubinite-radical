@@ -22,6 +22,9 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
       recovered/passes/RubiniteFixes.cs (TrimUniTaskRecursion, TrimUniTaskWhenAll,
       ElideMainThreadLocks, TalkNodeListenerFirst, RouteForceFriction,
       PlotWalkArrives) and recovered/compat/RubFixes.cs;
+  - PS Vita Switch cuts & LightMask camera throttle (adapted from tools/downgrade/rewriter/Perf.cs,
+    tools/downgrade/rewriter/Perf4.cs, tools/downgrade/compat/FrameCosts.cs, tools/downgrade/compat/Perf4.cs):
+      recovered/passes/VitaSwitchCuts.cs and recovered/compat/VitaSwitchCuts.cs;
   - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
       recovered/compat/RubBench.cs;
   - Vita game-level performance passes, runtime controls & fight benchmark harness:

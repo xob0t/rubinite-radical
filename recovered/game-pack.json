@@ -237,7 +237,8 @@
         "RubiniteFixes",
         "VideoRedirect",
         "VitaInput",
-        "VitaPerf"
+        "VitaPerf",
+        "VitaSwitchCuts"
       ],
       "forbid": [
         "Newtonsoft.Json",

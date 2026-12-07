@@ -94,6 +94,8 @@ static class PassTestDriver
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 3) throw new Exception("Expected 3 VitaInput sites on Assembly-CSharp, got " + viSites);
+            int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
+            if (vsSites != 8) throw new Exception("Expected 8 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(10, incl. MoveStepSoundTrigger) + HoldFrameRate(4) = 17 sites, idempotent.
@@ -120,6 +122,8 @@ static class PassTestDriver
                 throw new Exception("Written Assembly-CSharp still has P/Invokes: " + string.Join(", ", pinvokes.Select(m => m.FullName)));
             if (RunPass("VitaInput(Assembly-CSharp, again)", check, VitaInput.Run) != 0)
                 throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaSwitchCuts(Assembly-CSharp, again)", check, VitaSwitchCuts.Run) != 0)
+                throw new Exception("VitaSwitchCuts on Assembly-CSharp must be idempotent");
         }
 
         // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82) + VitaPerf (SkipIdleUniTaskRunners = 1)
@@ -350,6 +354,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VideoRedirect.cs"),
                 str(PASSES / "VitaInput.cs"),
                 str(PASSES / "VitaPerf.cs"),
+                str(PASSES / "VitaSwitchCuts.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
@@ -428,6 +433,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "Pad.cs"),
                 str(compat_dir / "VitaPerf.cs"),
                 str(compat_dir / "RubFightBench.cs"),
+                str(compat_dir / "VitaSwitchCuts.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")
