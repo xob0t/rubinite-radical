@@ -462,6 +462,14 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 | `ui-fold` (`ui`) | **Opt-in** | `+0.15 ms` (`0.0`) | `+0.56 ms` (`-1.0`) | `+0.45 ms` (`+20.0`) | Runs HUD through `AmplifyColor` (dimmer boss title / Focus diamonds); zero win |
 | `aim` | **Opt-in** | `-0.05 ms` (`0.0`) | `+1.15 ms` (`-3.0`) | `+0.20 ms` (`-1.5`) | Removes FocusAiming tunnel spotlight; zero steady-state win |
 
+## Vita `Camera.main` cache
+
+`recovered/passes/VitaHubCuts.cs` and `recovered/compat/VitaHubCuts.cs` port per-frame `CacheCameraMain` from `xob0t/rubinite-vita`'s `Perf.cs` / `FrameCosts.cs` (MIT, attributed in `THIRD_PARTY_NOTICES`; `RUBINITE_CACHE_CAMERA_MAIN=1` on Vita, `0` on PC):
+
+- **Per-frame `Camera.main` cache (`RUBINITE_CACHE_CAMERA_MAIN=1` on Vita, `0` on PC):** routes all 52 `Camera.get_main()` call sites (51 in `Assembly-CSharp.dll`, 1 in `Assembly-CSharp-firstpass.dll`) through a per-frame cache invalidated on `sceneLoaded`/`sceneUnloaded` and bumped once per frame from a `PlayerLoop.EarlyUpdate` hook. Automatically bypasses caching in `TitleMenu` or whenever >1 `MainCamera`-tagged cameras exist, and re-queries `Camera.main` if the cached camera is destroyed or `!isActiveAndEnabled` (matching Radical's `Camera.main` semantics). When off (PC default), runs `Camera.main` directly with zero runner, zero `PlayerLoop` hook, and zero scene-event subscriptions.
+- **`UpdateHub` deferred:** eliminating native->managed `Update`/`LateUpdate` dispatch requires build-time method renaming, which cannot be runtime-gated off on PC without per-target pass filtering in Radical's `game-pack.json` pipeline.
+- **`StoredSpriteRects` skipped:** UV fixup for `rubinite-vita`'s `repack.py`; Radical's texture substitution pack preserves logical sprite rects natively.
+
 ## Vita 60 fps scoreboard
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).

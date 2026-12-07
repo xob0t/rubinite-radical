@@ -244,6 +244,7 @@
         "VitaScriptCuts",
         "VitaRenderCuts",
         "VitaLowCuts",
+        "VitaHubCuts",
         "VitaQuality"
       ],
       "forbid": [
@@ -273,7 +274,8 @@
         "Platform",
         "VideoRedirect",
         "VitaScriptCuts",
-        "VitaRenderCuts"
+        "VitaRenderCuts",
+        "VitaHubCuts"
       ],
       "forbid_native": [
         "steam_api64",

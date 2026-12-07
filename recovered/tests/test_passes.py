@@ -102,6 +102,8 @@ static class PassTestDriver
             if (vrSites != 1) throw new Exception("Expected 1 VitaRenderCuts site on Assembly-CSharp, got " + vrSites);
             int vlSites = RunPass("VitaLowCuts(Assembly-CSharp)", mod, VitaLowCuts.Run);
             if (vlSites != 3) throw new Exception("Expected 3 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
+            int vhSites = RunPass("VitaHubCuts(Assembly-CSharp)", mod, VitaHubCuts.Run);
+            if (vhSites != 52) throw new Exception("Expected 52 VitaHubCuts sites on Assembly-CSharp, got " + vhSites);
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
@@ -138,6 +140,8 @@ static class PassTestDriver
                 throw new Exception("VitaRenderCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaLowCuts(Assembly-CSharp, again)", check, VitaLowCuts.Run) != 0)
                 throw new Exception("VitaLowCuts on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaHubCuts(Assembly-CSharp, again)", check, VitaHubCuts.Run) != 0)
+                throw new Exception("VitaHubCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaQuality(Assembly-CSharp, again)", check, VitaQuality.Run) != 0)
                 throw new Exception("VitaQuality on Assembly-CSharp must be idempotent");
             if (RunPass("VitaPerf(Assembly-CSharp, again)", check, VitaPerf.Run) != 0)
@@ -288,6 +292,8 @@ static class PassTestDriver
             if (scFpSites < 2) throw new Exception("Expected >= 2 VitaScriptCuts sites on firstpass, got " + scFpSites);
             int vrFpSites = RunPass("VitaRenderCuts(firstpass)", mod, VitaRenderCuts.Run);
             if (vrFpSites != 4) throw new Exception("Expected 4 VitaRenderCuts sites on firstpass, got " + vrFpSites);
+            int vhFpSites = RunPass("VitaHubCuts(firstpass)", mod, VitaHubCuts.Run);
+            if (vhFpSites != 1) throw new Exception("Expected 1 VitaHubCuts site on firstpass, got " + vhFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");
             mod.Write(fpOut);
             ModuleDefinition fpCheck = ReadMod(fpOut, managed);
@@ -295,6 +301,8 @@ static class PassTestDriver
                 throw new Exception("VitaScriptCuts on firstpass must be idempotent");
             if (RunPass("VitaRenderCuts(firstpass, again)", fpCheck, VitaRenderCuts.Run) != 0)
                 throw new Exception("VitaRenderCuts on firstpass must be idempotent");
+            if (RunPass("VitaHubCuts(firstpass, again)", fpCheck, VitaHubCuts.Run) != 0)
+                throw new Exception("VitaHubCuts on firstpass must be idempotent");
             if (VideoCalls(mod, "get_clip", "set_clip", "Play") != 0) throw new Exception("VideoRedirect left firstpass VideoPlayer calls");
             FieldDefinition state = mod.GetType("I2.Loc.TranslationJob").Fields.First(f => f.Name == "mJobState");
             int failed = Convert.ToInt32(state.FieldType.Resolve().Fields.First(f => f.Name == "Failed").Constant);
@@ -410,6 +418,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VitaScriptCuts.cs"),
                 str(PASSES / "VitaRenderCuts.cs"),
                 str(PASSES / "VitaLowCuts.cs"),
+                str(PASSES / "VitaHubCuts.cs"),
                 str(PASSES / "VitaQuality.cs"),
                 str(driver),
             ]
@@ -496,6 +505,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "VitaRenderCuts.cs"),
                 str(compat_dir / "VitaLowRules.cs"),
                 str(compat_dir / "VitaLowCuts.cs"),
+                str(compat_dir / "VitaHubCuts.cs"),
                 str(compat_dir / "VitaQuality.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
