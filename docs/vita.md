@@ -296,3 +296,64 @@ and generated at build time by `tools/rubinite_livearea.py` from Rubinite's SHA-
 `recovered/build.py --arch armv7` generates `work/livearea/` and passes `--vita-livearea` automatically when building
 the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). For an already-built VPK,
 `python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates and injects the validated LiveArea set atomically.
+
+## Graphics quality, PC settings cleanup, and RenderTexture caps
+
+`recovered/passes/VitaQuality.cs` and `recovered/compat/VitaQuality.cs` apply four Vita-only defaults (PC stays unchanged; every switch is overridable with `RUBINITE_*` or `RADICAL_GAME_*`):
+
+1. **Default `GraphicQuality = Low (2)` on Vita (`GraphicData.SetDefault`):**
+   - In Rubinite's `Assembly-CSharp`, `GraphicQuality` controls only `DataSaver.GetRenderScale()` (`High = 0 -> 1.0`, `Medium = 1 -> 0.5`, `Low = 2 -> 0.25`), consumed by `RenderTextureResizeWithScreen.ApplySize()`.
+   - Fresh Vita saves now default to `Low` (`240x136` masks instead of `960x544`) and `FrameRateMode.VSync` (`0`, 60 fps target). Existing console saves with `"graphicQuality": 0` can switch to `Low` in Options -> Graphics or clear `SettingData.json` (or override at runtime via `RUBINITE_GRAPHIC_QUALITY=low`).
+2. **Hide PC-only Graphics menu rows & force VSync (`RUBINITE_PC_SETTINGS=0` on Vita):**
+   - Hides the `fullScreen`, `resolution`, and `frameRate` rows in `GraphSettingPaper` and re-lays out the remaining rows (`graphicQuality`, talisman) and navigation, adapted from `rubinite-vita`'s `Menus.cs` (MIT).
+   - Forces `DataSaver.GetFrameRateMode()` to `FrameRateMode.VSync` (`0`, 60 fps).
+   - Guards `DataSaver.ApplyResolution` so it does not call `Screen.SetResolution(1920, 1080)` on Vita (previously inflating `Screen.width/height` to `1920x1080` and causing `RenderTextureResizeWithScreen` to allocate `1920x1080` masks).
+3. **Cap fixed-size `1920x1080` RenderTexture assets & downgrade HDR/D32 formats (`RUBINITE_RT_CAP=1`, `RUBINITE_RT_HALF=1` on Vita):**
+   - Scales oversized fixed-size RT assets (`1920x1080` -> `960x544`, screen-space masks `<= 0.5x` or quality scale, leaving `1024x32` LUT strips untouched) and converts `R16G16B16A16_SFloat` -> `R8G8B8A8_UNorm` and `D32_SFloat_S8_UInt` -> `D24_UNorm_S8_UInt` before GXM allocates GPU memory.
+
+### RenderTexture inventory & Vita3K memory before/after (`TutorialLevel`, 3,500 frames, `RADICAL_MEM_LOG=1`)
+
+Measured on `radical` `036251a` + `rubinite-radical` `0b03763`, `TutorialLevel` (`scripts/input/tutorial-lessons.txt`, `RADICAL_FIXED_DT=1`, 3,500 frames, `--clear-saves`):
+
+| Metric | Before (`main`: High, 1080p) | After (`perf-quality-rt`: Low + RT cap) | Delta |
+|---|---:|---:|---:|
+| Peak RenderTextures device memory (13 RTs) | **36.1 MiB** | **5.0 MiB** | **-31.1 MiB (-86.1%)** |
+| Peak GXM CDRAM | **40.3 MiB** | **24.7 MiB** | **-15.6 MiB (-38.7%)** |
+| Peak GXM LPDDR | **24.6 MiB** | **9.0 MiB** | **-15.6 MiB (-63.4%)** |
+| Kernel free CDRAM / user RAM | 58.0 / 173.4 MiB | **74.0 / 189.3 MiB** | +16.0 / +15.9 MiB |
+
+Per-RT breakdown at frame 1200 (`TutorialLevel`):
+
+| # | RenderTexture | Before size & format | After size & format | Created |
+|---:|---|---|---|---|
+| 0 | `FoucsTutorial` | `720x480` `R8G8B8A8_UNorm` / `D32_SFloat_S8_UInt` | `180x120` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
+| 1 | `CharacterMask` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `240x136` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
+| 2 | `AimingMask_MissionFailed` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `240x136` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
+| 3 | `SliceScreenTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | `960x544` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
+| 4 | `SliceScreenLightMaskTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | `240x136` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
+| 5 | `CamMask_MemoryTransition` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `240x136` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 0 |
+| 6 | `LightingMap` | **`1920x1080`** `R8_UNorm` / `D24_UNorm_S8_UInt` (`15.8 MiB`) | **`240x136`** `R8_UNorm` / `D24_UNorm_S8_UInt` (`0.27 MiB`) | 1 |
+| 7 | `AimingMask` | **`1920x1080`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`15.8 MiB`) | **`240x136`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`0.27 MiB`) | 1 |
+| 8–11 | `MidBlendLut` ×2, `BlendCacheLut` ×2 | `1024x32` `R8G8B8A8_UNorm` / `None` (`0.50 MiB` total) | `1024x32` `R8G8B8A8_UNorm` / `None` (`0.50 MiB` total) | 1 |
+| 12 | `TempBuffer 1 960x544` (camera temp) | `960x544` `B10G11R11_UFloatPack32` / `D24_UNorm_S8_UInt` (`4.0 MiB`) | `960x544` `B10G11R11_UFloatPack32` / `D24_UNorm_S8_UInt` (`4.0 MiB`) | 1 |
+
+*(Five additional `1920x1080` `D32_SFloat_S8_UInt` assets in Fog/Poison scenes — `FogRenderTexture`, `FogMaskRenderTexture`, `PoisonMaskRenderTexture`, `ShadowInPlatformMaskTexture`, `ShadowInWaterMaskTexture` — are scaled and converted by the same scene-load pass.)*
+
+## Vita 60 fps scoreboard
+
+Real PS Vita console measurements (`444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, pre-compiled `app0:shader-cache.bin`, 240 steady frames per scene after `ApplicationCore.LoadLevel` settle, target `16.67 ms/frame` = `60 fps`).
+
+### Baseline + `perf/vita-quality-menu-and-rt-sizes` (`radical` `036251a` + `rubinite-radical` `0b03763`)
+
+In-session `TutorialLevel` A-B-B-A (10 s × 4 segments, excluding 5-frame transition settle):
+- **Pre-PR (`High`, `1920x1088` RTs) vs Post-PR (`Low`, `240x136` RTs):** `work_ms` p50 **`49.74 ms` → `41.62 ms`** (**`-8.12 ms`, `-16.3%`**; wall `16.8–19.5 fps` → `23.7–24.0 fps`), peak CDRAM **`44.9 → 21.4 MiB`** (`-23.5 MiB`), peak LPDDR **`34.6 → 11.2 MiB`** (`-23.4 MiB`).
+- **`High` (`960x544`) vs `Low` (`240x136`) alone:** `work_ms` p50 **`42.80 ms` → `41.39 ms`** (`-3.3%`), CDRAM **`25.0 → 21.3 MiB`** (`-3.7 MiB`), LPDDR **`14.7 → 11.0 MiB`** (`-3.7 MiB`).
+
+| Scene | `work_ms` p50 | `work_ms` p95 | Wall avg / FPS | Peak CDRAM | Peak LPDDR | Errors |
+|---|---:|---:|---:|---:|---:|---:|
+| `TitleMenu` | **16.39 ms** | 16.49 ms | 17.66 ms (**56.6–60.0 fps**) | 19.0 MiB | 8.2 MiB | 0 |
+| `Intro` | **23.28 ms** | 25.62 ms | 24.55 ms (**40.7–43.0 fps**) | 27.5 MiB | 6.2 MiB | 0 |
+| `TutorialLevel` | **34.54 ms** | 49.79 ms | ~34.5 ms (**29.0 fps**) | 21.3 MiB | 11.0 MiB | 0 |
+| `BeastLevel` | **33.19 ms** | 51.38 ms | 37.08 ms (**27.0–30.1 fps**) | 24.2 MiB | 8.3 MiB | 0 |
+| `PlagueRootLevel` | **16.43 ms** | 20.65 ms | 18.92 ms (**52.9–60.0 fps**) | 21.0 MiB | 8.4 MiB | 0 |
+| `EyesTreeLevel` | **43.89 ms** | 87.11 ms | 55.00 ms (**18.2–22.8 fps**) | 29.2 MiB | 10.3 MiB | 0 |

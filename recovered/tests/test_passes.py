@@ -92,6 +92,8 @@ static class PassTestDriver
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 3) throw new Exception("Expected 3 VitaInput sites on Assembly-CSharp, got " + viSites);
+            int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
+            if (vqSites < 8) throw new Exception("Expected >= 8 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
@@ -113,6 +115,8 @@ static class PassTestDriver
                 throw new Exception("Written Assembly-CSharp still has P/Invokes: " + string.Join(", ", pinvokes.Select(m => m.FullName)));
             if (RunPass("VitaInput(Assembly-CSharp, again)", check, VitaInput.Run) != 0)
                 throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaQuality(Assembly-CSharp, again)", check, VitaQuality.Run) != 0)
+                throw new Exception("VitaQuality on Assembly-CSharp must be idempotent");
         }
 
         // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82)
@@ -338,6 +342,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "TextAnimatorEffects.cs"),
                 str(PASSES / "VideoRedirect.cs"),
                 str(PASSES / "VitaInput.cs"),
+                str(PASSES / "VitaQuality.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
@@ -394,6 +399,8 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.VideoModule.dll'}",
                 f"/r:{managed / 'UnityEngine.ImageConversionModule.dll'}",
                 f"/r:{managed / 'UnityEngine.InputLegacyModule.dll'}",
+                f"/r:{managed / 'UnityEngine.UI.dll'}",
+                f"/r:{managed / 'UnityEngine.UIModule.dll'}",
                 f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/r:{pp_dll}",
@@ -410,6 +417,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "PostFxX.cs"),
                 str(compat_dir / "RubVideo.cs"),
                 str(compat_dir / "Pad.cs"),
+                str(compat_dir / "VitaQuality.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")

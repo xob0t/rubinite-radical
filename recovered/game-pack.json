@@ -176,7 +176,9 @@
           "Unity.Postprocessing.Runtime.dll",
           "UnityEngine.VideoModule.dll",
           "UnityEngine.ImageConversionModule.dll",
-          "UnityEngine.InputLegacyModule.dll"
+          "UnityEngine.InputLegacyModule.dll",
+          "UnityEngine.UI.dll",
+          "UnityEngine.UIModule.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -232,7 +234,8 @@
         "Platform",
         "RubiniteFixes",
         "VideoRedirect",
-        "VitaInput"
+        "VitaInput",
+        "VitaQuality"
       ],
       "forbid": [
         "Newtonsoft.Json",
