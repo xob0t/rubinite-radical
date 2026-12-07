@@ -494,6 +494,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "VitaSwitchCuts.cs"),
                 str(compat_dir / "VitaScriptCuts.cs"),
                 str(compat_dir / "VitaRenderCuts.cs"),
+                str(compat_dir / "VitaLowRules.cs"),
                 str(compat_dir / "VitaLowCuts.cs"),
                 str(compat_dir / "VitaQuality.cs"),
             ]

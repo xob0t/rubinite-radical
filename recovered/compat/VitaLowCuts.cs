@@ -1,17 +1,19 @@
 // PS Vita Low-preset cosmetic pruning & ParkCosmeticScripts for Rubinite on Radical (C# 5, zero reflection, Vita-only defaults).
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
-//   - tools/downgrade/compat/Low.cs   (one-camera-flat, grass, glow, ambient, particles)
+//   - tools/downgrade/compat/Low.cs   (light-flat, masks, glow, ambient, particles)
 //   - tools/downgrade/compat/Perf8.cs (ParkCosmeticScripts: EyeMoveController, MoveOnWaterFX)
 //
-// Visual-only cuts: actors, attacks, hazards and their telegraphs, hit effects, and HUD stay untouched; TitleMenu
-// keeps the game's full picture. PC defaults are all OFF (zero hooks, zero tracking, zero runner).
+// Visual-only cuts: actors, attacks, hazards and their telegraphs, hit effects, grass (owned by ShareGrass),
+// FocusAiming cue, HUD/UICamera, and TitleMenu stay untouched by default. PC defaults are all OFF (zero hooks,
+// zero tracking, zero runner).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= one-camera-flat,grass,glow,ambient,particles); PC: "off"
+//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= light-flat,masks,glow,ambient,particles); PC: "off"
 //                                            Parts: one-camera, one-camera-flat, light-flat, light-off, ui, aim, masks,
 //                                                   grass, glow, ambient, particles
 //   RUBINITE_LOW_FLAT      = 0..1            Flat darkness LUT mask share for light-flat (default 0.5)
-//   RUBINITE_LOW_SHARE     = 0.05..1         Particle max/emission multiplier for particles part (default 0.5)
+//   RUBINITE_LOW_SHARE     = 0.05..1         Particle max/emission multiplier for decorative allowlist (default 0.5)
+//   RUBINITE_LOW_DUMP_GLOW = 1|0             Log full hierarchy path of every hidden glow renderer (default 0)
 //   RUBINITE_COSMETIC_OFF  = 1|0             Park purely cosmetic EyeMoveController / MoveOnWaterFX (Vita 1, PC 0)
 //   RUBINITE_LOW_AB        = <mode>:<secs>   Optional in-session A-B-B-A toggler (all, low, cosmetic, or part list; default 10s/seg)
 //   RUBINITE_LOW_WARP      = <SceneName>     Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
@@ -19,6 +21,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using BlendModes;
 using UnityEngine;
 using UnityEngine.LowLevel;
@@ -27,11 +30,8 @@ using UnityEngine.SceneManagement;
 
 namespace RubCompat
 {
-    public static class VitaLowCuts
+    public static partial class VitaLowCuts
     {
-        const string OneCamera = "light-off,ui,aim,masks";
-        const string OneCameraFlat = "light-flat,ui,aim,masks";
-        const string LowDefault = OneCameraFlat + ",grass,glow,ambient,particles";
         const int PoisonEvery = 6;
 
         static bool s_Installed;
@@ -41,11 +41,10 @@ namespace RubCompat
         static GameObject s_Anchor;
 
         // Preset flags.
-        static string s_PartsText = "off";
-        static bool s_Grass, s_Glow, s_Ambient, s_Particles, s_Ui, s_Aim, s_MaskCams;
-        static string s_Light = "game"; // game | flat | off
+        static PresetConfig s_Config = new PresetConfig { Light = "game", PartsText = "off" };
         static float s_Flat = 0.5f;
         static float s_Share = 0.5f;
+        static bool s_DumpGlow;
         static bool s_Suspended; // TitleMenu keeps full visuals
 
         // ParkCosmeticScripts (EyeMoveController, MoveOnWaterFX).
@@ -64,17 +63,34 @@ namespace RubCompat
         static readonly List<ParticleSystem> s_PendingSystems = new List<ParticleSystem>();
         static readonly List<Renderer> s_ScratchRenderers = new List<Renderer>();
         static readonly List<ParticleSystem> s_ScratchSystems = new List<ParticleSystem>();
+        static readonly Camera[] s_ActiveCamBuf = new Camera[16];
         static int s_ScanRoot = -1;
+        static double s_ScanMs;
+        static int s_ScanFrames;
+        static string s_ScanScene = "";
 
-        // Tracked mutations (ONLY things disabled/modified by this cut).
-        static readonly List<Renderer> s_OffRenderers = new List<Renderer>();
+        // Tracked mutations (ONLY active items actually disabled/modified by this cut).
+        struct TrackedRenderer
+        {
+            public Renderer Renderer;
+            public int Id;
+        }
+        struct TrackedBehaviour
+        {
+            public Behaviour Behaviour;
+            public int Id;
+        }
+        static readonly List<TrackedRenderer> s_OffRenderers = new List<TrackedRenderer>();
         static readonly HashSet<int> s_OffRendererIds = new HashSet<int>();
-        static readonly List<Behaviour> s_OffBehaviours = new List<Behaviour>();
+        static readonly List<TrackedBehaviour> s_OffBehaviours = new List<TrackedBehaviour>();
         static readonly HashSet<int> s_OffBehaviourIds = new HashSet<int>();
+
         sealed class TrackedCamera
         {
             public Camera Cam;
+            public int Id;
             public bool WasEnabled;
+            public bool IsAimGate;
         }
         static readonly List<TrackedCamera> s_OffCameras = new List<TrackedCamera>();
         static readonly HashSet<int> s_OffCameraIds = new HashSet<int>();
@@ -101,6 +117,7 @@ namespace RubCompat
         sealed class CutPs
         {
             public ParticleSystem Ps;
+            public int Id;
             public int Max;
             public float Rate;
             public float Distance;
@@ -112,6 +129,7 @@ namespace RubCompat
         sealed class StoppedPs
         {
             public ParticleSystem Ps;
+            public int Id;
             public bool WasPlaying;
             public Renderer Renderer;
         }
@@ -159,47 +177,22 @@ namespace RubCompat
             return fallback;
         }
 
+        // ---- Init & wiring ----
+
         static bool ParsePreset(string value)
         {
-            bool g = false, w = false, a = false, p = false, u = false, m = false, k = false;
-            string l = "game";
-            string raw = string.IsNullOrEmpty(value) ? "off" : value.Trim().ToLowerInvariant();
-            if (raw == "1" || raw == "true") raw = "on";
-            else if (raw == "0" || raw == "false") raw = "off";
-            string text = raw == "on" ? LowDefault : raw.Replace('_', '-');
-            text = text.Replace("one-camera-flat", OneCameraFlat).Replace("one-camera", OneCamera);
-            if (text != "off" && text != "game")
-            {
-                string[] parts = text.Split(',');
-                for (int i = 0; i < parts.Length; i++)
-                {
-                    string part = parts[i].Trim();
-                    if (part.Length == 0) continue;
-                    switch (part)
-                    {
-                        case "grass": g = true; break;
-                        case "glow": w = true; break;
-                        case "ambient": a = true; break;
-                        case "particles": p = true; break;
-                        case "light-flat": l = "flat"; break;
-                        case "light-off": l = "off"; break;
-                        case "ui": u = true; break;
-                        case "aim": m = true; break;
-                        case "masks": k = true; break;
-                        default: return false;
-                    }
-                }
-            }
-            s_Grass = g;
-            s_Glow = w;
-            s_Ambient = a;
-            s_Particles = p;
-            s_Light = l;
-            s_Ui = u;
-            s_Aim = m;
-            s_MaskCams = k;
-            s_PartsText = (text == "game" || text == "off") ? "off" : raw;
+            PresetConfig parsed;
+            if (!TryParsePreset(value, out parsed)) return false;
+            s_Config = parsed;
             return true;
+        }
+
+        static void SyncSwitchThrottleFlags()
+        {
+            bool active = s_Config.PartsText != "off" && !s_Suspended;
+            VitaSwitchCuts.LowForceLightMaskOff = active && s_Config.Light != "game";
+            VitaSwitchCuts.LowDisableShadowMasks = active && s_Config.MaskCams;
+            VitaSwitchCuts.LowPoisonMaskEvery = (active && s_Config.MaskCams) ? PoisonEvery : 0;
         }
 
         static void EnsureHooked()
@@ -225,10 +218,10 @@ namespace RubCompat
 
             s_Flat = ParseFloat(GetEnv("RUBINITE_LOW_FLAT", "RADICAL_GAME_LOW_FLAT"), 0.5f, 0f, 1f);
             s_Share = ParseFloat(GetEnv("RUBINITE_LOW_SHARE", "RADICAL_GAME_LOW_SHARE"), 0.5f, 0.05f, 1f);
+            s_DumpGlow = ParseBool(GetEnv("RUBINITE_LOW_DUMP_GLOW", "RADICAL_GAME_LOW_DUMP_GLOW"), false);
             s_CosmeticOff = ParseBool(GetEnv("RUBINITE_COSMETIC_OFF", "RADICAL_GAME_COSMETIC_OFF"), s_IsVita);
 
-            string presetRaw = GetEnv("RUBINITE_LOW_PRESET", "RADICAL_GAME_LOW_PRESET");
-            if (string.IsNullOrEmpty(presetRaw)) presetRaw = s_IsVita ? "on" : "off";
+            string presetRaw = ResolveDefaultPreset(s_IsVita, GetEnv("RUBINITE_LOW_PRESET", "RADICAL_GAME_LOW_PRESET"));
             if (!ParsePreset(presetRaw))
             {
                 Debug.Log("RubCompat.VitaLowCuts: invalid preset '" + presetRaw + "', falling back to off");
@@ -253,13 +246,14 @@ namespace RubCompat
             }
             s_WarpScene = GetEnv("RUBINITE_LOW_WARP", "RADICAL_GAME_LOW_WARP");
 
-            bool needHook = s_PartsText != "off" || !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
-            if (needHook)
+            SyncSwitchThrottleFlags();
+
+            if (NeedsHook(s_Config, s_AbMode, s_WarpScene))
                 EnsureHooked();
 
             Debug.Log(
                 "RubCompat.VitaLowCuts: target=" + target +
-                " preset=" + s_PartsText +
+                " preset=" + s_Config.PartsText +
                 " cosmetic_off=" + (s_CosmeticOff ? "1" : "0") +
                 " flat=" + s_Flat.ToString("0.##", CultureInfo.InvariantCulture) +
                 " share=" + s_Share.ToString("0.##", CultureInfo.InvariantCulture));
@@ -276,6 +270,11 @@ namespace RubCompat
         {
             if (!s_Installed) EnsureInit();
             if (!s_CosmeticOff || behaviour == null) return false;
+            // Safety guard: never park a script if any Collider2D sits under the transform(s) it moves.
+            if (behaviour.GetComponentInChildren<Collider2D>(true) != null) return false;
+            EyeMoveController eye = behaviour as EyeMoveController;
+            if (eye != null && eye.pupil != null && eye.pupil.GetComponentInChildren<Collider2D>(true) != null)
+                return false;
             behaviour.enabled = false;
             if (s_ParkedIds.Add(behaviour.GetInstanceID()))
                 s_Parked.Add(behaviour);
@@ -314,7 +313,6 @@ namespace RubCompat
             if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
                 return;
 
-            // Prune destroyed parked cosmetic references.
             for (int i = s_Parked.Count - 1; i >= 0; i--)
                 if (s_Parked[i] == null) s_Parked.RemoveAt(i);
 
@@ -329,46 +327,114 @@ namespace RubCompat
 
             s_Suspended = false;
             PruneDeadTracked();
-            if (s_PartsText != "off")
+            SyncSwitchThrottleFlags();
+            if (s_Config.PartsText != "off")
                 ScheduleLoadScans();
         }
 
         static void PruneDeadTracked()
         {
             for (int i = s_OffRenderers.Count - 1; i >= 0; i--)
-                if (s_OffRenderers[i] == null) s_OffRenderers.RemoveAt(i);
+            {
+                if (s_OffRenderers[i].Renderer == null)
+                {
+                    s_OffRendererIds.Remove(s_OffRenderers[i].Id);
+                    s_OffRenderers.RemoveAt(i);
+                }
+            }
             for (int i = s_OffBehaviours.Count - 1; i >= 0; i--)
-                if (s_OffBehaviours[i] == null) s_OffBehaviours.RemoveAt(i);
+            {
+                if (s_OffBehaviours[i].Behaviour == null)
+                {
+                    s_OffBehaviourIds.Remove(s_OffBehaviours[i].Id);
+                    s_OffBehaviours.RemoveAt(i);
+                }
+            }
             for (int i = s_OffCameras.Count - 1; i >= 0; i--)
-                if (s_OffCameras[i].Cam == null) s_OffCameras.RemoveAt(i);
+            {
+                if (s_OffCameras[i].Cam == null)
+                {
+                    s_OffCameraIds.Remove(s_OffCameras[i].Id);
+                    s_OffCameras.RemoveAt(i);
+                }
+            }
             for (int i = s_PoisonCameras.Count - 1; i >= 0; i--)
-                if (s_PoisonCameras[i].Cam == null) s_PoisonCameras.RemoveAt(i);
+            {
+                if (s_PoisonCameras[i].Cam == null)
+                {
+                    s_PoisonCameraIds.Remove(s_PoisonCameras[i].Id);
+                    s_PoisonCameras.RemoveAt(i);
+                }
+            }
             for (int i = s_UiFolds.Count - 1; i >= 0; i--)
                 if (s_UiFolds[i].Ui == null || s_UiFolds[i].Main == null) s_UiFolds.RemoveAt(i);
             for (int i = s_FlatMasks.Count - 1; i >= 0; i--)
                 if (s_FlatMasks[i].Effect == null) s_FlatMasks.RemoveAt(i);
             for (int i = s_CutPs.Count - 1; i >= 0; i--)
-                if (s_CutPs[i].Ps == null) s_CutPs.RemoveAt(i);
+            {
+                if (s_CutPs[i].Ps == null)
+                {
+                    s_CutPsIds.Remove(s_CutPs[i].Id);
+                    s_CutPs.RemoveAt(i);
+                }
+            }
             for (int i = s_StoppedPs.Count - 1; i >= 0; i--)
-                if (s_StoppedPs[i].Ps == null) s_StoppedPs.RemoveAt(i);
+            {
+                if (s_StoppedPs[i].Ps == null)
+                {
+                    s_StoppedPsIds.Remove(s_StoppedPs[i].Id);
+                    s_StoppedPs.RemoveAt(i);
+                }
+            }
             for (int i = s_MaskTargets.Count - 1; i >= 0; i--)
                 if (s_MaskTargets[i] == null) s_MaskTargets.RemoveAt(i);
         }
 
+        // If the game explicitly turned a tracked renderer or behaviour back on, relinquish ownership
+        // instead of fighting it (never re-hide, and don't touch it on revert).
+        static void RelinquishGameReenabled()
+        {
+            for (int i = s_OffRenderers.Count - 1; i >= 0; i--)
+            {
+                Renderer r = s_OffRenderers[i].Renderer;
+                if (r == null || r.enabled)
+                {
+                    s_OffRendererIds.Remove(s_OffRenderers[i].Id);
+                    s_OffRenderers.RemoveAt(i);
+                }
+            }
+            for (int i = s_OffBehaviours.Count - 1; i >= 0; i--)
+            {
+                Behaviour b = s_OffBehaviours[i].Behaviour;
+                if (b == null || b.enabled)
+                {
+                    s_OffBehaviourIds.Remove(s_OffBehaviours[i].Id);
+                    s_OffBehaviours.RemoveAt(i);
+                }
+            }
+        }
+
         static void ScanAll(bool immediate)
         {
-            if (s_PartsText == "off" || s_Suspended) return;
-            ScanCameras();
-            Reassert();
+            if (s_Config.PartsText == "off" || s_Suspended) return;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            s_ScanScene = SceneManager.GetActiveScene().name ?? "";
+            s_ScanFrames = 0;
+
+            SyncSwitchThrottleFlags();
+            ScanCameras(true);
+            RelinquishGameReenabled();
 
             s_ScanRoots.Clear();
             s_ScanDepths.Clear();
             s_PendingRenderers.Clear();
             s_PendingSystems.Clear();
 
-            if (!(s_Grass || s_Glow || s_MaskTargets.Count > 0 || s_Ambient || s_Particles))
+            if (!(s_Config.Grass || s_Config.Glow || s_MaskTargets.Count > 0 || s_Config.Ambient || s_Config.Particles))
             {
                 s_ScanRoot = -1;
+                double camMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                LogScanDone(camMs, 1);
                 return;
             }
 
@@ -377,6 +443,7 @@ namespace RubCompat
             if (s_Anchor != null)
                 AddSceneRoots(s_Anchor.scene);
 
+            s_ScanMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             s_ScanRoot = 0;
             if (immediate)
             {
@@ -387,6 +454,21 @@ namespace RubCompat
             {
                 ScanStep(64);
             }
+        }
+
+        static void LogScanDone(double ms, int frames)
+        {
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            Debug.Log("RUB_LOW scan scene=" + s_ScanScene +
+                " preset=" + s_Config.PartsText +
+                " offR=" + s_OffRenderers.Count +
+                " offB=" + s_OffBehaviours.Count +
+                " offC=" + (s_OffCameras.Count + s_UiFolds.Count) +
+                " cutPs=" + s_CutPs.Count +
+                " stopPs=" + s_StoppedPs.Count +
+                " ms=" + ms.ToString("0.00", inv) +
+                " frames=" + frames +
+                " frame=" + Time.frameCount);
         }
 
         static void AddSceneRoots(Scene scene)
@@ -403,6 +485,8 @@ namespace RubCompat
         static void ScanStep(int maxItems)
         {
             if (s_ScanRoot < 0) return;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            s_ScanFrames++;
             int done = 0;
             while (done < maxItems && (s_ScanRoot < s_ScanRoots.Count || s_PendingRenderers.Count > 0 || s_PendingSystems.Count > 0))
             {
@@ -429,24 +513,31 @@ namespace RubCompat
                 if (root != null) ExpandRoot(root, depth);
             }
 
+            s_ScanMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             if (s_ScanRoot >= s_ScanRoots.Count && s_PendingRenderers.Count == 0 && s_PendingSystems.Count == 0)
             {
                 s_ScanRoots.Clear();
                 s_ScanDepths.Clear();
                 s_ScanRoot = -1;
+                LogScanDone(s_ScanMs, s_ScanFrames);
             }
         }
 
         static void ExpandRoot(GameObject root, int depth)
         {
+            // Never descend into pooled / cloned hierarchies (attacks, hazards, hit FX).
+            if (IsExcludedHierarchyName(root.name)) return;
+
             Transform t = root.transform;
-            bool needRend = s_Grass || s_Glow || s_MaskTargets.Count > 0;
-            bool needPs = s_Ambient || s_Particles;
+            bool needRend = s_Config.Grass || s_Config.Glow || s_MaskTargets.Count > 0;
+            bool needPs = s_Config.Ambient || s_Config.Particles;
             if (depth < 2 && t.childCount > 4)
             {
                 for (int i = 0; i < t.childCount; i++)
                 {
-                    s_ScanRoots.Add(t.GetChild(i).gameObject);
+                    GameObject ch = t.GetChild(i).gameObject;
+                    if (IsExcludedHierarchyName(ch.name)) continue;
+                    s_ScanRoots.Add(ch);
                     s_ScanDepths.Add(depth + 1);
                 }
                 if (needRend)
@@ -468,7 +559,7 @@ namespace RubCompat
             if (needRend)
             {
                 s_ScratchRenderers.Clear();
-                root.GetComponentsInChildren(true, s_ScratchRenderers);
+                root.GetComponentsInChildren(false, s_ScratchRenderers);
                 for (int i = 0; i < s_ScratchRenderers.Count; i++) s_PendingRenderers.Add(s_ScratchRenderers[i]);
                 s_ScratchRenderers.Clear();
             }
@@ -481,40 +572,70 @@ namespace RubCompat
             }
         }
 
-        static bool ContainsCI(string text, string part)
+        static string FullPath(Transform t)
         {
-            return text != null && text.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0;
+            var parts = new List<string>();
+            for (Transform cur = t; cur != null; cur = cur.parent)
+                parts.Add(cur.name);
+            var sb = new StringBuilder();
+            for (int i = parts.Count - 1; i >= 0; i--)
+            {
+                if (sb.Length > 0) sb.Append('/');
+                sb.Append(parts[i]);
+            }
+            return sb.ToString();
         }
 
-        static void DisableRenderer(Renderer r)
+        static bool DisableRenderer(Renderer r)
         {
-            if (r == null || !r.enabled) return;
+            if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) return false;
             int id = r.GetInstanceID();
-            if (!s_OffRendererIds.Add(id)) return;
+            if (!s_OffRendererIds.Add(id)) return false;
             r.enabled = false;
-            s_OffRenderers.Add(r);
+            s_OffRenderers.Add(new TrackedRenderer { Renderer = r, Id = id });
+            return true;
         }
 
-        static void DisableBehaviour(Behaviour b)
+        static bool DisableBehaviour(Behaviour b)
         {
-            if (b == null || !b.enabled) return;
+            if (b == null || !b.enabled || !b.gameObject.activeInHierarchy) return false;
             int id = b.GetInstanceID();
-            if (!s_OffBehaviourIds.Add(id)) return;
+            if (!s_OffBehaviourIds.Add(id)) return false;
             b.enabled = false;
-            s_OffBehaviours.Add(b);
+            s_OffBehaviours.Add(new TrackedBehaviour { Behaviour = b, Id = id });
+            return true;
+        }
+
+        static bool IsExcludedRendererHierarchy(Renderer r)
+        {
+            for (Transform t = r.transform; t != null; t = t.parent)
+            {
+                if (IsExcludedHierarchyName(t.name)) return true;
+                if (t.GetComponent<Camera>() != null ||
+                    t.GetComponent<Canvas>() != null ||
+                    t.GetComponent<Collider2D>() != null ||
+                    t.GetComponent<PooledObject>() != null ||
+                    t.GetComponent<EnemyCoreBase>() != null ||
+                    t.GetComponent<PlayerCore>() != null ||
+                    t.GetComponent<Combustion_Debuff>() != null ||
+                    t.GetComponent<HurtFxGrabApplier>() != null)
+                    return true;
+            }
+            return r.GetComponentInChildren<Collider2D>(true) != null;
         }
 
         static void ProcessRenderer(Renderer r)
         {
-            if (r == null || s_OffRendererIds.Contains(r.GetInstanceID())) return;
+            if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) return;
+            if (s_OffRendererIds.Contains(r.GetInstanceID())) return;
             Material m = r.sharedMaterial;
             string shader = (m != null && m.shader != null) ? m.shader.name : "";
 
-            if (s_Grass && shader == "2DxFX/Standard/GrassFX")
+            // Opt-in only (removed from Vita LowDefault; ShareGrass owns grass on Vita).
+            // Hide by renderer only: never disable _2dxFX_GrassFX (its OnDisable/OnEnable swaps & leaks materials).
+            if (s_Config.Grass && shader == "2DxFX/Standard/GrassFX")
             {
                 DisableRenderer(r);
-                _2dxFX_GrassFX grassComp = r.GetComponent<_2dxFX_GrassFX>();
-                if (grassComp != null) DisableBehaviour(grassComp);
                 return;
             }
 
@@ -528,54 +649,32 @@ namespace RubCompat
                 }
             }
 
-            if (s_Glow && IsGlow(r, shader))
+            if (s_Config.Glow && IsGlow(r, shader))
             {
-                DisableRenderer(r);
-                BlendModeEffect bm = r.GetComponent<BlendModeEffect>();
-                if (bm != null) DisableBehaviour(bm);
+                if (DisableRenderer(r))
+                {
+                    BlendModeEffect bm = r.GetComponent<BlendModeEffect>();
+                    if (bm != null) DisableBehaviour(bm);
+                    if (s_DumpGlow)
+                    {
+                        Debug.Log("RUB_LOW_GLOW " + r.gameObject.scene.name + " | " +
+                            FullPath(r.transform) + " | " + shader + " | " + r.sortingLayerName);
+                    }
+                }
             }
         }
 
         static bool IsGlow(Renderer r, string shader)
         {
-            string name = r.name;
-            if (!(r is ParticleSystemRenderer) && shader.StartsWith("BlendModes/", StringComparison.Ordinal) && !ContainsCI(name, "mask"))
-            {
-                string layer = r.sortingLayerName;
-                if (layer == "Near" || layer == "Background" || layer == "Far")
-                    return true;
-            }
-            if (!(r is SpriteRenderer) || r.gameObject.layer == 5) return false;
-            bool named = ContainsCI(name, "light") || ContainsCI(name, "glow") || ContainsCI(name, "fade_circle") || ContainsCI(name, "FadeCircle");
-            if (!named || ContainsCI(name, "mask")) return false;
-            for (Transform t = r.transform.parent; t != null; t = t.parent)
-                if (t.GetComponent<Camera>() != null) return false;
-            if (shader.StartsWith("BlendModes/", StringComparison.Ordinal)) return true;
-            if (r.GetComponent<BlendModeEffect>() != null) return true;
-            SpriteRenderer sr = (SpriteRenderer)r;
-            string sprite = sr.sprite != null ? sr.sprite.name : "";
-            return ContainsCI(sprite, "light_fade") || ContainsCI(sprite, "fade_circle") || ContainsCI(sprite, "light_mask");
-        }
-
-        static bool IsAmbientParticle(ParticleSystem ps)
-        {
-            string name = ps.name;
-            bool named = name.StartsWith("Scene_Particle", StringComparison.Ordinal) ||
-                         ContainsCI(name, "DustInAir") ||
-                         ContainsCI(name, "Cloud_Particle") ||
-                         name.StartsWith("LightParticle", StringComparison.Ordinal) ||
-                         name.StartsWith("LigjtParticle", StringComparison.Ordinal) ||
-                         ContainsCI(name, "Ambient");
-            if (!named) return false;
-            for (Transform t = ps.transform; t != null; t = t.parent)
-            {
-                string tn = t.name;
-                if (tn.EndsWith("(Clone)", StringComparison.Ordinal) ||
-                    tn.StartsWith("Objectpool", StringComparison.Ordinal) ||
-                    ContainsCI(tn, "Fire"))
-                    return false;
-            }
-            return true;
+            SpriteRenderer sr = r as SpriteRenderer;
+            bool isSr = sr != null;
+            bool isPsr = r is ParticleSystemRenderer;
+            string spriteName = (isSr && sr.sprite != null) ? sr.sprite.name : "";
+            // Cheap name/layer/shader pre-check before hierarchy walk.
+            if (!ShouldHideGlow(r.name, r.sortingLayerName, shader, spriteName, isSr, isPsr,
+                    r.GetComponent<BlendModeEffect>() != null, r.gameObject.layer, false))
+                return false;
+            return !IsExcludedRendererHierarchy(r);
         }
 
         static void ProcessParticleSystem(ParticleSystem ps)
@@ -583,20 +682,56 @@ namespace RubCompat
             if (ps == null) return;
             int id = ps.GetInstanceID();
             if (s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id)) return;
-            if (ps.gameObject.layer == 5) return;
-            for (Transform t = ps.transform; t != null; t = t.parent)
-                if (t.GetComponent<Canvas>() != null) return;
 
-            ParticleSystemRenderer psr = ps.GetComponent<ParticleSystemRenderer>();
-            if (IsAmbientParticle(ps))
+            ParticleSystem.MainModule main = ps.main;
+            bool nonNoneStop = main.stopAction != ParticleSystemStopAction.None;
+            bool isUiOrCanvas = ps.gameObject.layer == 5;
+            bool hasExcludedComp = false;
+            bool hasExcludedName = false;
+            bool hasFireAncestor = false;
+            Transform root = ps.transform;
+
+            for (Transform t = ps.transform; t != null; t = t.parent)
             {
-                if (!s_Ambient) return;
+                root = t;
+                string tn = t.name;
+                if (IsExcludedHierarchyName(tn)) { hasExcludedName = true; break; }
+                if (ContainsCI(tn, "Fire")) hasFireAncestor = true;
+                if (t.GetComponent<Canvas>() != null) { isUiOrCanvas = true; break; }
+                if (t.GetComponent<PoisonSmoke>() != null ||
+                    t.GetComponent<DoThingMatchParticle>() != null ||
+                    t.GetComponent<Combustion_Debuff>() != null ||
+                    t.GetComponent<EllipseParticleCountControl>() != null ||
+                    t.GetComponent<ParticleLimiter>() != null ||
+                    t.GetComponent<PooledObject>() != null ||
+                    t.GetComponent<Collider2D>() != null ||
+                    t.GetComponent<EnemyCoreBase>() != null ||
+                    t.GetComponent<PlayerCore>() != null ||
+                    t.GetComponent<HurtFxGrabApplier>() != null)
+                {
+                    hasExcludedComp = true;
+                    break;
+                }
+            }
+            if (!hasExcludedComp && !hasExcludedName && !isUiOrCanvas && ps.GetComponentInChildren<Collider2D>(true) != null)
+                hasExcludedComp = true;
+
+            bool isAmbient;
+            if (!ShouldCutParticle(ps.name, root != null ? root.name : "", hasExcludedComp, hasExcludedName,
+                    hasFireAncestor, isUiOrCanvas, nonNoneStop, s_Config.Ambient, s_Config.Particles, out isAmbient))
+                return;
+
+            if (isAmbient)
+            {
+                ParticleSystemRenderer psr = ps.GetComponent<ParticleSystemRenderer>();
                 var st = new StoppedPs
                 {
                     Ps = ps,
+                    Id = id,
                     WasPlaying = ps.isPlaying,
                     Renderer = (psr != null && psr.enabled) ? psr : null,
                 };
+                // Safe: nonNoneStop is guaranteed false above, so Stop() cannot trigger Disable/Destroy.
                 ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
                 if (st.Renderer != null) st.Renderer.enabled = false;
                 s_StoppedPs.Add(st);
@@ -604,13 +739,12 @@ namespace RubCompat
                 return;
             }
 
-            if (!s_Particles) return;
-            ParticleSystem.MainModule main = ps.main;
             ParticleSystem.EmissionModule emission = ps.emission;
             ParticleSystem.NoiseModule noise = ps.noise;
             var cut = new CutPs
             {
                 Ps = ps,
+                Id = id,
                 Max = main.maxParticles,
                 Rate = emission.rateOverTimeMultiplier,
                 Distance = emission.rateOverDistanceMultiplier,
@@ -624,125 +758,108 @@ namespace RubCompat
             s_CutPsIds.Add(id);
         }
 
-        static void KeepCameraOff(Camera c)
+        static void KeepCameraOff(Camera c, bool isAimGate)
         {
             if (c == null) return;
             int id = c.GetInstanceID();
             if (s_OffCameraIds.Add(id))
-                s_OffCameras.Add(new TrackedCamera { Cam = c, WasEnabled = c.enabled });
+                s_OffCameras.Add(new TrackedCamera { Cam = c, Id = id, WasEnabled = c.enabled, IsAimGate = isAimGate });
             if (c.enabled) c.enabled = false;
         }
 
-        static void ScanCameras()
+        static void InspectCamera(Camera c)
         {
-            if (s_Light == "game" && !s_Ui && !s_Aim && !s_MaskCams) return;
-            Camera[] cams = Resources.FindObjectsOfTypeAll<Camera>();
-            for (int i = 0; i < cams.Length; i++)
-            {
-                Camera c = cams[i];
-                if (c == null || !c.gameObject.scene.IsValid()) continue;
-                string parent = c.transform.parent != null ? c.transform.parent.name : "";
-                string cname = c.name;
+            if (c == null || !c.gameObject.scene.IsValid()) return;
+            string parent = c.transform.parent != null ? c.transform.parent.name : "";
+            string cname = c.name;
 
-                if (cname == "LightMaskCamera")
-                {
-                    if (s_Light != "game") KeepCameraOff(c);
-                }
-                else if (cname == "UICamera" && s_Ui && c.targetTexture == null && c.transform.parent != null)
-                {
-                    Camera owner = c.transform.parent.GetComponent<Camera>();
-                    if (owner == null || owner.targetTexture != null) continue;
-                    bool exists = false;
-                    for (int k = 0; k < s_UiFolds.Count; k++)
-                        if (s_UiFolds[k].Ui == c) { exists = true; break; }
-                    if (exists) continue;
-                    int added = c.cullingMask & ~owner.cullingMask;
-                    owner.cullingMask |= added;
-                    s_UiFolds.Add(new UiFold { Ui = c, Main = owner, AddedMask = added });
-                    if (c.enabled) c.enabled = false;
-                }
-                else if (s_Light != "game" && cname.StartsWith("AmplifyColor_", StringComparison.Ordinal) &&
-                         cname != "AmplifyColor_Dark" && c.cullingMask == 0 && c.targetTexture == null &&
-                         parent != "TransitionObj" && !parent.StartsWith("AimingEffectCore", StringComparison.Ordinal))
-                {
-                    KeepCameraOff(c);
-                }
-                else if (s_Aim && (cname == "MaskCamera" || cname == "AmplifyColor") &&
-                         parent.StartsWith("AimingEffectCore", StringComparison.Ordinal))
-                {
-                    KeepCameraOff(c);
-                }
-                else if (s_MaskCams && (cname == "ShadowInWaterMaskCamera" || cname == "ShadowInPlatformMaskCamera"))
-                {
-                    KeepCameraOff(c);
-                    if (c.targetTexture != null && !s_MaskTargets.Contains(c.targetTexture))
-                        s_MaskTargets.Add(c.targetTexture);
-                }
-                else if (s_MaskCams && cname == "PoisonGroundMaskCamera")
-                {
-                    if (s_PoisonCameraIds.Add(c.GetInstanceID()))
-                        s_PoisonCameras.Add(new TrackedCamera { Cam = c, WasEnabled = c.enabled });
-                }
-                else if (cname == "AmplifyColor_Dark" && s_Light != "game")
-                {
-                    AmplifyColorEffect effect = c.GetComponent<AmplifyColorEffect>();
-                    if (effect == null) continue;
-                    if (s_Light == "off")
-                    {
-                        DisableBehaviour(effect);
-                        if (c.enabled) KeepCameraOff(c);
-                    }
-                    else if (s_Light == "flat")
-                    {
-                        bool exists = false;
-                        for (int k = 0; k < s_FlatMasks.Count; k++)
-                            if (s_FlatMasks[k].Effect == effect) { exists = true; break; }
-                        if (!exists)
-                        {
-                            if (s_FlatTexture == null)
-                            {
-                                s_FlatTexture = new Texture2D(4, 4, TextureFormat.RGBA32, false);
-                                Color grey = new Color(s_Flat, s_Flat, s_Flat, s_Flat);
-                                Color[] pixels = new Color[16];
-                                for (int p = 0; p < 16; p++) pixels[p] = grey;
-                                s_FlatTexture.SetPixels(pixels);
-                                s_FlatTexture.Apply(false, true);
-                                s_FlatTexture.name = "RubLowFlatMask";
-                            }
-                            s_FlatMasks.Add(new FlatMask { Effect = effect, OriginalTexture = effect.MaskTexture });
-                            effect.MaskTexture = s_FlatTexture;
-                        }
-                    }
-                }
-            }
-            if (s_Light != "game")
+            if (cname == "LightMaskCamera")
             {
-                SwitchLightMaskCameraThrottle[] lts = Resources.FindObjectsOfTypeAll<SwitchLightMaskCameraThrottle>();
-                for (int i = 0; i < lts.Length; i++)
-                {
-                    SwitchLightMaskCameraThrottle t = lts[i];
-                    if (t != null && t.gameObject.scene.IsValid()) DisableBehaviour(t);
-                }
+                if (s_Config.Light != "game") KeepCameraOff(c, false);
             }
-            if (s_MaskCams)
+            else if (cname == "UICamera" && s_Config.Ui && c.targetTexture == null && c.transform.parent != null)
             {
-                PlagueRootMaskCameraThrottle[] mts = Resources.FindObjectsOfTypeAll<PlagueRootMaskCameraThrottle>();
-                for (int i = 0; i < mts.Length; i++)
+                Camera owner = c.transform.parent.GetComponent<Camera>();
+                if (owner == null || owner.targetTexture != null) return;
+                for (int k = 0; k < s_UiFolds.Count; k++)
+                    if (s_UiFolds[k].Ui == c) return;
+                int added = c.cullingMask & ~owner.cullingMask;
+                owner.cullingMask |= added;
+                s_UiFolds.Add(new UiFold { Ui = c, Main = owner, AddedMask = added });
+                if (c.enabled) c.enabled = false;
+            }
+            else if (s_Config.Light != "game" && cname.StartsWith("AmplifyColor_", StringComparison.Ordinal) &&
+                     cname != "AmplifyColor_Dark" && c.cullingMask == 0 && c.targetTexture == null &&
+                     parent != "TransitionObj" && !parent.StartsWith("AimingEffectCore", StringComparison.Ordinal))
+            {
+                KeepCameraOff(c, false);
+            }
+            else if (s_Config.Aim && (cname == "MaskCamera" || cname == "AmplifyColor") &&
+                     parent.StartsWith("AimingEffectCore", StringComparison.Ordinal))
+            {
+                KeepCameraOff(c, true);
+            }
+            else if (s_Config.MaskCams && (cname == "ShadowInWaterMaskCamera" || cname == "ShadowInPlatformMaskCamera"))
+            {
+                KeepCameraOff(c, false);
+                if (c.targetTexture != null && !s_MaskTargets.Contains(c.targetTexture))
+                    s_MaskTargets.Add(c.targetTexture);
+            }
+            else if (s_Config.MaskCams && cname == "PoisonGroundMaskCamera")
+            {
+                // Managed PlagueRootMaskCameraThrottle cameras are driven through VitaSwitchCuts.MaskThrottleEntry
+                // (preserving hasContent). Only track unmanaged PoisonGroundMaskCameras here as a fallback.
+                int id = c.GetInstanceID();
+                if (!VitaSwitchCuts.IsMaskThrottleManaged(id) && s_PoisonCameraIds.Add(id))
+                    s_PoisonCameras.Add(new TrackedCamera { Cam = c, Id = id, WasEnabled = c.enabled, IsAimGate = false });
+            }
+            else if (cname == "AmplifyColor_Dark" && s_Config.Light != "game")
+            {
+                AmplifyColorEffect effect = c.GetComponent<AmplifyColorEffect>();
+                if (effect == null) return;
+                if (s_Config.Light == "off")
                 {
-                    PlagueRootMaskCameraThrottle t = mts[i];
-                    if (t != null && t.gameObject.scene.IsValid()) DisableBehaviour(t);
+                    DisableBehaviour(effect);
+                    if (c.enabled) KeepCameraOff(c, false);
+                }
+                else if (s_Config.Light == "flat")
+                {
+                    for (int k = 0; k < s_FlatMasks.Count; k++)
+                        if (s_FlatMasks[k].Effect == effect) return;
+                    if (s_FlatTexture == null)
+                    {
+                        s_FlatTexture = new Texture2D(4, 4, TextureFormat.RGBA32, false);
+                        Color grey = new Color(s_Flat, s_Flat, s_Flat, s_Flat);
+                        Color[] pixels = new Color[16];
+                        for (int p = 0; p < 16; p++) pixels[p] = grey;
+                        s_FlatTexture.SetPixels(pixels);
+                        s_FlatTexture.Apply(false, true);
+                        s_FlatTexture.name = "RubLowFlatMask";
+                    }
+                    s_FlatMasks.Add(new FlatMask { Effect = effect, OriginalTexture = effect.MaskTexture });
+                    effect.MaskTexture = s_FlatTexture;
                 }
             }
         }
 
-        static void Reassert()
+        static void ScanCameras(bool includeInactive)
         {
-            for (int i = 0; i < s_OffRenderers.Count; i++)
-                if (s_OffRenderers[i] != null && s_OffRenderers[i].enabled) s_OffRenderers[i].enabled = false;
-            for (int i = 0; i < s_OffBehaviours.Count; i++)
-                if (s_OffBehaviours[i] != null && s_OffBehaviours[i].enabled) s_OffBehaviours[i].enabled = false;
-            for (int i = 0; i < s_StoppedPs.Count; i++)
-                if (s_StoppedPs[i].Renderer != null && s_StoppedPs[i].Renderer.enabled) s_StoppedPs[i].Renderer.enabled = false;
+            if (s_Config.Light == "game" && !s_Config.Ui && !s_Config.Aim && !s_Config.MaskCams) return;
+            if (includeInactive)
+            {
+                Camera[] cams = Resources.FindObjectsOfTypeAll<Camera>();
+                for (int i = 0; i < cams.Length; i++)
+                    InspectCamera(cams[i]);
+            }
+            else
+            {
+                int n = Camera.GetAllCameras(s_ActiveCamBuf);
+                for (int i = 0; i < n; i++)
+                {
+                    InspectCamera(s_ActiveCamBuf[i]);
+                    s_ActiveCamBuf[i] = null;
+                }
+            }
         }
 
         static void KeepCameras()
@@ -751,7 +868,11 @@ namespace RubCompat
             for (int i = s_OffCameras.Count - 1; i >= 0; i--)
             {
                 Camera c = s_OffCameras[i].Cam;
-                if (c == null) s_OffCameras.RemoveAt(i);
+                if (c == null)
+                {
+                    s_OffCameraIds.Remove(s_OffCameras[i].Id);
+                    s_OffCameras.RemoveAt(i);
+                }
                 else if (c.enabled) c.enabled = false;
             }
             for (int i = s_UiFolds.Count - 1; i >= 0; i--)
@@ -761,29 +882,55 @@ namespace RubCompat
                 if (f.Ui.enabled) f.Ui.enabled = false;
                 if ((f.Main.cullingMask & f.AddedMask) != f.AddedMask) f.Main.cullingMask |= f.AddedMask;
             }
-            bool drawPoison = (Time.frameCount % PoisonEvery) == 0;
-            for (int i = s_PoisonCameras.Count - 1; i >= 0; i--)
+            if (s_PoisonCameras.Count > 0)
             {
-                Camera c = s_PoisonCameras[i].Cam;
-                if (c == null) s_PoisonCameras.RemoveAt(i);
-                else if (c.enabled != drawPoison && c.gameObject.activeInHierarchy) c.enabled = drawPoison;
+                bool drawPoison = (Time.frameCount % PoisonEvery) == 0;
+                for (int i = s_PoisonCameras.Count - 1; i >= 0; i--)
+                {
+                    TrackedCamera tc = s_PoisonCameras[i];
+                    if (tc.Cam == null || VitaSwitchCuts.IsMaskThrottleManaged(tc.Id))
+                    {
+                        s_PoisonCameraIds.Remove(tc.Id);
+                        s_PoisonCameras.RemoveAt(i);
+                    }
+                    else if (tc.Cam.enabled != drawPoison && tc.Cam.gameObject.activeInHierarchy)
+                    {
+                        tc.Cam.enabled = drawPoison;
+                    }
+                }
             }
         }
 
         static void RevertLow()
         {
+            VitaSwitchCuts.LowForceLightMaskOff = false;
+            VitaSwitchCuts.LowDisableShadowMasks = false;
+            VitaSwitchCuts.LowPoisonMaskEvery = 0;
+
             for (int i = 0; i < s_OffRenderers.Count; i++)
-                if (s_OffRenderers[i] != null) s_OffRenderers[i].enabled = true;
+            {
+                Renderer r = s_OffRenderers[i].Renderer;
+                if (r != null && ShouldRestoreOnRevert(true, r.enabled, r.gameObject.activeInHierarchy))
+                    r.enabled = true;
+            }
             s_OffRenderers.Clear();
             s_OffRendererIds.Clear();
 
             for (int i = 0; i < s_OffBehaviours.Count; i++)
-                if (s_OffBehaviours[i] != null) s_OffBehaviours[i].enabled = true;
+            {
+                Behaviour b = s_OffBehaviours[i].Behaviour;
+                if (b != null && ShouldRestoreOnRevert(true, b.enabled, b.gameObject.activeInHierarchy))
+                    b.enabled = true;
+            }
             s_OffBehaviours.Clear();
             s_OffBehaviourIds.Clear();
 
             for (int i = 0; i < s_OffCameras.Count; i++)
-                if (s_OffCameras[i].Cam != null && s_OffCameras[i].WasEnabled) s_OffCameras[i].Cam.enabled = true;
+            {
+                TrackedCamera tc = s_OffCameras[i];
+                if (tc.Cam != null && !tc.IsAimGate && tc.WasEnabled)
+                    tc.Cam.enabled = true;
+            }
             s_OffCameras.Clear();
             s_OffCameraIds.Clear();
 
@@ -822,7 +969,8 @@ namespace RubCompat
             for (int i = 0; i < s_StoppedPs.Count; i++)
             {
                 StoppedPs s = s_StoppedPs[i];
-                if (s.Renderer != null) s.Renderer.enabled = true;
+                if (s.Renderer != null && ShouldRestoreOnRevert(true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy))
+                    s.Renderer.enabled = true;
                 if (s.Ps != null && s.WasPlaying && s.Ps.gameObject.activeInHierarchy) s.Ps.Play(false);
             }
             s_StoppedPs.Clear();
@@ -890,6 +1038,7 @@ namespace RubCompat
             {
                 RevertLow();
                 ParsePreset(on ? s_AbOnPreset : "off");
+                SyncSwitchThrottleFlags();
                 if (on && !s_Suspended) ScanAll(true);
             }
             if (doCos)
@@ -912,11 +1061,12 @@ namespace RubCompat
                     if (!IsTitleSceneLoaded())
                     {
                         s_Suspended = false;
-                        if (s_PartsText != "off") ScheduleLoadScans();
+                        SyncSwitchThrottleFlags();
+                        if (s_Config.PartsText != "off") ScheduleLoadScans();
                     }
                 }
             }
-            else if (s_PartsText != "off")
+            else if (s_Config.PartsText != "off")
             {
                 bool due = false;
                 for (int i = s_DueFrames.Count - 1; i >= 0; i--)
@@ -944,8 +1094,8 @@ namespace RubCompat
                 else if (frame >= s_NextPeriodicFrame)
                 {
                     s_NextPeriodicFrame = frame + 120;
-                    ScanCameras();
-                    Reassert();
+                    ScanCameras(false);
+                    RelinquishGameReenabled();
                 }
             }
 
