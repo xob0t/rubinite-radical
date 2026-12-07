@@ -35,87 +35,140 @@ namespace RubCompat
             public string name;
             public double length;
             public double frameRate = 60.0;
-            public string archive;   // single indexed .rvid file (preferred)
-            public string[] stills;  // legacy loose .jpg paths
+            public string archive;      // single indexed .rvid file (preferred)
+            public bool archiveFailed;  // cached open/validation failure so we don't retry every frame
+            public string[] stills;     // legacy loose .jpg paths
         }
 
         // Streams JPEG frames out of one indexed .rvid archive (magic "RVID", uint32 count, count * (offset, size)).
-        // Keeps one FileStream open while its VideoPlayer is playing so dense playback (~12 fps) avoids per-frame
-        // open/close syscalls while using only a few KiB of RAM for the offset table.
+        // Keeps one FileStream and one bounded reusable byte buffer while its VideoPlayer is playing so dense playback
+        // (~12 fps) avoids per-frame open/close syscalls and per-still JPEG allocations.
         internal sealed class ArchiveReader : IDisposable
         {
+            const int MaxFrameCount = 100000;
+            const int MaxFrameBytes = 4 * 1024 * 1024;
+
             FileStream m_Stream;
-            int[] m_Offsets;
+            uint[] m_Offsets;
             int[] m_Sizes;
+            byte[] m_Buffer;
+            int m_PrevLength;
 
             public int Count { get { return m_Offsets != null ? m_Offsets.Length : 0; } }
 
             public static ArchiveReader Open(string path)
             {
-                var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                FileStream fs = null;
                 try
                 {
-                    byte[] hdr = ReadExact(fs, 8);
-                    if (hdr == null || hdr[0] != (byte)'R' || hdr[1] != (byte)'V' || hdr[2] != (byte)'I' || hdr[3] != (byte)'D')
+                    fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    long fileLen = fs.Length;
+                    if (fileLen < 8)
                     {
                         fs.Dispose();
-                        Debug.LogWarning("RubVideo: invalid RVID header in " + path);
+                        Debug.LogWarning("RubVideo: truncated RVID header in " + path);
                         return null;
                     }
-                    int count = ReadInt32LE(hdr, 4);
-                    if (count <= 0 || count > 100000)
+                    var hdr = new byte[8];
+                    if (!ReadExact(fs, hdr, 8))
                     {
                         fs.Dispose();
+                        Debug.LogWarning("RubVideo: failed reading RVID header in " + path);
                         return null;
                     }
-                    byte[] table = ReadExact(fs, count * 8);
-                    if (table == null)
+                    if (hdr[0] != (byte)'R' || hdr[1] != (byte)'V' || hdr[2] != (byte)'I' || hdr[3] != (byte)'D')
                     {
                         fs.Dispose();
+                        Debug.LogWarning("RubVideo: invalid RVID magic in " + path);
                         return null;
                     }
-                    var offsets = new int[count];
+                    uint rawCount = ReadUInt32LE(hdr, 4);
+                    if (rawCount == 0 || rawCount > MaxFrameCount)
+                    {
+                        fs.Dispose();
+                        Debug.LogWarning("RubVideo: invalid RVID frame count " + rawCount + " in " + path);
+                        return null;
+                    }
+                    int count = (int)rawCount;
+                    long payloadStart = 8L + (long)count * 8L;
+                    if (payloadStart > fileLen)
+                    {
+                        fs.Dispose();
+                        Debug.LogWarning("RubVideo: truncated RVID index in " + path);
+                        return null;
+                    }
+                    var table = new byte[count * 8];
+                    if (!ReadExact(fs, table, table.Length))
+                    {
+                        fs.Dispose();
+                        Debug.LogWarning("RubVideo: failed reading RVID index in " + path);
+                        return null;
+                    }
+                    var offsets = new uint[count];
                     var sizes = new int[count];
+                    int maxSize = 0;
                     for (int i = 0; i < count; i++)
                     {
-                        offsets[i] = ReadInt32LE(table, i * 8);
-                        sizes[i] = ReadInt32LE(table, i * 8 + 4);
+                        uint off = ReadUInt32LE(table, i * 8);
+                        uint sz = ReadUInt32LE(table, i * 8 + 4);
+                        if (sz == 0 || sz > MaxFrameBytes || (long)off < payloadStart || (long)off + (long)sz > fileLen)
+                        {
+                            fs.Dispose();
+                            Debug.LogWarning("RubVideo: invalid RVID entry " + i + " (off=" + off + " size=" + sz +
+                                             " len=" + fileLen + ") in " + path);
+                            return null;
+                        }
+                        offsets[i] = off;
+                        sizes[i] = (int)sz;
+                        if ((int)sz > maxSize) maxSize = (int)sz;
                     }
-                    return new ArchiveReader { m_Stream = fs, m_Offsets = offsets, m_Sizes = sizes };
+                    return new ArchiveReader {
+                        m_Stream = fs, m_Offsets = offsets, m_Sizes = sizes, m_Buffer = new byte[maxSize] };
                 }
                 catch (Exception e)
                 {
-                    fs.Dispose();
+                    if (fs != null) fs.Dispose();
                     Debug.LogWarning("RubVideo: " + e.Message);
                     return null;
                 }
             }
 
+            // Reads frame `index` into the archive's single bounded reusable buffer. Because RubCompat compiles with
+            // C# 5 (csc -langversion:5), ReadOnlySpan<byte> is unavailable; zeroing any tail left by a larger previous
+            // frame ensures ImageConversion.LoadImage(tex, byte[], true) stops at the frame's EOI and never reads stale
+            // bytes from earlier frames, with zero per-still heap allocations.
             public byte[] ReadFrame(int index)
             {
-                if (m_Stream == null || index < 0 || index >= m_Offsets.Length) return null;
+                if (m_Stream == null || m_Buffer == null || index < 0 || index >= m_Offsets.Length) return null;
                 int size = m_Sizes[index];
-                if (size <= 0) return null;
+                if (size <= 0 || size > m_Buffer.Length) return null;
                 m_Stream.Seek(m_Offsets[index], SeekOrigin.Begin);
-                return ReadExact(m_Stream, size);
+                if (!ReadExact(m_Stream, m_Buffer, size))
+                {
+                    if (m_PrevLength > 0) Array.Clear(m_Buffer, 0, m_PrevLength);
+                    m_PrevLength = 0;
+                    return null;
+                }
+                if (m_PrevLength > size) Array.Clear(m_Buffer, size, m_PrevLength - size);
+                m_PrevLength = size;
+                return m_Buffer;
             }
 
-            static int ReadInt32LE(byte[] b, int o)
+            static uint ReadUInt32LE(byte[] b, int o)
             {
-                return b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
+                return (uint)b[o] | ((uint)b[o + 1] << 8) | ((uint)b[o + 2] << 16) | ((uint)b[o + 3] << 24);
             }
 
-            static byte[] ReadExact(Stream s, int count)
+            static bool ReadExact(Stream s, byte[] buf, int count)
             {
-                var buf = new byte[count];
                 int got = 0;
                 while (got < count)
                 {
                     int n = s.Read(buf, got, count - got);
-                    if (n <= 0) return null;
+                    if (n <= 0) return false;
                     got += n;
                 }
-                return buf;
+                return true;
             }
 
             public void Dispose()
@@ -123,6 +176,8 @@ namespace RubCompat
                 if (m_Stream != null) { m_Stream.Dispose(); m_Stream = null; }
                 m_Offsets = null;
                 m_Sizes = null;
+                m_Buffer = null;
+                m_PrevLength = 0;
             }
         }
 
@@ -374,13 +429,14 @@ namespace RubCompat
             int count = 0;
             if (clip.archive != null)
             {
+                if (clip.archiveFailed) return;
                 if (s.archive == null || s.archiveClip != clip.name)
                 {
                     CloseArchive(s);
                     s.archive = ArchiveReader.Open(System.IO.Path.Combine(s_Folder, clip.archive));
                     s.archiveClip = clip.name;
+                    if (s.archive == null) { clip.archiveFailed = true; return; }
                 }
-                if (s.archive == null) return;
                 count = s.archive.Count;
             }
             else
@@ -400,7 +456,7 @@ namespace RubCompat
                                              : File.ReadAllBytes(System.IO.Path.Combine(s_Folder, clip.stills[index]));
             }
             catch (Exception e) { Debug.LogWarning("RubVideo: " + e.Message); return; }
-            if (bytes == null) return;
+            if (bytes == null || bytes.Length == 0) return;
             // One texture a player: each still decodes into it in place (the old picture's GPU texture goes as the new
             // one is made), and markNonReadable drops the decoded CPU copy once it is uploaded.
             bool fresh = s.texture == null;

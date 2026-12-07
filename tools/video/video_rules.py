@@ -173,14 +173,31 @@ def pack_rvid(frame_paths, out_path):
     return count
 
 
+def fps_expr(step):
+    """Exact rational/integer fps string for ffmpeg when 1/step is an integer (e.g. 12 for 1/12)."""
+    rate = 1.0 / step
+    nearest = round(rate)
+    if nearest > 0 and abs(rate - nearest) < 1e-4:
+        return str(nearest)
+    return f"1/{step}"
+
+
+def remove_clip_outputs(out_dir, clip_name):
+    """Removes any previous .rvid archive or legacy loose-still folder for a clip."""
+    stem = safe(clip_name)
+    legacy_folder = out_dir / stem
+    if legacy_folder.is_dir():
+        shutil.rmtree(legacy_folder)
+    archive = out_dir / f"{stem}.rvid"
+    if archive.exists():
+        archive.unlink()
+
+
 def extract_frames(data_dir, clip, out_dir, step, width, quality, ffmpeg):
     """The clip's stills at 0, step, 2*step... seconds, packed into <clip>.rvid; returns (length, [archive], count)."""
     length = clip["frameCount"] / clip["frameRate"] if clip["frameRate"] > 0 else 0.0
     stem = safe(clip["name"])
-    # Clean up any legacy loose-JPEG folder from an earlier build so staging doesn't pick it up.
-    legacy_folder = out_dir / stem
-    if legacy_folder.is_dir():
-        shutil.rmtree(legacy_folder)
+    remove_clip_outputs(out_dir, clip["name"])
     archive = out_dir / f"{stem}.rvid"
     with open(data_dir / clip["source"], "rb") as src:
         src.seek(clip["offset"])
@@ -191,15 +208,14 @@ def extract_frames(data_dir, clip, out_dir, step, width, quality, ffmpeg):
         movie.write_bytes(data)
         frames_dir = tmp_path / "frames"
         frames_dir.mkdir()
-        # fps=1/step keeps the frame shown at each step boundary (round down), so still i stands for [i*step, ...).
+        # start_time=0:round=up maps pts=0 to still 0 and each still i to the latest source frame at or before i*step
+        # (round=down shifted still 0 forward to ~step, e.g. frame 4/5 at 60 fps).
         cmd = [ffmpeg, "-v", "error", "-y", "-i", str(movie), "-vf",
-               f"fps=1/{step}:round=down,scale={width}:-2:flags=area", "-q:v", str(quality),
+               f"fps={fps_expr(step)}:start_time=0:round=up,scale={width}:-2:flags=area", "-q:v", str(quality),
                str(frames_dir / "%05d.jpg")]
         subprocess.run(cmd, check=True)
         jpgs = sorted(frames_dir.glob("*.jpg"))
         if not jpgs:
-            if archive.exists():
-                archive.unlink()
             return length, [], 0
         count = pack_rvid(jpgs, archive)
     return length, [archive.name], count
@@ -264,7 +280,10 @@ def export(game, out, step=DEFAULT_STEP, width=DEFAULT_WIDTH, quality=DEFAULT_QU
             try:
                 length, stills, still_count = extract_frames(data_dir, clip, out, step, width, quality, ffmpeg)
             except Exception as e:  # noqa: BLE001 - a clip without stills still keeps its timing
+                remove_clip_outputs(out, clip["name"])
                 problems.append(f"{clip['name']}: no stills ({type(e).__name__}: {e})")
+        else:
+            remove_clip_outputs(out, clip["name"])
         table["clips"][clip["name"]] = {"length": length, "frameRate": clip["frameRate"],
                                         "frameCount": clip["frameCount"], "width": clip["width"],
                                         "height": clip["height"], "stills": stills, "stillCount": still_count}

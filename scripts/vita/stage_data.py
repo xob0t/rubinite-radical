@@ -623,14 +623,34 @@ def sprite_skins(given):
 def video_stills(given):
     """(file, name in the data) for the VideoPlayer stand-in's table and stills: `given`, else work/video (made by
     recovered/build.py's package stage); empty, with a note, when there is no table (the players then have no clip
-    lengths and draw nothing)."""
+    lengths and draw nothing). Stages only videos.tsv and the still/archive paths its clip records reference so stale
+    outputs from earlier or failed exports are never staged."""
     folder = Path(given) if given else port_build.locate.WORK / "video"
-    if not (folder / "videos.tsv").is_file():
+    tsv_path = folder / "videos.tsv"
+    if not tsv_path.is_file():
         print(f"no videos.tsv in {folder} (recovered/build.py makes it): VideoPlayers have no clip lengths and draw "
               "nothing")
         return []
-    return [(f.resolve(strict=True), f"{VIDEO_STILLS_NAME}/{f.relative_to(folder).as_posix()}")
-            for f in sorted(folder.rglob("*")) if f.is_file() and f.suffix in (".tsv", ".jpg", ".rvid")]
+    root = folder.resolve(strict=True)
+    referenced = set()
+    for line in tsv_path.read_text(encoding="utf-8").splitlines():
+        fields = line.split("\t")
+        if len(fields) >= 4 and fields[0] == "clip" and fields[3]:
+            for rel in fields[3].split(","):
+                rel = rel.strip()
+                if rel:
+                    referenced.add(rel)
+    out = [(tsv_path.resolve(strict=True), f"{VIDEO_STILLS_NAME}/videos.tsv")]
+    for rel in sorted(referenced):
+        target = (root / rel).resolve()
+        try:
+            rel_posix = target.relative_to(root).as_posix()
+        except ValueError:
+            sys.exit(f"videos.tsv references a path outside {folder}: {rel}")
+        if not target.is_file():
+            sys.exit(f"videos.tsv references missing still/archive: {target}")
+        out.append((target, f"{VIDEO_STILLS_NAME}/{rel_posix}"))
+    return out
 
 
 def clip_bank_file(clip):
