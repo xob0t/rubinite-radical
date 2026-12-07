@@ -177,7 +177,10 @@
           "UnityEngine.VideoModule.dll",
           "UnityEngine.ImageConversionModule.dll",
           "UnityEngine.InputLegacyModule.dll",
-          "UnityEngine.AnimationModule.dll"
+          "UnityEngine.AnimationModule.dll",
+          "UnityEngine.UIModule.dll",
+          "UnityEngine.UI.dll",
+          "InControl.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -234,6 +237,7 @@
         "RubiniteFixes",
         "VideoRedirect",
         "VitaInput",
+        "VitaPerf",
         "VitaSwitchCuts"
       ],
       "forbid": [
@@ -294,7 +298,8 @@
     {
       "name": "UniTask",
       "passes": [
-        "RubiniteFixes"
+        "RubiniteFixes",
+        "VitaPerf"
       ]
     },
     {
