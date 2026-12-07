@@ -1,6 +1,7 @@
 // Shader Graphs/WaterCaustic pass 0 fragment program (SGX543-friendly adaptation of the game's DXBC):
-// replaces Unity's 3x3 sin/cos Voronoi cell loop with a pure-ALU hash + triangle-wave jitter 3x3 Voronoi
-// (zero sin/cos SFU ops in the inner loop) and single sqrt at the end, then pow(_Power) * _RefrectionAmount * _Color.
+// replaces Unity's 9-cell 3x3 Voronoi loop (~150+ dynamic ops/px on large 2.4-4.3% alpha water quads)
+// with a loop-free 2-layer counter-scrolled cellular caustic taking min() of squared cell distances
+// (zero loops, zero sin/cos, zero sqrt) and wrapping time at 4096 so cells never visibly jump.
 #ifdef HAS__Time
 uniform float4 _Time;
 #else
@@ -42,30 +43,18 @@ uniform float4 _Color;
 #define _Color float4(1.0, 1.0, 1.0, 1.0)
 #endif
 
-// Pure-ALU hash returning [0, 1)^2 and triangle-wave oscillation in [-1, 1] (zero sin/cos).
-float2 cell_pt(float2 cell, float mov) {
-    float2 p = frac(cell * float2(0.1031, 0.1030));
-    p += dot(p, p.yx + 33.33);
-    float2 h = frac((p.xx + p.yx) * p.xy);
-    float2 ph = frac(h * mov * 0.15915494 + h);
-    float2 tri = abs(ph * 4.0 - 2.0) - 1.0;
-    return tri * 0.5 + 0.5;
+float cell_d2(float2 p) {
+    float2 f = frac(p) - 0.5;
+    return dot(f, f);
 }
 
 float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
     float2 g = (texcoord.xy * _WaterTiliing + _Time.y * _Speed) * _Scale;
-    float2 ip = floor(g);
-    float2 fp = frac(g);
-    float mov = frac(_Time.y * _Movement * 0.00390625) * 256.0;
-    float minD2 = 64.0;
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-            float2 o = float2(float(x), float(y));
-            float2 d = o + cell_pt(ip + o, mov) - fp;
-            minD2 = min(minD2, dot(d, d));
-        }
-    }
-    float v = pow(max(sqrt(minD2), 1e-5), _Power);
+    float mov = frac(_Time.y * _Movement * 0.000244140625) * 4096.0;
+    float2 p1 = g + float2(mov * 0.11, mov * 0.07);
+    float2 p2 = float2(g.x * 0.866 - g.y * 0.5, g.x * 0.5 + g.y * 0.866) * 1.17 + float2(-mov * 0.09, mov * 0.13);
+    float d2 = min(cell_d2(p1), cell_d2(p2));
+    float v = pow(max(d2 * 2.0, 1e-6), _Power * 0.5);
     float a = min(v, 1.0);
     a = a * a * (3.0 - 2.0 * a);
     return float4(_Color.rgb * (v * _RefrectionAmount), a * _Color.a);

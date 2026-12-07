@@ -1,6 +1,7 @@
 // Shader Graphs/SaveSlot_FrameEffect_NGPlus pass 0 fragment program (SGX543-friendly adaptation of DXBC):
-// procedural pixel-art flame for NG+ save slot frames, with 3-octave periodic pure-ALU value noise,
-// alpha clip at 0.5, optional UNITY_UI_CLIP_RECT, and premultiplied UI output.
+// procedural pixel-art flame for NG+ save slot frames, with 2-octave periodic pure-ALU value noise,
+// branchless lin_to_srgb (hoisted to GXP secondary program by SceShaccCg), alpha clip at 0.5,
+// optional UNITY_UI_CLIP_RECT, and premultiplied UI output.
 #ifdef HAS__Time
 uniform float4 _Time;
 #else
@@ -107,9 +108,7 @@ float vnoise(float2 p) {
 float3 lin_to_srgb(float3 c) {
     float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
     float3 lo = c * 12.92321;
-    return float3(c.x <= 0.003131 ? lo.x : hi.x,
-                  c.y <= 0.003131 ? lo.y : hi.y,
-                  c.z <= 0.003131 ? lo.z : hi.z);
+    return lerp(lo, hi, step(float3(0.003131, 0.003131, 0.003131), c));
 }
 
 float4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, float4 color : COLOR0) : COLOR {
@@ -135,7 +134,7 @@ float4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, 
     float tx = frac(_Time.y * _Speed * 8.5 * 0.00390625) * 256.0;
     float ty = frac(t * -4.25 * 0.00390625) * 256.0;
     float2 np8 = uv * _NoiseScale * 8.5 + float2(tx, ty);
-    float n = vnoise(np8) * 0.5 + vnoise(np8 * 2.0) * 0.25 + vnoise(np8 * 4.0) * 0.125;
+    float n = vnoise(np8) * 0.55 + vnoise(np8 * 2.0) * 0.30;
     float dist = (n - 0.8) * _DistortionStrength * pow(max(uv.y, 0.0001), _FireBottomOffset);
 
     float2 p = float2(uv.x, uv.y * _YStretch + dist);
@@ -153,7 +152,7 @@ float4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, 
     float cw = max(abs(ddx(cl)) + abs(ddy(cl)), 0.0001);
     float cmask = saturate((1.0 - cl) / cw);
 
-    float fadeTop = 1.0 - pow(max(uv0.y, 0.0001), 3.03);
+    float fadeTop = 1.0 - uv0.y * uv0.y * uv0.y;
     float alpha = emask * cmask * fadeTop;
     if (alpha < 0.5) discard;
 

@@ -20,9 +20,7 @@ uniform float2 _Offset;
 float3 lin_to_srgb(float3 c) {
     float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
     float3 lo = c * 12.92321;
-    return float3(c.x <= 0.003131 ? lo.x : hi.x,
-                  c.y <= 0.003131 ? lo.y : hi.y,
-                  c.z <= 0.003131 ? lo.z : hi.z);
+    return lerp(lo, hi, step(float3(0.003131, 0.003131, 0.003131), c));
 }
 
 float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {

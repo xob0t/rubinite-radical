@@ -1,6 +1,7 @@
 // UI/Fire fragment program (adapted from the game's DXBC for SGX543): procedural pixelized UI
-// flame with 3-octave periodic pure-ALU value noise, ellipse + circle SDF mask, 3-band brightness
-// quantization, linear-to-sRGB _Color, and optional UNITY_UI_CLIP_RECT / UNITY_UI_ALPHACLIP.
+// flame with 2-octave periodic pure-ALU value noise, vertex-computed screenPhase, branchless
+// linear-to-sRGB _Color (hoisted into the GXP secondary program by SceShaccCg; DXBC VS does not
+// reflect material uniforms), and optional UNITY_UI_CLIP_RECT / UNITY_UI_ALPHACLIP.
 #ifdef HAS__Time
 uniform float4 _Time;
 #else
@@ -94,13 +95,11 @@ float3 lin_to_srgb(float3 c) {
     float3 cm = max(c, float3(0.0, 0.0, 0.0));
     float3 hi = pow(max(cm, float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
     float3 lo = c * 12.92;
-    return float3(c.x <= 0.003131 ? lo.x : hi.x,
-                  c.y <= 0.003131 ? lo.y : hi.y,
-                  c.z <= 0.003131 ? lo.z : hi.z);
+    return lerp(lo, hi, step(float3(0.003131, 0.003131, 0.003131), c));
 }
 
 float4 main(float4 color : COLOR0, float2 uv0 : TEXCOORD0, float4 worldPos : TEXCOORD1,
-            float4 screenPos : TEXCOORD2) : COLOR {
+            float screenPhase : TEXCOORD2) : COLOR {
     float2 invScale = 1.0 / max(_Scale, float2(0.0001, 0.0001));
     float2 baseOff = (invScale - 1.0) * float2(-0.5, 2.0) + _Offset;
     float2 uv = uv0 * invScale + baseOff;
@@ -112,13 +111,11 @@ float4 main(float4 color : COLOR0, float2 uv0 : TEXCOORD0, float4 worldPos : TEX
     float cs = cos(rad);
     uv = float2(c.x * cs + c.y * s, -c.x * s + c.y * cs) + float2(0.5, 0.5);
 
-    float2 sp = screenPos.xy / max(abs(screenPos.w), 1e-5);
-    float screenPhase = ((sp.x + sp.y) * 1.111111 - 0.66) * 0.8;
     float t = screenPhase + color.x + _Seed + _Time.y;
     float tx = frac(_Time.y * -4.25 * 0.00390625) * 256.0;
     float ty = frac(t * -4.25 * 0.00390625) * 256.0;
     float2 np8 = uv * _NoiseScale * 8.5 + float2(tx, ty);
-    float n = vnoise(np8) * 0.5 + vnoise(np8 * 2.0) * 0.25 + vnoise(np8 * 4.0) * 0.125;
+    float n = vnoise(np8) * 0.55 + vnoise(np8 * 2.0) * 0.30;
     float dist = (n - 0.8) * _DistortionStrength * pow(max(uv.y, 0.0001), _FireBottomOffset);
 
     float2 p = float2(uv.x, uv.y * _YStretch + dist);
