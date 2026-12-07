@@ -1,19 +1,20 @@
-// Hidden/Amplify Color/MaskBlend, passes 18 and 20 (Mobile quality, Gamma, blended LUT cache
-// _RgbBlendCacheTex, uninverted _MaskTex.r; matches the game's DXBC).
+// Hidden/Amplify Color/MaskBlend, passes 0, 2, 18 and 20 (SGX543MP4+ Mobile LUT, Gamma,
+// blended LUT cache _RgbBlendCacheTex, uninverted _MaskTex.r): single-tap nearest blue slice
+// in half precision.
 uniform sampler2D _MainTex;
 uniform sampler2D _MaskTex;
 uniform sampler2D _RgbBlendCacheTex;
 #ifdef HAS__Exposure
-uniform float _Exposure;
+uniform half _Exposure;
 #else
-#define _Exposure 1.0
+#define _Exposure half(1.0)
 #endif
-float4 main(float4 texcoord : TEXCOORD0) : COLOR {
-    float mask = tex2D(_MaskTex, texcoord.zw).r;
-    float4 c = tex2D(_MainTex, texcoord.xy);
-    float3 s = min(c.rgb * _Exposure, float3(0.999, 0.999, 0.999));
-    float2 uv = float2(s.r * (31.0 / 1024.0) + 0.5 / 1024.0, s.g * (31.0 / 32.0) + 0.5 / 32.0);
-    uv.x += floor(s.b * 31.0 + 0.5) * (32.0 / 1024.0);
-    float3 graded = tex2D(_RgbBlendCacheTex, uv).rgb;
-    return float4(s + mask * (graded - s), c.a);
+half4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    half mask = (half)tex2D(_MaskTex, texcoord.zw).r;
+    half4 c = (half4)tex2D(_MainTex, texcoord.xy);
+    half3 s = min(c.rgb * _Exposure, half3(0.999, 0.999, 0.999));
+    float2 uv = float2(float(s.r) * (31.0 / 1024.0) + 0.5 / 1024.0, float(s.g) * (31.0 / 32.0) + 0.5 / 32.0);
+    uv.x += floor(float(s.b) * 31.0 + 0.5) * (32.0 / 1024.0);
+    half3 graded = (half3)tex2D(_RgbBlendCacheTex, uv).rgb;
+    return half4(s + mask * (graded - s), c.a);
 }
