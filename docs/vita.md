@@ -402,6 +402,20 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 *(Fixed-size `1920x1080` `D32_SFloat_S8_UInt` assets not owned by `RenderTextureResizeWithScreen` — such as Fog/Poison scene masks — are scaled and converted by the same scene-load pass; any already-created RT recreated on Vita is immediately cleared via `GL.Clear`.)*
 
+## Vita Render cuts (`ShareGrass`)
+
+`recovered/passes/VitaRenderCuts.cs` and `recovered/compat/VitaRenderCuts.cs` port `ShareGrass` from `xob0t/rubinite-vita`'s `Render.cs` (MIT, attributed in `THIRD_PARTY_NOTICES`; `RUBINITE_GRASS_SHARE=1` on Vita, `0` on PC):
+
+- **`RUBINITE_GRASS_SHARE=1` (Vita) / `0` (PC):** after `SceneTransition` unloads, collapses per-sprite `2DxFX/Standard/GrassFX` materials with identical `(Heat, _Alpha, Speed, renderQueue, shaderKeywords)` into shared canonical materials (`176 -> 3` in `BeastLevel`), re-registers unmanaged active grass blades with `_2dxFX_GrassFXManager` (recovering from `SceneTransition` unloading the manager created during additive load), and triggers `_2dxFX_GrassFXManager.RebuildPrimary()` via a zero-reflection Cecil hook (`Material::SetFloatImpl_Injected`: `10,600,699 -> 371,147` on `BeastLevel`, `-96.5%`). 100% pixel-identical; restores originals on A/B OFF.
+- **Skipped `Render.cs` cuts:** `StaticAbove` (superseded by Radical `#339` static sprite caching/batching; `Transform.hasChanged` always returns `true` in Radical), `LayoutFilter` (Radical does not fire `RectTransform.reapplyDrivenProperties`), and `DarkFold` (superseded by Radical's zero-copy `screen_accum` handoff and O(1) `culling_mask == 0` skip).
+
+### Real PS Vita console A-B-B-A (`radical` `94bf73e` + `rubinite-radical` `f062c45`, `444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, `RADICAL_GAME_GRAPHIC_QUALITY=low`, `RADICAL_GAME_RENDER_AB=grass:10`, balanced `(seg0+seg3)/2` vs `(seg1+seg2)/2`)
+
+| Scene | Raw balanced A → B wall avg | Steady-state full arena `work_ms` p50 (`tp_load_ms < 5`, `<100ms`) | Steady-state `device_draws` p50 | Grass sharing (`RUB_RENDER_CUTS`) | Errors / misses |
+|---|---:|---:|---:|---|---:|
+| `BeastLevel` | 44.69 → **22.17 ms** (`22.4 → 45.1 fps`, `-50.4%`; seg 0/3 include initial/late texture loads) | **22.11 → 17.74–17.77 ms (`-4.35 ms`, `-19.7%`)**; p95 **29.26 → 20.65–22.42 ms (`-23.4%` to `-29.4%`)** *(seg 3 OFF vs seg 1–2 ON)* | **185 → 129–130 (`-55 draws`, `-30.0%`)** | `176 sprites share 3 materials (173 swapped, 176 managed)`; cleanly restored on OFF | 0 / 0 |
+| `EyesTreeLevel` | 38.05 → 45.20 ms *(aliased by seg 0 walk-in `28.94 ms` & seg 1 `1144 ms` cutscene/load)* | **40.76 → 39.13 ms (`-1.63 ms`, `-4.0%`)**; wall **47.17 → 45.37 ms (`-1.80 ms`, `-3.8%`)** *(seg 3 OFF vs seg 2 ON, both at `35.7 MiB` CDRAM)* | **218 → 205 (`-13 draws`, `-6.0%`)** | `0 sprites share 0 materials (0 swapped, 201 managed)` (`ForceMaterial` already shared; pure `XUpdate` icall win) | 0 / 0 |
+
 ## Vita 60 fps scoreboard
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).

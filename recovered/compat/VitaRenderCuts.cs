@@ -1,0 +1,360 @@
+// PS Vita Render cuts (ShareGrass) for Rubinite on Radical (C# 5, zero reflection, Vita-only defaults).
+// Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
+//   - tools/downgrade/compat/Render.cs (ShareGrass)
+//
+// Deduplicates per-instance 2DxFX GrassFX materials (176 in BeastLevel, 166 in EyesTreeLevel) into shared canonical
+// materials per (Heat, _Alpha, Speed, renderQueue, shaderKeywords) key and triggers _2dxFX_GrassFXManager.RebuildPrimary()
+// via Cecil hook (zero reflection). Cuts _2dxFX_GrassFXManager.Update uniform writes from ~176x4 to ~3x4 per frame and
+// enables Radical's built-in SpriteRenderer batching across adjacent grass blades. 100% visually & gameplay identical.
+//
+// Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
+//   RUBINITE_GRASS_SHARE  = 1|0            Share identical GrassFX materials (Vita default 1, PC default 0)
+//   RUBINITE_RENDER_AB    = <mode>:<secs>  Optional in-session A-B-B-A toggler (grass, all; default 10s/seg)
+//   RUBINITE_RENDER_WARP  = <SceneName>    Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace RubCompat
+{
+    public static class VitaRenderCuts
+    {
+        static bool s_Installed;
+        static bool s_IsVita;
+        static bool s_GrassShare;
+        static bool s_NeedRebuild;
+
+        struct SwappedGrass
+        {
+            public SpriteRenderer Renderer;
+            public Material OriginalMaterial;
+        }
+        static readonly List<SwappedGrass> s_Swapped = new List<SwappedGrass>();
+        static readonly HashSet<int> s_SwappedIds = new HashSet<int>();
+        static readonly List<_2dxFX_GrassFX> s_Registered = new List<_2dxFX_GrassFX>();
+        static readonly HashSet<int> s_RegisteredIds = new HashSet<int>();
+        static int s_PendingShareFrame = -1;
+
+        // Optional A-B-B-A runner & scene warp.
+        static bool s_RunnerSpawned;
+        static string s_AbMode;
+        static float s_AbSegSeconds = 10f;
+        static int s_AbSegment = -1;
+        static float s_AbStartTime = -1f;
+        static string s_AbScene;
+        static int s_AbSegFrames;
+        static float s_AbSegStartReal;
+        static int s_AbSettleFrame = -1;
+        static string s_WarpScene;
+        static bool s_Warped;
+        static bool s_TitleReached;
+        static int s_TitleFrame = -1;
+
+        static string GetEnv(string rubName, string radName)
+        {
+            string v = Environment.GetEnvironmentVariable(rubName);
+            if (!string.IsNullOrEmpty(v)) return v.Trim();
+            v = Environment.GetEnvironmentVariable(radName);
+            return string.IsNullOrEmpty(v) ? null : v.Trim();
+        }
+
+        static bool ParseBool(string raw, bool fallback)
+        {
+            if (string.IsNullOrEmpty(raw)) return fallback;
+            string s = raw.ToLowerInvariant();
+            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
+            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
+            return fallback;
+        }
+
+        static void EnsureInit()
+        {
+            if (s_Installed) return;
+            s_Installed = true;
+
+            string target = "pc";
+            try { target = Radical.Runtime.Target() ?? "pc"; }
+            catch { target = "pc"; }
+            s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
+
+            s_GrassShare = ParseBool(GetEnv("RUBINITE_GRASS_SHARE", "RADICAL_GAME_GRASS_SHARE"), s_IsVita);
+
+            string ab = GetEnv("RUBINITE_RENDER_AB", "RADICAL_GAME_RENDER_AB");
+            if (!string.IsNullOrEmpty(ab))
+            {
+                string[] parts = ab.Split(':');
+                s_AbMode = parts[0].Trim().ToLowerInvariant();
+                float secs = 10f;
+                if (parts.Length >= 2)
+                {
+                    float parsed;
+                    if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= 3f)
+                        secs = parsed;
+                }
+                s_AbSegSeconds = secs;
+            }
+            s_WarpScene = GetEnv("RUBINITE_RENDER_WARP", "RADICAL_GAME_RENDER_WARP");
+
+            bool needRunner = s_GrassShare || !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
+            if (needRunner)
+            {
+                SceneManager.sceneLoaded += OnSceneLoaded;
+                if (!s_RunnerSpawned)
+                {
+                    s_RunnerSpawned = true;
+                    var host = new GameObject("RubVitaRenderCuts");
+                    UnityEngine.Object.DontDestroyOnLoad(host);
+                    host.AddComponent<RenderCutsRunner>();
+                }
+            }
+
+            Debug.Log(
+                "RubCompat.VitaRenderCuts: target=" + target +
+                " grass_share=" + (s_GrassShare ? "1" : "0"));
+        }
+
+        public static void Install()
+        {
+            EnsureInit();
+        }
+
+        public static bool ConsumeGrassRebuild()
+        {
+            if (!s_NeedRebuild) return false;
+            s_NeedRebuild = false;
+            return true;
+        }
+
+        static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            s_Swapped.Clear();
+            s_SwappedIds.Clear();
+            s_Registered.Clear();
+            s_RegisteredIds.Clear();
+            if (s_GrassShare)
+                s_PendingShareFrame = Time.frameCount + 5;
+        }
+
+        static void ShareGrassInActiveScenes()
+        {
+            _2dxFX_GrassFX[] grasses = UnityEngine.Object.FindObjectsByType<_2dxFX_GrassFX>(FindObjectsSortMode.None);
+            if (grasses == null || grasses.Length == 0) return;
+
+            var shared = new Dictionary<string, Material>();
+            int seen = 0;
+            int changed = 0;
+            CultureInfo inv = CultureInfo.InvariantCulture;
+
+            for (int i = 0; i < grasses.Length; i++)
+            {
+                _2dxFX_GrassFX grass = grasses[i];
+                if (grass == null || grass.ForceMaterial != null) continue;
+                SpriteRenderer sr = grass.GetComponent<SpriteRenderer>();
+                if (sr == null) continue;
+                Material mat = sr.sharedMaterial;
+                if (mat == null || mat.shader == null || mat.shader.name != "2DxFX/Standard/GrassFX") continue;
+                seen++;
+
+                string kw = mat.shaderKeywords != null && mat.shaderKeywords.Length > 0
+                    ? string.Join(" ", mat.shaderKeywords)
+                    : "";
+                string key = grass.Heat.ToString("R", inv) + "/" +
+                             grass._Alpha.ToString("R", inv) + "/" +
+                             grass.Speed.ToString("R", inv) + "/" +
+                             mat.renderQueue.ToString(inv) + "/" + kw;
+
+                Material canonical;
+                if (!shared.TryGetValue(key, out canonical))
+                {
+                    shared[key] = mat;
+                    continue;
+                }
+                if (canonical == mat) continue;
+
+                int id = sr.GetInstanceID();
+                if (s_SwappedIds.Add(id))
+                    s_Swapped.Add(new SwappedGrass { Renderer = sr, OriginalMaterial = mat });
+                sr.sharedMaterial = canonical;
+                changed++;
+            }
+
+            int regged = 0;
+            for (int i = 0; i < grasses.Length; i++)
+            {
+                _2dxFX_GrassFX grass = grasses[i];
+                if (grass == null || !grass.isActiveAndEnabled) continue;
+                if (!_2dxFX_GrassFXManager.IsManaging(grass))
+                {
+                    _2dxFX_GrassFXManager.Register(grass);
+                    if (s_RegisteredIds.Add(grass.GetInstanceID()))
+                        s_Registered.Add(grass);
+                    regged++;
+                }
+            }
+
+            if (changed > 0 || regged > 0)
+            {
+                s_NeedRebuild = true;
+                Debug.Log("RUB_RENDER_CUTS grass_share: " + seen + " sprites share " + shared.Count + " materials (" + changed + " swapped, " + regged + " managed)");
+            }
+        }
+
+        static void RevertGrass()
+        {
+            int restored = 0;
+            for (int i = 0; i < s_Swapped.Count; i++)
+            {
+                SwappedGrass sw = s_Swapped[i];
+                if (sw.Renderer != null && sw.OriginalMaterial != null)
+                {
+                    sw.Renderer.sharedMaterial = sw.OriginalMaterial;
+                    restored++;
+                }
+            }
+            s_Swapped.Clear();
+            s_SwappedIds.Clear();
+            int unregged = 0;
+            for (int i = 0; i < s_Registered.Count; i++)
+            {
+                _2dxFX_GrassFX g = s_Registered[i];
+                if (g != null)
+                {
+                    _2dxFX_GrassFXManager.Unregister(g);
+                    unregged++;
+                }
+            }
+            s_Registered.Clear();
+            s_RegisteredIds.Clear();
+            if (restored > 0 || unregged > 0)
+            {
+                s_NeedRebuild = true;
+                Debug.Log("RUB_RENDER_CUTS grass_share: restored " + restored + " per-sprite materials (" + unregged + " unmanaged)");
+            }
+        }
+
+        sealed class RenderCutsRunner : MonoBehaviour
+        {
+            void Update() { Tick(); }
+        }
+
+        static void ApplyAbState(bool on)
+        {
+            if (s_AbMode == "all" || s_AbMode == "grass")
+            {
+                s_GrassShare = on;
+                if (on) ShareGrassInActiveScenes();
+                else RevertGrass();
+            }
+        }
+
+        static void Tick()
+        {
+            int frame = Time.frameCount;
+            if (s_PendingShareFrame >= 0 && frame >= s_PendingShareFrame)
+            {
+                Scene trans = SceneManager.GetSceneByName("SceneTransition");
+                if (trans.IsValid() && trans.isLoaded)
+                {
+                    s_PendingShareFrame = frame + 5;
+                }
+                else
+                {
+                    s_PendingShareFrame = -1;
+                    if (s_GrassShare) ShareGrassInActiveScenes();
+                }
+            }
+
+            if (string.IsNullOrEmpty(s_AbMode) && string.IsNullOrEmpty(s_WarpScene)) return;
+
+            float now = Time.realtimeSinceStartup;
+            string active = SceneManager.GetActiveScene().name ?? "";
+
+            if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
+            {
+                s_TitleReached = true;
+                s_TitleFrame = frame;
+            }
+            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && frame >= s_TitleFrame + 90)
+            {
+                s_Warped = true;
+                if (!string.Equals(s_WarpScene, "TitleMenu", StringComparison.OrdinalIgnoreCase))
+                {
+                    Debug.Log("RUB_RENDER_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + frame);
+                    try
+                    {
+                        PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(s_WarpScene);
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.Log("RUB_RENDER_WARP LoadLevel exception: " + e.Message + "; falling back to SceneManager.LoadScene");
+                        SceneManager.LoadScene(s_WarpScene);
+                    }
+                }
+                return;
+            }
+
+            if (s_AbScene == null && !string.IsNullOrEmpty(active) && !string.IsNullOrEmpty(s_AbMode))
+            {
+                bool matchTarget = !string.IsNullOrEmpty(s_WarpScene)
+                    ? string.Equals(active, s_WarpScene, StringComparison.OrdinalIgnoreCase)
+                    : (!string.Equals(active, "GameStartup", StringComparison.OrdinalIgnoreCase) &&
+                       !string.Equals(active, "SceneTransition", StringComparison.OrdinalIgnoreCase) &&
+                       !string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase));
+                if (matchTarget)
+                {
+                    s_AbScene = active;
+                    s_AbSettleFrame = frame + 30;
+                    s_AbStartTime = -1f;
+                    s_AbSegment = -1;
+                    s_AbSegFrames = 0;
+                    Debug.Log("RUB_RENDER_AB armed on scene=" + active + " mode=" + s_AbMode +
+                        " seg=" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture) + "s settle_frame=" + s_AbSettleFrame);
+                }
+            }
+
+            if (string.IsNullOrEmpty(s_AbMode) || string.IsNullOrEmpty(s_AbScene)) return;
+            if (s_AbStartTime < 0f)
+            {
+                if (s_AbSettleFrame < 0 || frame < s_AbSettleFrame) return;
+                s_AbStartTime = now;
+            }
+
+            int seg = (int)((now - s_AbStartTime) / s_AbSegSeconds);
+            if (seg != s_AbSegment)
+            {
+                if (s_AbSegment >= 0 && s_AbSegFrames > 0)
+                {
+                    float dt = Mathf.Max(0.001f, now - s_AbSegStartReal);
+                    float avgMs = (dt * 1000f) / (float)s_AbSegFrames;
+                    Debug.Log("RUB_RENDER_AB_END seg=" + s_AbSegment + " scene=" + s_AbScene +
+                        " end_frame=" + frame + " frames=" + s_AbSegFrames +
+                        " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
+                        " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
+                        " fps=" + (s_AbSegFrames / dt).ToString("0.0", CultureInfo.InvariantCulture));
+                }
+                if (seg >= 4)
+                {
+                    Debug.Log("RUB_RENDER_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + frame);
+                    s_AbScene = null;
+                    Application.Quit();
+                    return;
+                }
+                s_AbSegment = seg;
+                s_AbSegFrames = 0;
+                s_AbSegStartReal = now;
+                int phase = seg % 4;
+                bool isB = (phase == 1 || phase == 2);
+                ApplyAbState(isB);
+                Debug.Log("RUB_RENDER_AB_START seg=" + seg + " side=" + (isB ? "B(ON)" : "A(OFF)") +
+                    " scene=" + s_AbScene + " frame=" + frame);
+            }
+            s_AbSegFrames++;
+        }
+    }
+}

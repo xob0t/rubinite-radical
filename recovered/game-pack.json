@@ -170,6 +170,7 @@
           "UnityEngine.Physics2DModule.dll",
           "PugTool.dll",
           "Assembly-CSharp.dll",
+          "Assembly-CSharp-firstpass.dll",
           "Cinemachine.dll",
           "Unity.Timeline.dll",
           "UnityEngine.DirectorModule.dll",
@@ -241,6 +242,7 @@
         "VitaPerf",
         "VitaSwitchCuts",
         "VitaScriptCuts",
+        "VitaRenderCuts",
         "VitaQuality"
       ],
       "forbid": [
@@ -269,7 +271,8 @@
       "passes": [
         "Platform",
         "VideoRedirect",
-        "VitaScriptCuts"
+        "VitaScriptCuts",
+        "VitaRenderCuts"
       ],
       "forbid_native": [
         "steam_api64",
