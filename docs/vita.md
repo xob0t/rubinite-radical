@@ -16,7 +16,8 @@ Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
 # the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 and generates LiveArea art for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
-# standalone LiveArea generation or injection into an already-built VPK:
+# standalone LiveArea generation or injection into an already-built VPK
+# (also needed after `colab_build.py vita`, which bypasses `recovered/build.py`):
 RADICAL_ROOT=<radical> python -I tools/rubinite_livearea.py [--pack-vpk work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk]
 # run on Vita3K (instance 44 by default), holding the Data and typetrees versions stage.request names
 RADICAL_ROOT=<radical> python -I scripts/vita/run.py --frames 1000 --seconds 420 \
@@ -306,5 +307,7 @@ and generated at build time by `tools/rubinite_livearea.py` from Rubinite's SHA-
   `vita` section).
 
 `recovered/build.py --arch armv7` generates `work/livearea/` and passes `--vita-livearea` automatically when building
-the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). For an already-built VPK,
-`python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates and injects the validated LiveArea set atomically.
+the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` overrides it). Note that Colab `vita`
+builds (`colab_build.py vita`) bypass `recovered/build.py`, so their VPKs do not include LiveArea assets unless injected
+afterwards. For an already-built (or Colab-built) VPK, `python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates
+and injects the validated LiveArea set atomically.
