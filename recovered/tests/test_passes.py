@@ -283,7 +283,7 @@ static class PassTestDriver
             int scFpSites = RunPass("VitaScriptCuts(firstpass)", mod, VitaScriptCuts.Run);
             if (scFpSites < 2) throw new Exception("Expected >= 2 VitaScriptCuts sites on firstpass, got " + scFpSites);
             int vrFpSites = RunPass("VitaRenderCuts(firstpass)", mod, VitaRenderCuts.Run);
-            if (vrFpSites != 1) throw new Exception("Expected 1 VitaRenderCuts site on firstpass, got " + vrFpSites);
+            if (vrFpSites != 3) throw new Exception("Expected 3 VitaRenderCuts sites on firstpass, got " + vrFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");
             mod.Write(fpOut);
             ModuleDefinition fpCheck = ReadMod(fpOut, managed);

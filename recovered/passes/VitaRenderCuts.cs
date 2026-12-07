@@ -6,6 +6,8 @@
 //   - Assembly-CSharp.dll:           ApplicationCore.Awake -> RubCompat.VitaRenderCuts.Install()
 //   - Assembly-CSharp-firstpass.dll: _2dxFX_GrassFXManager.Update ->
 //                                    if (RubCompat.VitaRenderCuts.ConsumeGrassRebuild()) RebuildPrimary();
+//                                    _2dxFX_GrassFXManager.{Register,Unregister} ->
+//                                    if (!RubCompat.VitaRenderCuts.DeferGrassRebuild()) RebuildPrimary();
 
 using System;
 using System.Collections.Generic;
@@ -120,15 +122,63 @@ static class VitaRenderCuts
             errors.Add("VitaRenderCuts: _2dxFX_GrassFXManager.Update or RebuildPrimary not found");
             return 0;
         }
-        if (HasCallTo(upd, "ConsumeGrassRebuild")) return 0;
 
-        MethodReference consume = MakeCompat(compat, "ConsumeGrassRebuild", module.TypeSystem.Boolean);
-        Instruction first = upd.Body.Instructions[0];
-        Prepend(upd,
-            Instruction.Create(OpCodes.Call, consume),
-            Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Call, rebuild));
-        log.Add("VITARENDER: _2dxFX_GrassFXManager.Update -> ConsumeGrassRebuild/RebuildPrimary");
-        return 1;
+        int patched = 0;
+        if (!HasCallTo(upd, "ConsumeGrassRebuild"))
+        {
+            MethodReference consume = MakeCompat(compat, "ConsumeGrassRebuild", module.TypeSystem.Boolean);
+            Instruction first = upd.Body.Instructions[0];
+            Prepend(upd,
+                Instruction.Create(OpCodes.Call, consume),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Call, rebuild));
+            log.Add("VITARENDER: _2dxFX_GrassFXManager.Update -> ConsumeGrassRebuild/RebuildPrimary");
+            patched++;
+        }
+
+        MethodReference defer = MakeCompat(compat, "DeferGrassRebuild", module.TypeSystem.Boolean);
+        string[] deferredCallers = { "Register", "Unregister" };
+        for (int c = 0; c < deferredCallers.Length; c++)
+        {
+            string mname = deferredCallers[c];
+            MethodDefinition caller = mgr.Methods.FirstOrDefault(m => m.Name == mname && m.IsStatic && m.HasBody);
+            if (caller == null)
+            {
+                errors.Add("VitaRenderCuts: _2dxFX_GrassFXManager." + mname + " not found");
+                continue;
+            }
+            if (HasCallTo(caller, "DeferGrassRebuild")) continue;
+
+            Instruction callRebuild = null;
+            foreach (Instruction ins in caller.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (ins.OpCode == OpCodes.Call && mr != null && mr.Name == "RebuildPrimary" &&
+                    mr.DeclaringType != null && mr.DeclaringType.FullName == "_2dxFX_GrassFXManager")
+                {
+                    callRebuild = ins;
+                    break;
+                }
+            }
+            if (callRebuild == null || callRebuild.Next == null)
+            {
+                errors.Add("VitaRenderCuts: RebuildPrimary call not found in _2dxFX_GrassFXManager." + mname);
+                continue;
+            }
+
+            ExpandShortBranches(caller.Body);
+            Instruction after = callRebuild.Next;
+            callRebuild.OpCode = OpCodes.Call;
+            callRebuild.Operand = defer;
+            ILProcessor il = caller.Body.GetILProcessor();
+            Instruction br = Instruction.Create(OpCodes.Brtrue, after);
+            Instruction call = Instruction.Create(OpCodes.Call, rebuild);
+            il.InsertAfter(callRebuild, br);
+            il.InsertAfter(br, call);
+            log.Add("VITARENDER: _2dxFX_GrassFXManager." + mname + " -> DeferGrassRebuild");
+            patched++;
+        }
+
+        return patched;
     }
 }
