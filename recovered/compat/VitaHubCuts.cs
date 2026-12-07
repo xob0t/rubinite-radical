@@ -1,6 +1,12 @@
-// PS Vita UpdateHub & Camera.main cache for Rubinite on Radical (C# 5, zero reflection).
+// PS Vita per-frame Camera.main cache for Rubinite on Radical (C# 5, zero reflection, Vita-only default).
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
-//   - tools/downgrade/compat/FrameCosts.cs (UpdateHub, MainCamera)
+//   - tools/downgrade/compat/FrameCosts.cs (MainCamera)
+//
+// Runtime-gated: Vita default ON (1), PC default OFF (0). When OFF (and no A/B or warp env var is set),
+// MainCamera() calls Camera.main directly with zero runner, zero PlayerLoop hook, and zero scene-event
+// subscriptions. When ON, s_Frame is bumped once per frame from PlayerLoop.EarlyUpdate, the cache bypasses
+// in TitleMenu or whenever a loaded scene set has >1 MainCamera-tagged camera, and re-queries Camera.main
+// whenever the cached camera is null or !isActiveAndEnabled (matching Radical's Camera.main semantics).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_CACHE_CAMERA_MAIN = 1|0           Cache Camera.main per frame (Vita default 1, PC default 0)
@@ -8,9 +14,10 @@
 //   RUBINITE_HUB_WARP          = <SceneName>   Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
 
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
+using UnityEngine.LowLevel;
+using UnityEngine.PlayerLoop;
 using UnityEngine.SceneManagement;
 
 namespace RubCompat
@@ -20,37 +27,17 @@ namespace RubCompat
         static bool s_Installed;
         static bool s_IsVita;
         static bool s_CacheCameraMain;
+        static bool s_SceneEventsHooked;
+        static bool s_EarlyUpdateHooked;
+        static bool s_BypassCameraCache;
 
-        // Per-frame Camera.main cache (s_Frame bumped once per frame in UpdateHubRunner.Update -> zero icalls on hit).
+        // Per-frame Camera.main cache (s_Frame bumped once per frame in PlayerLoop.EarlyUpdate).
         static Camera s_MainCamera;
         static int s_MainFrame = -1;
         static int s_Frame;
 
-        // UpdateHub state (kind 0 = Update, kind 1 = LateUpdate).
-        sealed class Entry
-        {
-            public MonoBehaviour Owner;
-            public Action Call;
-            public bool Started;
-            public bool Removed;
-        }
-
-        static readonly List<Entry>[] s_Lists =
-        {
-            new List<Entry>(256),
-            new List<Entry>(128),
-        };
-        static readonly Dictionary<int, Entry>[] s_ByOwner =
-        {
-            new Dictionary<int, Entry>(256),
-            new Dictionary<int, Entry>(128),
-        };
-        static readonly HashSet<int> s_StartedIds = new HashSet<int>();
-        static readonly bool[] s_Dirty = new bool[2];
-        static readonly Predicate<Entry> s_IsRemoved = IsEntryRemoved;
-        static bool s_RunnerSpawned;
-
-        // Optional A-B-B-A runner & scene warp.
+        // Optional A-B-B-A / warp runner (ONLY created when RUBINITE_HUB_AB or RUBINITE_HUB_WARP is set).
+        static HubAbRunner s_Runner;
         static string s_AbMode;
         static float s_AbSegSeconds = 10f;
         static int s_AbSegment = -1;
@@ -64,10 +51,7 @@ namespace RubCompat
         static bool s_TitleReached;
         static int s_TitleFrame = -1;
 
-        static bool IsEntryRemoved(Entry e)
-        {
-            return e.Removed;
-        }
+        struct CameraCacheLoopTag { }
 
         static string GetEnv(string rubName, string radName)
         {
@@ -86,13 +70,103 @@ namespace RubCompat
             return fallback;
         }
 
+        static void BumpFrame()
+        {
+            s_Frame++;
+        }
+
+        static bool HasEarlyUpdateHook(PlayerLoopSystem[] sub)
+        {
+            if (sub == null) return false;
+            for (int i = 0; i < sub.Length; i++)
+                if (sub[i].type == typeof(CameraCacheLoopTag)) return true;
+            return false;
+        }
+
+        static void EnsureEarlyUpdateHook()
+        {
+            try
+            {
+                PlayerLoopSystem root = PlayerLoop.GetCurrentPlayerLoop();
+                PlayerLoopSystem[] systems = root.subSystemList;
+                if (systems == null) return;
+                for (int i = 0; i < systems.Length; i++)
+                {
+                    if (systems[i].type == typeof(EarlyUpdate))
+                    {
+                        PlayerLoopSystem[] sub = systems[i].subSystemList;
+                        if (HasEarlyUpdateHook(sub))
+                        {
+                            s_EarlyUpdateHooked = true;
+                            return;
+                        }
+                        int len = sub != null ? sub.Length : 0;
+                        PlayerLoopSystem[] next = new PlayerLoopSystem[len + 1];
+                        next[0] = new PlayerLoopSystem
+                        {
+                            type = typeof(CameraCacheLoopTag),
+                            updateDelegate = BumpFrame,
+                        };
+                        for (int j = 0; j < len; j++) next[j + 1] = sub[j];
+                        systems[i].subSystemList = next;
+                        root.subSystemList = systems;
+                        PlayerLoop.SetPlayerLoop(root);
+                        s_EarlyUpdateHooked = true;
+                        return;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RubCompat.VitaHubCuts: EarlyUpdate hook skipped (" + e.Message + ")");
+                s_EarlyUpdateHooked = false;
+            }
+        }
+
+        static void EnsureSceneEvents()
+        {
+            if (s_SceneEventsHooked) return;
+            s_SceneEventsHooked = true;
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            SceneManager.sceneUnloaded += OnSceneUnloaded;
+        }
+
         static void EnsureRunner()
         {
-            if (s_RunnerSpawned) return;
-            s_RunnerSpawned = true;
-            var host = new GameObject("RubVitaUpdateHub");
+            if (s_Runner != null) return;
+            var host = new GameObject("RubVitaCameraCacheAb");
             UnityEngine.Object.DontDestroyOnLoad(host);
-            host.AddComponent<UpdateHubRunner>();
+            s_Runner = host.AddComponent<HubAbRunner>();
+        }
+
+        static void RefreshBypassState()
+        {
+            s_MainCamera = null;
+            s_MainFrame = -1;
+
+            Scene title = SceneManager.GetSceneByName("TitleMenu");
+            if (title.IsValid() && title.isLoaded)
+            {
+                s_BypassCameraCache = true;
+                return;
+            }
+
+            int mainCamCount = 0;
+            Camera[] cams = Resources.FindObjectsOfTypeAll<Camera>();
+            for (int i = 0; i < cams.Length; i++)
+            {
+                Camera c = cams[i];
+                if (c != null && c.gameObject.scene.IsValid() && c.CompareTag("MainCamera"))
+                {
+                    mainCamCount++;
+                    if (mainCamCount > 1)
+                    {
+                        s_BypassCameraCache = true;
+                        return;
+                    }
+                }
+            }
+            s_BypassCameraCache = false;
         }
 
         static void EnsureInit()
@@ -123,13 +197,20 @@ namespace RubCompat
             }
             s_WarpScene = GetEnv("RUBINITE_HUB_WARP", "RADICAL_GAME_HUB_WARP");
 
-            SceneManager.sceneLoaded += OnSceneLoaded;
-            EnsureRunner();
+            bool needAbOrWarp = !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
+            if (s_CacheCameraMain || needAbOrWarp)
+            {
+                EnsureSceneEvents();
+                EnsureEarlyUpdateHook();
+                RefreshBypassState();
+            }
+            if (needAbOrWarp)
+                EnsureRunner();
 
             Debug.Log(
                 "RubCompat.VitaHubCuts: target=" + target +
-                " update_hub=1" +
-                " cache_camera_main=" + (s_CacheCameraMain ? "1" : "0"));
+                " cache_camera_main=" + (s_CacheCameraMain ? "1" : "0") +
+                " early_hook=" + (s_EarlyUpdateHooked ? "1" : "0"));
         }
 
         public static void Install()
@@ -139,102 +220,24 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            s_MainCamera = null;
-            s_MainFrame = -1;
-            // Prune destroyed ids from s_StartedIds only on scene transitions if it grows large.
-            if (s_StartedIds.Count > 2048)
-                s_StartedIds.Clear();
+            EnsureEarlyUpdateHook();
+            RefreshBypassState();
         }
 
-        // ---- 1. UpdateHub ----
-
-        public static void HubAdd(MonoBehaviour owner, Action call, int kind, bool needsStart)
+        static void OnSceneUnloaded(Scene scene)
         {
-            if (!s_Installed) EnsureInit();
-            else if (!s_RunnerSpawned) EnsureRunner();
-            if (owner == null || call == null) return;
-
-            int id = owner.GetInstanceID();
-            Dictionary<int, Entry> map = s_ByOwner[kind];
-            Entry old;
-            if (map.TryGetValue(id, out old))
-            {
-                old.Removed = true;
-                s_Dirty[kind] = true;
-            }
-
-            bool started = !needsStart || s_StartedIds.Contains(id);
-            var entry = new Entry
-            {
-                Owner = owner,
-                Call = call,
-                Started = started,
-                Removed = false,
-            };
-            map[id] = entry;
-            s_Lists[kind].Add(entry);
+            RefreshBypassState();
         }
 
-        public static void HubMarkStarted(MonoBehaviour owner, int kind)
-        {
-            if (owner == null) return;
-            int id = owner.GetInstanceID();
-            s_StartedIds.Add(id);
-            Entry entry;
-            if (s_ByOwner[kind].TryGetValue(id, out entry))
-                entry.Started = true;
-        }
-
-        public static void HubRemove(MonoBehaviour owner, int kind)
-        {
-            if (owner == null) return;
-            int id = owner.GetInstanceID();
-            Dictionary<int, Entry> map = s_ByOwner[kind];
-            Entry entry;
-            if (!map.TryGetValue(id, out entry)) return;
-            entry.Removed = true;
-            map.Remove(id);
-            s_Dirty[kind] = true;
-        }
-
-        static void RunHub(int kind)
-        {
-            List<Entry> list = s_Lists[kind];
-            int count = list.Count;
-            for (int i = 0; i < count; i++)
-            {
-                Entry entry = list[i];
-                if (entry.Removed || !entry.Started) continue;
-                if (entry.Owner == null)
-                {
-                    entry.Removed = true;
-                    s_Dirty[kind] = true;
-                    continue;
-                }
-                try
-                {
-                    entry.Call();
-                }
-                catch (Exception e)
-                {
-                    Debug.LogException(e);
-                }
-            }
-            if (s_Dirty[kind])
-            {
-                list.RemoveAll(s_IsRemoved);
-                s_Dirty[kind] = false;
-            }
-        }
-
-        // ---- 2. CacheCameraMain ----
+        // ---- CacheCameraMain ----
 
         public static Camera MainCamera()
         {
             if (!s_Installed) EnsureInit();
-            if (!s_CacheCameraMain) return Camera.main;
+            if (!s_CacheCameraMain || s_BypassCameraCache || !s_EarlyUpdateHooked)
+                return Camera.main;
             int frame = s_Frame;
-            if (frame != s_MainFrame || s_MainCamera == null)
+            if (frame != s_MainFrame || s_MainCamera == null || !s_MainCamera.isActiveAndEnabled)
             {
                 s_MainCamera = Camera.main;
                 s_MainFrame = frame;
@@ -242,21 +245,14 @@ namespace RubCompat
             return s_MainCamera;
         }
 
-        // ---- Runner & optional A-B-B-A harness ----
+        // ---- Optional A-B-B-A / warp harness (never created unless env var is set) ----
 
-        sealed class UpdateHubRunner : MonoBehaviour
+        sealed class HubAbRunner : MonoBehaviour
         {
             void Update()
             {
-                s_Frame++;
-                RunHub(0);
                 if (!string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene))
                     TickAb();
-            }
-
-            void LateUpdate()
-            {
-                RunHub(1);
             }
         }
 
@@ -265,8 +261,17 @@ namespace RubCompat
             if (s_AbMode == "all" || s_AbMode == "camera")
             {
                 s_CacheCameraMain = on;
-                s_MainCamera = null;
-                s_MainFrame = -1;
+                if (on)
+                {
+                    EnsureSceneEvents();
+                    EnsureEarlyUpdateHook();
+                    RefreshBypassState();
+                }
+                else
+                {
+                    s_MainCamera = null;
+                    s_MainFrame = -1;
+                }
             }
         }
 

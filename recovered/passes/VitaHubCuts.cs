@@ -1,20 +1,15 @@
-// PS Vita UpdateHub & Camera.main cache Cecil pass (C# 5 + Mono.Cecil 0.10.0-beta6).
+// PS Vita per-frame Camera.main cache Cecil pass (C# 5 + Mono.Cecil 0.10.0-beta6).
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
-//   - tools/downgrade/rewriter/Perf.cs (HubManyUpdates, CacheCameraMain)
+//   - tools/downgrade/rewriter/Perf.cs (CacheCameraMain)
 //
 // Runs on Assembly-CSharp.dll and Assembly-CSharp-firstpass.dll (idempotent):
 //   - ApplicationCore.Awake -> RubCompat.VitaHubCuts.Install()
-//   - HubManyUpdates: folds the 3 purely visual/UI many-instance Update/LateUpdate classes
-//     (_2dxFX_GrassFX, BlendModes.BlendModeEffect, CanvasIdleDisabler) into RubCompat.VitaHubCuts
-//     (cached per-instance Action delegate field to avoid pooled re-enable allocations, plus
-//     MarkStarted hook on classes with Start() so first-frame Start-before-Update ordering matches Radical).
-//     Gameplay/trigger/RNG classes from the old port (ColliderTrigger, BrokenExplosion, BezierPoint,
-//     AroundPoint, NestlingLavas, VariableString/Int/Bool) are intentionally excluded because reordering
-//     them relative to PlayerCore/boss Update() alters trigger timing and RNG order.
-//   - CacheCameraMain: routes all 52 UnityEngine.Camera::get_main() calls to RubCompat.VitaHubCuts.MainCamera().
+//   - CacheCameraMain: routes all 52 UnityEngine.Camera::get_main() calls
+//     (51 in Assembly-CSharp.dll, 1 in Assembly-CSharp-firstpass.dll) to RubCompat.VitaHubCuts.MainCamera().
 //
-// Must run AFTER VitaScriptCuts in game-pack.json so VitaScriptCuts patches CanvasIdleDisabler.LateUpdate
-// and BlendModeEffect.LateUpdate before HubManyUpdates renames them to RubHubLateUpdate.
+// Note: UpdateHub (HubManyUpdates) is intentionally omitted here because eliminating native->managed
+// Update/LateUpdate crossings requires build-time method renaming, which cannot be runtime-gated off on PC
+// without per-target pass filtering in Radical's game-pack.json pipeline.
 
 using System;
 using System.Collections.Generic;
@@ -26,13 +21,6 @@ static class VitaHubCuts
 {
     public const string CompatAssembly = "RubCompat";
     const string CompatType = "RubCompat.VitaHubCuts";
-
-    static readonly string[][] HubbedFrameMethods =
-    {
-        new[] { "_2dxFX_GrassFX", "Update" },
-        new[] { "BlendModes.BlendModeEffect", "LateUpdate" },
-        new[] { "CanvasIdleDisabler", "LateUpdate" },
-    };
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
@@ -56,7 +44,6 @@ static class VitaHubCuts
         int sites = 0;
         if (isMain)
             sites += PatchInstall(module, compatTypeRef, log, errors);
-        sites += PatchHubManyUpdates(module, compatTypeRef, log, errors);
         sites += PatchCacheCameraMain(module, compatTypeRef, log, errors);
         return sites;
     }
@@ -115,23 +102,6 @@ static class VitaHubCuts
             il.InsertBefore(first, ins[i]);
     }
 
-    static TypeReference FindTypeRef(ModuleDefinition module, string ns, string name)
-    {
-        foreach (TypeReference tr in module.GetTypeReferences())
-            if (tr.Namespace == ns && tr.Name == name) return tr;
-        return null;
-    }
-
-    static MethodDefinition EnsureEnableMethod(ModuleDefinition module, TypeDefinition type, string name)
-    {
-        MethodDefinition m = type.Methods.FirstOrDefault(x => x.Name == name && !x.HasParameters && !x.IsStatic);
-        if (m != null) return m;
-        m = new MethodDefinition(name, MethodAttributes.Private | MethodAttributes.HideBySig, module.TypeSystem.Void);
-        m.Body.GetILProcessor().Emit(OpCodes.Ret);
-        type.Methods.Add(m);
-        return m;
-    }
-
     static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> types)
     {
         foreach (TypeDefinition t in types)
@@ -151,143 +121,6 @@ static class VitaHubCuts
         Prepend(awake, Instruction.Create(OpCodes.Call, MakeCompat(compat, "Install", module.TypeSystem.Void)));
         log.Add("VITAHUB: ApplicationCore.Awake -> Install()");
         return 1;
-    }
-
-    static MethodReference FindActionCtor(ModuleDefinition module, out TypeReference actionTypeRef)
-    {
-        actionTypeRef = FindTypeRef(module, "System", "Action");
-        if (actionTypeRef == null)
-        {
-            AssemblyNameReference corlib = module.AssemblyReferences
-                .FirstOrDefault(r => string.Equals(r.Name, "mscorlib", StringComparison.OrdinalIgnoreCase))
-                ?? module.AssemblyReferences.FirstOrDefault(r => string.Equals(r.Name, "netstandard", StringComparison.OrdinalIgnoreCase));
-            actionTypeRef = new TypeReference("System", "Action", module, corlib);
-        }
-        var ctor = new MethodReference(".ctor", module.TypeSystem.Void, actionTypeRef) { HasThis = true };
-        ctor.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
-        ctor.Parameters.Add(new ParameterDefinition(module.TypeSystem.IntPtr));
-        return ctor;
-    }
-
-    static int PatchHubManyUpdates(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeReference mbRef = FindTypeRef(module, "UnityEngine", "MonoBehaviour");
-        if (mbRef == null)
-        {
-            errors.Add("VitaHubCuts: UnityEngine.MonoBehaviour ref not found in " + module.Name);
-            return 0;
-        }
-
-        TypeReference actionTypeRef;
-        MethodReference actionCtor = FindActionCtor(module, out actionTypeRef);
-
-        MethodReference hubAdd = MakeCompat(compat, "HubAdd", module.TypeSystem.Void,
-            mbRef, actionTypeRef, module.TypeSystem.Int32, module.TypeSystem.Boolean);
-        MethodReference hubRemove = MakeCompat(compat, "HubRemove", module.TypeSystem.Void,
-            mbRef, module.TypeSystem.Int32);
-        MethodReference hubMarkStarted = MakeCompat(compat, "HubMarkStarted", module.TypeSystem.Void,
-            mbRef, module.TypeSystem.Int32);
-
-        int count = 0;
-        for (int p = 0; p < HubbedFrameMethods.Length; p++)
-        {
-            string typeName = HubbedFrameMethods[p][0];
-            string frame = HubbedFrameMethods[p][1];
-            TypeDefinition type = module.GetType(typeName);
-            if (type == null) continue;
-
-            string renamed = "RubHub" + frame;
-            if (type.Methods.Any(m => m.Name == renamed && !m.HasParameters && !m.IsStatic))
-                continue; // idempotent
-
-            MethodDefinition method = type.Methods.SingleOrDefault(m => m.Name == frame && !m.HasParameters && !m.IsStatic);
-            if (method == null || !method.HasBody || method.ReturnType.FullName != "System.Void")
-            {
-                errors.Add("VitaHubCuts: " + typeName + "." + frame + " not found");
-                continue;
-            }
-            if (method.IsVirtual || type.HasGenericParameters ||
-                type.CustomAttributes.Any(a => a.AttributeType.Name == "DefaultExecutionOrder"))
-            {
-                log.Add("VITAHUB: skipped " + typeName + "." + frame + " (virtual/generic/order)");
-                continue;
-            }
-
-            bool baseConflict = false;
-            for (TypeReference b = type.BaseType; b != null; )
-            {
-                TypeDefinition based = b.Resolve();
-                if (based == null || based.FullName.StartsWith("UnityEngine.", StringComparison.Ordinal)) break;
-                if (based.Methods.Any(m => !m.HasParameters && (m.Name == frame || m.Name == "OnEnable" || m.Name == "OnDisable")))
-                {
-                    baseConflict = true;
-                    break;
-                }
-                b = based.BaseType;
-            }
-            if (baseConflict)
-            {
-                log.Add("VITAHUB: skipped " + typeName + "." + frame + " (base class conflict)");
-                continue;
-            }
-
-            method.Name = renamed;
-            int kind = frame == "Update" ? 0 : 1;
-
-            // Cache the Action delegate in a private field so pooled re-enables allocate zero garbage.
-            string fieldName = kind == 0 ? "__rubHubUpdateAct" : "__rubHubLateAct";
-            FieldDefinition actField = type.Fields.FirstOrDefault(f => f.Name == fieldName);
-            if (actField == null)
-            {
-                actField = new FieldDefinition(fieldName, FieldAttributes.Private | FieldAttributes.NotSerialized, actionTypeRef);
-                type.Fields.Add(actField);
-            }
-
-            MethodDefinition start = type.Methods.FirstOrDefault(m => m.Name == "Start" && !m.HasParameters && !m.IsStatic && m.HasBody);
-            bool needsStart = start != null;
-
-            MethodDefinition onEnable = EnsureEnableMethod(module, type, "OnEnable");
-            if (!HasCallTo(onEnable, "HubAdd"))
-            {
-                Instruction callAdd = Instruction.Create(OpCodes.Ldarg_0);
-                Prepend(onEnable,
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldfld, actField),
-                    Instruction.Create(OpCodes.Brtrue, callAdd),
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldftn, method),
-                    Instruction.Create(OpCodes.Newobj, actionCtor),
-                    Instruction.Create(OpCodes.Stfld, actField),
-                    callAdd,
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldfld, actField),
-                    Instruction.Create(OpCodes.Ldc_I4, kind),
-                    Instruction.Create(needsStart ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0),
-                    Instruction.Create(OpCodes.Call, hubAdd));
-            }
-
-            MethodDefinition onDisable = EnsureEnableMethod(module, type, "OnDisable");
-            if (!HasCallTo(onDisable, "HubRemove"))
-            {
-                Prepend(onDisable,
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldc_I4, kind),
-                    Instruction.Create(OpCodes.Call, hubRemove));
-            }
-
-            if (needsStart && !HasCallTo(start, "HubMarkStarted"))
-            {
-                Prepend(start,
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldc_I4, kind),
-                    Instruction.Create(OpCodes.Call, hubMarkStarted));
-            }
-
-            log.Add("VITAHUB: " + typeName + "." + frame + " -> " + renamed + (needsStart ? " (with Start)" : ""));
-            count++;
-        }
-        return count;
     }
 
     static int PatchCacheCameraMain(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)

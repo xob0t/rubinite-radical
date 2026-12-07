@@ -137,7 +137,7 @@ static class VitaScriptCuts
     static int PatchThrottleBlendChecks(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("BlendModes.BlendModeEffect");
-        MethodDefinition late = t == null ? null : t.Methods.FirstOrDefault(m => (m.Name == "LateUpdate" || m.Name == "RubHubLateUpdate") && !m.HasParameters && m.HasBody);
+        MethodDefinition late = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
         if (late == null) { errors.Add("VitaScriptCuts: BlendModeEffect.LateUpdate not found"); return 0; }
         if (HasCallTo(late, "SkipBlendCheck")) return 0;
         TypeReference mb = FindCoreType(module, "UnityEngine", "MonoBehaviour");
@@ -232,7 +232,7 @@ static class VitaScriptCuts
     static int PatchCachedCanvasGraphic(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("CanvasIdleDisabler");
-        MethodDefinition late = t == null ? null : t.Methods.FirstOrDefault(m => (m.Name == "LateUpdate" || m.Name == "RubHubLateUpdate") && !m.HasParameters && m.HasBody);
+        MethodDefinition late = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
         if (late == null) { errors.Add("VitaScriptCuts: CanvasIdleDisabler.LateUpdate not found"); return 0; }
         if (HasCallTo(late, "CanvasGraphic")) return 0;
         int n = 0;
