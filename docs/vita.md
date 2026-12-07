@@ -1,9 +1,6 @@
 # Rubinite on the PS Vita (Radical)
 
-The full game (`RUBI00001`, dn2cpp ARMv7) boots to TitleMenu on Vita3K and draws it: the sanctuary background with
-AmplifyColor's darkness, the logo, the three menu buttons, the version text and the Discord icon (2026-12-04, run
-`work/vita/emu/20261204-040741-i44`, `shot-999-backbuffer.png`; `RESULT exit 0`, 1000 frames). It hasn't run on a
-console yet.
+The full game (`RUBI00001`, dn2cpp ARMv7) runs on both Vita3K and real PS Vita hardware across `TitleMenu`, tutorial scenes (`TutorialLevel`, `TutorialSpecialAttackLevel`), and boss arenas (`BeastLevel`, `NestlingLevel`, `PlagueRootLevel`, `EyesTreeLevel`) with precompiled Cg shaders (`app0:shader-cache.bin`), whole-texture substitution, native Vita pad input, and LiveArea. (First Vita3K TitleMenu boot: 2026-12-04, `shot-999-backbuffer.png`, `RESULT exit 0`.)
 
 Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget per scene and the cuts ranked:
 [vita-memory-budget.md](vita-memory-budget.md).
