@@ -404,18 +404,30 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 ## Vita Render cuts (`ShareGrass`)
 
-`recovered/passes/VitaRenderCuts.cs` and `recovered/compat/VitaRenderCuts.cs` port `ShareGrass` from `xob0t/rubinite-vita`'s `Render.cs` (MIT, attributed in `THIRD_PARTY_NOTICES`; `RUBINITE_GRASS_SHARE=1` on Vita, `0` on PC):
+`recovered/passes/VitaRenderCuts.cs` and `recovered/compat/VitaRenderCuts.cs` port `ShareGrass` from `xob0t/rubinite-vita`'s `Render.cs` (MIT, attributed in `THIRD_PARTY_NOTICES`; `RUBINITE_GRASS_SHARE=static` on Vita, `0` on PC):
 
-- **`RUBINITE_GRASS_SHARE=1` (Vita) / `0` (PC):** owns grass optimization on Vita (Low preset keeps grass visible). After `SceneTransition` unloads, collapses per-sprite `2DxFX/Standard/GrassFX` materials with identical `(Heat, _Alpha, Speed, renderQueue, shaderKeywords)` into shared canonical materials (`176 -> 3` in `BeastLevel`), re-registers unmanaged active grass blades with `_2dxFX_GrassFXManager` (recovering from `SceneTransition` unloading the manager created during additive load), and defers `_2dxFX_GrassFXManager.RebuildPrimary()` out of `Register`/`Unregister` to a single O(n) rebuild in `Update()` via zero-reflection Cecil hooks (eliminating the O(n²) ~15k `GetComponent` burst on registration and cutting `Material::SetFloatImpl_Injected` by ~96.5%). Visual-only trade-off vs unmanaged fallback: once `_2dxFX_GrassFXManager` is re-created (~5 frames after transition), managed blades share one `windTime` starting at `0` (one-time sway phase reset) and advance by the first primary's `Speed` (materials with a different `Speed` sway at that rate). Gameplay is unchanged; PC default is `0` (zero runner or subscriptions).
+- **`RUBINITE_GRASS_SHARE=static|share|0` (Vita default: `static`; PC default: `0`):** owns grass optimization on Vita (Low preset keeps grass visible). After `SceneTransition` unloads (~5 frames after load), collapses per-sprite `2DxFX/Standard/GrassFX` materials with identical `(Heat, _Alpha, Speed, renderQueue, shaderKeywords)` into shared canonical materials (`176 -> 3` in `BeastLevel`), then applies one of two modes:
+  - **`static` (Vita default):** disables all active `_2dxFX_GrassFX` components (`176` in `BeastLevel`, `201` in `EyesTreeLevel`) and `_2dxFX_GrassFXManager` while guarding `_2dxFX_GrassFX.OnDisable()` via `ShouldSkipGrassDisable()` so `SpriteRenderer`s keep their initialized shared GrassFX material without swapping or leaking materials (`0` grass `Update()` crossings/frame; static grass in its initial pose).
+  - **`share` (opt-in swaying):** re-registers active grass blades with `_2dxFX_GrassFXManager` and defers `RebuildPrimary()` out of `Register`/`Unregister` to a single O(n) rebuild in `Update()` via zero-reflection Cecil hooks (eliminating the O(n²) ~15k `GetComponent` burst). Visual-only trade-off in `share` mode: blades share one `windTime` starting at `0` (one-time sway phase reset ~5 frames after transition) and advance by the first primary's `Speed`.
+  - Gameplay is unchanged; PC default is `0` (zero runner, zero subscriptions, zero hooks active).
 - **Skipped `Render.cs` cuts:** `StaticAbove` (superseded by Radical `#339` static sprite caching/batching; `Transform.hasChanged` always returns `true` in Radical), `LayoutFilter` (Radical does not fire `RectTransform.reapplyDrivenProperties`), and `DarkFold` (superseded by Radical's zero-copy `screen_accum` handoff and O(1) `culling_mask == 0` skip).
 
-### Real PS Vita console benchmark (`radical` `94bf73e` + `rubinite-radical` `perf/vita-render-grass`, separate processes, interleaved OFF-ON-ON-OFF, 2 runs/state, `RADICAL_FIXED_DT=50`, `RADICAL_GAME_GRAPHIC_QUALITY=low`, no `RADICAL_LOG_SYNC`, `0` runtime shader compiles)
+### Real PS Vita console benchmark (`radical` `7bb4265` + `rubinite-radical` `4099b20`, separate processes, interleaved 2 runs/state, `RADICAL_FIXED_DT=50`, `RADICAL_GAME_GRAPHIC_QUALITY=low`, no `RADICAL_LOG_SYNC`, `0` runtime shader compiles)
 
-| Scene (window) | `OFF` `work_ms` p50 / p90 | `ON` `work_ms` p50 / p90 | Delta p50 | `gpu_wait` p50 | `draws` p50 (`OFF → ON`) | Peak mem CDRAM / LPDDR / C / GC (MiB, `OFF → ON`) | `RUB_RENDER_CUTS` registration (`frame=44`) |
-|---|---:|---:|---:|---:|---:|---|---|
-| `BeastLevel` (`f134–435`, `n=300`) | `28.73` (`28.69, 28.78`) / `35.92` | `25.41` (`25.95, 24.87`) / `34.05` | **`-3.32 ms` (`-11.6%`)** | `0.03 ms` | `239.5 → 161.5` (`-78.0`) | `74.3 / 12.5 / 105.8 / 39.6 → 79.2 / 12.5 / 109.7 / 39.6` | `176 sprites share 3 materials (173 swapped, 176 managed, 16.9–17.4 ms; frame work 46.2–52.1 ms)` |
-| `EyesTreeLevel` (`f200–600`, `n=400`) | `36.48` (`37.29, 35.68`) / `43.61` | `36.03` (`35.98, 36.08`) / `43.96` | `-0.45 ms` (`-1.2%`) | `0.03 ms` | `219.0 → 215.0` (`-4.0`) | `30.2 / 12.5 / 60.2 / 39.6 → 30.3 / 12.5 / 59.5 / 39.3` | `0 swapped, 201 managed (ForceMaterial already shared; 2.82 ms; frame work 31.0–35.6 ms)` |
-| `NestlingLevel` (`f220–600`, `n=381`) | `37.00` (`37.79, 36.20`) / `40.03` | `36.09` (`36.19, 35.99`) / `39.41` | `-0.91 ms` (`-2.4%`, 0 grass; fight variance) | `0.03 ms` | `571.5 → 535.5` | `25.6 / 12.5 / 53.4 / 39.3 → 27.2 / 12.5 / 54.7 / 39.6` | `0` `_2dxFX_GrassFX` in scene (control) |
+#### `OFF` vs `share` (swaying) vs `static` (Vita default) — same VPK & console
+
+| Scene (window) | `OFF` `work_ms` p50 / p90 (draws) | `share` p50 / p90 (draws) | `static` p50 / p90 (draws) | `static` vs `OFF` (`static` vs `share`) | `gpu_wait` p50 | `RUB_RENDER_CUTS` registration (`frame=44`) |
+|---|---:|---:|---:|---|---:|---|
+| `BeastLevel` (`f134–435`, `n=299`) | `28.07` (`27.82, 28.32`) / `34.54` (`239.5`) | `24.24` (`24.50, 23.98`) / `32.61` (`160.5`) | **`23.69`** (`23.18, 24.19`) / **`31.80`** (`165.0`) | **`-4.38 ms` (`-15.6%`)** / `-2.74 ms` p90 (`-0.55 ms` p50, `-0.81 ms` p90 vs `share`) | `0.03 ms` | `share`: `15.7–15.8 ms` (`41.5–42.3 ms` frame); `static`: `17.1–32.9 ms` (`46.9–56.2 ms` frame; `173` swapped, `176` parked) |
+| `EyesTreeLevel` (`f200–600`, `n=400`) | `35.14` (`35.32, 34.96`) / `43.38` (`219.0`) | `35.20` (`35.05, 35.34`) / `41.93` (`219.0`) | **`35.20`** (`34.86, 35.53`) / `42.22` (`222.0`) | `+0.06 ms` p50 / **`-1.16 ms`** p90 (`0.00 ms` vs `share`, `0` grass `Update()`/f) | `0.03 ms` | `share`: `2.53–2.54 ms` (`33.7–35.0 ms` frame); `static`: `3.20–3.34 ms` (`30.5–30.6 ms` frame; `201` parked) |
+
+#### Rebased `port#94` (`26.6 MiB` Beast CDRAM) check (`OFF` vs `share`, including `NestlingLevel` 0-grass control)
+
+| Scene (window) | `OFF` p50 / p90 (draws) | `share` p50 / p90 (draws) | Delta p50 | Peak mem CDRAM / LPDDR / C / GC (MiB, `OFF → ON`) |
+|---|---:|---:|---:|---|
+| `BeastLevel` (`f134–435`, `n=302`) | `27.85` / `35.13` (`244.0`) | `25.29` / `33.71` (`160.0`) | **`-2.56 ms` (`-9.2%`), `-84.0` dr** | `27.1 / 12.5 / 54.0 / 39.3 → 26.6 / 12.5 / 55.3 / 39.3` (`0` stalls) |
+| `EyesTreeLevel` (`f200–600`, `n=400`) | `35.33` / `42.71` (`219.0`) | `35.56` / `42.25` (`225.0`) | `+0.23 ms` (`-0.46 ms` p90) | `28.3 / 12.5 / 59.5 / 39.3 → 28.4 / 12.5 / 61.1 / 39.3` |
+| `NestlingLevel` (`f220–600`, `n=381`) | `35.11` / `38.61` (`530.5`) | `36.03` / `38.43` (`558.5`) | `+0.92 ms` (0 grass; fight variance) | `21.7 / 12.5 / 48.9 / 39.3 → 21.4 / 12.5 / 48.3 / 39.8` |
 
 ## Vita 60 fps scoreboard
 
