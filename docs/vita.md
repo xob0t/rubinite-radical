@@ -431,6 +431,14 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 | `EyesTreeLevel` (`f200–600`, `n=400`) | `35.33` / `42.71` (`219.0`) | `35.56` / `42.25` (`225.0`) | `+0.23 ms` (`-0.46 ms` p90) | `28.3 / 12.5 / 59.5 / 39.3 → 28.4 / 12.5 / 61.1 / 39.3` |
 | `NestlingLevel` (`f220–600`, `n=381`) | `35.11` / `38.61` (`530.5`) | `36.03` / `38.43` (`558.5`) | `+0.92 ms` (0 grass; fight variance) | `21.7 / 12.5 / 48.9 / 39.3 → 21.4 / 12.5 / 48.3 / 39.8` |
 
+## Vita Low-preset cosmetic pruning & `ParkCosmeticScripts`
+
+`recovered/passes/VitaLowCuts.cs` and `recovered/compat/VitaLowCuts.cs` port the `Low.cs` cosmetic preset (`light-flat,masks,glow,ambient,particles`) and `Perf8.cs`'s `ParkCosmeticScripts` (`EyeMoveController`, `MoveOnWaterFX`) from `xob0t/rubinite-vita` (MIT, attributed in `THIRD_PARTY_NOTICES`; PC unchanged by default):
+
+- **`RUBINITE_LOW_PRESET=on` (Vita) / `off` (PC):** defaults to `light-flat,masks,glow,ambient,particles` (leaves `grass` visible for `ShareGrass`, keeps `UICamera` unfolded, and keeps `AimingEffectGate` active so FocusAiming preserves its mode cue). Disables `LightMaskCamera` (with a flat grey LUT mask on `AmplifyColor_Dark`), disables `ShadowInWater`/`ShadowInPlatform` mask cameras and drives `PoisonGroundMaskCamera` (interval 6, preserving `hasContent`) through `VitaSwitchCuts.MaskThrottleEntry` without disabling `PlagueRootMaskCameraThrottle`, hides purely decorative world glow sprites (excluding `(Clone)`/`Objectpool`/actor/`Collider2D`/`HurtFxGrabApplier` hierarchies and never re-hiding renderers the game turns on), hides/stops decorative ambient particles (`stopAction == None` only), and reduces an explicit allowlist of decorative particle systems (skipping all gameplay, hazard, pooled, `Collider2D`, and `stopAction != None` systems). Actors, attacks, hazards/telegraphs, hit FX, HUD, and `TitleMenu` remain untouched; zero runner or hooks when off.
+- **`RUBINITE_COSMETIC_OFF=1` (Vita) / `0` (PC):** parks purely cosmetic `EyeMoveController` (11 instances in `EyesTreeLevel`) and `MoveOnWaterFX` (14 instances) scripts on first `Update()` after verifying zero `Collider2D`s under the moved transforms, tracking only parked instances.
+- **`ThrottleParticleReads` rejected:** `PoisonSmoke.Update` disables its hazard collider based on `particleSystem.isPlaying`, and Radical's `get_isPlaying`/`get_particleCount` are O(1) C++ field reads with no job-sync stall.
+
 ## Vita 60 fps scoreboard
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).

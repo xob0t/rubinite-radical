@@ -1,0 +1,154 @@
+// PS Vita Low-preset cosmetic pruning & ParkCosmeticScripts Cecil pass (C# 5 + Mono.Cecil 0.10.0-beta6).
+// Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
+//   - tools/downgrade/rewriter/Perf8.cs (ParkCosmeticScripts: EyeMoveController, MoveOnWaterFX)
+//   - tools/downgrade/compat/Low.cs     (Low-preset cosmetic renderer, camera & particle pruning)
+//
+// Runs on Assembly-CSharp.dll (3 sites, idempotent):
+//   1. ApplicationCore.Awake    -> RubCompat.VitaLowCuts.Install()
+//   2. EyeMoveController.Update -> if (RubCompat.VitaLowCuts.ParkCosmetic(this)) return;
+//   3. MoveOnWaterFX.Update     -> if (RubCompat.VitaLowCuts.ParkCosmetic(this)) return;
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+static class VitaLowCuts
+{
+    public const string CompatAssembly = "RubCompat";
+    const string CompatType = "RubCompat.VitaLowCuts";
+
+    static readonly string[][] CosmeticFrameMethods =
+    {
+        new[] { "EyeMoveController", "Update" },
+        new[] { "MoveOnWaterFX", "Update" },
+    };
+
+    public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        if (module.GetType("ApplicationCore") == null)
+        {
+            errors.Add("VitaLowCuts: unexpected module " + module.Name);
+            return 0;
+        }
+
+        AssemblyNameReference compatRef = module.AssemblyReferences
+            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
+        if (compatRef == null)
+        {
+            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
+            module.AssemblyReferences.Add(compatRef);
+        }
+        var compatTypeRef = new TypeReference("RubCompat", "VitaLowCuts", module, compatRef);
+
+        int sites = 0;
+        sites += PatchInstall(module, compatTypeRef, log, errors);
+        sites += PatchParkCosmeticScripts(module, compatTypeRef, log, errors);
+        return sites;
+    }
+
+    static bool HasCallTo(MethodDefinition method, string methodName)
+    {
+        if (method == null || !method.HasBody) return false;
+        foreach (Instruction ins in method.Body.Instructions)
+        {
+            var mr = ins.Operand as MethodReference;
+            if (mr != null && mr.Name == methodName && mr.DeclaringType != null && mr.DeclaringType.FullName == CompatType)
+                return true;
+        }
+        return false;
+    }
+
+    static MethodReference MakeCompat(
+        TypeReference compatTypeRef,
+        string name,
+        TypeReference ret,
+        params TypeReference[] ptypes)
+    {
+        var mr = new MethodReference(name, ret, compatTypeRef) { HasThis = false };
+        for (int i = 0; i < ptypes.Length; i++)
+            mr.Parameters.Add(new ParameterDefinition(ptypes[i]));
+        return mr;
+    }
+
+    static void ExpandShortBranches(MethodBody body)
+    {
+        foreach (Instruction ins in body.Instructions)
+        {
+            if (ins.OpCode == OpCodes.Br_S) ins.OpCode = OpCodes.Br;
+            else if (ins.OpCode == OpCodes.Brfalse_S) ins.OpCode = OpCodes.Brfalse;
+            else if (ins.OpCode == OpCodes.Brtrue_S) ins.OpCode = OpCodes.Brtrue;
+            else if (ins.OpCode == OpCodes.Beq_S) ins.OpCode = OpCodes.Beq;
+            else if (ins.OpCode == OpCodes.Bge_S) ins.OpCode = OpCodes.Bge;
+            else if (ins.OpCode == OpCodes.Bgt_S) ins.OpCode = OpCodes.Bgt;
+            else if (ins.OpCode == OpCodes.Ble_S) ins.OpCode = OpCodes.Ble;
+            else if (ins.OpCode == OpCodes.Blt_S) ins.OpCode = OpCodes.Blt;
+            else if (ins.OpCode == OpCodes.Bne_Un_S) ins.OpCode = OpCodes.Bne_Un;
+            else if (ins.OpCode == OpCodes.Bge_Un_S) ins.OpCode = OpCodes.Bge_Un;
+            else if (ins.OpCode == OpCodes.Bgt_Un_S) ins.OpCode = OpCodes.Bgt_Un;
+            else if (ins.OpCode == OpCodes.Ble_Un_S) ins.OpCode = OpCodes.Ble_Un;
+            else if (ins.OpCode == OpCodes.Blt_Un_S) ins.OpCode = OpCodes.Blt_Un;
+            else if (ins.OpCode == OpCodes.Leave_S) ins.OpCode = OpCodes.Leave;
+        }
+    }
+
+    static void Prepend(MethodDefinition method, params Instruction[] ins)
+    {
+        ExpandShortBranches(method.Body);
+        ILProcessor il = method.Body.GetILProcessor();
+        Instruction first = method.Body.Instructions[0];
+        for (int i = 0; i < ins.Length; i++)
+            il.InsertBefore(first, ins[i]);
+    }
+
+    static TypeReference FindCoreType(ModuleDefinition module, string ns, string name)
+    {
+        foreach (TypeReference tr in module.GetTypeReferences())
+            if (tr.Namespace == ns && tr.Name == name) return tr;
+        return null;
+    }
+
+    static int PatchInstall(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        TypeDefinition core = module.GetType("ApplicationCore");
+        MethodDefinition awake = core == null ? null : core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        if (awake == null) { errors.Add("VitaLowCuts: ApplicationCore.Awake not found"); return 0; }
+        if (HasCallTo(awake, "Install")) return 0;
+        Prepend(awake, Instruction.Create(OpCodes.Call, MakeCompat(compat, "Install", module.TypeSystem.Void)));
+        log.Add("VITALOW: ApplicationCore.Awake -> Install()");
+        return 1;
+    }
+
+    static int PatchParkCosmeticScripts(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        TypeReference mbRef = FindCoreType(module, "UnityEngine", "MonoBehaviour");
+        if (mbRef == null) { errors.Add("VitaLowCuts: UnityEngine.MonoBehaviour ref not found"); return 0; }
+        MethodReference parkFn = MakeCompat(compat, "ParkCosmetic", module.TypeSystem.Boolean, mbRef);
+        int n = 0;
+        for (int i = 0; i < CosmeticFrameMethods.Length; i++)
+        {
+            string typeName = CosmeticFrameMethods[i][0];
+            string methodName = CosmeticFrameMethods[i][1];
+            TypeDefinition t = module.GetType(typeName);
+            if (t == null) { errors.Add("VitaLowCuts: type " + typeName + " not found"); continue; }
+            if (t.Methods.Any(m => (m.Name == "OnEnable" || m.Name == "OnDisable") && !m.HasParameters))
+            {
+                errors.Add("VitaLowCuts: " + typeName + " has OnEnable/OnDisable (refusing to park)");
+                continue;
+            }
+            MethodDefinition method = t.Methods.FirstOrDefault(m => m.Name == methodName && !m.HasParameters && m.HasBody && !m.IsStatic);
+            if (method == null) { errors.Add("VitaLowCuts: " + typeName + "." + methodName + " not found"); continue; }
+            if (HasCallTo(method, "ParkCosmetic")) continue;
+            Instruction first = method.Body.Instructions[0];
+            Prepend(method,
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Call, parkFn),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ret));
+            log.Add("VITALOW: " + typeName + "." + methodName + " -> ParkCosmetic");
+            n++;
+        }
+        return n;
+    }
+}
