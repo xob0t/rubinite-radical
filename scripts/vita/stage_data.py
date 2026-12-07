@@ -630,7 +630,7 @@ def video_stills(given):
               "nothing")
         return []
     return [(f.resolve(strict=True), f"{VIDEO_STILLS_NAME}/{f.relative_to(folder).as_posix()}")
-            for f in sorted(folder.rglob("*")) if f.is_file() and f.suffix in (".tsv", ".jpg")]
+            for f in sorted(folder.rglob("*")) if f.is_file() and f.suffix in (".tsv", ".jpg", ".rvid")]
 
 
 def clip_bank_file(clip):

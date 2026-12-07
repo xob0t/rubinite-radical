@@ -35,7 +35,95 @@ namespace RubCompat
             public string name;
             public double length;
             public double frameRate = 60.0;
-            public string[] stills;
+            public string archive;   // single indexed .rvid file (preferred)
+            public string[] stills;  // legacy loose .jpg paths
+        }
+
+        // Streams JPEG frames out of one indexed .rvid archive (magic "RVID", uint32 count, count * (offset, size)).
+        // Keeps one FileStream open while its VideoPlayer is playing so dense playback (~12 fps) avoids per-frame
+        // open/close syscalls while using only a few KiB of RAM for the offset table.
+        internal sealed class ArchiveReader : IDisposable
+        {
+            FileStream m_Stream;
+            int[] m_Offsets;
+            int[] m_Sizes;
+
+            public int Count { get { return m_Offsets != null ? m_Offsets.Length : 0; } }
+
+            public static ArchiveReader Open(string path)
+            {
+                var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                try
+                {
+                    byte[] hdr = ReadExact(fs, 8);
+                    if (hdr == null || hdr[0] != (byte)'R' || hdr[1] != (byte)'V' || hdr[2] != (byte)'I' || hdr[3] != (byte)'D')
+                    {
+                        fs.Dispose();
+                        Debug.LogWarning("RubVideo: invalid RVID header in " + path);
+                        return null;
+                    }
+                    int count = ReadInt32LE(hdr, 4);
+                    if (count <= 0 || count > 100000)
+                    {
+                        fs.Dispose();
+                        return null;
+                    }
+                    byte[] table = ReadExact(fs, count * 8);
+                    if (table == null)
+                    {
+                        fs.Dispose();
+                        return null;
+                    }
+                    var offsets = new int[count];
+                    var sizes = new int[count];
+                    for (int i = 0; i < count; i++)
+                    {
+                        offsets[i] = ReadInt32LE(table, i * 8);
+                        sizes[i] = ReadInt32LE(table, i * 8 + 4);
+                    }
+                    return new ArchiveReader { m_Stream = fs, m_Offsets = offsets, m_Sizes = sizes };
+                }
+                catch (Exception e)
+                {
+                    fs.Dispose();
+                    Debug.LogWarning("RubVideo: " + e.Message);
+                    return null;
+                }
+            }
+
+            public byte[] ReadFrame(int index)
+            {
+                if (m_Stream == null || index < 0 || index >= m_Offsets.Length) return null;
+                int size = m_Sizes[index];
+                if (size <= 0) return null;
+                m_Stream.Seek(m_Offsets[index], SeekOrigin.Begin);
+                return ReadExact(m_Stream, size);
+            }
+
+            static int ReadInt32LE(byte[] b, int o)
+            {
+                return b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
+            }
+
+            static byte[] ReadExact(Stream s, int count)
+            {
+                var buf = new byte[count];
+                int got = 0;
+                while (got < count)
+                {
+                    int n = s.Read(buf, got, count - got);
+                    if (n <= 0) return null;
+                    got += n;
+                }
+                return buf;
+            }
+
+            public void Dispose()
+            {
+                if (m_Stream != null) { m_Stream.Dispose(); m_Stream = null; }
+                m_Offsets = null;
+                m_Sizes = null;
+            }
         }
 
         internal sealed class Config
@@ -66,6 +154,8 @@ namespace RubCompat
             public float speed = 1f;
             public VideoPlayer.EventHandler started, loopPointReached, prepareCompleted;
             public int shownStill = -1;
+            public ArchiveReader archive;
+            public string archiveClip;
             public Texture2D texture;
             public Sprite sprite;
             public GameObject plane;
@@ -112,9 +202,12 @@ namespace RubCompat
                 }
                 else if (f.Length >= 4 && f[0] == "clip")
                 {
+                    string[] list = f[3].Length > 0 ? f[3].Split(',') : new string[0];
+                    string archive = (list.Length == 1 && list[0].EndsWith(".rvid", StringComparison.OrdinalIgnoreCase)) ? list[0] : null;
                     s_Clips[f[1]] = new ClipInfo {
                         name = f[1], length = ParseDouble(f[2]),
-                        stills = f[3].Length > 0 ? f[3].Split(',') : new string[0],
+                        archive = archive,
+                        stills = archive != null ? new string[0] : list,
                         frameRate = f.Length >= 5 ? ParseDouble(f[4]) : 60.0 };
                 }
                 else if (f.Length >= 11 && f[0] == "player")
@@ -276,16 +369,38 @@ namespace RubCompat
         static void ShowStill(State s)
         {
             ClipInfo clip;
-            if (s_Folder == null || s.config == null || s.clipName == null || !s_Clips.TryGetValue(s.clipName, out clip) ||
-                clip.stills.Length == 0)
+            if (s_Folder == null || s.config == null || s.clipName == null || !s_Clips.TryGetValue(s.clipName, out clip))
                 return;
+            int count = 0;
+            if (clip.archive != null)
+            {
+                if (s.archive == null || s.archiveClip != clip.name)
+                {
+                    CloseArchive(s);
+                    s.archive = ArchiveReader.Open(System.IO.Path.Combine(s_Folder, clip.archive));
+                    s.archiveClip = clip.name;
+                }
+                if (s.archive == null) return;
+                count = s.archive.Count;
+            }
+            else
+            {
+                CloseArchive(s);
+                count = clip.stills.Length;
+            }
+            if (count <= 0) return;
             // Still i is the frame at i * step seconds (video_rules.py), shown until the next one's time.
             int index = s_Step > 0 ? (int)Math.Floor(s.time / s_Step) : 0;
-            index = Mathf.Clamp(index, 0, clip.stills.Length - 1);
+            index = Mathf.Clamp(index, 0, count - 1);
             if (index == s.shownStill && s.texture != null) { KeepPlane(s); return; }
             byte[] bytes;
-            try { bytes = File.ReadAllBytes(System.IO.Path.Combine(s_Folder, clip.stills[index])); }
+            try
+            {
+                bytes = clip.archive != null ? s.archive.ReadFrame(index)
+                                             : File.ReadAllBytes(System.IO.Path.Combine(s_Folder, clip.stills[index]));
+            }
             catch (Exception e) { Debug.LogWarning("RubVideo: " + e.Message); return; }
+            if (bytes == null) return;
             // One texture a player: each still decodes into it in place (the old picture's GPU texture goes as the new
             // one is made), and markNonReadable drops the decoded CPU copy once it is uploaded.
             bool fresh = s.texture == null;
@@ -405,8 +520,15 @@ namespace RubCompat
             return 0;
         }
 
+        static void CloseArchive(State s)
+        {
+            if (s.archive != null) { s.archive.Dispose(); s.archive = null; }
+            s.archiveClip = null;
+        }
+
         static void DropTexture(State s)
         {
+            CloseArchive(s);
             if (s.sprite != null) { UnityEngine.Object.Destroy(s.sprite); s.sprite = null; }
             if (s.texture != null) { UnityEngine.Object.Destroy(s.texture); s.texture = null; }
             s.shownStill = -1;
@@ -472,6 +594,7 @@ namespace RubCompat
             s.clipName = name;
             s.time = 0;
             s.shownStill = -1;
+            CloseArchive(s);
             // Unity keeps playing, the new clip from its start (I2 Localize swaps a clip on a language change); a
             // stopped player is unprepared until it plays or prepares again.
             if (s.playing && name == null) VideoPlayer_Stop(self);
