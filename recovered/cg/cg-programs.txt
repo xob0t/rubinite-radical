@@ -56,6 +56,12 @@ program	Hovl/Particles/AddTrail	0	-	hovl-particles.vert.cg	hovl-add-trail.frag.c
 program	Hovl/Particles/Blend_TwoSides	0	-	hovl-twosides.vert.cg	hovl-blend-twosides.frag.cg
 program	Custom/TilemapMaskWriter	0	-	custom-mask.vert.cg	tilemap-mask-writer.frag.cg
 program	Custom/SpriteMasked	0	-	custom-mask.vert.cg	sprite-masked.frag.cg
+
+# X-PostProcessing: RapidVignetteV2 (PlagueRootLevel opening & corridor/memory vignettes).
+# PPv2's Hidden/PostProcessing/Uber VIGNETTE subset comes from Radical's built-in Cg registry.
+program	Hidden/X-PostProcessing/RapidVignetteV2	0	-	rapid-vignette-v2.vert.cg	rapid-vignette-v2.frag.cg
+program	Hidden/X-PostProcessing/RapidVignetteV2	1	-	rapid-vignette-v2.vert.cg	rapid-vignette-v2-color.frag.cg
+
 program	AllIn1SpriteShader/AllIn1SpriteShader	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
 program	AllIn1SpriteShader/AllIn1SpriteShader	0	-	allin1.vert.cg	allin1-base.frag.cg
 program	AllIn1SpriteShader/AllIn1SpriteShaderScaledTime	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg

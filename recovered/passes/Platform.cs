@@ -777,8 +777,8 @@ static class Platform
         count += GuardPp2(module, "ScreenFX", "Start", false, log, errors);
         count += GuardPp2(module, "ScreenFX", "AdjustValueToEffect", true, log, errors);
         count += GuardPp2(module, "PostProcessingValueOnInspector", "Start", false, log, errors);
-        count += GuardPp2(module, "PugPostProcessingEdgeValueChange", "Start", false, log, errors);
-        count += GuardPp2(module, "PugPostProcessingEdgeValueChange", "Update", false, log, errors);
+        count += GuardPp2(module, "PugPostProcessingEdgeValueChange", "Start", false, log, errors, "edgeEnabled");
+        count += GuardPp2(module, "PugPostProcessingEdgeValueChange", "Update", false, log, errors, "edgeEnabled");
         count += GuardPp2(module, "DistanceVignetteControler", "Start", false, log, errors);
 
         // 5d. ScreenFX runs on the replacement (Pp2Kept).
@@ -839,11 +839,11 @@ static class Platform
     }
 
 
-    // Guards a kept PPv2 driver method on the replacement's switch: `if (!PostFxEffects.enabled) return;` at its start,
+    // Guards a kept PPv2 driver method on the replacement's switch: `if (!PostFxEffects.<fieldName>) return;` at its start,
     // or (fromFirstRef) just before its first instruction that names Unity.Postprocessing.Runtime, so what comes
     // before still runs. Void methods only.
     static int GuardPp2(ModuleDefinition module, string typeName, string methodName, bool fromFirstRef, List<string> log,
-                        List<string> errors)
+                        List<string> errors, string fieldName = "enabled")
     {
         const string Pp2 = "Unity.Postprocessing.Runtime";
         TypeDefinition t = module.GetType(typeName);
@@ -862,7 +862,7 @@ static class Platform
             return 0;
         }
         var effects = new TypeReference("UnityEngine.Rendering.PostProcessing", "PostFxEffects", module, pp);
-        var enabled = new FieldReference("enabled", module.TypeSystem.Boolean, effects);
+        var enabled = new FieldReference(fieldName, module.TypeSystem.Boolean, effects);
         Instruction at = m.Body.Instructions[0];
         if (fromFirstRef)
         {

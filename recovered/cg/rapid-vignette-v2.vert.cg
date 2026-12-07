@@ -1,0 +1,20 @@
+// Hidden/X-PostProcessing/RapidVignetteV2 pass 0 & 1 vertex program (exact translation of DXBC).
+// Negative _RenderViewportScaleFactor signals a direct-to-backbuffer draw on Vita (dst == null), flipping the
+// sampled texture V coordinate (+0.5*y + 0.5) while keeping vignette screen UV (-0.5*y + 0.5) invariant so no
+// intermediate RT or trailing Graphics.Blit is needed.
+#ifdef HAS__RenderViewportScaleFactor
+uniform float _RenderViewportScaleFactor;
+#else
+#define _RenderViewportScaleFactor 1.0
+#endif
+void main(float3 position : POSITION,
+          out float4 o_position : POSITION,
+          out float2 o_uv : TEXCOORD0,
+          out float2 o_uv_stereo : TEXCOORD1) {
+    o_position = float4(position.xy, 0.0, 1.0);
+    float2 uv = position.xy * float2(0.5, -0.5) + float2(0.5, 0.5);
+    float sy = _RenderViewportScaleFactor < 0.0 ? 0.5 : -0.5;
+    float2 sample_uv = position.xy * float2(0.5, sy) + float2(0.5, 0.5);
+    o_uv = uv;
+    o_uv_stereo = sample_uv * abs(_RenderViewportScaleFactor);
+}
