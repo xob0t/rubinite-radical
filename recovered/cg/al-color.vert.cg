@@ -1,0 +1,23 @@
+// 2DxFX/AL/Color pass 0 vertex program (adapted from the game's DXBC):
+// transforms position (with pixel snap) and passes _MainTex_ST UV, world normal, and color * _Color.
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#else
+#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+void main(float3 position : POSITION, float4 color : COLOR, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float2 o_uv : TEXCOORD0, out float4 o_color : COLOR0) {
+    float4 w = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+    o_position = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+                 unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    o_uv = texcoord * _MainTex_ST.xy + _MainTex_ST.zw;
+    o_color = color * _Color;
+}

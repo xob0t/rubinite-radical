@@ -2,22 +2,16 @@
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/compat/FrameCosts.cs (UnityCulls)
 //   - tools/downgrade/compat/Perf3.cs      (SkipBlendCheck)
-//   - tools/downgrade/compat/Perf4.cs      (NoKeyboard, SkipTrigger, FocusWallEvery, SetRotation/LocalPositionIfChanged,
-//                                           CanvasGraphic, BurnPlaying/BurnCount, CineLate)
+//   - tools/downgrade/compat/Perf4.cs      (NoKeyboard, FocusWallEvery, CanvasGraphic, BurnPlaying/BurnCount)
 //   - tools/downgrade/compat/Perf8.cs      (MaskCached, ScalerFreeze, LavaSleep, EyeSleep, HudSleep, IconQuiet)
-//   - tools/downgrade/compat/Perf9.cs      (BezierSkip, SetLocalScaleIfChanged)
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_NO_KEYBOARD       = 1|0      Skip InControl keyboard GetKey scans on Vita (Vita default 1, PC default 0)
+//   RUBINITE_NO_KEYBOARD       = 1|0      Unconditionally skip InControl keyboard GetKey scans (Vita default 1, PC default 0)
 //   RUBINITE_CULL_SPRITES      = unity|game  Disable CullSpriteRenddereByCamera & use native culling (Vita unity, PC game)
-//   RUBINITE_HAZARD_EVERY      = 1..8     Throttle static hazard ColliderTrigger (Combustion/Lava) (Vita default 3, PC 1)
-//   RUBINITE_FOCUS_LITE        = 1|0      FocusItem wall-check every 4 frames + write-on-change arrow (Vita 1, PC 0)
+//   RUBINITE_FOCUS_LITE        = 1|0      FocusItem wall-check every 4 frames (Vita 1, PC 0)
 //   RUBINITE_CANVAS_CACHE      = 1|0      Cache active Graphic in CanvasIdleDisabler.LateUpdate (Vita 1, PC 0)
 //   RUBINITE_BLEND_CHECK_EVERY = 1..8     Stagger BlendModeEffect.LateUpdate transparency checks (Vita 4, PC 1)
-//   RUBINITE_BEZIER_SKIP       = 1|0      Skip BezierPoint.Update when curve dirty or !transform.hasChanged (Vita 1, PC 0)
-//   RUBINITE_FLIP_CHANGE       = 1|0      PlagueRootBody.SetFlip writes localScale only on change (Vita 1, PC 0)
 //   RUBINITE_MASK_CACHE        = 1|0      ToJ.Mask re-collects maskees every 30th frame while moving (Vita 1, PC 0)
-//   RUBINITE_CINE_LATE         = 1|0      CinemachineBrain.m_UpdateMethod = LateUpdate (Vita 1, PC 0)
 //   RUBINITE_SCALER_FREEZE     = 1|0      Freeze CanvasScaler after layout at fixed Vita resolution (Vita 1, PC 0)
 //   RUBINITE_BURN_IDLE         = 1|0      Skip inactive Combustion_Debuff ParticleSystem queries (Vita 1, PC 0)
 //   RUBINITE_LAVA_SLEEP        = 1|0      Sleep finished NestlingLava Animators (Vita 1, PC 0)
@@ -30,7 +24,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using Cinemachine;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -44,14 +37,10 @@ namespace RubCompat
 
         static bool s_NoKeyboard;
         static bool s_UnityCulls;
-        static int s_HazardEvery = 1;
         static bool s_FocusLite;
         static bool s_CanvasCache;
         static int s_BlendEvery = 1;
-        static bool s_BezierSkip;
-        static bool s_FlipChange;
         static bool s_MaskCache;
-        static bool s_CineLate;
         static bool s_ScalerFreeze;
         static bool s_BurnIdle;
         static bool s_LavaSleep;
@@ -62,19 +51,8 @@ namespace RubCompat
         // CullSpriteRenddereByCamera tracking (so A/B can re-enable).
         static readonly List<Behaviour> s_DisabledCullers = new List<Behaviour>();
 
-        // Static hazard ColliderTrigger slot cache.
-        static readonly Dictionary<int, int> s_HazardSlot = new Dictionary<int, int>();
-        static readonly List<MonoBehaviour> s_ParentsScratch = new List<MonoBehaviour>();
-        static int s_HazardCount;
-
         // CanvasIdleDisabler active Graphic cache.
         static readonly Dictionary<int, Graphic> s_CanvasGraphic = new Dictionary<int, Graphic>();
-
-        // CinemachineBrain original UpdateMethod cache.
-        static readonly Dictionary<int, CinemachineBrain.UpdateMethod> s_BrainOrig =
-            new Dictionary<int, CinemachineBrain.UpdateMethod>();
-        static float s_CineScan1 = -1f;
-        static float s_CineScan2 = -1f;
 
         // CanvasScaler freeze state.
         sealed class FrozenScaler
@@ -93,10 +71,12 @@ namespace RubCompat
         // NestlingLava / SmallEye animator sleep state.
         sealed class SleepAnim
         {
+            public int OwnerId;
             public MonoBehaviour Owner;
             public Animator Anim;
             public float AwakeTime;
             public bool Keep;
+            public bool Slept;
             public bool IsEye;
         }
         static readonly List<SleepAnim> s_SleepAnims = new List<SleepAnim>();
@@ -107,11 +87,13 @@ namespace RubCompat
         // BossUI / PlayerUI / BloodDustDisplayWithAnimator scrubbed HUD sleep state.
         sealed class HudAnim
         {
+            public int AnimId;
             public Component Owner;
             public Animator Anim;
             public float Value = float.NaN;
             public int Repeats;
             public bool Keep;
+            public bool Slept;
             public bool IsPlayerUi;
         }
         static readonly List<HudAnim> s_HudAnims = new List<HudAnim>();
@@ -176,14 +158,10 @@ namespace RubCompat
             s_UnityCulls = string.IsNullOrEmpty(cullRaw)
                 ? s_IsVita
                 : string.Equals(cullRaw, "unity", StringComparison.OrdinalIgnoreCase) || ParseBool(cullRaw, s_IsVita);
-            s_HazardEvery = ParseInt(GetEnv("RUBINITE_HAZARD_EVERY", "RADICAL_GAME_HAZARD_EVERY"), s_IsVita ? 3 : 1, 1, 8);
             s_FocusLite = ParseBool(GetEnv("RUBINITE_FOCUS_LITE", "RADICAL_GAME_FOCUS_LITE"), s_IsVita);
             s_CanvasCache = ParseBool(GetEnv("RUBINITE_CANVAS_CACHE", "RADICAL_GAME_CANVAS_CACHE"), s_IsVita);
             s_BlendEvery = ParseInt(GetEnv("RUBINITE_BLEND_CHECK_EVERY", "RADICAL_GAME_BLEND_CHECK_EVERY"), s_IsVita ? 4 : 1, 1, 8);
-            s_BezierSkip = ParseBool(GetEnv("RUBINITE_BEZIER_SKIP", "RADICAL_GAME_BEZIER_SKIP"), s_IsVita);
-            s_FlipChange = ParseBool(GetEnv("RUBINITE_FLIP_CHANGE", "RADICAL_GAME_FLIP_CHANGE"), s_IsVita);
             s_MaskCache = ParseBool(GetEnv("RUBINITE_MASK_CACHE", "RADICAL_GAME_MASK_CACHE"), s_IsVita);
-            s_CineLate = ParseBool(GetEnv("RUBINITE_CINE_LATE", "RADICAL_GAME_CINE_LATE"), s_IsVita);
             s_ScalerFreeze = ParseBool(GetEnv("RUBINITE_SCALER_FREEZE", "RADICAL_GAME_SCALER_FREEZE"), s_IsVita);
             s_BurnIdle = ParseBool(GetEnv("RUBINITE_BURN_IDLE", "RADICAL_GAME_BURN_IDLE"), s_IsVita);
             s_LavaSleep = ParseBool(GetEnv("RUBINITE_LAVA_SLEEP", "RADICAL_GAME_LAVA_SLEEP"), s_IsVita);
@@ -209,7 +187,7 @@ namespace RubCompat
 
             SceneManager.sceneLoaded += OnSceneLoaded;
 
-            bool needRunner = s_CineLate || s_ScalerFreeze || s_LavaSleep || s_EyeSleep || s_HudSleep ||
+            bool needRunner = s_ScalerFreeze || s_LavaSleep || s_EyeSleep || s_HudSleep ||
                               !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
             if (needRunner && !s_RunnerSpawned)
             {
@@ -223,14 +201,10 @@ namespace RubCompat
                 "RubCompat.VitaScriptCuts: target=" + target +
                 " nokb=" + (s_NoKeyboard ? "1" : "0") +
                 " cull=" + (s_UnityCulls ? "unity" : "game") +
-                " hazard=" + s_HazardEvery +
                 " focus=" + (s_FocusLite ? "1" : "0") +
                 " canvas=" + (s_CanvasCache ? "1" : "0") +
                 " blend=" + s_BlendEvery +
-                " bezier=" + (s_BezierSkip ? "1" : "0") +
-                " flip=" + (s_FlipChange ? "1" : "0") +
                 " mask=" + (s_MaskCache ? "1" : "0") +
-                " cine=" + (s_CineLate ? "1" : "0") +
                 " scaler=" + (s_ScalerFreeze ? "1" : "0") +
                 " burn=" + (s_BurnIdle ? "1" : "0") +
                 " sleep=" + (s_LavaSleep ? "L" : "-") + (s_EyeSleep ? "E" : "-") + (s_HudSleep ? "H" : "-") +
@@ -245,17 +219,11 @@ namespace RubCompat
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             s_DisabledCullers.Clear();
-            s_HazardSlot.Clear();
             s_CanvasGraphic.Clear();
             s_IconPending.Clear();
             PruneSleepAnims();
 
             float now = Time.realtimeSinceStartup;
-            if (s_CineLate || !string.IsNullOrEmpty(s_AbMode))
-            {
-                s_CineScan1 = now + 1f;
-                s_CineScan2 = now + 4f;
-            }
             if (s_ScalerFreeze || !string.IsNullOrEmpty(s_AbMode))
             {
                 s_ScalerScans.Clear();
@@ -283,59 +251,14 @@ namespace RubCompat
             return true;
         }
 
-        // 3. ColliderTrigger.Update (static hazards only: CombustionTrigger / NestlingLava)
-        public static bool SkipTrigger(MonoBehaviour trigger)
-        {
-            if (!s_Installed) EnsureInit();
-            if (s_HazardEvery <= 1 || trigger == null) return false;
-            int id = trigger.GetInstanceID();
-            int slot;
-            if (!s_HazardSlot.TryGetValue(id, out slot))
-            {
-                slot = IsHazard(trigger) ? (s_HazardCount++ % s_HazardEvery) : -1;
-                s_HazardSlot[id] = slot;
-            }
-            return slot >= 0 && ((Time.frameCount + slot) % s_HazardEvery) != 0;
-        }
-
-        static bool IsHazard(MonoBehaviour trigger)
-        {
-            s_ParentsScratch.Clear();
-            trigger.GetComponentsInParent(true, s_ParentsScratch);
-            bool hazard = false;
-            for (int i = 0; i < s_ParentsScratch.Count; i++)
-            {
-                MonoBehaviour b = s_ParentsScratch[i];
-                if (b is CombustionTrigger || b is NestlingLava)
-                {
-                    hazard = true;
-                    break;
-                }
-            }
-            s_ParentsScratch.Clear();
-            return hazard;
-        }
-
-        // 4. FocusItem.Update wall-check interval + SetDistanceWarningArrowAngle write-on-change
+        // 3. FocusItem.Update wall-check interval
         public static int FocusWallEvery()
         {
             if (!s_Installed) EnsureInit();
             return s_FocusLite ? 4 : 1;
         }
 
-        public static void SetRotationIfChanged(Transform t, Quaternion q)
-        {
-            if (s_FocusLite && t.rotation == q) return;
-            t.rotation = q;
-        }
-
-        public static void SetLocalPositionIfChanged(Transform t, Vector3 v)
-        {
-            if (s_FocusLite && t.localPosition == v) return;
-            t.localPosition = v;
-        }
-
-        // 5. CanvasIdleDisabler.LateUpdate GetComponentInChildren<Graphic>(false) cache
+        // 4. CanvasIdleDisabler.LateUpdate GetComponentInChildren<Graphic>(false) cache
         public static Graphic CanvasGraphic(Component self, bool includeInactive)
         {
             if (!s_Installed) EnsureInit();
@@ -359,25 +282,7 @@ namespace RubCompat
             return ((Time.frameCount + slot) % s_BlendEvery) != 0;
         }
 
-        // 7. BezierPoint.Update Transform.hasChanged skip
-        public static bool BezierSkip(Transform t, bool curveDirty)
-        {
-            if (!s_Installed) EnsureInit();
-            if (!s_BezierSkip) return false;
-            if (curveDirty) return true;
-            if (!t.hasChanged) return true;
-            t.hasChanged = false;
-            return false;
-        }
-
-        // 8. PlagueRootBody.SetFlip write localScale only when changed
-        public static void SetLocalScaleIfChanged(Transform t, Vector3 v)
-        {
-            if (s_FlipChange && t.localScale == v) return;
-            t.localScale = v;
-        }
-
-        // 9. ToJ.Mask.UpdateMasking maskee collection every 30th frame
+        // 6. ToJ.Mask.UpdateMasking maskee collection every 30th frame
         public static bool MaskCached(bool gameValue)
         {
             if (!s_Installed) EnsureInit();
@@ -399,50 +304,79 @@ namespace RubCompat
             return ps.particleCount;
         }
 
-        // 11. NestlingLava & SmallEye idle Animator sleep
-        static SleepAnim SleepOf(MonoBehaviour owner, bool isEye)
+        // 8. NestlingLava & SmallEye idle Animator sleep
+        // Uses the game's own Animator (SmallEye.animator; NestlingLava.animator or active-children-only
+        // GetComponentInChildren<Animator>(false)). Tracks only while the cut (or A/B) is enabled and
+        // wakes only Animators that this cut itself disabled.
+        static SleepAnim SleepOf(MonoBehaviour owner, Animator anim, bool isEye)
         {
             int id = owner.GetInstanceID();
             SleepAnim s;
             if (!s_SleepById.TryGetValue(id, out s) || s.Owner == null)
             {
-                s = new SleepAnim { Owner = owner, Anim = owner.GetComponentInChildren<Animator>(true), IsEye = isEye };
+                if (anim == null && !isEye) anim = owner.GetComponentInChildren<Animator>(false);
+                s = new SleepAnim { OwnerId = id, Owner = owner, Anim = anim, IsEye = isEye };
                 s_SleepById[id] = s;
                 s_SleepAnims.Add(s);
+            }
+            else if (anim != null)
+            {
+                s.Anim = anim;
+            }
+            else if (s.Anim == null && !isEye)
+            {
+                s.Anim = owner.GetComponentInChildren<Animator>(false);
             }
             return s;
         }
 
-        public static void LavaRegister(MonoBehaviour owner)
+        public static void LavaRegister(MonoBehaviour owner, Animator anim)
         {
             if (!s_Installed) EnsureInit();
-            if (owner != null) SleepOf(owner, false);
+            if (owner == null || (!s_LavaSleep && string.IsNullOrEmpty(s_AbMode))) return;
+            SleepOf(owner, anim, false);
         }
 
-        public static void LavaWake(MonoBehaviour owner)
+        public static void LavaWake(MonoBehaviour owner, Animator anim)
         {
             if (!s_Installed) EnsureInit();
             if (owner == null) return;
-            WakeSleepAnim(SleepOf(owner, false));
+            if (!s_LavaSleep && string.IsNullOrEmpty(s_AbMode))
+            {
+                if (s_SleepById.Count == 0) return;
+                SleepAnim existing;
+                if (s_SleepById.TryGetValue(owner.GetInstanceID(), out existing)) WakeSleepAnim(existing);
+                return;
+            }
+            WakeSleepAnim(SleepOf(owner, anim, false));
         }
 
-        public static void EyeRegister(MonoBehaviour owner)
+        public static void EyeRegister(MonoBehaviour owner, Animator anim)
         {
             if (!s_Installed) EnsureInit();
-            if (owner != null) SleepOf(owner, true);
+            if (owner == null || (!s_EyeSleep && string.IsNullOrEmpty(s_AbMode))) return;
+            SleepOf(owner, anim, true);
         }
 
-        public static void EyeWake(MonoBehaviour owner)
+        public static void EyeWake(MonoBehaviour owner, Animator anim)
         {
             if (!s_Installed) EnsureInit();
             if (owner == null) return;
-            WakeSleepAnim(SleepOf(owner, true));
+            if (!s_EyeSleep && string.IsNullOrEmpty(s_AbMode))
+            {
+                if (s_SleepById.Count == 0) return;
+                SleepAnim existing;
+                if (s_SleepById.TryGetValue(owner.GetInstanceID(), out existing)) WakeSleepAnim(existing);
+                return;
+            }
+            WakeSleepAnim(SleepOf(owner, anim, true));
         }
 
         static void WakeSleepAnim(SleepAnim s)
         {
-            if (s.Anim == null) s.Anim = s.Owner.GetComponentInChildren<Animator>(true);
             s.AwakeTime = 0f;
+            if (!s.Slept) return;
+            s.Slept = false;
             if (s.Anim != null && !s.Anim.enabled)
             {
                 s.Anim.keepAnimatorStateOnDisable = s.Keep;
@@ -455,12 +389,13 @@ namespace RubCompat
         {
             for (int i = s_SleepAnims.Count - 1; i >= 0; i--)
             {
-                if (s_SleepAnims[i].Owner == null) s_SleepAnims.RemoveAt(i);
+                SleepAnim s = s_SleepAnims[i];
+                if (s.Owner == null)
+                {
+                    s_SleepById.Remove(s.OwnerId);
+                    s_SleepAnims.RemoveAt(i);
+                }
             }
-            var dead = new List<int>();
-            foreach (KeyValuePair<int, SleepAnim> kv in s_SleepById)
-                if (kv.Value.Owner == null) dead.Add(kv.Key);
-            for (int i = 0; i < dead.Count; i++) s_SleepById.Remove(dead[i]);
         }
 
         static void TickSleepAnims()
@@ -472,44 +407,50 @@ namespace RubCompat
                 SleepAnim s = s_SleepAnims[i];
                 if (s.Owner == null)
                 {
+                    s_SleepById.Remove(s.OwnerId);
                     s_SleepAnims.RemoveAt(i);
                     continue;
                 }
                 Animator a = s.Anim;
                 if (a == null)
                 {
-                    a = s.Anim = s.Owner.GetComponentInChildren<Animator>(true);
+                    if (!s.IsEye) a = s.Anim = s.Owner.GetComponentInChildren<Animator>(false);
                     if (a == null) continue;
                 }
                 if (!a.gameObject.activeInHierarchy)
                 {
-                    if (!a.enabled)
-                    {
-                        a.keepAnimatorStateOnDisable = s.Keep;
-                        a.enabled = true;
-                    }
+                    if (s.Slept) WakeSleepAnim(s);
+                    else s.AwakeTime = 0f;
+                    continue;
+                }
+                if (a.enabled) s.Slept = false;
+                bool allow = s.IsEye ? s_EyeSleep : s_LavaSleep;
+                if (!allow)
+                {
+                    if (s.Slept) WakeSleepAnim(s);
                     s.AwakeTime = 0f;
                     continue;
                 }
-                bool allow = s.IsEye ? s_EyeSleep : s_LavaSleep;
-                if (!a.enabled || !allow) continue;
+                if (!a.enabled) continue;
                 s.AwakeTime += dt;
                 float hold = s.IsEye ? EyeHoldSec : LavaHoldSec;
                 if (s.AwakeTime < hold || a.IsInTransition(0)) continue;
                 s.Keep = a.keepAnimatorStateOnDisable;
                 a.keepAnimatorStateOnDisable = true;
                 a.enabled = false;
+                s.Slept = true;
             }
         }
 
-        // 12. BossUI / PlayerUI / BloodDustDisplayWithAnimator scrubbed HUD sleep
+        // 9. BossUI / PlayerUI / BloodDustDisplayWithAnimator scrubbed HUD sleep
+        // Tracks only when s_HudSleep is active and wakes only Animators that this cut itself disabled.
         static HudAnim HudOf(Component owner, Animator animator)
         {
             int id = animator.GetInstanceID();
             HudAnim h;
-            if (!s_HudById.TryGetValue(id, out h) || h.Owner == null)
+            if (!s_HudById.TryGetValue(id, out h) || h.Owner == null || h.Anim == null)
             {
-                h = new HudAnim { Owner = owner, Anim = animator, IsPlayerUi = (owner is PlayerUI) };
+                h = new HudAnim { AnimId = id, Owner = owner, Anim = animator, IsPlayerUi = (owner is PlayerUI) };
                 s_HudById[id] = h;
                 s_HudAnims.Add(h);
             }
@@ -519,6 +460,8 @@ namespace RubCompat
         static void WakeHud(HudAnim h)
         {
             h.Repeats = 0;
+            if (!h.Slept) return;
+            h.Slept = false;
             if (h.Anim == null || h.Anim.enabled) return;
             h.Anim.keepAnimatorStateOnDisable = h.Keep;
             h.Anim.enabled = true;
@@ -537,26 +480,45 @@ namespace RubCompat
         {
             if (!s_Installed) EnsureInit();
             if (owner == null || animator == null) return false;
+            if (!s_HudSleep)
+            {
+                if (s_HudById.Count > 0)
+                {
+                    HudAnim existing;
+                    if (s_HudById.TryGetValue(animator.GetInstanceID(), out existing) && existing.Slept)
+                        WakeHud(existing);
+                }
+                return false;
+            }
             HudAnim h = HudOf(owner, animator);
             if (!animator.enabled)
             {
-                if (value == h.Value && s_HudSleep && animator.gameObject.activeInHierarchy) return true;
+                if (!h.Slept)
+                {
+                    // Disabled by the game itself; never re-enable it.
+                    h.Repeats = 0;
+                    h.Value = value;
+                    return false;
+                }
+                if (value == h.Value && animator.gameObject.activeInHierarchy) return true;
                 WakeHud(h);
                 h.Value = value;
                 return false;
             }
+            h.Slept = false;
             if (value != h.Value)
             {
                 h.Value = value;
                 h.Repeats = 0;
                 return false;
             }
-            if (s_HudSleep && ++h.Repeats >= 3 && animator.speed == 0f &&
+            if (++h.Repeats >= 3 && animator.speed == 0f &&
                 animator.gameObject.activeInHierarchy && !animator.IsInTransition(0) && HudMaySleep(h, value))
             {
                 h.Keep = animator.keepAnimatorStateOnDisable;
                 animator.keepAnimatorStateOnDisable = true;
                 animator.enabled = false;
+                h.Slept = true;
                 return true;
             }
             return false;
@@ -564,15 +526,16 @@ namespace RubCompat
 
         public static void HudPlay(Animator animator, string state, int layer, float normalizedTime)
         {
-            if (animator != null && HudScrub(animator, animator, normalizedTime)) return;
+            if (animator != null && (s_HudSleep || s_HudById.Count > 0) && HudScrub(animator, animator, normalizedTime))
+                return;
             animator.Play(state, layer, normalizedTime);
         }
 
         public static void HudShakeWake(Animator animator)
         {
-            if (animator == null) return;
+            if (animator == null || s_HudById.Count == 0) return;
             HudAnim h;
-            if (s_HudById.TryGetValue(animator.GetInstanceID(), out h)) WakeHud(h);
+            if (s_HudById.TryGetValue(animator.GetInstanceID(), out h) && h.Slept) WakeHud(h);
         }
 
         static void TickHudAnims()
@@ -582,11 +545,11 @@ namespace RubCompat
                 HudAnim h = s_HudAnims[i];
                 if (h.Owner == null || h.Anim == null)
                 {
-                    if (h.Anim != null) s_HudById.Remove(h.Anim.GetInstanceID());
+                    s_HudById.Remove(h.AnimId);
                     s_HudAnims.RemoveAt(i);
                     continue;
                 }
-                if (!h.Anim.enabled && !h.Anim.gameObject.activeInHierarchy) WakeHud(h);
+                if (h.Slept && !h.Anim.gameObject.activeInHierarchy) WakeHud(h);
             }
         }
 
@@ -617,24 +580,7 @@ namespace RubCompat
             return true;
         }
 
-        // 14. CinemachineBrain LateUpdate (zero reflection)
-        static void ApplyCineLate()
-        {
-            CinemachineBrain[] brains = UnityEngine.Object.FindObjectsByType<CinemachineBrain>(FindObjectsSortMode.None);
-            for (int i = 0; i < brains.Length; i++)
-            {
-                CinemachineBrain b = brains[i];
-                if (b == null) continue;
-                int id = b.GetInstanceID();
-                CinemachineBrain.UpdateMethod orig;
-                if (!s_BrainOrig.TryGetValue(id, out orig))
-                    s_BrainOrig[id] = orig = b.m_UpdateMethod;
-                CinemachineBrain.UpdateMethod want = s_CineLate ? CinemachineBrain.UpdateMethod.LateUpdate : orig;
-                if (b.m_UpdateMethod != want) b.m_UpdateMethod = want;
-            }
-        }
-
-        // 15. CanvasScaler freeze at fixed Vita resolution (zero reflection)
+        // 11. CanvasScaler freeze at fixed Vita resolution (zero reflection)
         static void FreezeScalers()
         {
             s_ScreenW = Screen.width;
@@ -685,17 +631,12 @@ namespace RubCompat
                         if (s_DisabledCullers[i] != null) s_DisabledCullers[i].enabled = true;
                     s_DisabledCullers.Clear();
                 }
-                s_HazardEvery = on ? 3 : 1;
                 s_FocusLite = on;
                 s_CanvasCache = on;
                 s_BlendEvery = on ? 4 : 1;
-                s_BezierSkip = on;
-                s_FlipChange = on;
                 s_MaskCache = on;
                 s_BurnIdle = on;
                 s_IconQuiet = on;
-                s_CineLate = on;
-                ApplyCineLate();
                 s_ScalerFreeze = on;
                 if (on) FreezeScalers();
                 else ThawScalers();
@@ -716,12 +657,6 @@ namespace RubCompat
         static void Tick()
         {
             float now = Time.realtimeSinceStartup;
-            if (s_CineScan1 > 0f && now >= s_CineScan1)
-            {
-                s_CineScan1 = s_CineScan2;
-                s_CineScan2 = -1f;
-                if (s_CineLate) ApplyCineLate();
-            }
             if (s_ScalerScans.Count > 0)
             {
                 bool due = false;

@@ -2,16 +2,15 @@
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/rewriter/Perf.cs  (RouteSpriteCulling)
 //   - tools/downgrade/rewriter/Perf3.cs (ThrottleBlendChecks)
-//   - tools/downgrade/rewriter/Perf4.cs (NoKeyboardReads, ThrottleHazardTriggers, LighterFocusItems,
+//   - tools/downgrade/rewriter/Perf4.cs (NoKeyboardReads, LighterFocusItems,
 //                                        CachedCanvasGraphic, RouteBurnParticles)
 //   - tools/downgrade/rewriter/Perf8.cs (CacheMaskees, SleepIdleLavas, SleepIdleEyes, SleepScrubbedHud, QuietHiddenIcons)
-//   - tools/downgrade/rewriter/Perf9.cs (SkipStillBezierPoints, FlipOnlyOnChange)
 //
 // Dispatches by types present in `module`:
 //   - InControl.dll:                 NoKeyboardReads
-//   - Assembly-CSharp-firstpass.dll: ThrottleBlendChecks, SkipStillBezierPoints, CacheMaskees
-//   - Assembly-CSharp.dll:           Install, RouteSpriteCulling, ThrottleHazardTriggers, LighterFocusItems,
-//                                    CachedCanvasGraphic, FlipOnlyOnChange, RouteBurnParticles,
+//   - Assembly-CSharp-firstpass.dll: ThrottleBlendChecks, CacheMaskees
+//   - Assembly-CSharp.dll:           Install, RouteSpriteCulling, LighterFocusItems,
+//                                    CachedCanvasGraphic, RouteBurnParticles,
 //                                    SleepIdleLavas, SleepIdleEyes, SleepScrubbedHud, QuietHiddenIcons
 
 using System;
@@ -51,17 +50,14 @@ static class VitaScriptCuts
         if (isFirstpass)
         {
             sites += PatchThrottleBlendChecks(module, compatTypeRef, log, errors);
-            sites += PatchSkipStillBezierPoints(module, compatTypeRef, log, errors);
             sites += PatchCacheMaskees(module, compatTypeRef, log, errors);
         }
         if (isMain)
         {
             sites += PatchInstall(module, compatTypeRef, log, errors);
             sites += PatchSpriteCulling(module, compatTypeRef, log, errors);
-            sites += PatchHazardTriggers(module, compatTypeRef, log, errors);
             sites += PatchLighterFocusItems(module, compatTypeRef, log, errors);
             sites += PatchCachedCanvasGraphic(module, compatTypeRef, log, errors);
-            sites += PatchFlipOnlyOnChange(module, compatTypeRef, log, errors);
             sites += PatchBurnParticles(module, compatTypeRef, log, errors);
             sites += PatchSleepIdleLavas(module, compatTypeRef, log, errors);
             sites += PatchSleepIdleEyes(module, compatTypeRef, log, errors);
@@ -157,37 +153,6 @@ static class VitaScriptCuts
         return 1;
     }
 
-    static int PatchSkipStillBezierPoints(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition t = module.GetType("BezierPoint");
-        MethodDefinition upd = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
-        FieldDefinition curve = t == null ? null : t.Fields.FirstOrDefault(f => f.Name == "_curve");
-        if (upd == null || curve == null) { errors.Add("VitaScriptCuts: BezierPoint.Update/_curve not found"); return 0; }
-        if (HasCallTo(upd, "BezierSkip")) return 0;
-        MethodReference getTransform = upd.Body.Instructions.Select(i => i.Operand as MethodReference)
-            .FirstOrDefault(m => m != null && m.Name == "get_transform");
-        MethodReference getDirty = upd.Body.Instructions.Select(i => i.Operand as MethodReference)
-            .FirstOrDefault(m => m != null && m.Name == "get_dirty");
-        if (getTransform == null || getDirty == null)
-        {
-            errors.Add("VitaScriptCuts: BezierPoint.Update missing get_transform or get_dirty");
-            return 0;
-        }
-        MethodReference fn = MakeCompat(compat, "BezierSkip", module.TypeSystem.Boolean, getTransform.ReturnType, module.TypeSystem.Boolean);
-        Instruction first = upd.Body.Instructions[0];
-        Prepend(upd,
-            Instruction.Create(OpCodes.Ldarg_0),
-            Instruction.Create(OpCodes.Call, getTransform),
-            Instruction.Create(OpCodes.Ldarg_0),
-            Instruction.Create(OpCodes.Ldfld, curve),
-            Instruction.Create(OpCodes.Callvirt, getDirty),
-            Instruction.Create(OpCodes.Call, fn),
-            Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Ret));
-        log.Add("VITASCRIPT: BezierPoint.Update -> BezierSkip");
-        return 1;
-    }
-
     static int PatchCacheMaskees(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("ToJ.Mask");
@@ -240,24 +205,6 @@ static class VitaScriptCuts
         return 1;
     }
 
-    static int PatchHazardTriggers(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition t = module.GetType("ColliderTrigger");
-        MethodDefinition upd = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
-        if (upd == null) { errors.Add("VitaScriptCuts: ColliderTrigger.Update not found"); return 0; }
-        if (HasCallTo(upd, "SkipTrigger")) return 0;
-        TypeReference mb = FindCoreType(module, "UnityEngine", "MonoBehaviour");
-        MethodReference fn = MakeCompat(compat, "SkipTrigger", module.TypeSystem.Boolean, mb);
-        Instruction first = upd.Body.Instructions[0];
-        Prepend(upd,
-            Instruction.Create(OpCodes.Ldarg_0),
-            Instruction.Create(OpCodes.Call, fn),
-            Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Ret));
-        log.Add("VITASCRIPT: ColliderTrigger.Update -> SkipTrigger");
-        return 1;
-    }
-
     static int PatchLighterFocusItems(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("FocusItem");
@@ -278,29 +225,7 @@ static class VitaScriptCuts
                 }
             }
         }
-        MethodDefinition arrow = t.Methods.FirstOrDefault(m => m.Name == "SetDistanceWarningArrowAngle" && m.HasBody);
-        if (arrow != null && !HasCallTo(arrow, "SetRotationIfChanged"))
-        {
-            foreach (Instruction ins in arrow.Body.Instructions)
-            {
-                var mr = ins.Operand as MethodReference;
-                if (mr == null || (ins.OpCode != OpCodes.Call && ins.OpCode != OpCodes.Callvirt) ||
-                    mr.DeclaringType.FullName != "UnityEngine.Transform") continue;
-                if (mr.Name == "set_rotation")
-                {
-                    ins.OpCode = OpCodes.Call;
-                    ins.Operand = MakeCompat(compat, "SetRotationIfChanged", module.TypeSystem.Void, mr.DeclaringType, mr.Parameters[0].ParameterType);
-                    n++;
-                }
-                else if (mr.Name == "set_localPosition")
-                {
-                    ins.OpCode = OpCodes.Call;
-                    ins.Operand = MakeCompat(compat, "SetLocalPositionIfChanged", module.TypeSystem.Void, mr.DeclaringType, mr.Parameters[0].ParameterType);
-                    n++;
-                }
-            }
-        }
-        if (n > 0) log.Add("VITASCRIPT: FocusItem -> FocusWallEvery + arrow write-if-changed (" + n + ")");
+        if (n > 0) log.Add("VITASCRIPT: FocusItem.Update -> FocusWallEvery (" + n + ")");
         return n;
     }
 
@@ -325,30 +250,6 @@ static class VitaScriptCuts
         }
         if (n == 0) errors.Add("VitaScriptCuts: CanvasIdleDisabler.LateUpdate had no GetComponentInChildren<Graphic>(bool)");
         else log.Add("VITASCRIPT: CanvasIdleDisabler.LateUpdate -> CanvasGraphic");
-        return n;
-    }
-
-    static int PatchFlipOnlyOnChange(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition t = module.GetType("PlagueRootBody");
-        if (t == null) { errors.Add("VitaScriptCuts: PlagueRootBody not found"); return 0; }
-        int n = 0;
-        foreach (MethodDefinition m in t.Methods.Where(x => x.Name == "SetFlip" && x.HasBody))
-        {
-            if (HasCallTo(m, "SetLocalScaleIfChanged")) continue;
-            foreach (Instruction ins in m.Body.Instructions)
-            {
-                var mr = ins.Operand as MethodReference;
-                if (mr != null && ins.OpCode == OpCodes.Callvirt && mr.Name == "set_localScale" &&
-                    mr.DeclaringType.FullName == "UnityEngine.Transform")
-                {
-                    ins.OpCode = OpCodes.Call;
-                    ins.Operand = MakeCompat(compat, "SetLocalScaleIfChanged", module.TypeSystem.Void, mr.DeclaringType, mr.Parameters[0].ParameterType);
-                    n++;
-                }
-            }
-        }
-        if (n > 0) log.Add("VITASCRIPT: PlagueRootBody.SetFlip -> SetLocalScaleIfChanged (" + n + ")");
         return n;
     }
 
@@ -386,12 +287,18 @@ static class VitaScriptCuts
     {
         TypeDefinition t = module.GetType("NestlingLava");
         if (t == null) { errors.Add("VitaScriptCuts: NestlingLava not found"); return 0; }
+        FieldDefinition anim = t.Fields.FirstOrDefault(f => f.Name == "animator" && f.FieldType.FullName == "UnityEngine.Animator");
+        if (anim == null) { errors.Add("VitaScriptCuts: NestlingLava.animator not found"); return 0; }
         TypeReference mb = FindCoreType(module, "UnityEngine", "MonoBehaviour");
         int n = 0;
         MethodDefinition awake = t.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
         if (awake != null && !HasCallTo(awake, "LavaRegister"))
         {
-            Prepend(awake, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, MakeCompat(compat, "LavaRegister", module.TypeSystem.Void, mb)));
+            Prepend(awake,
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldfld, anim),
+                Instruction.Create(OpCodes.Call, MakeCompat(compat, "LavaRegister", module.TypeSystem.Void, mb, anim.FieldType)));
             n++;
         }
         foreach (string mn in new[] { "SetStart", "SetEnd" })
@@ -399,7 +306,11 @@ static class VitaScriptCuts
             MethodDefinition m = t.Methods.FirstOrDefault(x => x.Name == mn && !x.HasParameters && x.HasBody);
             if (m != null && !HasCallTo(m, "LavaWake"))
             {
-                Prepend(m, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, MakeCompat(compat, "LavaWake", module.TypeSystem.Void, mb)));
+                Prepend(m,
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldfld, anim),
+                    Instruction.Create(OpCodes.Call, MakeCompat(compat, "LavaWake", module.TypeSystem.Void, mb, anim.FieldType)));
                 n++;
             }
         }
@@ -411,12 +322,18 @@ static class VitaScriptCuts
     {
         TypeDefinition t = module.GetType("SmallEye");
         if (t == null) { errors.Add("VitaScriptCuts: SmallEye not found"); return 0; }
+        FieldDefinition anim = t.Fields.FirstOrDefault(f => f.Name == "animator" && f.FieldType.FullName == "UnityEngine.Animator");
+        if (anim == null) { errors.Add("VitaScriptCuts: SmallEye.animator not found"); return 0; }
         TypeReference mb = FindCoreType(module, "UnityEngine", "MonoBehaviour");
         int n = 0;
         MethodDefinition onEnable = EnsureEnableMethod(module, t, "OnEnable");
         if (!HasCallTo(onEnable, "EyeRegister"))
         {
-            Prepend(onEnable, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, MakeCompat(compat, "EyeRegister", module.TypeSystem.Void, mb)));
+            Prepend(onEnable,
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldfld, anim),
+                Instruction.Create(OpCodes.Call, MakeCompat(compat, "EyeRegister", module.TypeSystem.Void, mb, anim.FieldType)));
             n++;
         }
         foreach (string mn in new[] { "Open", "Close" })
@@ -424,7 +341,11 @@ static class VitaScriptCuts
             MethodDefinition m = t.Methods.FirstOrDefault(x => x.Name == mn && !x.HasParameters && x.HasBody);
             if (m != null && !HasCallTo(m, "EyeWake"))
             {
-                Prepend(m, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, MakeCompat(compat, "EyeWake", module.TypeSystem.Void, mb)));
+                Prepend(m,
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldfld, anim),
+                    Instruction.Create(OpCodes.Call, MakeCompat(compat, "EyeWake", module.TypeSystem.Void, mb, anim.FieldType)));
                 n++;
             }
         }

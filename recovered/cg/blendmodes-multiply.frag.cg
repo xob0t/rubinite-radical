@@ -1,0 +1,15 @@
+// BlendModes/*/Grab*, pass 1, BMMultiply: without mid-frame GrabPass on GXM, outputs
+// rgb = 0, alpha = a * (1 - luminance(sprite)), which under Blend SrcAlpha OneMinusSrcAlpha
+// is exact for grey sprites (lerp(dst, dst * lum, a)). Discards alpha < 0.01 for stencil masks.
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
+    float4 c = tex2D(_MainTex, texcoord) * color * _Color;
+    if (c.a - 0.01 < 0.0) discard;
+    float lum = dot(c.rgb, float3(0.299, 0.587, 0.114));
+    return float4(0.0, 0.0, 0.0, c.a * saturate(1.0 - lum));
+}

@@ -60,6 +60,8 @@ static class PassTestDriver
             // The kept PPv2 drivers skip their work while the replacement is off: six guards.
             int guards = log.Count(l => l.StartsWith("PLATFORM guard PPv2 "));
             if (guards != 6) throw new Exception("Expected 6 PPv2 driver guards, got " + guards);
+            int coalesced = log.Count(l => l.StartsWith("PLATFORM save-coalesce "));
+            if (coalesced != 4) throw new Exception("Expected 4 DataSaver save-coalesce sites, got " + coalesced);
         }
         foreach (string e in errors) Console.WriteLine("  ERROR: " + e);
         if (errors.Count > 0) throw new Exception(name + " failed with " + errors.Count + " errors");
@@ -92,8 +94,10 @@ static class PassTestDriver
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 3) throw new Exception("Expected 3 VitaInput sites on Assembly-CSharp, got " + viSites);
+            int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
+            if (vsSites != 8) throw new Exception("Expected 8 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
-            if (scSites < 20) throw new Exception("Expected >= 20 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
+            if (scSites < 14) throw new Exception("Expected >= 14 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
@@ -115,6 +119,8 @@ static class PassTestDriver
                 throw new Exception("Written Assembly-CSharp still has P/Invokes: " + string.Join(", ", pinvokes.Select(m => m.FullName)));
             if (RunPass("VitaInput(Assembly-CSharp, again)", check, VitaInput.Run) != 0)
                 throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaSwitchCuts(Assembly-CSharp, again)", check, VitaSwitchCuts.Run) != 0)
+                throw new Exception("VitaSwitchCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaScriptCuts(Assembly-CSharp, again)", check, VitaScriptCuts.Run) != 0)
                 throw new Exception("VitaScriptCuts on Assembly-CSharp must be idempotent");
         }
@@ -237,7 +243,7 @@ static class PassTestDriver
             int vSites = RunPass("VideoRedirect(firstpass)", mod, VideoRedirect.Run);
             if (vSites != 3) throw new Exception("Expected 3 VideoRedirect sites on firstpass, got " + vSites);
             int scFpSites = RunPass("VitaScriptCuts(firstpass)", mod, VitaScriptCuts.Run);
-            if (scFpSites < 3) throw new Exception("Expected >= 3 VitaScriptCuts sites on firstpass, got " + scFpSites);
+            if (scFpSites < 2) throw new Exception("Expected >= 2 VitaScriptCuts sites on firstpass, got " + scFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");
             mod.Write(fpOut);
             ModuleDefinition fpCheck = ReadMod(fpOut, managed);
@@ -276,7 +282,7 @@ static class PassTestDriver
             var rp = new ReaderParameters { AssemblyResolver = bindResolver, ReadingMode = ReadingMode.Immediate, InMemory = true };
 
             int checkedCalls = 0;
-            foreach (string dllName in new[] { "Assembly-CSharp.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll" })
+            foreach (string dllName in new[] { "Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll" })
             {
                 ModuleDefinition m = ModuleDefinition.ReadModule(Path.Combine(outDir, dllName), rp);
                 foreach (TypeDefinition t in m.GetTypes())
@@ -353,6 +359,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "TextAnimatorEffects.cs"),
                 str(PASSES / "VideoRedirect.cs"),
                 str(PASSES / "VitaInput.cs"),
+                str(PASSES / "VitaSwitchCuts.cs"),
                 str(PASSES / "VitaScriptCuts.cs"),
                 str(driver),
             ]
@@ -431,6 +438,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "PostFxX.cs"),
                 str(compat_dir / "RubVideo.cs"),
                 str(compat_dir / "Pad.cs"),
+                str(compat_dir / "VitaSwitchCuts.cs"),
                 str(compat_dir / "VitaScriptCuts.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)

@@ -1,0 +1,54 @@
+// Shared vertex program for UI Shader Graphs (UI_WaterCaustic, SaveSlot_FrameEffect_NGPlus):
+// transforms position, passes UV0, UV1 (or UI clip-rect mask under UNITY_UI_CLIP_RECT), and vertex colour.
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef UNITY_UI_CLIP_RECT
+#ifdef HAS__ScreenParams
+uniform float4 _ScreenParams;
+#else
+#define _ScreenParams float4(960.0, 544.0, 1.00104, 1.00184)
+#endif
+#ifdef HAS_glstate_matrix_projection
+uniform float4 glstate_matrix_projection[4];
+#endif
+#ifdef HAS__ClipRect
+uniform float4 _ClipRect;
+#else
+#define _ClipRect float4(-32767.0, -32767.0, 32767.0, 32767.0)
+#endif
+#ifdef HAS__UIMaskSoftnessX
+uniform float _UIMaskSoftnessX;
+#else
+#define _UIMaskSoftnessX 1.0
+#endif
+#ifdef HAS__UIMaskSoftnessY
+uniform float _UIMaskSoftnessY;
+#else
+#define _UIMaskSoftnessY 1.0
+#endif
+#endif
+void main(float3 position : POSITION, float4 texcoord0 : TEXCOORD0, float4 texcoord1 : TEXCOORD1, float4 color : COLOR,
+          out float4 o_position : POSITION, out float4 o_uv0 : TEXCOORD0, out float4 o_uv1 : TEXCOORD1,
+          out float4 o_color : COLOR0) {
+    float4 w = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+               unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    o_position = c;
+    o_uv0 = texcoord0;
+#ifdef UNITY_UI_CLIP_RECT
+    float4 cr = clamp(_ClipRect, float4(-2e10, -2e10, -2e10, -2e10), float4(2e10, 2e10, 2e10, 2e10));
+    float2 maskXY = position.xy * 2.0 - cr.xy - cr.zw;
+#ifdef HAS_glstate_matrix_projection
+    float2 px = abs(glstate_matrix_projection[0].xy * _ScreenParams.x + glstate_matrix_projection[1].xy * _ScreenParams.y);
+    float2 ps = c.w / max(px, float2(1e-5, 1e-5));
+#else
+    float2 ps = float2(1.0, 1.0);
+#endif
+    float2 maskZW = 0.25 / (float2(_UIMaskSoftnessX, _UIMaskSoftnessY) * 0.25 + abs(ps));
+    o_uv1 = float4(maskXY, maskZW);
+#else
+    o_uv1 = texcoord1;
+#endif
+    o_color = color;
+}

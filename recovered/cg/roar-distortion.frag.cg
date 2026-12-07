@@ -1,0 +1,55 @@
+// 2DxFX_Extra_Shaders/RoarDistortion fragment program (matches the game's DXBC):
+// radial shockwave UV offset from (PosX, PosY) with premultiplied RGB output.
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__SpriteFade
+uniform float _SpriteFade;
+#else
+#define _SpriteFade 1.0
+#endif
+#ifdef HAS_PosX
+uniform float PosX;
+#else
+#define PosX 0.5
+#endif
+#ifdef HAS_PosY
+uniform float PosY;
+#else
+#define PosY 0.5
+#endif
+#ifdef HAS_Size
+uniform float Size;
+#else
+#define Size 1.0
+#endif
+#ifdef HAS_LineSize
+uniform float LineSize;
+#else
+#define LineSize 1.0
+#endif
+#ifdef HAS_Speed
+uniform float Speed;
+#else
+#define Speed 0.0
+#endif
+#ifdef HAS_Roar_Intensity
+uniform float Roar_Intensity;
+#else
+#define Roar_Intensity 0.022
+#endif
+float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+    float2 d = float2(PosX, PosY) - texcoord;
+    float angle = atan2(d.x, d.y);
+    float r = sqrt(length(d) * max(Size, 0.0));
+    float ph = frac(((r - angle * LineSize * 0.02 - Speed * _Time.x * 2.4) * 100.0) * 0.15915494) * 6.2831853;
+    float w = max(sin(ph), 0.0);
+    float off = w * w * Roar_Intensity;
+    float4 c = tex2D(_MainTex, texcoord + float2(off, 0.0));
+    c.a *= _SpriteFade;
+    c *= color;
+    return float4(c.rgb * c.a, saturate(c.a));
+}

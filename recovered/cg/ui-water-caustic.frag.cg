@@ -1,0 +1,78 @@
+// Shader Graphs/UI_WaterCaustic pass 0 fragment program (SGX543-friendly adaptation of the game's DXBC):
+// loop-free 2-layer counter-scrolled cellular caustic (zero loops, zero sin/cos, zero sqrt, 4096s wrap)
+// modulated by UI vertex colour, optional UNITY_UI_CLIP_RECT / ALPHACLIP, and premultiplied RGB output.
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__WaterTiliing
+uniform float2 _WaterTiliing;
+#else
+#define _WaterTiliing float2(1.0, 1.0)
+#endif
+#ifdef HAS__RefrectionAmount
+uniform float _RefrectionAmount;
+#else
+#define _RefrectionAmount 1.0
+#endif
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 8.0
+#endif
+#ifdef HAS__Speed
+uniform float2 _Speed;
+#else
+#define _Speed float2(1.0, 0.0)
+#endif
+#ifdef HAS__Movement
+uniform float _Movement;
+#else
+#define _Movement 1.0
+#endif
+#ifdef HAS__Scale
+uniform float _Scale;
+#else
+#define _Scale 5.0
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef UNITY_UI_CLIP_RECT
+#ifdef HAS__ClipRect
+uniform float4 _ClipRect;
+#else
+#define _ClipRect float4(-32767.0, -32767.0, 32767.0, 32767.0)
+#endif
+#endif
+
+float cell_d2(float2 p) {
+    float2 f = frac(p) - 0.5;
+    return dot(f, f);
+}
+
+float4 main(float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, float4 color : COLOR0) : COLOR {
+    float2 g = (uv0.xy * _WaterTiliing + _Time.y * _Speed) * _Scale;
+    float mov = frac(_Time.y * _Movement * 0.000244140625) * 4096.0;
+    float2 p1 = g + float2(mov * 0.11, mov * 0.07);
+    float2 p2 = float2(g.x * 0.866 - g.y * 0.5, g.x * 0.5 + g.y * 0.866) * 1.17 + float2(-mov * 0.09, mov * 0.13);
+    float d2 = min(cell_d2(p1), cell_d2(p2));
+    float v = pow(max(d2 * 2.0, 1e-6), _Power * 0.5);
+    float ca = min(v, 1.0);
+    ca = ca * ca * (3.0 - 2.0 * ca);
+    float4 c = float4(_Color.rgb * (v * _RefrectionAmount), ca * _Color.a);
+    float va = floor(color.a * 255.0 + 0.5) / 255.0;
+    c *= float4(color.rgb, va);
+#ifdef UNITY_UI_CLIP_RECT
+    float4 cr = clamp(_ClipRect, float4(-2e10, -2e10, -2e10, -2e10), float4(2e10, 2e10, 2e10, 2e10));
+    float2 m = saturate((cr.zw - cr.xy - abs(uv1.xy)) * uv1.zw);
+    c.a *= m.x * m.y;
+#endif
+#ifdef UNITY_UI_ALPHACLIP
+    if (c.a - 0.001 < 0.0) discard;
+#endif
+    return float4(c.rgb * c.a, c.a);
+}
