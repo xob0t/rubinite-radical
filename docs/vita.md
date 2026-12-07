@@ -278,6 +278,8 @@ TitleMenu frame ran out of C heap (Radical's host now logs the failing `operator
 wrapper builds with 256 MiB. Eight BC7 textures and two DXT5 ones whose sides aren't powers of two are decoded to
 RGBA8 at upload (GXM has no BC7, and its block formats need power-of-two sides), about 20 MiB of device memory.
 
+`recovered/game-pack.json` opts into `vita.env.RADICAL_VITA_GXM_PREWARM_LPDDR_MIB = "16"` (emitted to `app0:radical-game.txt`; overridable via `run.txt`). Radical defaults LPDDR prewarm to `0` (`radical#349`) because GXM LPDDR shares the kernel user partition with Boehm GC, whereas Rubinite peaks at ~15.2 MiB LPDDR with ~109 MiB free kernel user RAM (`PlagueRootLevel`, real console: eliminates two 54 ms runtime shared-LPDDR block allocations at `-4.0 MiB` steady-state free user RAM vs `0` MiB prewarm, with neutral fps and `work_ms` p50).
+
 ## Frame times (Vita3K, not the console)
 
 Vita3K on the Vita host (dynarmic JIT, lavapipe), `RADICAL_FIXED_DT=1`: frame 0 ends 57 s after the process starts, 37 s of it
