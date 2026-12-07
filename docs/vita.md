@@ -439,15 +439,15 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 - **`RUBINITE_COSMETIC_OFF=1` (Vita) / `0` (PC):** parks purely cosmetic `EyeMoveController` (11 instances in `EyesTreeLevel`) and `MoveOnWaterFX` (14 instances) scripts on first `Update()` after verifying zero `Collider2D`s under the moved transforms, tracking only parked instances.
 - **`ThrottleParticleReads` rejected:** `PoisonSmoke.Update` disables its hazard collider based on `particleSystem.isPlaying`, and Radical's `get_isPlaying`/`get_particleCount` are O(1) C++ field reads with no job-sync stall.
 
-### Real PS Vita console benchmark (measured last on top of `#91` + `#93`, separate processes, 2 runs/state, `RADICAL_FIXED_DT=50`, `RADICAL_GAME_GRAPHIC_QUALITY=low`, no `RADICAL_LOG_SYNC`, `0` runtime shader compiles)
+### Real PS Vita console benchmark (measured last on top of `#91` + `#93`, `radical` `7bb4265` + `rubinite-radical` `4099b20` `port#94`, separate processes, 2 runs/state, `RADICAL_FIXED_DT=50`, `RADICAL_GAME_GRAPHIC_QUALITY=low`, no `RADICAL_LOG_SYNC`, `0` runtime shader compiles)
 
-#### Vita default (`shadows,glow,ambient,particles` + `cosmetic`, faithful lighting) vs opt-in `light-flat`
+#### Vita default (`shadows,glow,ambient,particles` + `cosmetic`, faithful lighting) vs opt-in `+light-flat`
 
-| Scene (window) | `OFF` `work_ms` p50 / p90 (draws) | Vita default (`NEW_DEFAULT`) p50 / p90 (draws) | Delta vs `OFF` | Opt-in `+light-flat` (`OFF → ON`, same console) | Peak mem CDRAM / LPDDR / C / GC (MiB, `OFF → ON`) | Load-time scan (`RUB_LOW scan`) |
+| Scene (window) | `OFF` `work_ms` p50 / p90 (draws) | Vita default (`NEW_DEFAULT`) p50 / p90 (draws) | Delta vs `OFF` | Opt-in `+light-flat` (`FULL_LIGHT`, same console) | Peak mem CDRAM / LPDDR / C / GC (MiB, `OFF → ON`) | Load-time scan (`RUB_LOW scan`) |
 |---|---:|---:|---:|---|---|---|
-| `BeastLevel` (`f134–435`, `n=300`) | `26.09` / `35.14` (`165.5`) | `23.64` / `32.98` (`130.5`) | **`-2.45 ms` (`-9.4%`), `-35.0` dr** | `25.02 → 22.59 ms` (`-2.43 ms`, `-9.7%`, `-56.5` dr) | `74.3 / 12.5 / 104.5 / 39.8 → 79.0 / 12.5 / 108.5 / 39.8` | `271 ms` over `26` frames (`+116 ms` on `frame=44` transition; `offR=35, cutPs=23`) |
-| `EyesTreeLevel` (`f200–600`, `n=400`) | `35.55` / `44.66` (`208.0`) | `30.07` / `39.71` (`194.5`) | **`-5.48 ms` (`-15.4%`), `-13.5` dr** | `36.02 → 25.61 ms` (`-10.40 ms`, `-28.9%`, `-98.0` dr) | `30.0 / 12.5 / 64.7 / 39.6 → 30.1 / 12.5 / 63.7 / 39.1` | `220 ms` over `16` frames (`+112 ms` on `frame=44` transition; `offR=40, cutPs=15, stopPs=12`) |
-| `NestlingLevel` (`f220–600`, `n=381`) | `37.06` / `39.48` (`575.5`) | `29.21` / `37.95` (`334.5`) | **`-7.85 ms` (`-21.2%`), `-241.0` dr** | `37.02 → 23.27 ms` (`-13.75 ms`, `-37.1%`, `-373.0` dr) | `27.1 / 12.5 / 54.6 / 39.1 → 27.5 / 12.5 / 57.7 / 39.6` | `216–238 ms` over `26` frames (`+92 ms` on `frame=44` transition; `offR=243`) |
+| `BeastLevel` (`f134–435`, `n=302`) | `24.36` / `33.79` (`159.0`) | `24.70` / `35.61` (`133.5`) | `+0.33 ms`, `-25.5` dr *(window includes 2× 26-frame rescans; `glow` alone `-0.47 ms`, `-28.5` dr)* | `23.38` / `34.50` (`-0.98 ms`, `-4.0%`, `-58.5` dr) | `26.6 / 12.5 / 55.8 / 39.3 → 27.1 / 12.5 / 54.3 / 39.3` (`0` stalls) | `229–232 ms` over `26` frames (`+103 ms` on `frame=44`; `offR=35, cutPs=23`) |
+| `EyesTreeLevel` (`f200–600`, `n=400`) | `35.98` / `43.06` (`222.5`) | **`28.25`** / **`37.83`** (`184.0`) | **`-7.73 ms` (`-21.5%`), `-38.5` dr** | `25.48` / `34.86` (**`-10.50 ms`, `-29.2%`**, `-92.5` dr) | `28.4 / 12.5 / 58.1 / 39.3 → 28.9 / 12.5 / 58.6 / 39.3` | `220 ms` over `16` frames (`+112 ms` on `frame=44`; `offR=40, cutPs=15, stopPs=12`) |
+| `NestlingLevel` (`f220–600`, `n=381`) | `35.88` / `39.58` (`559.0`) | **`27.50`** / **`32.19`** (`334.5`) | **`-8.38 ms` (`-23.4%`), `-224.5` dr** | `23.02` / `28.10` (**`-12.85 ms`, `-35.8%`**, `-363.0` dr) | `21.4 / 12.5 / 48.3 / 39.3 → 21.7 / 12.5 / 48.4 / 39.8` | `228–251 ms` over `26` frames (`+92 ms` on `frame=44`; `offR=243`) |
 
 *(All scenes stay CPU-bound with `gpu_wait` p50 `0.03–0.04 ms`.)*
 
@@ -455,12 +455,12 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 | Part | Default on Vita? | `BeastLevel` delta p50 (draws) | `EyesTreeLevel` delta p50 (draws) | `NestlingLevel` delta p50 (draws) | Visible change |
 |---|---|---:|---:|---:|---|
-| `glow` | **Yes** | **`-3.12 ms` (`-12.0%`), `-34.5`** | **`-1.83 ms` (`-5.1%`), `-13.0`** | **`-8.51 ms` (`-23.0%`), `-239.5`** | Hides static decorative `BlendModes/*` / glow sprites (`35`/`40`/`243`); actors/attacks/pools/HurtFx untouched |
+| `glow` *(rebased `7bb4265`)* | **Yes** | `-0.47 ms` (`-1.9%`), `-28.5` | `-1.03 ms` (`-2.9%`), `-28.0` | **`-8.12 ms` (`-22.6%`), `-220.0`** | Hides static decorative `BlendModes/*` / glow sprites (`35`/`40`/`243`); actors/attacks/pools/HurtFx untouched |
 | `ambient` | **Yes** | `+0.27 ms` (`+1.5`, `0` stopped) | **`-4.46 ms` (`-12.6%`), `-14.0`** (`12` stopped) | `-0.06 ms` (`-18.5`, `0` stopped) | Stops decorative ambient dust/cloud/light particles (`stopAction == None`, non-fire) |
 | `particles` | **Yes** | `+1.39 ms` (`+6.5`, `23` halved) | `-0.16 ms` (`-4.5`, `15` halved) | `+0.23 ms` (`-1.0`, `0` halved) | Halves decorative allowlist particle systems only (hazards untouched) |
-| `shadows` (`masks`) | **Yes** | `-0.62 ms` (`-3.0`) | `+0.55 ms` (`+7.0`) | `-1.09 ms` (`-41.5`) | Disables water/platform shadow mask cameras & throttles PoisonGroundMask to 1/6 frames |
-| `cosmetic` | **Yes** | `+0.12 ms` (`+1.0`) | `+0.95 ms` (`-1.5`; `11` parked) | `+0.07 ms` (`+1.5`) | Parks `EyeMoveController` / `MoveOnWaterFX` (decorative background motion) |
-| `light-flat` | **Opt-in** | `-1.49 ms` (`-5.7%`), `-29.0` | `-0.48 ms` (`-1.4%`), `-29.0` | **`-6.47 ms` (`-17.4%`), `-181.5`** | Flattens darkness LUT (`0.5`) & disables `LightMaskCamera`; breaks `DarkRuby`/`Witch` lighting |
+| `shadows` (`masks`, `7bb4265`) | **Yes** | `+0.45 ms` (`+3.0`) | `-0.02 ms` (`-2.5`) | `+0.22 ms` (`+26.5`) | Disables water/platform shadow mask cameras & throttles PoisonGroundMask to 1/6 frames |
+| `cosmetic` | **Yes** | `+0.12 ms` (`+1.0`) | `+0.95 ms` (`-1.5`; `11` parked) | `+0.07 ms` (`+1.5`) | Parks `EyeMoveController` / `MoveOnWaterFX` (static after first `Update()`) |
+| `light-flat` *(rebased `7bb4265`)* | **Opt-in** | `-0.61 ms` (`-2.5%`), `-29.0` | `-1.39 ms` (`-3.9%`), `-45.5` | **`-3.75 ms` (`-10.5%`), `-114.0`** | Flattens darkness LUT (`0.5`) & disables `LightMaskCamera`; breaks `DarkRuby`/`Witch` lighting |
 | `ui-fold` (`ui`) | **Opt-in** | `+0.15 ms` (`0.0`) | `+0.56 ms` (`-1.0`) | `+0.45 ms` (`+20.0`) | Runs HUD through `AmplifyColor` (dimmer boss title / Focus diamonds); zero win |
 | `aim` | **Opt-in** | `-0.05 ms` (`0.0`) | `+1.15 ms` (`-3.0`) | `+0.20 ms` (`-1.5`) | Removes FocusAiming tunnel spotlight; zero steady-state win |
 
