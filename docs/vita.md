@@ -399,6 +399,22 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 *(Fixed-size `1920x1080` `D32_SFloat_S8_UInt` assets not owned by `RenderTextureResizeWithScreen` — such as Fog/Poison scene masks — are scaled and converted by the same scene-load pass; any already-created RT recreated on Vita is immediately cleared via `GL.Clear`.)*
 
+## Vita boss-specific cuts (`WarmGhostPuppets`)
+
+`recovered/passes/VitaBossCuts.cs` and `recovered/compat/VitaBossCuts.cs` port `WarmGhostPuppets` from `xob0t/rubinite-vita`'s `Perf9.cs` (MIT, attributed in `THIRD_PARTY_NOTICES`; PC stays unchanged by default and every switch is overridable via `RUBINITE_*` / `RADICAL_GAME_*`):
+
+- **Warm Ghost puppets (`RUBINITE_PUPPET_WARM=3` on Vita, `0` on PC):** pre-instantiates 3 inactive copies of `GhostCore.bullet2Prefab.puppetPrefab` during `GhostCore.Init()` and hands them out in `GhostBullet2.LateUpdate()`, falling back to `UnityEngine.Object.Instantiate` once the warm queue empties.
+- **Rejected/skipped `Perf4.cs` / `Perf9.cs` cuts:** `BezierLock` (breaks `plague-root-win`, `death=5138 -> None`, because `PlagueRootBodyManager.Start()` and attack states move/flip curve transforms after `Awake()` while `BezierPoint.Update()` already guards with `lastPosition`), `SegAwake` (harmful on Radical: `keepAnimatorStateOnDisable` keeps `AnimatorRuntime` with zero rebind cost and drops disabled animators from `g_active_animators`), `SegInterpOff` (gameplay transform-read risk + microseconds in Radical's C++ loop), `Particles` collision/triggers/trails/lights (no-op in Radical), and `SpreadPoolInit` / `Pairs` / `StepMax` / `Interp` / `UiSplit` (off by default in the old port or gameplay regressions).
+
+### Real PS Vita console A-B-B-A (`GhostLevel`, `RubFightBench` 35 s live fight, `444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, balanced `(A1+A2)/2` vs `(B1+B2)/2`)
+
+| Condition | Wall avg (fps) | `work_ms` p50 / p95 / max | Frames `>=200 ms` | CDRAM | Errors / misses |
+|---|---:|---:|---:|---:|---:|
+| A (`PUPPET_WARM=0`, off) | 23.99 ms (41.67 fps) | 19.16 / 37.21 / 282.6 ms | 2 / run | 35.0 MiB | 0 / 0 |
+| B (`PUPPET_WARM=3`, on) | 24.67 ms (40.53 fps, +0.68 ms) | 19.81 / **35.61 (-1.60 ms)** / **273.1 (-9.5 ms)** | **1 / run (-50%)** | 35.0 MiB | 0 / 0 |
+
+*(Pre-warming cuts the puppet-spawn `>200 ms` hitch from 216–217 ms to 174–188 ms and lowers `work_ms` p95 by `-1.60 ms`, while steady-state wall mean is `+0.68 ms` because `GhostLevel`'s remaining 130–188 ms spikes are dominated by `radical_audio_mem` audio decode and first-enable `SetActive(true)` setup rather than `Instantiate` alone.)*
+
 ## Vita 60 fps scoreboard
 
 Real PS Vita console measurements (`444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).

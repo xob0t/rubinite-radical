@@ -28,6 +28,9 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
   - PS Vita hot-script & idle-animator cuts (adapted from tools/downgrade/rewriter/Perf{,3,4,8}.cs
     and tools/downgrade/compat/{FrameCosts,Perf3,Perf4,Perf8}.cs):
       recovered/passes/VitaScriptCuts.cs and recovered/compat/VitaScriptCuts.cs;
+  - PS Vita boss-specific cuts (Ghost WarmGhostPuppets, adapted from
+    tools/downgrade/rewriter/Perf9.cs and tools/downgrade/compat/Perf9.cs):
+      recovered/passes/VitaBossCuts.cs and recovered/compat/VitaBossCuts.cs;
   - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
       recovered/compat/RubBench.cs;
   - Vita game-level performance passes, runtime controls & fight benchmark harness:

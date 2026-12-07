@@ -241,6 +241,7 @@
         "VitaPerf",
         "VitaSwitchCuts",
         "VitaScriptCuts",
+        "VitaBossCuts",
         "VitaQuality"
       ],
       "forbid": [

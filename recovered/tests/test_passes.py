@@ -98,6 +98,8 @@ static class PassTestDriver
             if (vsSites != 8) throw new Exception("Expected 8 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
             if (scSites < 14) throw new Exception("Expected >= 14 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
+            int vbSites = RunPass("VitaBossCuts(Assembly-CSharp)", mod, VitaBossCuts.Run);
+            if (vbSites != 3) throw new Exception("Expected 3 VitaBossCuts sites on Assembly-CSharp, got " + vbSites);
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
@@ -130,6 +132,8 @@ static class PassTestDriver
                 throw new Exception("VitaSwitchCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaScriptCuts(Assembly-CSharp, again)", check, VitaScriptCuts.Run) != 0)
                 throw new Exception("VitaScriptCuts on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaBossCuts(Assembly-CSharp, again)", check, VitaBossCuts.Run) != 0)
+                throw new Exception("VitaBossCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaQuality(Assembly-CSharp, again)", check, VitaQuality.Run) != 0)
                 throw new Exception("VitaQuality on Assembly-CSharp must be idempotent");
         }
@@ -375,6 +379,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VitaPerf.cs"),
                 str(PASSES / "VitaSwitchCuts.cs"),
                 str(PASSES / "VitaScriptCuts.cs"),
+                str(PASSES / "VitaBossCuts.cs"),
                 str(PASSES / "VitaQuality.cs"),
                 str(driver),
             ]
@@ -457,6 +462,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "RubFightBench.cs"),
                 str(compat_dir / "VitaSwitchCuts.cs"),
                 str(compat_dir / "VitaScriptCuts.cs"),
+                str(compat_dir / "VitaBossCuts.cs"),
                 str(compat_dir / "VitaQuality.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
