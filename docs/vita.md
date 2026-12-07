@@ -319,3 +319,23 @@ the `vpk` stage (`--no-livearea` skips it; an explicit `--vita-livearea <dir>` o
 builds (`colab_build.py vita`) bypass `recovered/build.py`, so their VPKs do not include LiveArea assets unless injected
 afterwards. For an already-built (or Colab-built) VPK, `python -I tools/rubinite_livearea.py --pack-vpk <vpk>` generates
 and injects the validated LiveArea set atomically.
+
+## Vita Switch cuts & mask throttling
+
+`recovered/passes/VitaSwitchCuts.cs` and `recovered/compat/VitaSwitchCuts.cs` restore the six compiled-out `#if UNITY_SWITCH` performance cuts from `Assembly-CSharp` as reflection-free, Vita-only defaults (PC stays unchanged; every switch is overridable with `RUBINITE_*` or `RADICAL_GAME_*`):
+
+- **LightMask every 2nd frame (`RUBINITE_LIGHTMASK_EVERY=2`):** skips alternate `LightMaskCamera.LateUpdate` renders and disables the camera on skipped frames.
+- **FocusBar throttle (`RUBINITE_FOCUS_THROTTLE=1`):** updates `FocusBar` UI redraws at reduced cadence.
+- **Cosmetic animator idle sleep (`RUBINITE_IDLE_SLEEP=1`):** sleeps idle cosmetic `Animator`s when outside transitions/motion.
+- **Cosmetic animator half-rate (`RUBINITE_ANIM_HALFRATE=1`):** steps cosmetic `Animator`s every 2nd frame with `2*dt`.
+- **PlagueRoot mask camera throttle (`RUBINITE_MASK_THROTTLE=switch`):** throttles `PlagueRootLevel` secondary mask camera renders.
+- **PlagueRoot caustic disable (`RUBINITE_CAUSTIC_DISABLE=1`):** disables the `PlagueRootLevel` water caustic overlay.
+
+### Real PS Vita console A-B-B-A (`radical` `036251a` + `rubinite-radical` `0b03763`, `444/222/166 MHz`, `RADICAL_LOG_SYNC=1`, `RADICAL_GAME_SWITCH_AB=all:10`, balanced `(seg0+seg3)/2` vs `(seg1+seg2)/2`)
+
+| Scene | A (`OFF`) wall avg | B (`ON`) wall avg | Wall delta | `work_ms` p95 (A → B) | Errors |
+|---|---:|---:|---:|---:|---:|
+| `TutorialLevel` | 50.91 ms (19.8 fps) | **44.46 ms (22.5 fps)** | **-6.45 ms (-12.7%)** | 49.84 → 49.86 ms | 0 |
+| `BeastLevel` | 67.86 ms (15.8 fps) | **58.28 ms (17.5 fps)** | **-9.58 ms (-14.1%)** | **95.69 → 65.82 ms (-31.2%)** | 0 |
+| `PlagueRootLevel` | 17.91 ms (55.8 fps) | **17.27 ms (57.9 fps)** | **-0.64 ms (-3.6%)** | **19.45 → 17.96 ms (-7.7%)** | 0 |
+| `EyesTreeLevel` | 113.22 ms | **108.34 ms** | **-4.88 ms (-4.3%)** | **268.3 → 224.4 ms (-16.4%)** | 0 |
