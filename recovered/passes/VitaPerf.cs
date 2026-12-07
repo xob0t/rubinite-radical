@@ -34,9 +34,9 @@ static class VitaPerf
     };
 
     // WaitForFixedUpdate coroutine counters (same 0.016 s step assumption).
+    // PlayerCore.CheckHurtPerfectDodgeTime is handled by FixPerfectDodgeWindow.
     static readonly string[][] StepCounterIterators =
     {
-        new[] { "PlayerCore", "CheckHurtPerfectDodgeTime" },
         new[] { "GrabAttackCollider", "checkGrab" },
     };
 
@@ -189,8 +189,18 @@ static class VitaPerf
     // Replaces fixed-step tick counting in DashAction.Enter / PlayerCore.CheckHurtPerfectDodgeTime with
     // RubCompat.VitaPerf real-time helpers when VitaPerf's widened fixed step or Vita frame rate is active
     // (PC default fixed_step=game stays byte-for-byte behavior-identical to the unpatched game).
+    //
+    // Hooks:
+    //   1. ApplicationCore.Update: after ConditionTimer.Update() -> VitaPerf.OnInputSampled()
+    //   2. GamePlayCore.Update:    after player.Process()        -> VitaPerf.OnPlayerSelectorFinished(player)
+    //   3. PlayerCore.Init:        after isPerfectDodgeChecking  -> VitaPerf.OnPlayerReset(this)
+    //   4. DashAction.Enter:       after perfectDashFrameCount=0 -> VitaPerf.OnDashEnter(this.player)
+    //   5-8. PlayerCore.<CheckHurtPerfectDodgeTime>*.MoveNext:
+    //        BeginPerfectDodgeCheck, PerfectDashInWindow, AdvancePerfectDodgeCheck, FinalPerfectDodgeCheck.
     static int FixPerfectDodgeWindow(ModuleDefinition module, List<string> log, List<string> errors)
     {
+        TypeDefinition appCore = module.GetType("ApplicationCore");
+        TypeDefinition gpCore = module.GetType("GamePlayCore");
         TypeDefinition dash = module.GetType("DashAction");
         TypeDefinition player = module.GetType("PlayerCore");
         if (dash == null || player == null) return 0;
@@ -198,7 +208,142 @@ static class VitaPerf
         TypeReference compat = FindOrMakeCompatType(module, "VitaPerf");
         int sites = 0;
 
-        // 1. DashAction.Enter: append VitaPerf.OnDashEnter() right after `player.perfectDashFrameCount = 0`.
+        // 1. ApplicationCore.Update: append VitaPerf.OnInputSampled() right after ConditionTimer.Update().
+        if (appCore == null)
+        {
+            errors.Add("VitaPerf.FixPerfectDodgeWindow: ApplicationCore not found");
+        }
+        else
+        {
+            MethodDefinition appUpdate = appCore.Methods.SingleOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+            if (appUpdate == null)
+            {
+                errors.Add("VitaPerf.FixPerfectDodgeWindow: ApplicationCore.Update not found");
+            }
+            else if (HasCompatCall(appUpdate, "OnInputSampled"))
+            {
+                log.Add("VITAPERF FixPerfectDodgeWindow: ApplicationCore.Update already patched");
+            }
+            else
+            {
+                Instruction[] condUpdates = appUpdate.Body.Instructions.Where(i =>
+                    (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                    i.Operand is MethodReference &&
+                    ((MethodReference)i.Operand).DeclaringType.FullName == "ConditionTimer" &&
+                    ((MethodReference)i.Operand).Name == "Update" &&
+                    !((MethodReference)i.Operand).HasParameters).ToArray();
+                if (condUpdates.Length != 1)
+                {
+                    errors.Add("VitaPerf.FixPerfectDodgeWindow: expected 1 ConditionTimer.Update() in ApplicationCore.Update, found " + condUpdates.Length);
+                }
+                else
+                {
+                    var onInputSampled = new MethodReference("OnInputSampled", module.TypeSystem.Void, compat) { HasThis = false };
+                    ExpandShortBranches(appUpdate.Body);
+                    ILProcessor il = appUpdate.Body.GetILProcessor();
+                    il.InsertAfter(condUpdates[0], il.Create(OpCodes.Call, onInputSampled));
+                    sites += 1;
+                    log.Add("VITAPERF FixPerfectDodgeWindow: ApplicationCore.Update (1 site)");
+                }
+            }
+        }
+
+        // 2. GamePlayCore.Update: append VitaPerf.OnPlayerSelectorFinished(this.player) right after player.Process().
+        if (gpCore == null)
+        {
+            errors.Add("VitaPerf.FixPerfectDodgeWindow: GamePlayCore not found");
+        }
+        else
+        {
+            MethodDefinition gpUpdate = gpCore.Methods.SingleOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+            if (gpUpdate == null)
+            {
+                errors.Add("VitaPerf.FixPerfectDodgeWindow: GamePlayCore.Update not found");
+            }
+            else if (HasCompatCall(gpUpdate, "OnPlayerSelectorFinished"))
+            {
+                log.Add("VITAPERF FixPerfectDodgeWindow: GamePlayCore.Update already patched");
+            }
+            else
+            {
+                var gpIns = gpUpdate.Body.Instructions;
+                Instruction processCall = null;
+                FieldReference gpPlayerField = null;
+                int hits = 0;
+                for (int i = 2; i < gpIns.Count; i++)
+                {
+                    var fr = gpIns[i - 1].Operand as FieldReference;
+                    var mr = gpIns[i].Operand as MethodReference;
+                    if (gpIns[i - 2].OpCode == OpCodes.Ldarg_0 &&
+                        gpIns[i - 1].OpCode == OpCodes.Ldfld && fr != null &&
+                        fr.DeclaringType.FullName == "GamePlayCore" && fr.FieldType.FullName == "PlayerCore" &&
+                        (gpIns[i].OpCode == OpCodes.Call || gpIns[i].OpCode == OpCodes.Callvirt) && mr != null &&
+                        mr.DeclaringType.FullName == "PlayerCore" && mr.Name == "Process" && !mr.HasParameters)
+                    {
+                        gpPlayerField = fr;
+                        processCall = gpIns[i];
+                        hits++;
+                    }
+                }
+                if (hits != 1 || gpPlayerField == null)
+                {
+                    errors.Add("VitaPerf.FixPerfectDodgeWindow: expected 1 this.player.Process() in GamePlayCore.Update, found " + hits);
+                }
+                else
+                {
+                    var onSel = new MethodReference("OnPlayerSelectorFinished", module.TypeSystem.Void, compat) { HasThis = false };
+                    onSel.Parameters.Add(new ParameterDefinition(player));
+                    ExpandShortBranches(gpUpdate.Body);
+                    ILProcessor il = gpUpdate.Body.GetILProcessor();
+                    Instruction g1 = il.Create(OpCodes.Ldarg_0);
+                    Instruction g2 = il.Create(OpCodes.Ldfld, gpPlayerField);
+                    Instruction g3 = il.Create(OpCodes.Call, onSel);
+                    il.InsertAfter(processCall, g1);
+                    il.InsertAfter(g1, g2);
+                    il.InsertAfter(g2, g3);
+                    sites += 1;
+                    log.Add("VITAPERF FixPerfectDodgeWindow: GamePlayCore.Update (1 site)");
+                }
+            }
+        }
+
+        // 3. PlayerCore.Init: append VitaPerf.OnPlayerReset(this) after clearing isPerfectDodgeChecking.
+        MethodDefinition playerInit = player.Methods.SingleOrDefault(m => m.Name == "Init" && !m.HasParameters && m.HasBody);
+        if (playerInit == null)
+        {
+            errors.Add("VitaPerf.FixPerfectDodgeWindow: PlayerCore.Init not found");
+        }
+        else if (HasCompatCall(playerInit, "OnPlayerReset"))
+        {
+            log.Add("VITAPERF FixPerfectDodgeWindow: PlayerCore.Init already patched");
+        }
+        else
+        {
+            Instruction[] checkingStores = playerInit.Body.Instructions.Where(i =>
+                i.OpCode == OpCodes.Stfld && i.Operand is FieldReference &&
+                ((FieldReference)i.Operand).DeclaringType.FullName == "PlayerCore" &&
+                ((FieldReference)i.Operand).Name == "isPerfectDodgeChecking" &&
+                ((FieldReference)i.Operand).FieldType.FullName == "System.Boolean").ToArray();
+            if (checkingStores.Length != 1)
+            {
+                errors.Add("VitaPerf.FixPerfectDodgeWindow: expected 1 isPerfectDodgeChecking store in PlayerCore.Init, found " + checkingStores.Length);
+            }
+            else
+            {
+                var onReset = new MethodReference("OnPlayerReset", module.TypeSystem.Void, compat) { HasThis = false };
+                onReset.Parameters.Add(new ParameterDefinition(player));
+                ExpandShortBranches(playerInit.Body);
+                ILProcessor il = playerInit.Body.GetILProcessor();
+                Instruction r1 = il.Create(OpCodes.Ldarg_0);
+                Instruction r2 = il.Create(OpCodes.Call, onReset);
+                il.InsertAfter(checkingStores[0], r1);
+                il.InsertAfter(r1, r2);
+                sites += 1;
+                log.Add("VITAPERF FixPerfectDodgeWindow: PlayerCore.Init (1 site)");
+            }
+        }
+
+        // 4. DashAction.Enter: append VitaPerf.OnDashEnter(this.player) right after `player.perfectDashFrameCount = 0`.
         MethodDefinition enter = dash.Methods.SingleOrDefault(m => m.Name == "Enter" && !m.HasParameters && m.HasBody);
         if (enter == null)
         {
@@ -210,26 +355,51 @@ static class VitaPerf
         }
         else
         {
-            var onDashEnter = new MethodReference("OnDashEnter", module.TypeSystem.Void, compat) { HasThis = false };
-            Instruction[] stores = enter.Body.Instructions.Where(i =>
-                i.OpCode == OpCodes.Stfld && i.Operand is FieldReference &&
-                ((FieldReference)i.Operand).Name == "perfectDashFrameCount").ToArray();
-            if (stores.Length != 1)
+            var eIns = enter.Body.Instructions;
+            Instruction countStore = null;
+            FieldReference actionPlayerField = null;
+            int hits = 0;
+            for (int i = 3; i < eIns.Count; i++)
             {
-                errors.Add("VitaPerf.FixPerfectDodgeWindow: expected 1 perfectDashFrameCount store in DashAction.Enter, found " + stores.Length);
+                var pField = eIns[i - 2].Operand as FieldReference;
+                var cField = eIns[i].Operand as FieldReference;
+                if (eIns[i - 3].OpCode == OpCodes.Ldarg_0 &&
+                    eIns[i - 2].OpCode == OpCodes.Ldfld && pField != null &&
+                    pField.FieldType.FullName == "PlayerCore" &&
+                    eIns[i - 1].OpCode == OpCodes.Ldc_I4_0 &&
+                    eIns[i].OpCode == OpCodes.Stfld && cField != null &&
+                    cField.DeclaringType.FullName == "PlayerCore" &&
+                    cField.Name == "perfectDashFrameCount" &&
+                    cField.FieldType.FullName == "System.Int32")
+                {
+                    actionPlayerField = pField;
+                    countStore = eIns[i];
+                    hits++;
+                }
+            }
+            if (hits != 1 || actionPlayerField == null)
+            {
+                errors.Add("VitaPerf.FixPerfectDodgeWindow: expected 1 this.player.perfectDashFrameCount = 0 in DashAction.Enter, found " + hits);
             }
             else
             {
+                var onDashEnter = new MethodReference("OnDashEnter", module.TypeSystem.Void, compat) { HasThis = false };
+                onDashEnter.Parameters.Add(new ParameterDefinition(player));
                 ExpandShortBranches(enter.Body);
                 ILProcessor il = enter.Body.GetILProcessor();
-                il.InsertAfter(stores[0], il.Create(OpCodes.Call, onDashEnter));
+                Instruction d1 = il.Create(OpCodes.Ldarg_0);
+                Instruction d2 = il.Create(OpCodes.Ldfld, actionPlayerField);
+                Instruction d3 = il.Create(OpCodes.Call, onDashEnter);
+                il.InsertAfter(countStore, d1);
+                il.InsertAfter(d1, d2);
+                il.InsertAfter(d2, d3);
                 sites += 1;
                 log.Add("VITAPERF FixPerfectDodgeWindow: DashAction.Enter (1 site)");
             }
         }
 
-        // 2. PlayerCore.<CheckHurtPerfectDodgeTime>d__*.MoveNext: 3 sites routing the check while keeping
-        //    WaitForFixedUpdate() and StepTicks() cadence intact so BeHurt frame/phase never shifts.
+        // 5-8. PlayerCore.<CheckHurtPerfectDodgeTime>*.MoveNext: validate local binding & field types strictly,
+        //      then patch init, window check, counter step, and loop-exit final check while preserving WaitForFixedUpdate().
         TypeDefinition iter = player.NestedTypes.SingleOrDefault(
             t => t.Name.IndexOf("<CheckHurtPerfectDodgeTime>", StringComparison.Ordinal) >= 0);
         MethodDefinition moveNext = iter == null ? null : iter.Methods.SingleOrDefault(m => m.Name == "MoveNext" && m.HasBody);
@@ -247,99 +417,246 @@ static class VitaPerf
         ExpandShortBranches(moveNext.Body);
         var ins = moveNext.Body.Instructions;
 
+        // Resolve and validate the local holding `this.<>4__this` (must be typed PlayerCore).
+        VariableDefinition playerLocal = null;
+        int playerLocalHits = 0;
+        for (int i = 0; i + 2 < ins.Count; i++)
+        {
+            var thisFld = ins[i + 1].Operand as FieldReference;
+            VariableDefinition stored = GetStoredLocal(ins[i + 2], moveNext.Body);
+            if (ins[i].OpCode == OpCodes.Ldarg_0 &&
+                ins[i + 1].OpCode == OpCodes.Ldfld && thisFld != null &&
+                thisFld.DeclaringType.FullName == iter.FullName &&
+                thisFld.FieldType.FullName == "PlayerCore" &&
+                stored != null && stored.VariableType.FullName == "PlayerCore")
+            {
+                playerLocal = stored;
+                playerLocalHits++;
+            }
+        }
+        if (playerLocalHits != 1 || playerLocal == null)
+        {
+            errors.Add("VitaPerf.FixPerfectDodgeWindow: expected 1 PlayerCore local bound from iterator <>4__this, found " + playerLocalHits);
+            return sites;
+        }
+
         Instruction initZero = null;
         Instruction windowBranch = null;
+        Instruction stepInc = null;
+        Instruction stepAdd = null;
         Instruction loopExit = null;
+        FieldReference attrField = null;
+        FieldReference hurtWindowField = null;
         FieldReference successField = null;
+        FieldReference counterField = null;
 
-        int initHits = 0, windowHits = 0, exitHits = 0;
+        int initHits = 0, windowHits = 0, stepHits = 0, exitHits = 0;
 
         for (int i = 0; i < ins.Count; i++)
         {
-            if (successField == null && ins[i].OpCode == OpCodes.Stfld && ins[i].Operand is FieldReference &&
-                ((FieldReference)ins[i].Operand).Name.IndexOf("isPerfectDashSuccess", StringComparison.Ordinal) >= 0)
-            {
-                successField = (FieldReference)ins[i].Operand;
-            }
-
-            if (i + 1 < ins.Count && ins[i].OpCode == OpCodes.Ldc_I4_0 &&
-                ins[i + 1].OpCode == OpCodes.Stfld && ins[i + 1].Operand is FieldReference &&
-                ((FieldReference)ins[i + 1].Operand).Name.StartsWith("<i>5__", StringComparison.Ordinal))
-            {
-                initZero = ins[i];
-                initHits++;
-            }
-
-            if (i + 2 < ins.Count && ins[i].OpCode == OpCodes.Ldfld && ins[i].Operand is FieldReference &&
+            // Window check: player.perfectDashFrameCount < player.Attr.perfectDashFrameInDashStart + player.Attr.perfectDodgeFrameInHurtStart
+            // Followed immediately by `ldarg.0; ldc.i4.1; stfld <successField>`.
+            if (i + 5 < ins.Count &&
+                ins[i].OpCode == OpCodes.Ldfld && ins[i].Operand is FieldReference &&
+                ((FieldReference)ins[i].Operand).DeclaringType.FullName == "PlayerAttr" &&
                 ((FieldReference)ins[i].Operand).Name == "perfectDodgeFrameInHurtStart" &&
+                ((FieldReference)ins[i].Operand).FieldType.FullName == "System.Int32" &&
                 ins[i + 1].OpCode == OpCodes.Add && ins[i + 2].OpCode == OpCodes.Bge)
             {
+                hurtWindowField = (FieldReference)ins[i].Operand;
                 windowBranch = ins[i + 2];
+                if (i >= 1 && ins[i - 1].OpCode == OpCodes.Ldfld && ins[i - 1].Operand is FieldReference &&
+                    ((FieldReference)ins[i - 1].Operand).DeclaringType.FullName == "PlayerCore" &&
+                    ((FieldReference)ins[i - 1].Operand).FieldType.FullName == "PlayerAttr")
+                {
+                    attrField = (FieldReference)ins[i - 1].Operand;
+                }
+                if (ins[i + 3].OpCode == OpCodes.Ldarg_0 && ins[i + 4].OpCode == OpCodes.Ldc_I4_1 &&
+                    ins[i + 5].OpCode == OpCodes.Stfld && ins[i + 5].Operand is FieldReference)
+                {
+                    var sf = (FieldReference)ins[i + 5].Operand;
+                    if (sf.DeclaringType.FullName == iter.FullName && sf.FieldType.FullName == "System.Boolean")
+                        successField = sf;
+                }
                 windowHits++;
             }
 
-            if (i + 2 < ins.Count && ins[i].OpCode == OpCodes.Ldloc_1 &&
-                ins[i + 1].OpCode == OpCodes.Ldc_I4_0 &&
+            // Loop counter init: `ldarg.0; ldc.i4.0; stfld <int32 counterField>; br ...`
+            if (i + 3 < ins.Count &&
+                ins[i].OpCode == OpCodes.Ldarg_0 && ins[i + 1].OpCode == OpCodes.Ldc_I4_0 &&
                 ins[i + 2].OpCode == OpCodes.Stfld && ins[i + 2].Operand is FieldReference &&
-                ((FieldReference)ins[i + 2].Operand).Name == "isPerfectDodgeChecking")
+                ins[i + 3].OpCode == OpCodes.Br)
             {
-                loopExit = ins[i];
-                exitHits++;
+                var cf = (FieldReference)ins[i + 2].Operand;
+                if (cf.DeclaringType.FullName == iter.FullName && cf.FieldType.FullName == "System.Int32")
+                {
+                    counterField = cf;
+                    initZero = ins[i + 1];
+                    initHits++;
+                }
+            }
+
+            // Loop exit: `ldloc <playerLocal>; ldc.i4.0; stfld PlayerCore::isPerfectDodgeChecking`
+            if (i + 2 < ins.Count &&
+                IsLoadLocal(ins[i], moveNext.Body, playerLocal) &&
+                ins[i + 1].OpCode == OpCodes.Ldc_I4_0 &&
+                ins[i + 2].OpCode == OpCodes.Stfld && ins[i + 2].Operand is FieldReference)
+            {
+                var chk = (FieldReference)ins[i + 2].Operand;
+                if (chk.DeclaringType.FullName == "PlayerCore" &&
+                    chk.Name == "isPerfectDodgeChecking" &&
+                    chk.FieldType.FullName == "System.Boolean")
+                {
+                    loopExit = ins[i];
+                    exitHits++;
+                }
             }
         }
 
-        if (initHits != 1 || windowHits != 1 || exitHits != 1 || successField == null)
+        // Cross-check the counter increment uses the exact validated counterField.
+        if (counterField != null)
+        {
+            for (int i = 0; i + 2 < ins.Count; i++)
+            {
+                var sf = ins[i + 2].Operand as FieldReference;
+                if (ins[i].OpCode == OpCodes.Ldc_I4_1 &&
+                    ins[i + 1].OpCode == OpCodes.Add &&
+                    ins[i + 2].OpCode == OpCodes.Stfld && sf != null &&
+                    sf.DeclaringType.FullName == counterField.DeclaringType.FullName &&
+                    sf.Name == counterField.Name &&
+                    sf.FieldType.FullName == "System.Int32")
+                {
+                    stepInc = ins[i];
+                    stepAdd = ins[i + 1];
+                    stepHits++;
+                }
+            }
+        }
+
+        // Cross-check the loop condition compares the exact validated counterField against hurtWindowField,
+        // and that successField is also read after loopExit.
+        bool counterCompared = false;
+        bool successRead = false;
+        for (int i = 0; i + 4 < ins.Count; i++)
+        {
+            var f0 = ins[i].Operand as FieldReference;
+            var f3 = ins[i + 3].Operand as FieldReference;
+            if (counterField != null && hurtWindowField != null &&
+                ins[i].OpCode == OpCodes.Ldfld && f0 != null &&
+                f0.DeclaringType.FullName == counterField.DeclaringType.FullName &&
+                f0.Name == counterField.Name &&
+                ins[i + 3].OpCode == OpCodes.Ldfld && f3 != null &&
+                f3.DeclaringType.FullName == hurtWindowField.DeclaringType.FullName &&
+                f3.Name == hurtWindowField.Name &&
+                ins[i + 4].OpCode == OpCodes.Bge)
+            {
+                counterCompared = true;
+            }
+            if (successField != null && ins[i].OpCode == OpCodes.Ldfld && f0 != null &&
+                f0.DeclaringType.FullName == successField.DeclaringType.FullName &&
+                f0.Name == successField.Name &&
+                ins[i + 1].OpCode == OpCodes.And)
+            {
+                successRead = true;
+            }
+        }
+
+        if (initHits != 1 || windowHits != 1 || stepHits != 1 || exitHits != 1 ||
+            attrField == null || hurtWindowField == null || successField == null || counterField == null ||
+            !counterCompared || !successRead)
         {
             errors.Add("VitaPerf.FixPerfectDodgeWindow: unexpected IL shape in CheckHurtPerfectDodgeTime.MoveNext " +
-                "(init=" + initHits + " window=" + windowHits + " exit=" + exitHits + ")");
+                "(init=" + initHits + " window=" + windowHits + " step=" + stepHits + " exit=" + exitHits +
+                " cmp=" + counterCompared + " read=" + successRead + ")");
             return sites;
         }
 
         var beginCheck = new MethodReference("BeginPerfectDodgeCheck", module.TypeSystem.Int32, compat) { HasThis = false };
+        beginCheck.Parameters.Add(new ParameterDefinition(player));
         var inWindow = new MethodReference("PerfectDashInWindow", module.TypeSystem.Boolean, compat) { HasThis = false };
         inWindow.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
         inWindow.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
         inWindow.Parameters.Add(new ParameterDefinition(player));
+        var advanceCheck = new MethodReference("AdvancePerfectDodgeCheck", module.TypeSystem.Int32, compat) { HasThis = false };
+        advanceCheck.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        advanceCheck.Parameters.Add(new ParameterDefinition(player));
+        advanceCheck.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
         var finalCheck = new MethodReference("FinalPerfectDodgeCheck", module.TypeSystem.Boolean, compat) { HasThis = false };
         finalCheck.Parameters.Add(new ParameterDefinition(player));
         finalCheck.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
 
         ILProcessor mnIl = moveNext.Body.GetILProcessor();
 
-        // Site 2: `i = 0` -> `i = VitaPerf.BeginPerfectDodgeCheck()`
-        initZero.OpCode = OpCodes.Call;
-        initZero.Operand = beginCheck;
+        // Site 5: `i = 0` -> `i = VitaPerf.BeginPerfectDodgeCheck(player)`
+        initZero.OpCode = OpCodes.Ldloc;
+        initZero.Operand = playerLocal;
+        mnIl.InsertAfter(initZero, mnIl.Create(OpCodes.Call, beginCheck));
 
-        // Site 3: `bge <yield>` -> `ldloc.1; call VitaPerf.PerfectDashInWindow(count, windowSteps, player); brfalse <yield>`
+        // Site 6: `bge <yield>` -> `ldloc player; call VitaPerf.PerfectDashInWindow(count, windowSteps, player); brfalse <yield>`
         var yieldTarget = (Instruction)windowBranch.Operand;
-        windowBranch.OpCode = OpCodes.Ldloc_1;
-        windowBranch.Operand = null;
+        windowBranch.OpCode = OpCodes.Ldloc;
+        windowBranch.Operand = playerLocal;
         Instruction w1 = mnIl.Create(OpCodes.Call, inWindow);
         Instruction w2 = mnIl.Create(OpCodes.Brfalse, yieldTarget);
         mnIl.InsertAfter(windowBranch, w1);
         mnIl.InsertAfter(w1, w2);
 
-        // Site 4: at loop exit (before `player.isPerfectDodgeChecking = false`), run one final check so the
-        // step that timed out WaitForFixedUpdate catches a Dash pressed within the 48 ms late grace window.
+        // Site 7: `ldc.i4.1; add` -> `ldloc player; ldloc player; ldfld Attr; ldfld perfectDodgeFrameInHurtStart; call AdvancePerfectDodgeCheck; nop`
+        stepInc.OpCode = OpCodes.Ldloc;
+        stepInc.Operand = playerLocal;
+        Instruction s1 = mnIl.Create(OpCodes.Ldloc, playerLocal);
+        Instruction s2 = mnIl.Create(OpCodes.Ldfld, attrField);
+        Instruction s3 = mnIl.Create(OpCodes.Ldfld, hurtWindowField);
+        Instruction s4 = mnIl.Create(OpCodes.Call, advanceCheck);
+        mnIl.InsertAfter(stepInc, s1);
+        mnIl.InsertAfter(s1, s2);
+        mnIl.InsertAfter(s2, s3);
+        mnIl.InsertAfter(s3, s4);
+        stepAdd.OpCode = OpCodes.Nop;
+        stepAdd.Operand = null;
+
+        // Site 8: at loop exit (before `player.isPerfectDodgeChecking = false`), run FinalPerfectDodgeCheck
+        // against any DashAction.Enter() accepted by the normal selector and clear the pending hurt state.
         // Mutating `loopExit` in place keeps every branch targeting it landing on the final check.
         loopExit.OpCode = OpCodes.Ldarg_0;
         loopExit.Operand = null;
-        Instruction f1 = mnIl.Create(OpCodes.Ldloc_1);
-        Instruction f2 = mnIl.Create(OpCodes.Ldarg_0);
-        Instruction f3 = mnIl.Create(OpCodes.Ldfld, successField);
-        Instruction f4 = mnIl.Create(OpCodes.Call, finalCheck);
-        Instruction f5 = mnIl.Create(OpCodes.Stfld, successField);
-        Instruction f6 = mnIl.Create(OpCodes.Ldloc_1);
-        mnIl.InsertAfter(loopExit, f1);
-        mnIl.InsertAfter(f1, f2);
-        mnIl.InsertAfter(f2, f3);
-        mnIl.InsertAfter(f3, f4);
-        mnIl.InsertAfter(f4, f5);
-        mnIl.InsertAfter(f5, f6);
+        Instruction fc1 = mnIl.Create(OpCodes.Ldloc, playerLocal);
+        Instruction fc2 = mnIl.Create(OpCodes.Ldarg_0);
+        Instruction fc3 = mnIl.Create(OpCodes.Ldfld, successField);
+        Instruction fc4 = mnIl.Create(OpCodes.Call, finalCheck);
+        Instruction fc5 = mnIl.Create(OpCodes.Stfld, successField);
+        Instruction fc6 = mnIl.Create(OpCodes.Ldloc, playerLocal);
+        mnIl.InsertAfter(loopExit, fc1);
+        mnIl.InsertAfter(fc1, fc2);
+        mnIl.InsertAfter(fc2, fc3);
+        mnIl.InsertAfter(fc3, fc4);
+        mnIl.InsertAfter(fc4, fc5);
+        mnIl.InsertAfter(fc5, fc6);
 
-        sites += 3;
-        log.Add("VITAPERF FixPerfectDodgeWindow: PlayerCore.CheckHurtPerfectDodgeTime (3 sites)");
+        sites += 4;
+        log.Add("VITAPERF FixPerfectDodgeWindow: PlayerCore.CheckHurtPerfectDodgeTime (4 sites)");
         return sites;
+    }
+
+    static VariableDefinition GetStoredLocal(Instruction ins, MethodBody body)
+    {
+        if (ins.OpCode == OpCodes.Stloc_0) return body.Variables.Count > 0 ? body.Variables[0] : null;
+        if (ins.OpCode == OpCodes.Stloc_1) return body.Variables.Count > 1 ? body.Variables[1] : null;
+        if (ins.OpCode == OpCodes.Stloc_2) return body.Variables.Count > 2 ? body.Variables[2] : null;
+        if (ins.OpCode == OpCodes.Stloc_3) return body.Variables.Count > 3 ? body.Variables[3] : null;
+        if (ins.OpCode == OpCodes.Stloc || ins.OpCode == OpCodes.Stloc_S) return ins.Operand as VariableDefinition;
+        return null;
+    }
+
+    static bool IsLoadLocal(Instruction ins, MethodBody body, VariableDefinition target)
+    {
+        if (target == null) return false;
+        if (ins.OpCode == OpCodes.Ldloc_0) return target.Index == 0;
+        if (ins.OpCode == OpCodes.Ldloc_1) return target.Index == 1;
+        if (ins.OpCode == OpCodes.Ldloc_2) return target.Index == 2;
+        if (ins.OpCode == OpCodes.Ldloc_3) return target.Index == 3;
+        if (ins.OpCode == OpCodes.Ldloc || ins.OpCode == OpCodes.Ldloc_S) return ins.Operand == target;
+        return false;
     }
 
     static bool HasCompatCall(MethodDefinition method, string methodName)

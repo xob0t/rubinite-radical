@@ -16,6 +16,7 @@
 // VitaPerf.Install() is prepended to ApplicationCore.Awake by recovered/passes/VitaPerf.cs.
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -33,7 +34,7 @@ namespace RubCompat
         static float s_AutoMax = 1f / 30f;
         static float s_FrameAverage = 0.016f;
         static int s_StepFrame = -1;
-        static float s_TickTime = -1f;
+        static double s_TickTime = -1.0;
         static float s_TickCarry;
         static int s_StepTicks = 1;
 
@@ -51,16 +52,45 @@ namespace RubCompat
         // Replaces fixed-step tick counting in DashAction / CheckHurtPerfectDodgeTime when VitaPerf's
         // widened fixed step or Vita's low frame rate would otherwise collapse the late-dodge window
         // and quantize the early window. Default ON on Vita or whenever fixed_step != game; OFF on PC default.
+        //
+        // Clock & reset semantics:
+        //   - s_PdClock advances by raw (unclamped) Time.unscaledDeltaTime once per unpaused frame
+        //     (Time.timeScale > 0), so >100 ms hitches age windows accurately.
+        //   - When Time.timeScale <= 0 (paused), s_PdClock freezes and OnInputSampled ignores pause-menu
+        //     inputs; the first frame after unpausing clears s_PdPaused without counting paused time.
+        //   - Timing state is stored per PlayerCore instance (keyed by GetInstanceID()), cleared on
+        //     PlayerCore.Init() and LoadSceneMode.Single only (additive scene loads preserve persistent players).
+        //   - Eligibility is only ever granted for dashes accepted by the normal PlayerCore.Process()
+        //     sorted action selector (DashAction.Enter()), never by bypassing action priorities.
+        sealed class PlayerDodgeState
+        {
+            public PlayerCore Player;
+            public double DashEnterClock = double.NegativeInfinity;
+            public int DashEnterFrame = -1;
+            public int DashEnterSelectorPass = -1;
+            public double DashAcceptedPressClock = double.NegativeInfinity;
+            public int DashAcceptedPressFrame = -1;
+            public int DashAcceptedPressSelectorPass = -1;
+
+            public double LastPressClock = double.NegativeInfinity;
+            public int LastPressFrame = -1;
+            public int LastPressSelectorPass = -1;
+
+            public int LastInputSampleFrame = -1;
+            public int SelectorPassCount;
+
+            public bool HurtActive;
+            public double HurtImpactClock = double.NegativeInfinity;
+            public int HurtImpactFrame = -1;
+        }
+
         static bool s_RealTimePerfectDodge;
         static bool s_RealTimePerfectDodgeOverrideSet;
         static bool s_RealTimePerfectDodgeOverride;
         static int s_PdClockFrame = -1;
         static double s_PdClock;
-        static double s_PdPrevClock;
-        static double s_DashEnterClock = -1000.0;
-        static double s_HurtCheckStartClock = -1000.0;
-        static PlayerCore s_CachedDashPlayer;
-        static DashAction s_CachedDashAction;
+        static bool s_PdPaused;
+        static readonly Dictionary<int, PlayerDodgeState> s_PlayerStates = new Dictionary<int, PlayerDodgeState>();
 
         // Engagement counters (logged in diagnostics/summaries to prove cuts actually ran)
         internal static int FixedStepCalls;
@@ -150,10 +180,28 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            s_DashEnterClock = -1000.0;
-            s_HurtCheckStartClock = -1000.0;
-            s_CachedDashPlayer = null;
-            s_CachedDashAction = null;
+            // Additive loads keep the persistent PlayerCore alive; only clear on single-scene loads.
+            if (mode == LoadSceneMode.Single)
+            {
+                s_PlayerStates.Clear();
+                s_TickTime = -1.0;
+            }
+        }
+
+        static bool IsGameplayPaused()
+        {
+            if (Time.timeScale <= 0f) return true;
+            if (s_PlayerStates.Count == 0) return false;
+            try
+            {
+                GamePlayCore gpc = GamePlayCore.Instance;
+                if (gpc != null && gpc.timeEffectManager != null && gpc.timeEffectManager.pause)
+                    return true;
+            }
+            catch
+            {
+            }
+            return false;
         }
 
         static void UpdatePerfectDodgeMode()
@@ -169,80 +217,81 @@ namespace RubCompat
             int frame = Time.frameCount;
             if (frame != s_PdClockFrame)
             {
-                s_PdPrevClock = s_PdClock;
-                if (s_PdClockFrame >= 0 && Time.timeScale > 0f)
-                    s_PdClock += Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+                bool paused = IsGameplayPaused();
+                if (paused)
+                {
+                    s_PdPaused = true;
+                }
+                else
+                {
+                    if (s_PdClockFrame >= 0 && !s_PdPaused)
+                    {
+                        float udt = Time.unscaledDeltaTime;
+                        if (udt > 0f) s_PdClock += udt;
+                    }
+                    s_PdPaused = false;
+                }
                 s_PdClockFrame = frame;
             }
             return s_PdClock;
         }
 
-        static DashAction FindDashAction(PlayerCore player)
+        static PlayerDodgeState GetDodgeState(PlayerCore player)
         {
-            if (player == null) return null;
-            if (object.ReferenceEquals(s_CachedDashPlayer, player) && s_CachedDashAction != null)
-                return s_CachedDashAction;
-            s_CachedDashPlayer = player;
-            s_CachedDashAction = null;
-            var actions = player.switchActions;
-            if (actions != null)
+            int id = player.GetInstanceID();
+            PlayerDodgeState st;
+            if (!s_PlayerStates.TryGetValue(id, out st))
             {
-                for (int i = 0; i < actions.Count; i++)
-                {
-                    var dash = actions[i] as DashAction;
-                    if (dash != null)
-                    {
-                        s_CachedDashAction = dash;
-                        break;
-                    }
-                }
+                st = new PlayerDodgeState();
+                s_PlayerStates[id] = st;
             }
-            return s_CachedDashAction;
+            st.Player = player;
+            return st;
         }
 
-        static bool CheckPerfectDashRealTime(PlayerCore player, int windowSteps, int hurtWindowSteps)
+        static bool IsPerfectDashEligible(PlayerCore player, int windowSteps, int hurtSteps)
         {
-            double now = AdvancePerfectDodgeClock();
-            // 1. Early dash: DashAction.Enter() ran within windowSteps * 0.016 s (default 128 ms, plus
-            //    any Story Mode assist or talisman bonus), free of StepTicks quantization.
-            double dashElapsed = now - s_DashEnterClock;
-            if (dashElapsed >= 0.0 && dashElapsed < windowSteps * 0.016 - 1e-5)
-                return true;
+            if (player == null) return false;
+            PlayerDodgeState st;
+            if (!s_PlayerStates.TryGetValue(player.GetInstanceID(), out st))
+                return false;
+            if (st.DashEnterFrame < 0 || double.IsNegativeInfinity(st.DashEnterClock))
+                return false;
 
-            // 2. Late reaction dodge: GamePlayCore.Update (-470) runs before InControlManager.Update (-100)
-            //    and ApplicationCore.Update (0), so a Dash pressed on frame F only enters DashAction.Enter()
-            //    on frame F+1 Update (after F+1 FixedUpdate). At 22-30 fps or widened fixedDeltaTime,
-            //    CheckHurtPerfectDodgeTime's WaitForFixedUpdate loop otherwise expires before seeing it.
-            //    If the player pressed Dash on frame F (dashWasPressed.FalseTimer == 0) within the PC-60-fps
-            //    press grace window (< (hurtWindowSteps - 1) * 0.016 s, 48 ms default) and DashAction.Trigger()
-            //    allows dashing, honor the press immediately while keeping WaitForFixedUpdate and BeHurt timing intact.
-            if (player != null && player.dashWasPressed != null &&
-                player.dashWasPressed.FalseTimer < 0.001f && hurtWindowSteps > 0)
+            double impactClock = st.HurtActive ? st.HurtImpactClock : AdvancePerfectDodgeClock();
+            int impactFrame = st.HurtActive ? st.HurtImpactFrame : Time.frameCount;
+
+            // 1. Early dash: DashAction.Enter() ran on or before the impact frame.
+            //    Measure dash age strictly from impact time against windowSteps * 0.016 s
+            //    (8 nominal ticks = 128 ms default, plus Story Mode assist / talisman bonuses read live).
+            if (st.DashEnterFrame <= impactFrame)
             {
-                double pressClock = (now > s_HurtCheckStartClock + 1e-9) ? s_PdPrevClock : now;
-                double pressElapsed = pressClock - s_HurtCheckStartClock;
-                if (pressElapsed >= -1e-5 && pressElapsed < (hurtWindowSteps - 1) * 0.016 - 1e-5)
-                {
-                    DashAction dash = FindDashAction(player);
-                    if (dash != null && dash.Trigger())
-                    {
-                        var app = PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance;
-                        if (app != null && app.controller != null)
-                        {
-                            Vector2 dir = app.controller.MoveDirection();
-                            if (dir.sqrMagnitude > 0.0001f)
-                            {
-                                player.SetDirection(dir, false);
-                                player.SetFlipX(dir.x >= 0f);
-                            }
-                        }
-                        player.dashWasPressed.ExtendFalseTime();
-                        s_DashEnterClock = now;
-                        return true;
-                    }
-                }
+                double dashAge = impactClock - st.DashEnterClock;
+                return dashAge >= -1e-5 && dashAge < windowSteps * 0.016 - 1e-5;
             }
-            return false;
+
+            // 2. Late dash: DashAction.Enter() was accepted by the normal PlayerCore.Process() selector
+            //    after impact. Apply the late deadline strictly from impact time:
+            //    - fresh press at/after impact: press within (hurtSteps - 1) * 0.016 s (~48 ms default)
+            //      and accepted on the selector's next unpaused pass (or within hurtSteps * 0.016 s);
+            //    - pre-impact buffered press (e.g. during attack recovery): entered within hurtSteps * 0.016 s (64 ms).
+            if (hurtSteps <= 0) return false;
+            double latePressWindow = (hurtSteps - 1) * 0.016;
+            double lateEnterWindow = hurtSteps * 0.016;
+
+            if (st.DashAcceptedPressFrame >= impactFrame)
+            {
+                double pressDelay = st.DashAcceptedPressClock - impactClock;
+                if (pressDelay < -1e-5 || pressDelay >= latePressWindow - 1e-5)
+                    return false;
+                bool immediateSelector = st.DashAcceptedPressSelectorPass >= 0 &&
+                                         st.DashEnterSelectorPass <= st.DashAcceptedPressSelectorPass;
+                double enterDelay = st.DashEnterClock - impactClock;
+                return immediateSelector || (enterDelay >= -1e-5 && enterDelay < lateEnterWindow - 1e-5);
+            }
+
+            double bufferedEnterDelay = st.DashEnterClock - impactClock;
+            return bufferedEnterDelay >= -1e-5 && bufferedEnterDelay < lateEnterWindow - 1e-5;
         }
 
         internal static void SetFixedStepMode(string mode)
@@ -251,12 +300,12 @@ namespace RubCompat
             s_FixedStep = 0.016f;
             s_FrameAverage = 0.016f;
             s_StepFrame = -1;
-            s_TickTime = -1f;
+            s_TickTime = -1.0;
             s_TickCarry = 0f;
             s_StepTicks = 1;
             s_PdClockFrame = -1;
-            s_DashEnterClock = -1000.0;
-            s_HurtCheckStartClock = -1000.0;
+            s_PdPaused = false;
+            s_PlayerStates.Clear();
             if (string.IsNullOrEmpty(mode) || string.Equals(mode, "game", StringComparison.OrdinalIgnoreCase))
             {
                 // Leave Unity's TimeManager fixedDeltaTime (0.02 s / 50 Hz) untouched until TimeScaleManager runs.
@@ -345,14 +394,14 @@ namespace RubCompat
 
         // Called by the step-counted fields/coroutines in place of +1 (ScaleStepCounters pass).
         // Returns the step's length at timeScale 1 in 0.016 s units with fractional carry; every counter
-        // in the same FixedUpdate step (same Time.time, which Unity and Radical return as fixedTime in
-        // FixedUpdate) receives the same integer tick count.
+        // in the same FixedUpdate step (same Time.timeSinceLevelLoadAsDouble, which Unity and Radical
+        // return as fixed_time - level_load_time inside FixedUpdate) receives the same integer tick count.
         public static int StepTicks()
         {
             if (!s_Installed) Install();
             StepTickCalls++;
             if (!s_AutoStep && Math.Abs(s_FixedStep - 0.016f) < 1e-6f) return 1;
-            float ft = Time.time;
+            double ft = Time.timeSinceLevelLoadAsDouble;
             if (ft != s_TickTime)
             {
                 s_TickTime = ft;
@@ -389,21 +438,89 @@ namespace RubCompat
             return s_SkipIdleUniTask;
         }
 
-        // Called right after DashAction.Enter sets player.perfectDashFrameCount = 0 (FixPerfectDodgeWindow pass).
-        public static void OnDashEnter()
+        // Called right after ConditionTimer.Instance.Update() in ApplicationCore.Update() (FixPerfectDodgeWindow).
+        // Timestamps gameplay Dash button edges separately from impact time; ignores inputs while paused.
+        public static void OnInputSampled()
         {
             if (!s_Installed) Install();
-            if (s_RealTimePerfectDodge)
-                s_DashEnterClock = AdvancePerfectDodgeClock();
+            if (!s_RealTimePerfectDodge) return;
+            double now = AdvancePerfectDodgeClock();
+            if (IsGameplayPaused() || s_PlayerStates.Count == 0) return;
+            int frame = Time.frameCount;
+            foreach (PlayerDodgeState st in s_PlayerStates.Values)
+            {
+                PlayerCore player = st.Player;
+                if (player == null) continue;
+                st.LastInputSampleFrame = frame;
+                if (player.dashWasPressed != null && player.dashWasPressed.FalseTimer == 0f)
+                {
+                    st.LastPressClock = now;
+                    st.LastPressFrame = frame;
+                    st.LastPressSelectorPass = st.SelectorPassCount;
+                }
+            }
+        }
+
+        // Called right after PlayerCore.Process() in GamePlayCore.Update() (only runs when unpaused).
+        public static void OnPlayerSelectorFinished(PlayerCore player)
+        {
+            if (!s_Installed) Install();
+            if (!s_RealTimePerfectDodge || player == null) return;
+            AdvancePerfectDodgeClock();
+            PlayerDodgeState st = GetDodgeState(player);
+            st.SelectorPassCount++;
+        }
+
+        // Called in PlayerCore.Init() when a player resets/re-initializes.
+        public static void OnPlayerReset(PlayerCore player)
+        {
+            if (!s_Installed) Install();
+            if (!s_RealTimePerfectDodge || player == null) return;
+            int id = player.GetInstanceID();
+            PlayerDodgeState st = new PlayerDodgeState();
+            st.Player = player;
+            s_PlayerStates[id] = st;
+        }
+
+        // Called right after DashAction.Enter sets player.perfectDashFrameCount = 0 (only when the normal
+        // PlayerCore.Process() sorted action selector accepts DashAction).
+        public static void OnDashEnter(PlayerCore player)
+        {
+            if (!s_Installed) Install();
+            if (!s_RealTimePerfectDodge || player == null) return;
+            double now = AdvancePerfectDodgeClock();
+            PlayerDodgeState st = GetDodgeState(player);
+            int frame = Time.frameCount;
+            st.DashEnterClock = now;
+            st.DashEnterFrame = frame;
+            st.DashEnterSelectorPass = st.SelectorPassCount;
+            if (st.LastPressFrame >= 0 && st.LastPressClock <= now + 1e-5)
+            {
+                st.DashAcceptedPressClock = st.LastPressClock;
+                st.DashAcceptedPressFrame = st.LastPressFrame;
+                st.DashAcceptedPressSelectorPass = st.LastPressSelectorPass;
+            }
+            else
+            {
+                st.DashAcceptedPressClock = now;
+                st.DashAcceptedPressFrame = frame;
+                st.DashAcceptedPressSelectorPass = st.SelectorPassCount;
+            }
         }
 
         // Called in place of `i = 0` before PlayerCore.CheckHurtPerfectDodgeTime's wait loop.
-        public static int BeginPerfectDodgeCheck()
+        public static int BeginPerfectDodgeCheck(PlayerCore player)
         {
             if (!s_Installed) Install();
             PerfectDodgeChecks++;
-            if (s_RealTimePerfectDodge)
-                s_HurtCheckStartClock = AdvancePerfectDodgeClock();
+            if (s_RealTimePerfectDodge && player != null)
+            {
+                double now = AdvancePerfectDodgeClock();
+                PlayerDodgeState st = GetDodgeState(player);
+                st.HurtActive = true;
+                st.HurtImpactClock = now;
+                st.HurtImpactFrame = Time.frameCount;
+            }
             return 0;
         }
 
@@ -414,24 +531,75 @@ namespace RubCompat
             if (!s_RealTimePerfectDodge)
                 return perfectDashFrameCount < windowSteps;
             int hurtSteps = (player != null && player.Attr != null) ? player.Attr.perfectDodgeFrameInHurtStart : 4;
-            return CheckPerfectDashRealTime(player, windowSteps, hurtSteps);
+            return IsPerfectDashEligible(player, windowSteps, hurtSteps);
+        }
+
+        // Called in place of `i + 1` on WaitForFixedUpdate resume in CheckHurtPerfectDodgeTime.
+        // Preserves StepTicks() cadence on no-dash hits so BeHurt timing is unchanged, while preventing
+        // multi-step catch-up physics from exhausting the hurt loop before eligible input frames are
+        // sampled and processed by the normal PlayerCore.Process() action selector.
+        public static int AdvancePerfectDodgeCheck(int current, PlayerCore player, int hurtSteps)
+        {
+            if (!s_Installed) Install();
+            int next = current + StepTicks();
+            if (!s_RealTimePerfectDodge || player == null || hurtSteps <= 0)
+                return next;
+            if (next < hurtSteps)
+                return next;
+
+            PlayerDodgeState st;
+            if (!s_PlayerStates.TryGetValue(player.GetInstanceID(), out st) || !st.HurtActive)
+                return next;
+
+            double now = AdvancePerfectDodgeClock();
+            double latePressWindow = (hurtSteps - 1) * 0.016;
+            int frame = Time.frameCount;
+
+            // Keep alive while still inside the late press window and this frame's Update hasn't sampled input yet
+            // (or the impact frame's own input hasn't been sampled yet).
+            if (st.LastInputSampleFrame < st.HurtImpactFrame ||
+                ((now - st.HurtImpactClock) < latePressWindow - 1e-5 && st.LastInputSampleFrame < frame))
+            {
+                return hurtSteps - 1;
+            }
+
+            // Keep alive while an in-window press has been sampled and the normal selector hasn't run a pass yet.
+            if (st.LastPressFrame >= st.HurtImpactFrame &&
+                (st.LastPressClock - st.HurtImpactClock) < latePressWindow - 1e-5 &&
+                st.SelectorPassCount <= st.LastPressSelectorPass)
+            {
+                return hurtSteps - 1;
+            }
+
+            return next;
         }
 
         // Called right at CheckHurtPerfectDodgeTime's loop exit (before isPerfectDodgeChecking = false / BeHurt).
-        // Gives the final WaitForFixedUpdate step that timed out the loop one last real-time check so a Dash
-        // pressed on frame H+1 (still inside the 48 ms late grace window at 22-30 fps) is caught without
-        // altering WaitForFixedUpdate count or BeHurt frame/phase when the player does not dash.
+        // Performs one final check against any DashAction.Enter() accepted by the normal selector on the
+        // preceding Update() and clears the pending hurt state.
         public static bool FinalPerfectDodgeCheck(PlayerCore player, bool alreadySucceeded)
         {
-            if (alreadySucceeded) return true;
             if (!s_Installed) Install();
-            if (!s_RealTimePerfectDodge || player == null || player.state == PlayerCore.State.Dead)
-                return false;
-            PlayerAttr attr = player.Attr;
-            if (attr == null || attr.perfectDodgeFrameInHurtStart <= 0)
-                return false;
-            int windowSteps = attr.perfectDashFrameInDashStart + attr.perfectDodgeFrameInHurtStart;
-            return CheckPerfectDashRealTime(player, windowSteps, attr.perfectDodgeFrameInHurtStart);
+            if (!s_RealTimePerfectDodge)
+                return alreadySucceeded;
+
+            bool result = alreadySucceeded;
+            if (!result && player != null && player.state != PlayerCore.State.Dead)
+            {
+                PlayerAttr attr = player.Attr;
+                if (attr != null && attr.perfectDodgeFrameInHurtStart > 0)
+                {
+                    int windowSteps = attr.perfectDashFrameInDashStart + attr.perfectDodgeFrameInHurtStart;
+                    result = IsPerfectDashEligible(player, windowSteps, attr.perfectDodgeFrameInHurtStart);
+                }
+            }
+            if (player != null)
+            {
+                PlayerDodgeState st;
+                if (s_PlayerStates.TryGetValue(player.GetInstanceID(), out st))
+                    st.HurtActive = false;
+            }
+            return result;
         }
     }
 }
