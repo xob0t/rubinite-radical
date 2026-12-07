@@ -470,6 +470,15 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 - **`UpdateHub` deferred:** eliminating native->managed `Update`/`LateUpdate` dispatch requires build-time method renaming, which cannot be runtime-gated off on PC without per-target pass filtering in Radical's `game-pack.json` pipeline.
 - **`StoredSpriteRects` skipped:** UV fixup for `rubinite-vita`'s `repack.py`; Radical's texture substitution pack preserves logical sprite rects natively.
 
+### Real PS Vita console benchmark (measured on top of `#91`, `#90` OFF, separate processes, interleaved OFF-ON-ON-OFF, 2 runs/state, `RADICAL_FIXED_DT=50`, `RADICAL_GAME_GRAPHIC_QUALITY=low`, no `RADICAL_LOG_SYNC`)
+
+| Scene (window) | `OFF` `work_ms` p50 / p90 | `ON` `work_ms` p50 / p90 | Delta p50 / p90 | `gpu_wait` p50 | `draws` p50 (`OFF → ON`) | Peak mem CDRAM / LPDDR / C / GC (MiB, `OFF → ON`) |
+|---|---:|---:|---:|---:|---:|---|
+| `BeastLevel` (`f134–435`, `n=302`) | `26.81` (`26.37, 27.25`) / `35.39` | `25.91` (`25.40, 26.41`) / `34.58` | **`-0.91 ms` (`-3.4%`) / `-0.81 ms`** | `0.03 ms` | `161.5 → 161.0` | `27.1 / 12.5 / 55.3 / 39.5 → 27.1 / 12.5 / 55.3 / 39.1` |
+| `GuardianLevel` (`f200–620`, `n=421`) | `19.91` (`19.42, 20.40`) / `27.64` | `19.30` (`19.38, 19.23`) / `26.43` | **`-0.61 ms` (`-3.0%`) / `-1.21 ms`** | `0.03 ms` | `114.0 → 114.5` | `25.4 / 12.5 / 62.1 / 39.1 → 24.9 / 12.5 / 62.4 / 39.8` |
+| `EyesTreeLevel` (`f200–600`, `n=400`) | `34.51` (`34.30, 34.72`) / `43.30` | `35.63` (`36.61, 34.65`) / `42.64` | `+1.12 ms` (fight variance) / **`-0.66 ms`** | `0.03 ms` | `213.5 → 217.5` | `28.4 / 12.5 / 59.0 / 39.1 → 28.4 / 12.5 / 58.0 / 39.8` |
+| `NestlingLevel` (`f220–600`, `n=381`) | `37.24` (`37.24, 37.24`) / `39.50` | `37.31` (`37.22, 37.40`) / `39.70` | `+0.07 ms` (noise) / `+0.20 ms` | `0.03 ms` | `568.5 → 570.5` | `21.4 / 12.5 / 47.4 / 39.5 → 21.7 / 12.5 / 48.9 / 39.8` |
+
 ## Vita 60 fps scoreboard
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
