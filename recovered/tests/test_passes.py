@@ -100,6 +100,11 @@ static class PassTestDriver
             if (scSites < 14) throw new Exception("Expected >= 14 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
+            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(10, incl. MoveStepSoundTrigger) + HoldFrameRate(4) = 17 sites, idempotent.
+            int vpSites = RunPass("VitaPerf(Assembly-CSharp)", mod, VitaPerf.Run);
+            if (vpSites != 17) throw new Exception("Expected 17 VitaPerf sites on Assembly-CSharp, got " + vpSites);
+            int vpAgain = RunPass("VitaPerf(Assembly-CSharp, again)", mod, VitaPerf.Run);
+            if (vpAgain != 0) throw new Exception("VitaPerf(Assembly-CSharp) not idempotent: " + vpAgain);
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
             mod.Write(outPath);
 
@@ -125,7 +130,7 @@ static class PassTestDriver
                 throw new Exception("VitaScriptCuts on Assembly-CSharp must be idempotent");
         }
 
-        // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82)
+        // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82) + VitaPerf (SkipIdleUniTaskRunners = 1)
         {
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "UniTask.dll"), managed);
             int sites = RunPass("RubiniteFixes(UniTask)", mod, RubiniteFixes.Run);
@@ -135,6 +140,10 @@ static class PassTestDriver
             VitaInput.Run(mod, vitaLog, vitaErr);
             if (vitaErr.Count == 0)
                 throw new Exception("VitaInput must report an error on a module lacking InputManager and ApplicationCore");
+            int vpSites = RunPass("VitaPerf(UniTask)", mod, VitaPerf.Run);
+            if (vpSites != 1) throw new Exception("Expected 1 VitaPerf site on UniTask, got " + vpSites);
+            int vpAgain = RunPass("VitaPerf(UniTask, again)", mod, VitaPerf.Run);
+            if (vpAgain != 0) throw new Exception("VitaPerf(UniTask) not idempotent: " + vpAgain);
             mod.Write(Path.Combine(outDir, "UniTask.dll"));
         }
 
@@ -282,7 +291,7 @@ static class PassTestDriver
             var rp = new ReaderParameters { AssemblyResolver = bindResolver, ReadingMode = ReadingMode.Immediate, InMemory = true };
 
             int checkedCalls = 0;
-            foreach (string dllName in new[] { "Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll" })
+            foreach (string dllName in new[] { "Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll", "UniTask.dll" })
             {
                 ModuleDefinition m = ModuleDefinition.ReadModule(Path.Combine(outDir, dllName), rp);
                 foreach (TypeDefinition t in m.GetTypes())
@@ -359,6 +368,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "TextAnimatorEffects.cs"),
                 str(PASSES / "VideoRedirect.cs"),
                 str(PASSES / "VitaInput.cs"),
+                str(PASSES / "VitaPerf.cs"),
                 str(PASSES / "VitaSwitchCuts.cs"),
                 str(PASSES / "VitaScriptCuts.cs"),
                 str(driver),
@@ -421,7 +431,7 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.ParticleSystemModule.dll'}",
                 f"/r:{managed / 'UnityEngine.UIModule.dll'}",
                 f"/r:{managed / 'UnityEngine.UI.dll'}",
-                f"/r:{managed / 'Cinemachine.dll'}",
+                f"/r:{managed / 'InControl.dll'}",
                 f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/r:{pp_dll}",
@@ -438,6 +448,8 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "PostFxX.cs"),
                 str(compat_dir / "RubVideo.cs"),
                 str(compat_dir / "Pad.cs"),
+                str(compat_dir / "VitaPerf.cs"),
+                str(compat_dir / "RubFightBench.cs"),
                 str(compat_dir / "VitaSwitchCuts.cs"),
                 str(compat_dir / "VitaScriptCuts.cs"),
             ]

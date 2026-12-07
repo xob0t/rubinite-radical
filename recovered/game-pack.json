@@ -180,7 +180,8 @@
           "UnityEngine.AnimationModule.dll",
           "UnityEngine.ParticleSystemModule.dll",
           "UnityEngine.UIModule.dll",
-          "UnityEngine.UI.dll"
+          "UnityEngine.UI.dll",
+          "InControl.dll"
         ],
         "unsafe": true,
         "new_assembly": true
@@ -237,6 +238,7 @@
         "RubiniteFixes",
         "VideoRedirect",
         "VitaInput",
+        "VitaPerf",
         "VitaSwitchCuts",
         "VitaScriptCuts"
       ],
@@ -299,7 +301,8 @@
     {
       "name": "UniTask",
       "passes": [
-        "RubiniteFixes"
+        "RubiniteFixes",
+        "VitaPerf"
       ]
     },
     {

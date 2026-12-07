@@ -30,6 +30,11 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
       recovered/passes/VitaScriptCuts.cs and recovered/compat/VitaScriptCuts.cs;
   - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
       recovered/compat/RubBench.cs;
+  - Vita game-level performance passes, runtime controls & fight benchmark harness:
+      recovered/passes/VitaPerf.cs (RouteFixedStep, ScaleStepCounters, HoldFrameRate,
+      SkipIdleUniTaskRunners), recovered/compat/VitaPerf.cs (from tools/downgrade/compat/FrameCosts.cs),
+      and recovered/compat/RubFightBench.cs (from tools/downgrade/compat/GameSpeed.cs and Autoplay.cs,
+      stripped of Diag);
   - The PS Vita texture rules and their measurements (tools/downgrade/asset_rules.py,
     tools/downgrade/perf_rules.py smooth_factor/binary_alpha/font_atlas_caps, tools/builder/textures.py
     target_size/resample, as of rubinite-vita commit ab4b882): tools/textures/rules.py. DXT1 with
