@@ -1,7 +1,14 @@
 {
- "comment": "Readable Texture2Ds of Rubinite the port approves for texture substitution: nothing in the game reads their pixels on the CPU (tools/textures/readable_audit.py wrote this; docs/vita.md, \"Readable textures\"). build_pack.py reads \"approved\" (file, path_id, name); \"kept\", \"readers\" and \"unresolved\" (what it couldn't follow, kept) are the audit's record.",
+ "comment": "Readable Texture2Ds of Rubinite the port approves for texture substitution: nothing in the game reads their pixels on the CPU except TMP_FontAsset atlases (kept) and ParticleSystem shape-texture readers (Combustion_Debuff / ShapeTextureFollowSprite, which guard shape.texture with isReadable, matching rubinite-vita's RUB_SHAPE_TEXTURES=off; Radical does not sample shape textures on the CPU). tools/textures/readable_audit.py wrote this (docs/vita.md, \"Readable textures\").",
  "build": "Steam build 26734516",
  "approved": [
+  {
+   "file": "globalgamemanagers.assets",
+   "path_id": 4,
+   "name": "UI_Cursor",
+   "size": 1764,
+   "inline": true
+  },
   {
    "file": "resources.assets",
    "path_id": 166,
@@ -75,6 +82,13 @@
   {
    "file": "resources.assets",
    "path_id": 176,
+   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
+   "size": 256,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 177,
    "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
    "size": 256,
    "inline": true
@@ -200,9 +214,296 @@
   },
   {
    "file": "resources.assets",
+   "path_id": 216,
+   "name": "Ruby_GetCaught",
+   "size": 9856,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 219,
+   "name": "Ruby_OpeningAction",
+   "size": 141312,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 220,
+   "name": "Refugee_Ruby_Idle_B",
+   "size": 16544,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 221,
+   "name": "Ruby_Kick_S",
+   "size": 383040,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 226,
+   "name": "Ruby_Bloodmist_S",
+   "size": 236544,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 231,
+   "name": "Ruby_Pray_S",
+   "size": 160000,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 233,
+   "name": "Ruby_GetThrowOut",
+   "size": 67392,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 242,
+   "name": "Refugee_Ruby_Walk_S",
+   "size": 17280,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 279,
+   "name": "Ruby_Walk_B",
+   "size": 35200,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 283,
+   "name": "Refugee_Ruby_Idle_F",
+   "size": 16544,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 289,
+   "name": "Ruby_GetUp",
+   "size": 95256,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 298,
+   "name": "Ruby_Counter_Kick_1",
+   "size": 15288,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 299,
+   "name": "Ruby_GetHit",
+   "size": 18304,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 321,
+   "name": "Ruby_Dodge_S",
+   "size": 76032,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
    "path_id": 326,
    "name": "Burnt",
    "size": 262144,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 333,
+   "name": "Ruby_CutScene_WakeUp_NoBlanket",
+   "size": 242880,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 335,
+   "name": "Ruby_Walk_F",
+   "size": 35200,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 344,
+   "name": "Ruby_Get_Thing",
+   "size": 268320,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 369,
+   "name": "Ruby_Dizzy",
+   "size": 73728,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 376,
+   "name": "Ruby_NoKnife_Idle_B",
+   "size": 29400,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 380,
+   "name": "Ruby_Attack_Final_B",
+   "size": 105264,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 382,
+   "name": "Ruby_NoKnife_TakeThing",
+   "size": 64896,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 383,
+   "name": "Ruby_Attack_F",
+   "size": 81144,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 390,
+   "name": "Ruby_FocusDodge",
+   "size": 71280,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 409,
+   "name": "Ruby_Attack_Final_F",
+   "size": 110400,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 419,
+   "name": "Particle_Collection",
+   "size": 1000000,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 446,
+   "name": "Ruby_OnBench_GetUp",
+   "size": 117504,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 451,
+   "name": "2048light_fade_circle 2",
+   "size": 300811,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 456,
+   "name": "Ruby_Heal",
+   "size": 190464,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 464,
+   "name": "Ruby_Dodge_F",
+   "size": 65988,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 465,
+   "name": "Ruby_Run_S",
+   "size": 38640,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 469,
+   "name": "Ruby_Run_B",
+   "size": 58320,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 476,
+   "name": "Ruby_Idle_S",
+   "size": 36720,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 477,
+   "name": "Faye",
+   "size": 64960,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 483,
+   "name": "Embryos",
+   "size": 316416,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 488,
+   "name": "UI_Crystal",
+   "size": 6144,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 496,
+   "name": "Ruby_Bloodmist_B",
+   "size": 128000,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 500,
+   "name": "Ruby_Run_F",
+   "size": 63168,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 518,
+   "name": "Ruby_Counter_Kick_2",
+   "size": 319200,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 519,
+   "name": "PSControllerIcon",
+   "size": 78720,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 534,
+   "name": "Ruby_Idle_F",
+   "size": 27048,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 540,
+   "name": "Ruby_Kick_F",
+   "size": 230880,
    "inline": true
   },
   {
@@ -214,9 +515,44 @@
   },
   {
    "file": "resources.assets",
+   "path_id": 550,
+   "name": "Ruby_Attack_S",
+   "size": 57960,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
    "path_id": 555,
    "name": "Ruby_Idle_B_EmissionAlpha",
    "size": 29400,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 561,
+   "name": "Ruby_NoKnife_Idle_S",
+   "size": 28152,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 562,
+   "name": "Refugee_Ruby_Idle_S",
+   "size": 14288,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 564,
+   "name": "Ruby_DashAttack_ALL",
+   "size": 34528,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 571,
+   "name": "Ruby_Death",
+   "size": 99072,
    "inline": true
   },
   {
@@ -242,9 +578,79 @@
   },
   {
    "file": "resources.assets",
+   "path_id": 593,
+   "name": "Refugee_Ruby_GetUp",
+   "size": 148800,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 594,
+   "name": "Ruby_Focus",
+   "size": 54000,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 596,
+   "name": "Ruby_Focus_Slash",
+   "size": 274560,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 599,
+   "name": "Ruby_Attack_Final_S",
+   "size": 142416,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
    "path_id": 603,
    "name": "MasterLevel_Rock",
    "size": 7056,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 606,
+   "name": "Ruby_Faint",
+   "size": 274400,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 623,
+   "name": "Ruby_OnBench_Idle_Default",
+   "size": 54912,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 624,
+   "name": "Ruby_Walk_S",
+   "size": 35200,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 625,
+   "name": "Ruby_NoKnife_Idle_F",
+   "size": 27048,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 638,
+   "name": "Refugee_Ruby_Walk_F",
+   "size": 30080,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 639,
+   "name": "Ruby_Dodge_B",
+   "size": 61272,
    "inline": true
   },
   {
@@ -255,10 +661,178 @@
    "inline": true
   },
   {
+   "file": "resources.assets",
+   "path_id": 664,
+   "name": "Ruby_Kick_B",
+   "size": 250560,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 666,
+   "name": "CircleGradient_Reverse_Circle_Big",
+   "size": 65536,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 669,
+   "name": "Ruby_Idle_B",
+   "size": 29400,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 672,
+   "name": "Ruby_OnBench_Idle_Relax",
+   "size": 97920,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 674,
+   "name": "Ruby_CutScene_WakeUp_BlanketOnly",
+   "size": 117504,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 677,
+   "name": "Refugee_Ruby_Walk_B",
+   "size": 30080,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 694,
+   "name": "Ruby_Bloodmist_F",
+   "size": 122304,
+   "inline": true
+  },
+  {
+   "file": "resources.assets",
+   "path_id": 695,
+   "name": "Ruby_Attack_B",
+   "size": 87768,
+   "inline": true
+  },
+  {
+   "file": "sharedassets1.assets",
+   "path_id": 201,
+   "name": "512light_fade1",
+   "size": 30566,
+   "inline": true
+  },
+  {
+   "file": "sharedassets10.assets",
+   "path_id": 10,
+   "name": "Guardian_Idle",
+   "size": 530728,
+   "inline": true
+  },
+  {
+   "file": "sharedassets10.assets",
+   "path_id": 11,
+   "name": "Guardian_Grappling_Ruby",
+   "size": 5152,
+   "inline": true
+  },
+  {
+   "file": "sharedassets10.assets",
+   "path_id": 24,
+   "name": "Master_Idle",
+   "size": 1048576,
+   "inline": true
+  },
+  {
+   "file": "sharedassets10.assets",
+   "path_id": 55,
+   "name": "Guardian_Second_Execution_Ruby",
+   "size": 409248,
+   "inline": true
+  },
+  {
+   "file": "sharedassets13.assets",
+   "path_id": 2,
+   "name": "Ruby_Beg",
+   "size": 46800,
+   "inline": true
+  },
+  {
+   "file": "sharedassets19.assets",
+   "path_id": 32,
+   "name": "Ghost_Prince_Idle",
+   "size": 831888,
+   "inline": true
+  },
+  {
+   "file": "sharedassets19.assets",
+   "path_id": 91,
+   "name": "Ghost_Prince_PP_Idle",
+   "size": 157920,
+   "inline": true
+  },
+  {
    "file": "sharedassets22.assets",
    "path_id": 14,
    "name": "Smoke_2",
    "size": 1473120,
+   "inline": true
+  },
+  {
+   "file": "sharedassets24.assets",
+   "path_id": 21,
+   "name": "Nestcult_B_Idle",
+   "size": 1662208,
+   "inline": true
+  },
+  {
+   "file": "sharedassets24.assets",
+   "path_id": 34,
+   "name": "Nestcult_L_Idle",
+   "size": 1306260,
+   "inline": true
+  },
+  {
+   "file": "sharedassets26.assets",
+   "path_id": 14,
+   "name": "Queen_Opening",
+   "size": 7922320,
+   "inline": true
+  },
+  {
+   "file": "sharedassets26.assets",
+   "path_id": 16,
+   "name": "King",
+   "size": 840000,
+   "inline": true
+  },
+  {
+   "file": "sharedassets26.assets",
+   "path_id": 21,
+   "name": "Alcina_Idle",
+   "size": 248976,
+   "inline": true
+  },
+  {
+   "file": "sharedassets26.assets",
+   "path_id": 34,
+   "name": "Alcina_Hurt",
+   "size": 571500,
+   "inline": true
+  },
+  {
+   "file": "sharedassets26.assets",
+   "path_id": 44,
+   "name": "Alcina_Attack3",
+   "size": 17228400,
+   "inline": true
+  },
+  {
+   "file": "sharedassets4.assets",
+   "path_id": 106,
+   "name": "Ruby_CutScene_WakeUp_Default_WithBlanket",
+   "size": 461760,
    "inline": true
   },
   {
@@ -269,832 +843,231 @@
    "inline": true
   },
   {
+   "file": "sharedassets44.assets",
+   "path_id": 9,
+   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
+   "size": 256,
+   "inline": true
+  },
+  {
+   "file": "sharedassets44.assets",
+   "path_id": 10,
+   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
+   "size": 256,
+   "inline": true
+  },
+  {
+   "file": "sharedassets44.assets",
+   "path_id": 13,
+   "name": "Ruby_Death_LastFrameOnly",
+   "size": 8256,
+   "inline": true
+  },
+  {
+   "file": "sharedassets6.assets",
+   "path_id": 9,
+   "name": "Dimon_Attack2",
+   "size": 5727600,
+   "inline": true
+  },
+  {
+   "file": "sharedassets6.assets",
+   "path_id": 10,
+   "name": "Dimon_Grappling_GetHit",
+   "size": 425600,
+   "inline": true
+  },
+  {
    "file": "sharedassets6.assets",
    "path_id": 11,
    "name": "Particle_Scene_BlackSmoke",
    "size": 775680,
    "inline": true
+  },
+  {
+   "file": "sharedassets6.assets",
+   "path_id": 12,
+   "name": "Dimon_Grappling",
+   "size": 4559904,
+   "inline": true
+  },
+  {
+   "file": "sharedassets6.assets",
+   "path_id": 13,
+   "name": "Dimon_Idle",
+   "size": 843696,
+   "inline": true
+  },
+  {
+   "file": "sharedassets6.assets",
+   "path_id": 19,
+   "name": "Dimon_Attack1",
+   "size": 8045280,
+   "inline": true
+  },
+  {
+   "file": "sharedassets6.assets",
+   "path_id": 20,
+   "name": "Dimon_Idle_Unarmed",
+   "size": 569520,
+   "inline": true
+  },
+  {
+   "file": "sharedassets6.assets",
+   "path_id": 21,
+   "name": "Dimon_GetHit",
+   "size": 2793000,
+   "inline": true
+  },
+  {
+   "file": "sharedassets6.assets",
+   "path_id": 22,
+   "name": "Dimon_Shoot1",
+   "size": 2010960,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 8,
+   "name": "Beast_Opening",
+   "size": 34258400,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 13,
+   "name": "Beast_Injuried",
+   "size": 4136640,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 15,
+   "name": "Beast_Opening_pv2",
+   "size": 2118400,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 17,
+   "name": "Beast_Attack4",
+   "size": 51127200,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 18,
+   "name": "Beast_Attack1",
+   "size": 9452000,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 19,
+   "name": "Beast_Execution_Head",
+   "size": 13680,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 20,
+   "name": "Beast_Attack6_1_0329",
+   "size": 4771968,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 21,
+   "name": "Beast_Execution_Ruby_Front",
+   "size": 531000,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 22,
+   "name": "Beast_Charge",
+   "size": 3006720,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 24,
+   "name": "Beast_Execution_Ruby",
+   "size": 17312400,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 25,
+   "name": "Beast_Opening_pv1",
+   "size": 476000,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 26,
+   "name": "Beast_Execution_Knife",
+   "size": 106720,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 27,
+   "name": "Beast_DeadBody",
+   "size": 511680,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 29,
+   "name": "Beast_Move",
+   "size": 821520,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 32,
+   "name": "Beast_Opening_pv4",
+   "size": 2133312,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 36,
+   "name": "Beast_Idle",
+   "size": 685464,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 37,
+   "name": "Beast_TurnAround",
+   "size": 176416,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 41,
+   "name": "Beast_Attack6",
+   "size": 13610880,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 43,
+   "name": "Beast_ThrowRock",
+   "size": 5193900,
+   "inline": true
+  },
+  {
+   "file": "sharedassets9.assets",
+   "path_id": 50,
+   "name": "Beast_Execution",
+   "size": 26183520,
+   "inline": true
   }
  ],
  "kept": [
-  {
-   "file": "globalgamemanagers.assets",
-   "path_id": 4,
-   "name": "UI_Cursor",
-   "size": 1764,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 177,
-   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
-   "size": 256,
-   "inline": true,
-   "why": [
-    "a ObjectPool names it (resources.assets 54934); where a script sends it isn't traced",
-    "a ObjectPool names it (resources.assets 54935); where a script sends it isn't traced",
-    "a ObjectPool names it (resources.assets 54936); where a script sends it isn't traced",
-    "a ObjectPool names it (resources.assets 54949); where a script sends it isn't traced"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 216,
-   "name": "Ruby_GetCaught",
-   "size": 9856,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 219,
-   "name": "Ruby_OpeningAction",
-   "size": 141312,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 220,
-   "name": "Refugee_Ruby_Idle_B",
-   "size": 16544,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 221,
-   "name": "Ruby_Kick_S",
-   "size": 383040,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 226,
-   "name": "Ruby_Bloodmist_S",
-   "size": 236544,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 231,
-   "name": "Ruby_Pray_S",
-   "size": 160000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 233,
-   "name": "Ruby_GetThrowOut",
-   "size": 67392,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
-    "a clip no Animator's controller plays (sharedassets10.assets 103): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets18.assets 37): Timeline or a script"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 242,
-   "name": "Refugee_Ruby_Walk_S",
-   "size": 17280,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 279,
-   "name": "Ruby_Walk_B",
-   "size": 35200,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
-    "a clip no Animator's controller plays (sharedassets26.assets 183): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets30.assets 38): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets4.assets 220): Timeline or a script"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 283,
-   "name": "Refugee_Ruby_Idle_F",
-   "size": 16544,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 289,
-   "name": "Ruby_GetUp",
-   "size": 95256,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 298,
-   "name": "Ruby_Counter_Kick_1",
-   "size": 15288,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 299,
-   "name": "Ruby_GetHit",
-   "size": 18304,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 321,
-   "name": "Ruby_Dodge_S",
-   "size": 76032,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 333,
-   "name": "Ruby_CutScene_WakeUp_NoBlanket",
-   "size": 242880,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 335,
-   "name": "Ruby_Walk_F",
-   "size": 35200,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
-    "a clip no Animator's controller plays (sharedassets33.assets 122): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets33.assets 124): Timeline or a script"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 344,
-   "name": "Ruby_Get_Thing",
-   "size": 268320,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 369,
-   "name": "Ruby_Dizzy",
-   "size": 73728,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 376,
-   "name": "Ruby_NoKnife_Idle_B",
-   "size": 29400,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 380,
-   "name": "Ruby_Attack_Final_B",
-   "size": 105264,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 382,
-   "name": "Ruby_NoKnife_TakeThing",
-   "size": 64896,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
-    "a clip no Animator's controller plays (sharedassets46.assets 13): Timeline or a script"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 383,
-   "name": "Ruby_Attack_F",
-   "size": 81144,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 390,
-   "name": "Ruby_FocusDodge",
-   "size": 71280,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 409,
-   "name": "Ruby_Attack_Final_F",
-   "size": 110400,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 419,
-   "name": "Particle_Collection",
-   "size": 1000000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level21 12173), under 'Test'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 446,
-   "name": "Ruby_OnBench_GetUp",
-   "size": 117504,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 451,
-   "name": "2048light_fade_circle 2",
-   "size": 300811,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 456,
-   "name": "Ruby_Heal",
-   "size": 190464,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 464,
-   "name": "Ruby_Dodge_F",
-   "size": 65988,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 465,
-   "name": "Ruby_Run_S",
-   "size": 38640,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 469,
-   "name": "Ruby_Run_B",
-   "size": 58320,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 476,
-   "name": "Ruby_Idle_S",
-   "size": 36720,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 477,
-   "name": "Faye",
-   "size": 64960,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level25 7574), under 'Guardian'",
-    "the particle system shape texture of 'Particle System' (level10)",
-    "the particle system shape texture of 'Particle System' (level25)"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 483,
-   "name": "Embryos",
-   "size": 316416,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level22 10077), under 'Boss5Level_GamePlay'",
-    "the particle system shape texture of 'Particle System' (level22)"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 488,
-   "name": "UI_Crystal",
-   "size": 6144,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level22 10077), under 'Boss5Level_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level24 3957), under 'CultLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level24 4099), under 'CultLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 496,
-   "name": "Ruby_Bloodmist_B",
-   "size": 128000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 500,
-   "name": "Ruby_Run_F",
-   "size": 63168,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 518,
-   "name": "Ruby_Counter_Kick_2",
-   "size": 319200,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 519,
-   "name": "PSControllerIcon",
-   "size": 78720,
-   "inline": true,
-   "why": [
-    "a ControlIconSetting names it (resources.assets 54596); where a script sends it isn't traced",
-    "the particle system shape texture of 'ControlIcon Explosion Particle System' (level21)"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 534,
-   "name": "Ruby_Idle_F",
-   "size": 27048,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 540,
-   "name": "Ruby_Kick_F",
-   "size": 230880,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 550,
-   "name": "Ruby_Attack_S",
-   "size": 57960,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 561,
-   "name": "Ruby_NoKnife_Idle_S",
-   "size": 28152,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 562,
-   "name": "Refugee_Ruby_Idle_S",
-   "size": 14288,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 564,
-   "name": "Ruby_DashAttack_ALL",
-   "size": 34528,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 571,
-   "name": "Ruby_Death",
-   "size": 99072,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 593,
-   "name": "Refugee_Ruby_GetUp",
-   "size": 148800,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
-    "a clip no Animator's controller plays (sharedassets3.assets 37): Timeline or a script"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 594,
-   "name": "Ruby_Focus",
-   "size": 54000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 596,
-   "name": "Ruby_Focus_Slash",
-   "size": 274560,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level24 3957), under 'CultLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level24 4099), under 'CultLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
-    "a clip no Animator's controller plays (sharedassets18.assets 37): Timeline or a script"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 599,
-   "name": "Ruby_Attack_Final_S",
-   "size": 142416,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 606,
-   "name": "Ruby_Faint",
-   "size": 274400,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 623,
-   "name": "Ruby_OnBench_Idle_Default",
-   "size": 54912,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 624,
-   "name": "Ruby_Walk_S",
-   "size": 35200,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
-    "a clip no Animator's controller plays (sharedassets10.assets 103): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets25.assets 10): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets3.assets 61): Timeline or a script"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 625,
-   "name": "Ruby_NoKnife_Idle_F",
-   "size": 27048,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 638,
-   "name": "Refugee_Ruby_Walk_F",
-   "size": 30080,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 639,
-   "name": "Ruby_Dodge_B",
-   "size": 61272,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 664,
-   "name": "Ruby_Kick_B",
-   "size": 250560,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 666,
-   "name": "CircleGradient_Reverse_Circle_Big",
-   "size": 65536,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level25 7574), under 'Guardian'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 669,
-   "name": "Ruby_Idle_B",
-   "size": 29400,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 672,
-   "name": "Ruby_OnBench_Idle_Relax",
-   "size": 97920,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 674,
-   "name": "Ruby_CutScene_WakeUp_BlanketOnly",
-   "size": 117504,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 677,
-   "name": "Refugee_Ruby_Walk_B",
-   "size": 30080,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 694,
-   "name": "Ruby_Bloodmist_F",
-   "size": 122304,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
-  {
-   "file": "resources.assets",
-   "path_id": 695,
-   "name": "Ruby_Attack_B",
-   "size": 87768,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level18 6069), under 'PlagueBirdCore'",
-    "Combustion_Debuff on 'Combustion' (level18 6548), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'"
-   ]
-  },
   {
    "file": "resources.assets",
    "path_id": 697,
@@ -1102,8 +1075,7 @@
    "size": 1,
    "inline": true,
    "why": [
-    "an atlas of a TMP_FontAsset (resources.assets 54955)",
-    "loadable by path from Resources ('fonts & materials/liberationsans sdf - fallback')"
+    "an atlas of a TMP_FontAsset (resources.assets 54955)"
    ]
   },
   {
@@ -1113,8 +1085,7 @@
    "size": 1048576,
    "inline": true,
    "why": [
-    "an atlas of a TMP_FontAsset (resources.assets 54917)",
-    "loadable by path from Resources ('arial sdf')"
+    "an atlas of a TMP_FontAsset (resources.assets 54917)"
    ]
   },
   {
@@ -1124,105 +1095,7 @@
    "size": 4194304,
    "inline": true,
    "why": [
-    "Combustion_Debuff on 'Combustion' (resources.assets 67271), under 'GamePlayCore'",
     "an atlas of a TMP_FontAsset (resources.assets 54914)"
-   ]
-  },
-  {
-   "file": "sharedassets1.assets",
-   "path_id": 201,
-   "name": "512light_fade1",
-   "size": 30566,
-   "inline": true,
-   "why": [
-    "the particle system shape texture of 'Particle System (1)' (level23)"
-   ]
-  },
-  {
-   "file": "sharedassets10.assets",
-   "path_id": 10,
-   "name": "Guardian_Idle",
-   "size": 530728,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level25 7574), under 'Guardian'",
-    "a USprite names it (level25 7735); where a script sends it isn't traced",
-    "a USprite names it (level25 7736); where a script sends it isn't traced"
-   ]
-  },
-  {
-   "file": "sharedassets10.assets",
-   "path_id": 11,
-   "name": "Guardian_Grappling_Ruby",
-   "size": 5152,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "Combustion_Debuff on 'Combustion' (level25 7574), under 'Guardian'",
-    "a TimelineAsset names it (sharedassets10.assets 1032); where a script sends it isn't traced"
-   ]
-  },
-  {
-   "file": "sharedassets10.assets",
-   "path_id": 24,
-   "name": "Master_Idle",
-   "size": 1048576,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level21 11630), under '[Battle]'",
-    "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 10967), under '[Battle]'",
-    "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 11073), under '[Battle]'",
-    "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 11184), under '[Battle]'"
-   ]
-  },
-  {
-   "file": "sharedassets10.assets",
-   "path_id": 55,
-   "name": "Guardian_Second_Execution_Ruby",
-   "size": 409248,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level10 7094), under 'Guardian'",
-    "a clip no Animator's controller plays (sharedassets10.assets 107): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets10.assets 108): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets18.assets 37): Timeline or a script"
-   ]
-  },
-  {
-   "file": "sharedassets13.assets",
-   "path_id": 2,
-   "name": "Ruby_Beg",
-   "size": 46800,
-   "inline": true,
-   "why": [
-    "a ActivationTrack names it (sharedassets13.assets 23); where a script sends it isn't traced",
-    "a ActivationTrack names it (sharedassets13.assets 25); where a script sends it isn't traced"
-   ]
-  },
-  {
-   "file": "sharedassets19.assets",
-   "path_id": 32,
-   "name": "Ghost_Prince_Idle",
-   "size": 831888,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'",
-    "Combustion_Debuff on 'Combustion' (level19 6106), under '[Boss]'",
-    "the particle system shape texture of 'Particle System' (level19)"
-   ]
-  },
-  {
-   "file": "sharedassets19.assets",
-   "path_id": 91,
-   "name": "Ghost_Prince_PP_Idle",
-   "size": 157920,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level19 6068), under '[Boss]'",
-    "Combustion_Debuff on 'Combustion' (level19 6106), under '[Boss]'",
-    "Combustion_Debuff on 'Combustion' (sharedassets19.assets 2163), under 'Ghost_Puppet Variant'",
-    "the particle system shape texture of 'Particle System' (level19)"
    ]
   },
   {
@@ -1234,655 +1107,8 @@
    "why": [
     "an atlas of a TMP_FontAsset (sharedassets23.assets 402)"
    ]
-  },
-  {
-   "file": "sharedassets24.assets",
-   "path_id": 21,
-   "name": "Nestcult_B_Idle",
-   "size": 1662208,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level24 3957), under 'CultLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level24 4099), under 'CultLevel_GamePlay'",
-    "the particle system shape texture of 'Particle System' (level24)"
-   ]
-  },
-  {
-   "file": "sharedassets24.assets",
-   "path_id": 34,
-   "name": "Nestcult_L_Idle",
-   "size": 1306260,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level24 3957), under 'CultLevel_GamePlay'",
-    "Combustion_Debuff on 'Combustion' (level24 4099), under 'CultLevel_GamePlay'",
-    "the particle system shape texture of 'Particle System' (level24)"
-   ]
-  },
-  {
-   "file": "sharedassets26.assets",
-   "path_id": 14,
-   "name": "Queen_Opening",
-   "size": 7922320,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level26 10046), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level26 9906), under '[Battle]'",
-    "a BehaviourTree names it (sharedassets26.assets 1144); where a script sends it isn't traced",
-    "a clip no Animator's controller plays (sharedassets26.assets 177): Timeline or a script"
-   ]
-  },
-  {
-   "file": "sharedassets26.assets",
-   "path_id": 16,
-   "name": "King",
-   "size": 840000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level26 10046), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level26 9906), under '[Battle]'",
-    "a clip no Animator's controller plays (sharedassets26.assets 185): Timeline or a script",
-    "the particle system shape texture of 'Particle System' (level26)"
-   ]
-  },
-  {
-   "file": "sharedassets26.assets",
-   "path_id": 21,
-   "name": "Alcina_Idle",
-   "size": 248976,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level27 21783), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level28 4326), under 'WitchCore'",
-    "Combustion_Debuff on 'Combustion' (level29 13610), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level29 13611), under '[Cutscene]'"
-   ]
-  },
-  {
-   "file": "sharedassets26.assets",
-   "path_id": 34,
-   "name": "Alcina_Hurt",
-   "size": 571500,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level27 21783), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level28 4326), under 'WitchCore'",
-    "Combustion_Debuff on 'Combustion' (level29 13610), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level29 13611), under '[Cutscene]'"
-   ]
-  },
-  {
-   "file": "sharedassets26.assets",
-   "path_id": 44,
-   "name": "Alcina_Attack3",
-   "size": 17228400,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level27 21783), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level28 4326), under 'WitchCore'",
-    "Combustion_Debuff on 'Combustion' (level29 13610), under '[Battle]'",
-    "Combustion_Debuff on 'Combustion' (level29 13611), under '[Cutscene]'"
-   ]
-  },
-  {
-   "file": "sharedassets4.assets",
-   "path_id": 106,
-   "name": "Ruby_CutScene_WakeUp_Default_WithBlanket",
-   "size": 461760,
-   "inline": true,
-   "why": [
-    "a clip no Animator's controller plays (sharedassets4.assets 158): Timeline or a script",
-    "a clip no Animator's controller plays (sharedassets4.assets 160): Timeline or a script"
-   ]
-  },
-  {
-   "file": "sharedassets44.assets",
-   "path_id": 9,
-   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
-   "size": 256,
-   "inline": true,
-   "why": [
-    "a BehaviourTree names it (sharedassets44.assets 186); where a script sends it isn't traced"
-   ]
-  },
-  {
-   "file": "sharedassets44.assets",
-   "path_id": 10,
-   "name": "_ColorRampTexGradientTex{\"mode\":0,\"colorKeys\":[{\"color\":{\"r\":0.0,\"g\":0.0,\"b\":0.0,\"a\":1.0},\"time\":0.24612802267074586},{\"color\":{\"r\":1.0,\"g\":0.0,\"b\":0.05809640884399414,\"a\":1.0},\"time\":0.2647135257720947},{\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},\"time\":0.7585107088088989}],\"alphaKeys\":[{\"alpha\":1.0,\"time\":0.0},{\"alpha\":1.0,\"time\":1.0}]}",
-   "size": 256,
-   "inline": true,
-   "why": [
-    "a TimelineAsset names it (sharedassets44.assets 191); where a script sends it isn't traced",
-    "a TimelineAsset names it (sharedassets44.assets 194); where a script sends it isn't traced"
-   ]
-  },
-  {
-   "file": "sharedassets44.assets",
-   "path_id": 13,
-   "name": "Ruby_Death_LastFrameOnly",
-   "size": 8256,
-   "inline": true,
-   "why": [
-    "a clip no Animator's controller plays (sharedassets44.assets 17): Timeline or a script"
-   ]
-  },
-  {
-   "file": "sharedassets6.assets",
-   "path_id": 9,
-   "name": "Dimon_Attack2",
-   "size": 5727600,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
-   ]
-  },
-  {
-   "file": "sharedassets6.assets",
-   "path_id": 10,
-   "name": "Dimon_Grappling_GetHit",
-   "size": 425600,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
-   ]
-  },
-  {
-   "file": "sharedassets6.assets",
-   "path_id": 12,
-   "name": "Dimon_Grappling",
-   "size": 4559904,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
-   ]
-  },
-  {
-   "file": "sharedassets6.assets",
-   "path_id": 13,
-   "name": "Dimon_Idle",
-   "size": 843696,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
-   ]
-  },
-  {
-   "file": "sharedassets6.assets",
-   "path_id": 19,
-   "name": "Dimon_Attack1",
-   "size": 8045280,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
-   ]
-  },
-  {
-   "file": "sharedassets6.assets",
-   "path_id": 20,
-   "name": "Dimon_Idle_Unarmed",
-   "size": 569520,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'"
-   ]
-  },
-  {
-   "file": "sharedassets6.assets",
-   "path_id": 21,
-   "name": "Dimon_GetHit",
-   "size": 2793000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
-   ]
-  },
-  {
-   "file": "sharedassets6.assets",
-   "path_id": 22,
-   "name": "Dimon_Shoot1",
-   "size": 2010960,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level16 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level17 7031), under 'Dimon'",
-    "Combustion_Debuff on 'Combustion' (level6 4574), under '[DimonObjects]'",
-    "Combustion_Debuff on 'Combustion' (level8 5762), under 'Dimon'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 8,
-   "name": "Beast_Opening",
-   "size": 34258400,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 13,
-   "name": "Beast_Injuried",
-   "size": 4136640,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 15,
-   "name": "Beast_Opening_pv2",
-   "size": 2118400,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 17,
-   "name": "Beast_Attack4",
-   "size": 51127200,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 18,
-   "name": "Beast_Attack1",
-   "size": 9452000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 19,
-   "name": "Beast_Execution_Head",
-   "size": 13680,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 20,
-   "name": "Beast_Attack6_1_0329",
-   "size": 4771968,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 21,
-   "name": "Beast_Execution_Ruby_Front",
-   "size": 531000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 22,
-   "name": "Beast_Charge",
-   "size": 3006720,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 24,
-   "name": "Beast_Execution_Ruby",
-   "size": 17312400,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 25,
-   "name": "Beast_Opening_pv1",
-   "size": 476000,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 26,
-   "name": "Beast_Execution_Knife",
-   "size": 106720,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 27,
-   "name": "Beast_DeadBody",
-   "size": 511680,
-   "inline": true,
-   "why": [
-    "a TimelineAsset names it (sharedassets9.assets 1072); where a script sends it isn't traced"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 29,
-   "name": "Beast_Move",
-   "size": 821520,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 32,
-   "name": "Beast_Opening_pv4",
-   "size": 2133312,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 36,
-   "name": "Beast_Idle",
-   "size": 685464,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 37,
-   "name": "Beast_TurnAround",
-   "size": 176416,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 41,
-   "name": "Beast_Attack6",
-   "size": 13610880,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 43,
-   "name": "Beast_ThrowRock",
-   "size": 5193900,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
-  },
-  {
-   "file": "sharedassets9.assets",
-   "path_id": 50,
-   "name": "Beast_Execution",
-   "size": 26183520,
-   "inline": true,
-   "why": [
-    "Combustion_Debuff on 'Combustion' (level28 4152), under 'Witch2Level'",
-    "Combustion_Debuff on 'Combustion' (level9 9031), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9032), under '[Cutscene]'",
-    "Combustion_Debuff on 'Combustion' (level9 9561), under 'BeastLevel_GamePlay'"
-   ]
   }
  ],
- "readers": [
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level10 7094)",
-   "renderer": "Faye",
-   "root": "Guardian"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level16 7031)",
-   "renderer": "Dimon",
-   "root": "Dimon"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level17 7031)",
-   "renderer": "Dimon",
-   "root": "Dimon"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level18 6069)",
-   "renderer": "PlagueBird",
-   "root": "PlagueBirdCore"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level18 6548)",
-   "renderer": "PlagueBird",
-   "root": "[Cutscene]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level19 6068)",
-   "renderer": "Puppet",
-   "root": "[Boss]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level19 6106)",
-   "renderer": "Prince",
-   "root": "[Boss]"
-  },
-  {
-   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 10967)",
-   "renderer": "DashIcon (2)",
-   "root": "[Battle]"
-  },
-  {
-   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 11073)",
-   "renderer": "DashIcon (2)",
-   "root": "[Battle]"
-  },
-  {
-   "reader": "ShapeTextureFollowSprite on 'ControlIcon Explosion Particle System' (level21 11184)",
-   "renderer": "DashIcon (2)",
-   "root": "[Battle]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level21 11630)",
-   "renderer": "Master",
-   "root": "[Battle]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level21 12173)",
-   "renderer": "PlagueBird",
-   "root": "Test"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level22 10077)",
-   "renderer": "Nestling",
-   "root": "Boss5Level_GamePlay"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level24 3957)",
-   "renderer": "Apostle",
-   "root": "CultLevel_GamePlay"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level24 4099)",
-   "renderer": "Priest",
-   "root": "CultLevel_GamePlay"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level25 7574)",
-   "renderer": "Faye",
-   "root": "Guardian"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level26 9906)",
-   "renderer": "RightHand",
-   "root": "[Battle]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level26 10046)",
-   "renderer": "Queen",
-   "root": "[Battle]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level27 21783)",
-   "renderer": "Alcina",
-   "root": "[Battle]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level28 4152)",
-   "renderer": "Beast",
-   "root": "Witch2Level"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level28 4326)",
-   "renderer": "Alcina",
-   "root": "WitchCore"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level29 13610)",
-   "renderer": "Alcina",
-   "root": "[Battle]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level29 13611)",
-   "renderer": "Alcina",
-   "root": "[Cutscene]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level29 13612)",
-   "renderer": "Alcina",
-   "root": "[Cutscene]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level6 4574)",
-   "renderer": "Dimon",
-   "root": "[DimonObjects]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level8 5762)",
-   "renderer": "Dimon",
-   "root": "Dimon"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level9 9031)",
-   "renderer": "Beast",
-   "root": "[Cutscene]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level9 9032)",
-   "renderer": "Beast",
-   "root": "[Cutscene]"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (level9 9561)",
-   "renderer": "Beast",
-   "root": "BeastLevel_GamePlay"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (resources.assets 67271)",
-   "renderer": "Girl",
-   "root": "GamePlayCore"
-  },
-  {
-   "reader": "Combustion_Debuff on 'Combustion' (sharedassets19.assets 2163)",
-   "renderer": "Puppet",
-   "root": "Ghost_Puppet Variant"
-  }
- ],
- "unresolved": [
-  "21 readable textures named by script fields outside every reader's hierarchy (ActivationTrack, BehaviourTree, ControlIconSetting, FmodEmitterSetTimelinePos, InteractFloor, ItemDataOverview, MissionData, ObjectPool, OnEnableSetSpriteAlpha, RuleTile, SceneConditionChecker, TextMeshProUGUI): kept"
- ]
+ "readers": [],
+ "unresolved": []
 }
