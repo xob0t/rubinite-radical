@@ -405,9 +405,15 @@ def main(argv=None):
     mib = lambda lst: sum(e["size"] for e in lst) / 2**20  # noqa: E731
     doc = {
         "comment": "Readable Texture2Ds of Rubinite the port approves for texture substitution: nothing in the game "
-                   "reads their pixels on the CPU (tools/textures/readable_audit.py wrote this; docs/vita.md, "
-                   "\"Readable textures\"). build_pack.py reads \"approved\" (file, path_id, name); \"kept\", "
-                   "\"readers\" and \"unresolved\" (what it couldn't follow, kept) are the audit's record.",
+                   "reads their pixels on the CPU except TMP_FontAsset atlases (kept)"
+                   + (" and ParticleSystem shape-texture readers (Combustion_Debuff / ShapeTextureFollowSprite; kept "
+                      "with --keep-shape-textures)" if a.keep_shape_textures else
+                      ". ParticleSystem shape-texture readers (Combustion_Debuff / ShapeTextureFollowSprite) guard "
+                      "shape.texture with isReadable, matching rubinite-vita's RUB_SHAPE_TEXTURES=off, and Radical "
+                      "does not sample shape textures on the CPU, so their sheets are approved")
+                   + ". tools/textures/readable_audit.py wrote this (docs/vita.md, \"Readable textures\"). "
+                   "build_pack.py reads \"approved\" (file, path_id, name); \"kept\", \"readers\" and \"unresolved\" "
+                   "(what it couldn't follow, kept) are the audit's record.",
         "build": build_name,
         **result,
     }
