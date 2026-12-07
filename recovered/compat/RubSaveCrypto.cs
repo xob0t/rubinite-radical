@@ -20,7 +20,6 @@ namespace RubCompat
 
         // Cap pooled buffer retention so a one-off giant input never pins memory permanently.
         const int MaxPooledBytes = 512 * 1024;
-        const int MaxPooledChars = 512 * 1024;
 
         // Rubinite's shipped SaveCrypto AES-256 key (32 bytes).
         static readonly byte[] DefaultKey = new byte[32]
@@ -66,7 +65,6 @@ namespace RubCompat
         static readonly uint[] DefaultDecKeys;
 
         static byte[] s_pooledBytes;
-        static char[] s_pooledChars;
 
         // Per-path write coalescing cache for DataSaver.WriteEncrypted and DataSaver.AtomicWriteAllText.
         // Safe because every save-file write/delete in Rubinite funnels through DataSaver (which calls
@@ -149,7 +147,7 @@ namespace RubCompat
             int totalChars = 5 + b64Len;
 
             byte[] buf = RentBytes(payloadLen);
-            char[] chars = RentChars(totalChars);
+            char[] chars = new char[totalChars];
             try
             {
                 Buffer.BlockCopy(iv, 0, buf, 0, 16);
@@ -171,7 +169,6 @@ namespace RubCompat
             finally
             {
                 ReturnBytes(buf);
-                ReturnChars(chars);
             }
         }
 
@@ -692,7 +689,13 @@ namespace RubCompat
             if (string.IsNullOrEmpty(path)) return;
             lock (s_cacheLock)
             {
-                s_lastEncryptedPlain.Remove(path);
+                string removed;
+                if (s_lastEncryptedPlain.TryGetValue(path, out removed))
+                {
+                    s_lastEncryptedPlain.Remove(path);
+                    if (ReferenceEquals(removed, s_lastLargePlain))
+                        s_lastLargePlain = null;
+                }
                 s_lastRawText.Remove(path);
             }
         }
@@ -704,6 +707,7 @@ namespace RubCompat
             {
                 RemoveKeysWithPrefix(s_lastEncryptedPlain, prefix);
                 RemoveKeysWithPrefix(s_lastRawText, prefix);
+                s_lastLargePlain = null;
             }
         }
 
@@ -751,20 +755,6 @@ namespace RubCompat
         {
             if (buf != null && buf.Length <= MaxPooledBytes)
                 Interlocked.Exchange(ref s_pooledBytes, buf);
-        }
-
-        static char[] RentChars(int minSize)
-        {
-            char[] buf = Interlocked.Exchange(ref s_pooledChars, null);
-            if (buf != null && buf.Length >= minSize) return buf;
-            int cap = minSize < 1024 ? 1024 : minSize;
-            return new char[cap];
-        }
-
-        static void ReturnChars(char[] buf)
-        {
-            if (buf != null && buf.Length <= MaxPooledChars)
-                Interlocked.Exchange(ref s_pooledChars, buf);
         }
 
         static byte Mul2(byte b)

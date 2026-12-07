@@ -154,6 +154,8 @@ load+700), so a difference that survives one of these comparisons is Radical's.
 - `--keep-saves`: the run's sandbox saves are copied to `runs/<timestamp>/saves/` before the sandbox is removed, to
   compare what the real game wrote with Radical's `<run>/sandbox/Cup Dog Games/Rubinite/Release/`. Both are `ENC1:`
   (AES-256-CBC, `recovered/compat/RubSaveCrypto.cs`); compare `currentValue`s, as `lastUseTime` is a timestamp.
+  Note that `RubSaveCrypto`'s per-path write coalescing runs on PC builds too (skipping redundant re-encryption and disk
+  writes when the plaintext for a path is unchanged and the file still exists on disk).
 - With `--calls`, the calls file's TEST-ONLY fight hooks `RubTrace.BossHp(<hp>)` (for `PlagueRootLevel`, where
   `level.boss` is the 5-worm `PlagueRootCore` counter, it sets the HP of every active `PlagueRootBodyManager` worm),
   `RubTrace.God(<1|2|0>)` (2: back to full below full HP, not under half; also clears `Poison_Debuff` so poison doesn't
