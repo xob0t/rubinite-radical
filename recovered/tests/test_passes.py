@@ -96,9 +96,9 @@ static class PassTestDriver
             if (viSites != 3) throw new Exception("Expected 3 VitaInput sites on Assembly-CSharp, got " + viSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
-            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(9) + HoldFrameRate(4) = 16 sites, idempotent.
+            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(10, incl. MoveStepSoundTrigger) + HoldFrameRate(4) = 17 sites, idempotent.
             int vpSites = RunPass("VitaPerf(Assembly-CSharp)", mod, VitaPerf.Run);
-            if (vpSites != 16) throw new Exception("Expected 16 VitaPerf sites on Assembly-CSharp, got " + vpSites);
+            if (vpSites != 17) throw new Exception("Expected 17 VitaPerf sites on Assembly-CSharp, got " + vpSites);
             int vpAgain = RunPass("VitaPerf(Assembly-CSharp, again)", mod, VitaPerf.Run);
             if (vpAgain != 0) throw new Exception("VitaPerf(Assembly-CSharp) not idempotent: " + vpAgain);
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");

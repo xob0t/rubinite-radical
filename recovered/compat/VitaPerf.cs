@@ -4,9 +4,9 @@
 //   - tools/downgrade/compat/Locks.cs (main-thread singleton lock elision activation)
 //
 // Defaults:
-//   - PS Vita (Radical.Runtime.Target() == "vita"): all cuts ON
+//   - PS Vita (Radical.Runtime.Target() == "vita"):
 //       RUBINITE_FIXED_STEP=auto      (moving-average fixed step in [0.016, 1/30] s, with scaled step counters)
-//       RUBINITE_FPS=60               (full-vsync vSyncCount = 1, targetFrameRate = -1; set 30 for half-vsync)
+//       RUBINITE_FPS=game             (honor game's FrameRateMode VSync = 60 fps; set 30 for opt-in half-vsync)
 //       RUBINITE_UNITASK_IDLE=skip    (idle PlayerLoopRunners skip their 3 Monitor locks/frame)
 //       RUBINITE_ELIDE_LOCKS=1        (Locks.MarkMainThread(true) for PugTool/InControl singletons)
 //   - PC (or unknown target): all cuts OFF (game defaults, byte-identical to unpatched PC)
@@ -97,7 +97,7 @@ namespace RubCompat
             string stepVal = EnvOrDefault("RUBINITE_FIXED_STEP", "RADICAL_GAME_FIXED_STEP", "auto", "game");
             SetFixedStepMode(stepVal);
 
-            string fpsVal = EnvOrDefault("RUBINITE_FPS", "RADICAL_GAME_FPS", "60", "game");
+            string fpsVal = EnvOrDefault("RUBINITE_FPS", "RADICAL_GAME_FPS", "game", "game");
             SetFpsMode(fpsVal);
 
             string uniVal = EnvOrDefault("RUBINITE_UNITASK_IDLE", "RADICAL_GAME_UNITASK_IDLE", "skip", "run");
@@ -130,7 +130,7 @@ namespace RubCompat
             s_StepTicks = 1;
             if (string.IsNullOrEmpty(mode) || string.Equals(mode, "game", StringComparison.OrdinalIgnoreCase))
             {
-                Time.fixedDeltaTime = 0.016f * Mathf.Clamp01(Time.timeScale > 0f ? Time.timeScale : 1f);
+                // Leave Unity's TimeManager fixedDeltaTime (0.02 s / 50 Hz) untouched until TimeScaleManager runs.
                 return;
             }
             if (string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase))
@@ -150,7 +150,7 @@ namespace RubCompat
         internal static string DescribeFixedStep()
         {
             if (s_AutoStep) return "auto(max=" + s_AutoMax.ToString("F4", CultureInfo.InvariantCulture) + ")";
-            if (Math.Abs(s_FixedStep - 0.016f) < 1e-6f) return "game(0.0160)";
+            if (Math.Abs(s_FixedStep - 0.016f) < 1e-6f) return "game";
             return s_FixedStep.ToString("F4", CultureInfo.InvariantCulture);
         }
 
@@ -209,7 +209,7 @@ namespace RubCompat
             return Mathf.Clamp(s_FrameAverage, 0.016f, s_AutoMax);
         }
 
-        // Called by the 9 step-counted fields/coroutines in place of +1 (ScaleStepCounters pass).
+        // Called by the 10 step-counted fields/coroutines in place of +1 (ScaleStepCounters pass).
         // Returns the step's length at timeScale 1 in 0.016 s units with fractional carry; every counter
         // in the same FixedUpdate step (same Time.fixedTime) receives the same integer tick count.
         public static int StepTicks()

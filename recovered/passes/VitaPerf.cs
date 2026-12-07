@@ -30,6 +30,7 @@ static class VitaPerf
         new[] { "GrabProjectile", "FixedUpdate", "checkingFrame" },
         new[] { "HighSpeedTrigger", "FixedUpdate", "frameCounter" },
         new[] { "PerfectDodgeAction", "FixedProcess", "frameCounter" },
+        new[] { "MoveStepSoundTrigger", "FixedUpdate", "counter" },
     };
 
     // WaitForFixedUpdate coroutine counters (same 0.016 s step assumption).
@@ -118,9 +119,9 @@ static class VitaPerf
         return n;
     }
 
-    // Scales the game's 9 fixed-step counters (7 fields + 2 WaitForFixedUpdate coroutine loops) by
-    // RubCompat.VitaPerf.StepTicks() so perfect-dodge, dash, aiming and grab windows keep the same real-time duration
-    // when fixedDeltaTime is widened above 0.016 s.
+    // Scales the game's 10 fixed-step counters (8 fields + 2 WaitForFixedUpdate coroutine loops) by
+    // RubCompat.VitaPerf.StepTicks() so perfect-dodge, dash, aiming, grab, and footstep windows keep
+    // the same real-time cadence when fixedDeltaTime is widened above 0.016 s.
     static int ScaleStepCounters(ModuleDefinition module, List<string> log, List<string> errors)
     {
         if (module.GetType("DashAction") == null) return 0;
@@ -149,6 +150,8 @@ static class VitaPerf
             }
             if (hit != 1)
                 errors.Add("VitaPerf.ScaleStepCounters: expected 1 increment of " + row[2] + " in " + row[0] + "." + row[1] + ", found " + hit);
+            if (row[0] == "MoveStepSoundTrigger")
+                WidenMoveStepStartCheck(method);
             n += hit;
         }
 
@@ -239,9 +242,29 @@ static class VitaPerf
         return n;
     }
 
+    // MoveStepSoundTrigger.FixedUpdate fires the opening footstep on `if (reset && counter == 1)`.
+    // When StepTicks() >= 2 (e.g. 1/30 s step), `counter` jumps 0 -> 2 and would skip `== 1`.
+    // Widen `counter != 1` (bne.un[.s]) to `counter < 1` (blt[.s]) so `counter >= 1` fires once while `reset` is true.
+    static void WidenMoveStepStartCheck(MethodDefinition method)
+    {
+        var ins = method.Body.Instructions;
+        for (int i = 0; i + 2 < ins.Count; i++)
+        {
+            var fld = ins[i].Operand as FieldReference;
+            if (ins[i].OpCode == OpCodes.Ldfld && fld != null && fld.Name == "counter" &&
+                ins[i + 1].OpCode == OpCodes.Ldc_I4_1)
+            {
+                if (ins[i + 2].OpCode == OpCodes.Bne_Un_S)
+                    ins[i + 2].OpCode = OpCodes.Blt_S;
+                else if (ins[i + 2].OpCode == OpCodes.Bne_Un)
+                    ins[i + 2].OpCode = OpCodes.Blt;
+            }
+        }
+    }
+
     // DataSaver.ApplyFrameRateMode writes QualitySettings.vSyncCount and Application.targetFrameRate from the PC
-    // setting. Routes both through RubCompat.VitaPerf so the PS Vita holds half-vsync 30 fps (vSyncCount = 2)
-    // unless overridden by RUBINITE_FPS.
+    // setting. Routes both through RubCompat.VitaPerf so RUBINITE_FPS=30 (opt-in half-vsync) or 60 (full-vsync)
+    // can override it while default "game" mode honors the game's own FrameRateMode (VSync = 60 fps).
     static int HoldFrameRate(ModuleDefinition module, List<string> log, List<string> errors)
     {
         TypeDefinition saver = module.GetType("DataSaver");
