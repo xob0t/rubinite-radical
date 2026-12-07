@@ -8,6 +8,8 @@
 //                                    if (RubCompat.VitaRenderCuts.ConsumeGrassRebuild()) RebuildPrimary();
 //                                    _2dxFX_GrassFXManager.{Register,Unregister} ->
 //                                    if (!RubCompat.VitaRenderCuts.DeferGrassRebuild()) RebuildPrimary();
+//                                    _2dxFX_GrassFX.OnDisable ->
+//                                    if (RubCompat.VitaRenderCuts.ShouldSkipGrassDisable()) return;
 
 using System;
 using System.Collections.Generic;
@@ -176,6 +178,24 @@ static class VitaRenderCuts
             il.InsertAfter(callRebuild, br);
             il.InsertAfter(br, call);
             log.Add("VITARENDER: _2dxFX_GrassFXManager." + mname + " -> DeferGrassRebuild");
+            patched++;
+        }
+
+        TypeDefinition grass = module.GetType("_2dxFX_GrassFX");
+        MethodDefinition onDisable = grass == null ? null : grass.Methods.FirstOrDefault(m => m.Name == "OnDisable" && !m.HasParameters && m.HasBody);
+        if (onDisable == null)
+        {
+            errors.Add("VitaRenderCuts: _2dxFX_GrassFX.OnDisable not found");
+        }
+        else if (!HasCallTo(onDisable, "ShouldSkipGrassDisable"))
+        {
+            MethodReference skipDisable = MakeCompat(compat, "ShouldSkipGrassDisable", module.TypeSystem.Boolean);
+            Instruction first = onDisable.Body.Instructions[0];
+            Prepend(onDisable,
+                Instruction.Create(OpCodes.Call, skipDisable),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ret));
+            log.Add("VITARENDER: _2dxFX_GrassFX.OnDisable -> ShouldSkipGrassDisable");
             patched++;
         }
 

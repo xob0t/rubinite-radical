@@ -2,18 +2,20 @@
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/compat/Render.cs (ShareGrass)
 //
-// Deduplicates per-instance 2DxFX GrassFX materials (176 in BeastLevel, 166 in EyesTreeLevel) into shared canonical
-// materials per (Heat, _Alpha, Speed, renderQueue, shaderKeywords) key, defers _2dxFX_GrassFXManager.RebuildPrimary()
-// from O(n^2) per-Register/Unregister to a single O(n) rebuild in Update() via zero-reflection Cecil hooks, and
-// re-registers unmanaged blades after SceneTransition unloads the initial manager. Owns grass optimization on Vita
-// (Low preset leaves grass visible). Visual-only differences vs unmanaged fallback: once _2dxFX_GrassFXManager is
-// re-created (~5 frames after transition), managed blades share one windTime starting at 0 (one-time sway phase reset)
-// and advance by the first primary's Speed. Gameplay is unchanged; PC default is OFF (zero runner/subscriptions).
+// Deduplicates per-instance 2DxFX GrassFX materials (176 in BeastLevel, 201 managed in EyesTreeLevel) into shared
+// canonical materials per (Heat, _Alpha, Speed, renderQueue, shaderKeywords) key, and supports two Vita modes:
+//   - "static" (Vita default): deduplicates materials and disables _2dxFX_GrassFX (and _2dxFX_GrassFXManager) after
+//     initial setup while guarding _2dxFX_GrassFX.OnDisable() so SpriteRenderers keep their initialized shared
+//     GrassFX material without swapping/leaking materials — 0 grass Update() crossings/frame.
+//   - "share": keeps blades swaying via _2dxFX_GrassFXManager with O(n) deferred RebuildPrimary() (one-time wind
+//     phase reset ~5 frames after transition; shared first-primary Speed).
+// Owns grass optimization on Vita (Low preset leaves grass visible). Gameplay is unchanged; PC default is OFF
+// (zero runner, zero subscriptions, zero hooks active).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_GRASS_SHARE  = 1|0            Share identical GrassFX materials (Vita default 1, PC default 0)
-//   RUBINITE_RENDER_AB    = <mode>:<secs>  Optional in-session A-B-B-A toggler (grass, all; default 10s/seg)
-//   RUBINITE_RENDER_WARP  = <SceneName>    Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
+//   RUBINITE_GRASS_SHARE  = static|share|1|0  Grass optimization mode (Vita default: static; 1/on -> static; PC: 0)
+//   RUBINITE_RENDER_AB    = <mode>:<secs>     Optional in-session A-B-B-A toggler (grass, all; default 10s/seg)
+//   RUBINITE_RENDER_WARP  = <SceneName>       Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
 
 using System;
 using System.Collections.Generic;
@@ -25,11 +27,17 @@ namespace RubCompat
 {
     public static class VitaRenderCuts
     {
+        const int ModeOff = 0;
+        const int ModeShare = 1;
+        const int ModeStatic = 2;
+
         static bool s_Installed;
         static bool s_IsVita;
-        static bool s_GrassShare;
+        static int s_GrassMode;
+        static int s_ConfiguredOnMode = ModeStatic;
         static bool s_NeedRebuild;
         static bool s_Batching;
+        static bool s_SkippingDisable;
 
         struct SwappedGrass
         {
@@ -37,15 +45,24 @@ namespace RubCompat
             public Material OriginalMaterial;
             public int Id;
         }
-        struct RegisteredGrass
+        struct TrackedGrass
         {
             public _2dxFX_GrassFX Grass;
             public int Id;
         }
+        struct ParkedManager
+        {
+            public _2dxFX_GrassFXManager Manager;
+            public int Id;
+        }
         static readonly List<SwappedGrass> s_Swapped = new List<SwappedGrass>();
         static readonly HashSet<int> s_SwappedIds = new HashSet<int>();
-        static readonly List<RegisteredGrass> s_Registered = new List<RegisteredGrass>();
+        static readonly List<TrackedGrass> s_Registered = new List<TrackedGrass>();
         static readonly HashSet<int> s_RegisteredIds = new HashSet<int>();
+        static readonly List<TrackedGrass> s_Parked = new List<TrackedGrass>();
+        static readonly HashSet<int> s_ParkedIds = new HashSet<int>();
+        static readonly List<ParkedManager> s_ParkedManagers = new List<ParkedManager>();
+        static readonly HashSet<int> s_ParkedManagerIds = new HashSet<int>();
         static int s_PendingShareFrame = -1;
 
         // Optional A-B-B-A runner & scene warp.
@@ -71,13 +88,22 @@ namespace RubCompat
             return string.IsNullOrEmpty(v) ? null : v.Trim();
         }
 
-        static bool ParseBool(string raw, bool fallback)
+        static int ParseGrassMode(string raw, int fallback)
         {
             if (string.IsNullOrEmpty(raw)) return fallback;
             string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
+            if (s == "0" || s == "off" || s == "false" || s == "no") return ModeOff;
+            if (s == "share" || s == "sway" || s == "manager") return ModeShare;
+            if (s == "static" || s == "freeze" || s == "park") return ModeStatic;
+            if (s == "1" || s == "on" || s == "true" || s == "yes") return ModeStatic;
             return fallback;
+        }
+
+        static string ModeName(int mode)
+        {
+            if (mode == ModeStatic) return "static";
+            if (mode == ModeShare) return "share";
+            return "off";
         }
 
         static void EnsureInit()
@@ -90,7 +116,8 @@ namespace RubCompat
             catch { target = "pc"; }
             s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
 
-            s_GrassShare = ParseBool(GetEnv("RUBINITE_GRASS_SHARE", "RADICAL_GAME_GRASS_SHARE"), s_IsVita);
+            s_GrassMode = ParseGrassMode(GetEnv("RUBINITE_GRASS_SHARE", "RADICAL_GAME_GRASS_SHARE"), s_IsVita ? ModeStatic : ModeOff);
+            if (s_GrassMode != ModeOff) s_ConfiguredOnMode = s_GrassMode;
 
             string ab = GetEnv("RUBINITE_RENDER_AB", "RADICAL_GAME_RENDER_AB");
             if (!string.IsNullOrEmpty(ab))
@@ -108,7 +135,7 @@ namespace RubCompat
             }
             s_WarpScene = GetEnv("RUBINITE_RENDER_WARP", "RADICAL_GAME_RENDER_WARP");
 
-            bool needRunner = s_GrassShare || !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
+            bool needRunner = s_GrassMode != ModeOff || !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
             if (needRunner)
             {
                 SceneManager.sceneLoaded += OnSceneLoaded;
@@ -123,7 +150,7 @@ namespace RubCompat
 
             Debug.Log(
                 "RubCompat.VitaRenderCuts: target=" + target +
-                " grass_share=" + (s_GrassShare ? "1" : "0"));
+                " grass_share=" + ModeName(s_GrassMode));
         }
 
         public static void Install()
@@ -141,9 +168,15 @@ namespace RubCompat
         // Defers _2dxFX_GrassFXManager.RebuildPrimary() out of Register/Unregister so bulk enable/share/revert is O(n).
         public static bool DeferGrassRebuild()
         {
-            if (!s_GrassShare && !s_Batching) return false;
+            if (s_GrassMode == ModeOff && !s_Batching) return false;
             s_NeedRebuild = true;
             return true;
+        }
+
+        // True only while VitaRenderCuts parks _2dxFX_GrassFX in static mode so OnDisable does not revert/leak materials.
+        public static bool ShouldSkipGrassDisable()
+        {
+            return s_SkippingDisable;
         }
 
         static void PruneDeadTracked()
@@ -164,6 +197,22 @@ namespace RubCompat
                     s_Registered.RemoveAt(i);
                 }
             }
+            for (int i = s_Parked.Count - 1; i >= 0; i--)
+            {
+                if (s_Parked[i].Grass == null)
+                {
+                    s_ParkedIds.Remove(s_Parked[i].Id);
+                    s_Parked.RemoveAt(i);
+                }
+            }
+            for (int i = s_ParkedManagers.Count - 1; i >= 0; i--)
+            {
+                if (s_ParkedManagers[i].Manager == null)
+                {
+                    s_ParkedManagerIds.Remove(s_ParkedManagers[i].Id);
+                    s_ParkedManagers.RemoveAt(i);
+                }
+            }
         }
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -172,7 +221,7 @@ namespace RubCompat
                 return;
 
             PruneDeadTracked();
-            if (s_GrassShare)
+            if (s_GrassMode != ModeOff)
                 s_PendingShareFrame = Time.frameCount + 5;
         }
 
@@ -221,34 +270,76 @@ namespace RubCompat
             }
 
             int regged = 0;
-            s_Batching = true;
-            try
+            int parked = 0;
+            if (s_GrassMode == ModeStatic)
             {
-                for (int i = 0; i < grasses.Length; i++)
+                s_Batching = true;
+                s_SkippingDisable = true;
+                try
                 {
-                    _2dxFX_GrassFX grass = grasses[i];
-                    if (grass == null || !grass.isActiveAndEnabled) continue;
-                    if (!_2dxFX_GrassFXManager.IsManaging(grass))
+                    for (int i = 0; i < grasses.Length; i++)
                     {
-                        _2dxFX_GrassFXManager.Register(grass);
+                        _2dxFX_GrassFX grass = grasses[i];
+                        if (grass == null || !grass.enabled) continue;
+                        if (_2dxFX_GrassFXManager.IsManaging(grass))
+                            _2dxFX_GrassFXManager.Unregister(grass);
+                        grass.enabled = false;
                         int gid = grass.GetInstanceID();
-                        if (s_RegisteredIds.Add(gid))
-                            s_Registered.Add(new RegisteredGrass { Grass = grass, Id = gid });
-                        regged++;
+                        if (s_ParkedIds.Add(gid))
+                            s_Parked.Add(new TrackedGrass { Grass = grass, Id = gid });
+                        parked++;
+                    }
+                    _2dxFX_GrassFXManager[] mgrs = UnityEngine.Object.FindObjectsByType<_2dxFX_GrassFXManager>(FindObjectsSortMode.None);
+                    if (mgrs != null)
+                    {
+                        for (int i = 0; i < mgrs.Length; i++)
+                        {
+                            _2dxFX_GrassFXManager m = mgrs[i];
+                            if (m == null || !m.enabled) continue;
+                            m.enabled = false;
+                            int mid = m.GetInstanceID();
+                            if (s_ParkedManagerIds.Add(mid))
+                                s_ParkedManagers.Add(new ParkedManager { Manager = m, Id = mid });
+                        }
                     }
                 }
+                finally
+                {
+                    s_SkippingDisable = false;
+                    s_Batching = false;
+                }
             }
-            finally
+            else if (s_GrassMode == ModeShare)
             {
-                s_Batching = false;
+                s_Batching = true;
+                try
+                {
+                    for (int i = 0; i < grasses.Length; i++)
+                    {
+                        _2dxFX_GrassFX grass = grasses[i];
+                        if (grass == null || !grass.isActiveAndEnabled) continue;
+                        if (!_2dxFX_GrassFXManager.IsManaging(grass))
+                        {
+                            _2dxFX_GrassFXManager.Register(grass);
+                            int gid = grass.GetInstanceID();
+                            if (s_RegisteredIds.Add(gid))
+                                s_Registered.Add(new TrackedGrass { Grass = grass, Id = gid });
+                            regged++;
+                        }
+                    }
+                }
+                finally
+                {
+                    s_Batching = false;
+                }
             }
 
-            if (changed > 0 || regged > 0)
+            if (changed > 0 || regged > 0 || parked > 0)
             {
-                s_NeedRebuild = true;
+                if (regged > 0) s_NeedRebuild = true;
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                Debug.Log("RUB_RENDER_CUTS grass_share: " + seen + " sprites share " + shared.Count +
-                    " materials (" + changed + " swapped, " + regged + " managed, " +
+                Debug.Log("RUB_RENDER_CUTS grass_share: mode=" + ModeName(s_GrassMode) + " " + seen + " sprites share " + shared.Count +
+                    " materials (" + changed + " swapped, " + regged + " managed, " + parked + " parked, " +
                     ms.ToString("0.00", inv) + " ms, frame=" + Time.frameCount + ")");
             }
         }
@@ -267,10 +358,26 @@ namespace RubCompat
             }
             s_Swapped.Clear();
             s_SwappedIds.Clear();
+
+            int unparked = 0;
             int unregged = 0;
             s_Batching = true;
             try
             {
+                for (int i = 0; i < s_ParkedManagers.Count; i++)
+                {
+                    _2dxFX_GrassFXManager m = s_ParkedManagers[i].Manager;
+                    if (m != null && !m.enabled) m.enabled = true;
+                }
+                for (int i = 0; i < s_Parked.Count; i++)
+                {
+                    _2dxFX_GrassFX g = s_Parked[i].Grass;
+                    if (g != null && !g.enabled)
+                    {
+                        g.enabled = true;
+                        unparked++;
+                    }
+                }
                 for (int i = 0; i < s_Registered.Count; i++)
                 {
                     _2dxFX_GrassFX g = s_Registered[i].Grass;
@@ -285,12 +392,16 @@ namespace RubCompat
             {
                 s_Batching = false;
             }
+            s_ParkedManagers.Clear();
+            s_ParkedManagerIds.Clear();
+            s_Parked.Clear();
+            s_ParkedIds.Clear();
             s_Registered.Clear();
             s_RegisteredIds.Clear();
-            if (restored > 0 || unregged > 0)
+            if (restored > 0 || unregged > 0 || unparked > 0)
             {
                 s_NeedRebuild = true;
-                Debug.Log("RUB_RENDER_CUTS grass_share: restored " + restored + " per-sprite materials (" + unregged + " unmanaged)");
+                Debug.Log("RUB_RENDER_CUTS grass_share: restored " + restored + " per-sprite materials (" + unregged + " unmanaged, " + unparked + " unparked)");
             }
         }
 
@@ -303,7 +414,7 @@ namespace RubCompat
         {
             if (s_AbMode == "all" || s_AbMode == "grass")
             {
-                s_GrassShare = on;
+                s_GrassMode = on ? s_ConfiguredOnMode : ModeOff;
                 if (on) ShareGrassInActiveScenes();
                 else RevertGrass();
             }
@@ -322,7 +433,7 @@ namespace RubCompat
                 else
                 {
                     s_PendingShareFrame = -1;
-                    if (s_GrassShare) ShareGrassInActiveScenes();
+                    if (s_GrassMode != ModeOff) ShareGrassInActiveScenes();
                 }
             }
 
