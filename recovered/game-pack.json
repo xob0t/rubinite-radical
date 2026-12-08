@@ -247,7 +247,8 @@
         "VitaScriptCuts",
         "VitaRenderCuts",
         "VitaLowCuts",
-        "VitaQuality"
+        "VitaQuality",
+        "VitaStaticCosmetics"
       ],
       "forbid": [
         "Newtonsoft.Json",
@@ -276,7 +277,8 @@
         "Platform",
         "VideoRedirect",
         "VitaScriptCuts",
-        "VitaRenderCuts"
+        "VitaRenderCuts",
+        "VitaStaticCosmetics"
       ],
       "forbid_native": [
         "steam_api64",
