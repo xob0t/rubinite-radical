@@ -289,9 +289,35 @@ namespace RubCompat
             Debug.Log(sb.ToString());
         }
 
+        static readonly System.Collections.Generic.Dictionary<int, bool> s_PoisonColliderState =
+            new System.Collections.Generic.Dictionary<int, bool>();
+
+        static void TracePoisonSmoke()
+        {
+            PoisonSmoke[] smokes = UnityEngine.Object.FindObjectsByType<PoisonSmoke>(FindObjectsSortMode.None);
+            if (smokes == null) return;
+            for (int i = 0; i < smokes.Length; i++)
+            {
+                PoisonSmoke s = smokes[i];
+                if (s == null) continue;
+                int id = s.GetInstanceID();
+                Collider2D col = s.GetComponent<Collider2D>();
+                bool on = col != null && col.enabled;
+                bool prev;
+                if (!s_PoisonColliderState.TryGetValue(id, out prev) || prev != on)
+                {
+                    s_PoisonColliderState[id] = on;
+                    bool playing = s.particleSystem != null && s.particleSystem.isPlaying;
+                    Debug.Log("RUB_DET poison_smoke f=" + Time.frameCount + " t=" + Time.time.ToString("R") +
+                        " name=" + s.name + " col=" + (on ? "1" : "0") + " ps_playing=" + (playing ? "1" : "0"));
+                }
+            }
+        }
+
         void LateUpdate()
         {
             if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_EXACT") != null) DetLine("late");
+            if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_POISON") != null) TracePoisonSmoke();
             string scene = SceneManager.GetActiveScene().name;
             if (scene != lastScene)
             {

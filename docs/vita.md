@@ -431,6 +431,44 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 | `EyesTreeLevel` (`f200–600`, `n=400`) | `35.33` / `42.71` (`219.0`) | `35.56` / `42.25` (`225.0`) | `+0.23 ms` (`-0.46 ms` p90) | `28.3 / 12.5 / 59.5 / 39.3 → 28.4 / 12.5 / 61.1 / 39.3` |
 | `NestlingLevel` (`f220–600`, `n=381`) | `35.11` / `38.61` (`530.5`) | `36.03` / `38.43` (`558.5`) | `+0.92 ms` (0 grass; fight variance) | `21.7 / 12.5 / 48.9 / 39.3 → 21.4 / 12.5 / 48.3 / 39.8` |
 
+## Vita Low-preset cosmetic pruning & `ParkCosmeticScripts`
+
+`recovered/passes/VitaLowCuts.cs`, `recovered/compat/VitaLowCuts.cs`, and `recovered/compat/VitaLowRules.cs` port the `Low.cs` cosmetic preset (split into independently switchable parts) and `Perf8.cs`'s `ParkCosmeticScripts` (`EyeMoveController`, `MoveOnWaterFX`) from `xob0t/rubinite-vita` (MIT, attributed in `THIRD_PARTY_NOTICES`; PC unchanged by default):
+
+- **`RUBINITE_LOW_PRESET=on` (Vita) / `off` (PC):** Vita default (`on`) enables only the parts that measured as a real win on PS Vita hardware: **`glow,ambient,light-nestling`**:
+  - **`glow` (default on Vita):** hides static decorative `BlendModes/*` / glow sprites (`35`/`40`/`243`); measured a win in all three scenes (`-0.47 ms` Beast, `-1.03 ms` EyesTree, **`-8.12 ms` Nestling**).
+  - **`ambient` (default on Vita):** stops decorative ambient dust/cloud/light `ParticleSystem`s (`stopAction == None`, non-fire); measured **`-4.46 ms`** in `EyesTreeLevel`.
+  - **`light-nestling` (default on Vita):** applies flat darkness LUT (`0.5`) and disables `LightMaskCamera` **only in `NestlingLevel`** (where it saves **`-3.75 ms`** and `-114` draws), while every other scene keeps the game's real lighting (`LightMaskCamera` + `LightingMap` LUT). Leaving `NestlingLevel` (via `OnSceneUnloaded` / `OnSceneLoaded` / `TitleMenu` revert) immediately restores `AmplifyColor_Dark.MaskTexture`, re-enables `LightMaskCamera`, and clears `VitaSwitchCuts.LowForceLightMaskOff`. `RUBINITE_LOW_PRESET` overrides in both directions (`off` or `glow,ambient` disables Nestling flat lighting; `light-flat` / `glow,ambient,light-flat` enables flat lighting globally).
+  - **Opt-in parts (off by default on Vita and PC; code and switches kept):** `particles` (decorative allowlist only; measured `+1.39 ms` in `BeastLevel`), `shadows`/`masks` (water/platform shadow mask cameras & `PoisonGroundMaskCamera` interval 6; within noise), `light-flat`/`lighting-flat`/`lighting` (global flat LUT; breaks `DarkRuby`/`Witch` lighting), `light-off`, `ui`/`ui-fold` (no win; grades HUD), `aim` (no win; removes FocusAiming spotlight), and `grass` (renderer-only; `#91` `ShareGrass` owns grass on Vita).
+  - Actors, attacks, hazards/telegraphs, hit FX, HUD, and `TitleMenu` stay untouched; renderers re-enabled by the game are relinquished rather than re-hidden; zero runner or hooks when off.
+- **`RUBINITE_COSMETIC_OFF=0` (opt-in on Vita and PC):** parks purely cosmetic `EyeMoveController` (11 instances in `EyesTreeLevel`) and `MoveOnWaterFX` (14 instances) scripts on first `Update()` after verifying zero `Collider2D`s under the moved transforms. Kept opt-in because real-console measurements showed no gain over noise (`+0.12 / +0.95 / +0.07 ms`).
+- **`ThrottleParticleReads` rejected:** `PoisonSmoke.Update` disables its hazard collider based on `particleSystem.isPlaying`, and Radical's `get_isPlaying`/`get_particleCount` are O(1) C++ field reads with no job-sync stall.
+
+### Real PS Vita console benchmark
+
+#### Final Vita default (`glow,ambient,light-nestling`, `cosmetic=0`) vs `OFF` (`radical` `373e7ce` + `rubinite-radical` `d43bae5`, separate processes, 2 runs/state, `RADICAL_FIXED_DT=50`, `RADICAL_GAME_GRAPHIC_QUALITY=low`, no `RADICAL_LOG_SYNC`, `0` runtime shader compiles)
+
+| Scene (window) | `OFF` `work_ms` p50 / p90 (draws) | Vita default (`ON`) p50 / p90 (draws) | Delta p50 (draws) | Effective lighting (`RUB_LOW light`) | Load-time scan (`RUB_LOW scan`) |
+|---|---:|---:|---:|---|---|
+| `NestlingLevel` (`f220–600`, `n=381`) | `33.95` (`34.38, 33.51`) / `37.14` (`547.0`) | **`21.07`** (`21.16, 20.98`) / **`27.10`** (`196.0`) | **`-12.88 ms` (`-37.9%`), `-351.0` dr** | `mode=flat lightMask=off maskTex=RubLowFlatMask flatLut=1 switchOff=1` | `215–231 ms` / `26`f (`offR=243, offC=1`) |
+| `EyesTreeLevel` (`f200–600`, `n=400`) | `33.17` (`32.99, 33.35`) / `40.42` (`212.0`) | **`25.77`** (`26.35, 25.20`) / **`35.47`** (`162.0`) | **`-7.40 ms` (`-22.3%`), `-50.0` dr** | `mode=game lightMask=on maskTex=LightingMap flatLut=0 switchOff=0` | `220 ms` / `16`f (`offR=40, stopPs=12`) |
+| `BeastLevel` (`f134–435`, `n=300`) | `21.87` (`22.01, 21.72`) / `28.96` (`164.0`) | **`21.16`** (`21.12, 21.21`) / `30.21` (`133.0`) | **`-0.70 ms` (`-3.2%`), `-31.0` dr** | `mode=game lightMask=on maskTex=LightingMap flatLut=0 switchOff=0` | `239–242 ms` / `26`f (`offR=35`) |
+
+*(All scenes remain CPU-bound with `gpu_wait` p50 `0.03–0.04 ms`. Real-console scene-transition check `NestlingLevel` [`f=803`: `mode=flat lightMask=off maskTex=RubLowFlatMask flatLut=1 switchOff=1`] → Pause → `TitleMenu` [`f=1749`: reverted] → `TutorialLevel` [`f=2229`: `mode=game lightMask=on maskTex=LightingMap flatLut=0 switchOff=0`] confirmed normal lighting restores cleanly upon leaving `NestlingLevel`.)*
+
+#### Per-part isolated breakdown (basis for the defaults above; each part measured alone vs same-console `OFF`, 2 runs/state, `radical` `7bb4265` + `port#94`)
+
+| Part | Default on Vita? | `BeastLevel` delta p50 (draws) | `EyesTreeLevel` delta p50 (draws) | `NestlingLevel` delta p50 (draws) | Visible change & decision |
+|---|---|---:|---:|---:|---|
+| `glow` | **Yes** | `-0.47 ms` (`-1.9%`), `-28.5` | `-1.03 ms` (`-2.9%`), `-28.0` | **`-8.12 ms` (`-22.6%`), `-220.0`** | Hides static decorative `BlendModes/*` / glow sprites (`35`/`40`/`243`); win in all 3 scenes |
+| `ambient` | **Yes** | `+0.27 ms` (`+1.5`, `0` stopped) | **`-4.46 ms` (`-12.6%`), `-14.0`** (`12` stopped) | `-0.06 ms` (`-18.5`, `0` stopped) | Stops decorative ambient dust/cloud/light particles (`stopAction == None`, non-fire); big win in EyesTree |
+| `light-flat` (`light-nestling`) | **Nestling only** | `-0.61 ms` (`-2.5%`), `-29.0` | `-1.39 ms` (`-3.9%`), `-45.5` | **`-3.75 ms` (`-10.5%`), `-114.0`** | Flattens darkness LUT (`0.5`) & disables `LightMaskCamera`; default only in `NestlingLevel` (breaks `DarkRuby`/`Witch` if global) |
+| `particles` | **Opt-in** | `+1.39 ms` (`+6.5`, `23` halved) | `-0.16 ms` (`-4.5`, `15` halved) | `+0.23 ms` (`-1.0`, `0` halved) | Halves decorative allowlist particle systems only; regressed Beast (+1.39 ms) |
+| `shadows` (`masks`) | **Opt-in** | `+0.45 ms` (`+3.0`) | `-0.02 ms` (`-2.5`) | `+0.22 ms` (`+26.5`) | Disables water/platform shadow mask cameras & throttles PoisonGroundMask 1/6; within noise |
+| `cosmetic` | **Opt-in** | `+0.12 ms` (`+1.0`) | `+0.95 ms` (`-1.5`; `11` parked) | `+0.07 ms` (`+1.5`) | Parks `EyeMoveController` / `MoveOnWaterFX`; no win over noise |
+| `ui-fold` (`ui`) | **Opt-in** | `+0.15 ms` (`0.0`) | `+0.56 ms` (`-1.0`) | `+0.45 ms` (`+20.0`) | Runs HUD through `AmplifyColor` (dimmer boss title / Focus diamonds); zero win |
+| `aim` | **Opt-in** | `-0.05 ms` (`0.0`) | `+1.15 ms` (`-3.0`) | `+0.20 ms` (`-1.5`) | Removes FocusAiming tunnel spotlight; zero steady-state win |
+
 ## Vita 60 fps scoreboard
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
