@@ -58,6 +58,51 @@ namespace RubCompat
             return cfg.PartsText != "off" || !string.IsNullOrEmpty(abMode) || !string.IsNullOrEmpty(warpScene);
         }
 
+        public static bool NeedsCameraMaintenance(PresetConfig cfg, string effectiveLight)
+        {
+            return (!string.IsNullOrEmpty(effectiveLight) && effectiveLight != "game") ||
+                   cfg.Ui || cfg.Aim || cfg.MaskCams;
+        }
+
+        public static bool NeedsPeriodicCameraRecheck(
+            PresetConfig cfg,
+            string effectiveLight,
+            bool hasFlatMask,
+            bool hasOffLightCam)
+        {
+            if (!NeedsCameraMaintenance(cfg, effectiveLight)) return false;
+            if (cfg.Ui || cfg.Aim || cfg.MaskCams) return true;
+            if (effectiveLight == "flat" && hasFlatMask && hasOffLightCam) return false;
+            return true;
+        }
+
+        public static bool ShouldKeepRunnerEnabled(
+            bool scanPending,
+            bool scanActive,
+            bool suspended,
+            bool hasAbOrWarp,
+            bool needPeriodicCamera,
+            bool hasCameraKeepWork,
+            bool postLateHooked)
+        {
+            if (hasAbOrWarp) return true;
+            if (hasCameraKeepWork && !postLateHooked) return true;
+            if (suspended) return false;
+            return scanPending || scanActive || needPeriodicCamera;
+        }
+
+        public static bool CanSkipParticleEarly(string psName, bool wantAmbient, bool wantParticles)
+        {
+            return !wantParticles && (!wantAmbient || !IsAmbientParticleName(psName));
+        }
+
+        public static bool HasGlowName(string name)
+        {
+            return !string.IsNullOrEmpty(name) &&
+                   (ContainsCI(name, "light") || ContainsCI(name, "glow") ||
+                    ContainsCI(name, "fade_circle") || ContainsCI(name, "FadeCircle"));
+        }
+
         public static bool TryParsePreset(string value, out PresetConfig cfg)
         {
             cfg = new PresetConfig { Light = "game", PartsText = "off" };
@@ -205,8 +250,7 @@ namespace RubCompat
             }
             if (!isSpriteRenderer) return false;
 
-            bool named = ContainsCI(name, "light") || ContainsCI(name, "glow") ||
-                         ContainsCI(name, "fade_circle") || ContainsCI(name, "FadeCircle");
+            bool named = HasGlowName(name);
             if (!named) return false;
 
             if (!string.IsNullOrEmpty(shader) && shader.StartsWith("BlendModes/", StringComparison.Ordinal)) return true;
