@@ -185,6 +185,7 @@
           "UnityEngine.ParticleSystemModule.dll",
           "UnityEngine.UIModule.dll",
           "UnityEngine.UI.dll",
+          "Unity.TextMeshPro.dll",
           "InControl.dll"
         ],
         "unsafe": true,
@@ -249,7 +250,8 @@
         "VitaLowCuts",
         "VitaQuality",
         "VitaStaticCosmetics",
-        "VitaHotScriptCuts"
+        "VitaHotScriptCuts",
+        "VitaBossScriptCuts"
       ],
       "forbid": [
         "Newtonsoft.Json",

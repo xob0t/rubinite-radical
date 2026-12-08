@@ -133,6 +133,24 @@ static class PassTestDriver
             }
             int vhSites = RunPass("VitaHotScriptCuts(Assembly-CSharp)", mod, VitaHotScriptCuts.Run);
             if (vhSites != 26) throw new Exception("Expected 26 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
+            int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
+            if (vbSites != 31) throw new Exception("Expected 31 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
+            // Verify EyeMoveController.Update still runs VitaLowCuts.ParkCosmetic BEFORE VitaBossScriptCuts.s_EyeMove,
+            // and ParkCosmetic's brfalse jumps to s_EyeMove (not over it).
+            {
+                MethodDefinition eyeUpd = mod.GetType("EyeMoveController").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
+                var ins = eyeUpd.Body.Instructions;
+                int parkIdx = -1, brIdx = -1, flagIdx = -1;
+                for (int idx = 0; idx < ins.Count; idx++)
+                {
+                    var mr = ins[idx].Operand as MethodReference;
+                    if (parkIdx < 0 && mr != null && mr.Name == "ParkCosmetic") { parkIdx = idx; brIdx = idx + 1; }
+                    var fr = ins[idx].Operand as FieldReference;
+                    if (flagIdx < 0 && ins[idx].OpCode == OpCodes.Ldsfld && fr != null && fr.Name == "s_EyeMove") flagIdx = idx;
+                }
+                if (parkIdx < 0 || flagIdx < 0 || parkIdx >= flagIdx || ins[brIdx].Operand != ins[flagIdx])
+                    throw new Exception("EyeMoveController.Update must branch from ParkCosmetic directly into s_EyeMove guard");
+            }
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(9, incl. MoveStepSoundTrigger) + FixPerfectDodgeWindow(8) + HoldFrameRate(4) = 24 sites, idempotent.
@@ -171,6 +189,8 @@ static class PassTestDriver
                 throw new Exception("VitaQuality on Assembly-CSharp must be idempotent");
             if (RunPass("VitaHotScriptCuts(Assembly-CSharp, again)", check, VitaHotScriptCuts.Run) != 0)
                 throw new Exception("VitaHotScriptCuts on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaBossScriptCuts(Assembly-CSharp, again)", check, VitaBossScriptCuts.Run) != 0)
+                throw new Exception("VitaBossScriptCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaPerf(Assembly-CSharp, again)", check, VitaPerf.Run) != 0)
                 throw new Exception("VitaPerf on Assembly-CSharp must be idempotent");
             MethodDefinition appUpd = check.GetType("ApplicationCore").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
@@ -492,6 +512,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VitaQuality.cs"),
                 str(PASSES / "VitaStaticCosmetics.cs"),
                 str(PASSES / "VitaHotScriptCuts.cs"),
+                str(PASSES / "VitaBossScriptCuts.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
@@ -552,6 +573,7 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.ParticleSystemModule.dll'}",
                 f"/r:{managed / 'UnityEngine.UIModule.dll'}",
                 f"/r:{managed / 'UnityEngine.UI.dll'}",
+                f"/r:{managed / 'Unity.TextMeshPro.dll'}",
                 f"/r:{managed / 'InControl.dll'}",
                 f"/r:{managed / 'Cinemachine.dll'}",
                 f"/r:{managed / 'Unity.Timeline.dll'}",
@@ -584,6 +606,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "VitaStaticCosmetics.cs"),
                 str(compat_dir / "TimelineCameras.cs"),
                 str(compat_dir / "VitaHotScriptCuts.cs"),
+                str(compat_dir / "VitaBossScriptCuts.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")
