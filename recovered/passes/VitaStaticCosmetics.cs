@@ -1,5 +1,5 @@
 // PS Vita static-cosmetic script cuts Cecil pass (C# 5 + Mono.Cecil 0.10.0-beta6).
-// Makes purely cosmetic per-frame scripts static or camera-dirty-driven on PS Vita
+// Makes purely cosmetic per-frame scripts static or event-driven on PS Vita
 // while keeping PC completely untouched (feature flags are checked in IL BEFORE any
 // argument evaluation or helper call).
 //
@@ -7,7 +7,6 @@
 //   - Assembly-CSharp.dll:
 //       Install (ApplicationCore.Awake)
 //       BrokenExplosion.{Start, Broken}
-//       ParallaxObject.LateUpdate
 //   - Assembly-CSharp-firstpass.dll:
 //       BlendModes.BlendModeEffect.LateUpdate
 
@@ -46,7 +45,6 @@ static class VitaStaticCosmetics
         {
             sites += PatchInstall(module, compatTypeRef, log, errors);
             sites += PatchBrokenExplosion(module, compatTypeRef, log, errors);
-            sites += PatchParallaxObject(module, compatTypeRef, log, errors);
         }
         if (isFirstpass)
         {
@@ -229,36 +227,6 @@ static class VitaStaticCosmetics
         }
 
         return sites;
-    }
-
-    static int PatchParallaxObject(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition t = module.GetType("ParallaxObject");
-        MethodDefinition late = t != null ? t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters) : null;
-        if (t == null || late == null || !late.HasBody)
-        {
-            errors.Add("VitaStaticCosmetics: ParallaxObject.LateUpdate not found");
-            return 0;
-        }
-        if (HasCallTo(late, "RegisterParallax")) return 0;
-
-        // Insert right before the final `ret` (which only runs after Camera.main positioned the layer).
-        Instruction lastRet = late.Body.Instructions.LastOrDefault(i => i.OpCode == OpCodes.Ret);
-        if (lastRet == null)
-        {
-            errors.Add("VitaStaticCosmetics: ParallaxObject.LateUpdate missing ret");
-            return 0;
-        }
-
-        FieldReference parallaxOnField = MakeCompatBoolField(module, compat, "s_ParallaxOn");
-        MethodReference regRef = MakeCompat(compat, "RegisterParallax", module.TypeSystem.Void, t);
-        ILProcessor il = late.Body.GetILProcessor();
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Ldsfld, parallaxOnField));
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Brfalse, lastRet));
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Call, regRef));
-        log.Add("VITA_STATIC_COSMETICS ParallaxObject.LateUpdate -> guarded hub registration");
-        return 1;
     }
 
     static int PatchBlendModeEffect(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)

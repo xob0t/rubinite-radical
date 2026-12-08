@@ -105,7 +105,7 @@ static class PassTestDriver
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int vscSites = RunPass("VitaStaticCosmetics(Assembly-CSharp)", mod, VitaStaticCosmetics.Run);
-            if (vscSites != 4) throw new Exception("Expected 4 VitaStaticCosmetics sites on Assembly-CSharp, got " + vscSites);
+            if (vscSites != 3) throw new Exception("Expected 3 VitaStaticCosmetics sites on Assembly-CSharp, got " + vscSites);
             if (RunPass("VitaStaticCosmetics(Assembly-CSharp, again)", mod, VitaStaticCosmetics.Run) != 0)
                 throw new Exception("VitaStaticCosmetics(Assembly-CSharp) not idempotent");
             // Verify PC zero-overhead guard: every VitaStaticCosmetics patch checks s_*On BEFORE evaluating args.
@@ -130,8 +130,6 @@ static class PassTestDriver
                 TypeDefinition be = mod.GetType("BrokenExplosion");
                 checkGuarded(be.Methods.Single(m => m.Name == "Start" && !m.HasParameters), "s_BrokenOn", "OnBrokenStart");
                 checkGuarded(be.Methods.Single(m => m.Name == "Broken" && m.Parameters.Count == 1), "s_BrokenOn", "OnBrokenCommitted");
-                TypeDefinition po = mod.GetType("ParallaxObject");
-                checkGuarded(po.Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters), "s_ParallaxOn", "RegisterParallax");
             }
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
@@ -415,8 +413,8 @@ static class PassTestDriver
             Console.WriteLine("BIND_CHECK_OK: " + checkedCalls + " calls, " + checkedFields + " fields resolved against RubCompat.dll");
             if (checkedCalls < 140)
                 throw new Exception("Expected >= 140 RubCompat/RubFmod call sites resolved, got " + checkedCalls);
-            if (checkedFields < 4)
-                throw new Exception("Expected >= 4 RubCompat field refs resolved, got " + checkedFields);
+            if (checkedFields < 3)
+                throw new Exception("Expected >= 3 RubCompat field refs resolved, got " + checkedFields);
         }
 
         Console.WriteLine("PASSES_ALL_OK");
