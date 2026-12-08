@@ -170,14 +170,14 @@ load+700), so a difference that survives one of these comparisons is Radical's.
 
 ### Boss-route death-frame baselines (`RADICAL_FIXED_DT=50`, PC defaults)
 
-Requires `xob0t/radical#351` (current-`fixedDeltaTime` fixed-step evaluation, so hit-stop slow-motion steps run instead of being skipped; measured headless on Linux `--no-dxvk` under `setarch x86_64 -R`):
+Requires `xob0t/radical#351` (current-`fixedDeltaTime` fixed-step evaluation, so hit-stop slow-motion steps run instead of being skipped) and `xob0t/radical#360` (polygon pieces Box2D rejects are dropped instead of attached with unset vertices; before it, Queen, Nestling and Ghost could vary from run to run). Measured headless on Linux `--no-dxvk` under `setarch x86_64 -R`:
 
 | Route | Frames | Boss death frame | Exit / Ending Transition |
 |---|---:|---:|---|
 | `beast-win` | 16025 | 2690 | `ExecutionCutScene` (~2801) |
 | `witch-win` | 10000 | 6497 | `ExecutionCutScene_SecondRun` (~6662) → `EndingSeaCutscene` (~9938) |
 | `plague-root-win` | 6000 | 5591 | `IsPlagueRootDefeated` achievement unlock |
-| `queen-win` | 10200 | 6038 | `QueenDisapper` (~6650) → `BloodSea` (~8437) |
+| `queen-win` | 10200 | 6188 | `QueenDisapper` → `BloodSea` (~8569) |
 | `nestling-win` | 9200 | 7244 | `ExecutionCutScene` (~7439) |
 | `eyes-tree-win` | 5600 | 3548 | `exit=on` (~4406) → `BackFromEyesTreeLevel` (~4844) |
 | `master-win` | 8600 | 6500 | `ExecutionCutScene_First` (~6719) → `MasterMemoryAndExecution` (~7895) |
