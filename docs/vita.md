@@ -473,7 +473,57 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
 
-### Full baseline: all 9 boss fights + 4 key scenes (`radical` `1817803` + `rubinite-radical` `f062c45`, 2026-12-07)
+### Current scoreboard: all 9 boss fights + 4 key scenes (`radical` `4d56fd8` + `rubinite-radical` `77ed3ac`, 2026-12-08)
+
+Build & runtime config: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, `1,116/1,116` precompiled GXPs in `app0:shader-cache.bin`, `0` runtime shader compiles across all runs, `libshacccg.suprx` never loaded, LiveArea injected), port#94 slim texture substitution pack (`2c857bd6`, ~545 MiB; `TutorialLevel` on PR #86 packed `.rvid` stills), **shipped Vita defaults** (`VitaQuality` `Low` + `960x544` RT caps, `VitaSwitchCuts` all ON with `lightmask_every=2`, `VitaScriptCuts` all ON, `VitaRenderCuts` `ShareGrass=static`, `VitaLowCuts` `glow,ambient,light-nestling`, `RUB_PERF` `fixed_step=auto(max=0.0333)` `unitask_idle=skip` `elide_locks=1`, `RADICAL_VITA_GXM_PREWARM_LPDDR_MIB=16`), `RADICAL_FIXED_DT=50`, **no** `RADICAL_LOG_SYNC`, **no** profiling, saves sandboxed via `RADICAL_TEST_CALLS`. Every scene was measured over **2 unprofiled runs** in separate processes (`26` runs total, `0` gameplay managed exceptions; `1` benign `ObjectPooler.Start` NRE at `f11` during `RubFightBench` warp). Wall fps is `RUB_PERF_SEG` real `Stopwatch` fps (15 s active segment after 3 s warmup) for the 9 bosses and `NamelessChurch`, and `1000 / mean(work_ms + host_ms)` for `TutorialLevel`, `Map`, and `TitleMenu`.
+
+#### All 13 scenes (ranked slowest → fastest by distance from 60 fps)
+
+| Scene | Active window (2 runs) | Wall fps (r1 / r2) | Δ fps vs `12-07` | `work_ms` p50 / p90 / p99 | `>16.7 ms` | `>33 ms` | Stalls `>50 ms` (r1 / r2, max) | Peak C / CDRAM / LPDDR (MiB) | Draws p50 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `PlagueRootLevel` | `f501–880` (`n=380`), `f501–883` (`n=383`) | **25.31** (25.22 / 25.40) | **+7.6** (+43%) | **36.8** / 42.5 / 73.8 | 100.0% | 79.7% | 17 / 13 (556 ms) | 77.1 / 23.4 / 12.6 | 85 |
+| `EyesTreeLevel` | `f178–687` (`n=510`), `f177–687` (`n=511`) | **33.92** (33.88 / 33.95) | **+9.9** (+41%) | **25.9** / 34.6 / 67.4 | 100.0% | 14.7% | 7 / 8 (440 ms) | 62.5 / 27.5 / 12.5 | 166 |
+| `WitchLevel` | `f248–788` (`n=541`), `f246–789` (`n=544`) | **36.09** (36.00 / 36.19) | **+2.8** (+8%) | **25.1** / 31.7 / 73.6 | 100.0% | 7.8% | 11 / 13 (427 ms) | 60.4 / 29.5 / 12.5 | 145 |
+| `NestlingLevel` | `f243–884` (`n=642`), `f243–888` (`n=646`) | **42.81** (42.68 / 42.95) | **+18.1** (+73%) | **21.6** / 28.0 / 50.9 | 97.2% | 4.0% | 9 / 6 (107 ms) | 51.8 / 21.8 / 12.5 | 188 |
+| `BeastLevel` | `f157–811` (`n=655`), `f162–831` (`n=670`) | **44.07** (43.56 / 44.58) | **+14.6** (+49%) | **20.3** / 27.4 / 57.5 | 93.8% | 4.3% | 9 / 8 (175 ms) | 57.6 / 29.3 / 12.5 | 106 |
+| `GuardianLevel` | `f165–894` (`n=730`), `f161–821` (`n=661`) | **47.86** (48.57 / 47.14) | **+2.7** (+6%) | **17.9** / 28.9 / 50.7 | 61.3% | 6.2% | 9 / 7 (1,022 ms*) | 62.6 / 25.4 / 12.5 | 96 |
+| `TutorialLevel` *(traversal)* | `f1600–2199` (`n=600` ×2) | **49.11** (49.08 / 49.15) | **+0.3** (+1%) | **17.4** / 28.8 / 46.2 | 70.7% | 3.4% | 5 / 5 (172 ms) | 50.4 / 29.9 / 11.2 | 185 |
+| `NamelessChurch` | `f250–781` (`n=532`), `f246–1003` (`n=758`) | **50.18** (49.92 / 50.44) | *new* | **18.6** / 21.0 / 30.2 | 100.0% | 0.7% | 4 / 1 (2,618 ms*) | 60.9 / 23.7 / 12.5 | 158 |
+| `MasterLevel` | `f1339–2149` (`n=811`), `f1338–2117` (`n=780`) | **52.93** (53.98 / 51.88) | -1.0 (-2%) | **16.4** / 21.0 / 46.0 | 25.6% | 2.5% | 6 / 10 (412 ms) | 59.5 / 45.5 / 16.4 | 72 |
+| `GhostLevel` | `f1227–2055` (`n=829`), `f1221–2047` (`n=827`) | **55.12** (55.17 / 55.06) | **+0.8** (+2%) | **16.4** / 20.0 / 33.2 | 35.6% | 1.4% | 2 / 3 (443 ms) | 67.8 / 31.7 / 12.5 | 64 |
+| `QueenLevel` | `f861–1723` (`n=863`), `f864–1507` (`n=644`) | **55.91** (57.41 / 54.42) | -1.1 (-2%) | **16.4** / 17.4 / 34.6 | 17.9% | 3.2% | 2 / 5 (1,974 ms*) | 54.8 / 31.8 / 12.5 | 66 |
+| `Map` | `f1600–2199` (`n=600` ×2) | **58.59** (58.50 / 58.67) | *new* | **16.5** / 16.5 / 23.8 | 2.0% | 0.7% | 4 / 4 (300 ms) | 47.9 / 34.6 / 12.5 | 30 |
+| `TitleMenu` | `f750–1199` (`n=450` ×2) | **60.59** (60.59 / 60.60) | +0.1 (VSync) | **16.5** / 16.5 / 16.6 | 0.3% | 0.0% | 0 / 0 (17 ms) | 40.8 / 17.7 / 10.3 | 59 |
+
+*\* One-off `>1 s` console OS/storage pauses occurred in a single run each of `NamelessChurch` r1 (`f648` `2,618 ms`, `f659` `1,782 ms`; r2 max was `200 ms` with `1` stall), `QueenLevel` r2 (`f1494` `1,974 ms`, `f1491` `1,245 ms`; r1 max was `73 ms` with `2` stalls), and `GuardianLevel` r2 (`f164` `1,022 ms`; r1 max was `128 ms`), with `0` GC, audio, texture, or GXM-block time logged on those frames. `RubFightBench` excludes `realDt > 1.0 s` samples from `Stopwatch` fps. Steady-state GC stop-the-world max was `0.00 ms` across all 26 active windows (`peak GC heap` `39.3–47.8 MiB`). `BeastLevel` and `WitchLevel`'s `2.7–3.5 s` readable-texture freezes and `74.5 MiB` CDRAM exhaustion from `12-07` are completely gone after port#94 (`CDRAM` now `29.3 / 29.5 MiB`, `C heap` `57.6 / 60.4 MiB`).*
+
+#### Top 8 self-time zones on the 3 slowest bosses (`RADICAL_PROFILE=1`, 1 run each, steady in-fight frames `≤100 ms`)
+
+| Rank | `PlagueRootLevel` (`f501–880`, `n=169`, avg `47.9 ms`) | `EyesTreeLevel` (`f160–544`, `n=112`, avg `42.2 ms`) | `WitchLevel` (`f229–663`, `n=45`, avg `36.8 ms`) |
+|---:|---|---|---|
+| 1 | `player: Update and LateUpdate` — **11.56 ms/f** (`21.98` tot) | `player: Update and LateUpdate` — **8.37 ms/f** (`21.59` tot) | `player: Update and LateUpdate` — **7.66 ms/f** (`16.35` tot) |
+| 2 | `render: scene_sprites` — **5.57 ms/f** (`7.8` c/f) | `render: scene_sprites` — **7.02 ms/f** (`5.3` c/f) | `render: scene_sprites` — **4.83 ms/f** (`6.2` c/f) |
+| 3 | `physics2d: trigger_pairs` — **3.31 ms/f** | `io: read` — **5.02 ms/f** *(lazy sheet loads on 46/112 f)* | `render: overlay_canvases` — **2.29 ms/f** |
+| 4 | `anim: animators` — **2.56 ms/f** (`3.45` tot) | `physics2d: trigger_pairs` — **2.46 ms/f** | `render: scene_shapes` — **2.13 ms/f** |
+| 5 | `render: scene_particles` — **2.29 ms/f** | `render: cull_and_sort` — **2.45 ms/f** | `render: cull_and_sort` — **2.10 ms/f** |
+| 6 | `render: cull_and_sort` — **2.15 ms/f** | `render: overlay_canvases` — **1.66 ms/f** | `io: read` — **1.96 ms/f** *(lazy sheet loads on 12/45 f)* |
+| 7 | `render: overlay_canvases` — **1.95 ms/f** | `anim: animators` — **1.43 ms/f** (`6.73` tot) | `anim: animators` — **1.33 ms/f** (`3.49` tot) |
+| 8 | `render: prepare_canvases` — **1.41 ms/f** (`2.46` tot) | `player: render` — **0.85 ms/f** (`physics2d: sync` `0.84`, `scene_particles` `0.82`) | `player: render` — **0.84 ms/f** (`prepare_canvases` `0.92` on pure-CPU f) |
+
+*(Excluding frames with lazy `io: read >= 1 ms`, pure-CPU steady frames average `46.6 ms` on `PlagueRoot` [`n=154`, #8 `physics2d: b2World::Step` `1.28 ms/f`], `36.6 ms` on `EyesTree` [`n=66`: `Update/LateUpdate` `8.51`, `scene_sprites` `5.85`, `cull_and_sort` `2.53`, `trigger_pairs` `2.52`, `overlay_canvases` `1.55`, `animators` `1.39`, `scene_particles` `1.15`, `sync (pose)` `0.82`], and `32.9 ms` on `Witch` [`n=33`: `Update/LateUpdate` `7.56`, `scene_sprites` `3.82`, `scene_shapes` `2.13`, `cull_and_sort` `2.10`, `overlay_canvases` `2.09`, `animators` `1.31`, `prepare_canvases` `0.92`, `sync (pose)` `0.85`].)*
+
+#### Biggest remaining costs per slow scene (`<52 fps`, all CPU-bound with `gpu_wait` p50 `0.03–0.04 ms`)
+
+- **`PlagueRootLevel` (25.3 fps, `36.8 ms` p50):** Managed script ticks (`11.6 ms/f` self — `BezierPoint.Update` 25.4/f, per-segment `PlagueRootBody.{FixedUpdate,Update,LateUpdate}` 9.1–9.4/f each, `Shaker.Update` 9.1/f), `render: scene_sprites` (`5.6 ms/f`), `physics2d: trigger_pairs` (`3.3 ms/f`, plus `b2World::Step` `1.2` and `sync` `1.1`), `anim: animators` (`2.6 ms/f`), `render: scene_particles` (`2.3 ms/f`), `cull_and_sort` (`2.2 ms/f`), and static HUD canvas rebuilds (`overlay_canvases` + `prepare_canvases` `3.4 ms/f`).
+- **`EyesTreeLevel` (33.9 fps, `25.9 ms` p50):** `player: Update and LateUpdate` (`8.4 ms/f` self — `BrokenExplosion.Update` 24.0/f, `SwitchAnimatorIdleSleep.LateUpdate` 13.2/f, `ParallaxObject.LateUpdate` 11.3/f, `BlendModeEffect.LateUpdate` 9.5/f, `EyeMoveController.Update` 9.4/f), `render: scene_sprites` (`5.9–7.0 ms/f` at 166 draws/f), lazy first-use sprite sheet `io: read` during attacks (`5.0 ms/f` across logged frames; spikes to `440 ms`), `cull_and_sort` (`2.5 ms/f`), `physics2d: trigger_pairs` (`2.5 ms/f`), and `overlay_canvases` (`1.6 ms/f`).
+- **`WitchLevel` (36.1 fps, `25.1 ms` p50):** `player: Update and LateUpdate` (`7.7 ms/f` self — `BrokenExplosion.Update` 17.3/f, `Variable{String,Bool,Int}.Update` 16.8/f combined), `render: scene_sprites` (`3.8–4.8 ms/f` at 145 draws/f), `overlay_canvases` (`2.1–2.3 ms/f`), `render: scene_shapes` (`2.1 ms/f` — unique to Witch), `cull_and_sort` (`2.1 ms/f`), and lazy attack-sheet `io: read` (`2.0 ms/f`, spikes to `427 ms`).
+- **`NestlingLevel` (42.8 fps, `21.6 ms` p50):** Down from `522 → 188` draws/f and `39.0 → 21.6 ms` after port#90, leaving `4.9 ms` to 60 fps — dominated by `ColliderTrigger.Update` (`70.1/f`, `Physics2D.OverlapCollider` every frame), `AroundPoint.Update` (`19.1/f`), `BezierPoint.Update` (`7.6/f`), remaining `scene_sprites` (`188` draws/f), and `overlay_canvases`.
+- **`BeastLevel` (44.1 fps, `20.3 ms` p50):** Only `3.6 ms` above 60 fps after ShareGrass + port#94 (`230 → 106` draws/f, `74.5 → 29.3 MiB` CDRAM); remaining costs are `BrokenExplosion.Update` (`50.5/f`), `ParallaxObject.LateUpdate` (`19.0/f`), `Variable*.Update` (`16.8/f`), `scene_sprites`, and `overlay_canvases`.
+- **`GuardianLevel` (47.9 fps, `17.9 ms` p50, `28.9 ms` p90):** Only `1.2 ms` p50 above 60 fps, with p90 spikes from sword-spawn bursts (`ParallaxObject.LateUpdate` 12.4/f, `BehaviourTreeComponent.{Update,FixedUpdate}` 13.2/f, `overlay_canvases`).
+- **`TutorialLevel` (49.1 fps, `17.4 ms` p50, `28.8 ms` p90):** `0.7 ms` p50 above 60 fps (`185` draws/f: `scene_tilemaps`, `scene_canvases`, `FloatEffect.Update` 5.9/f, `RenderTextureResizeWithScreen.Update` 3.3/f).
+- **`NamelessChurch` (50.2 fps, `18.6 ms` p50, `21.0 ms` p90):** Very flat frame times just `1.9 ms` above 60 fps (`158` draws/f, `Variable{Bool,Int,String}.Update` 30.3/f, `BlendModeEffect.LateUpdate` 6.8/f, `overlay_canvases`).
+
+### Previous baseline: all 9 boss fights + 4 key scenes (`radical` `1817803` + `rubinite-radical` `f062c45`, 2026-12-07)
 
 Build & runtime config: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, `1,105/1,105` precompiled GXPs, `0` runtime shader compiles, `libshacccg.suprx` never loaded), default Vita settings (`VitaQuality` `Low` quality + `960x544` RT caps, `VitaSwitchCuts` all ON with `lightmask_every=2`, `VitaScriptCuts` all ON, `RUB_PERF` `fixed_step=auto(max=0.0333)` `unitask_idle=skip` `elide_locks=1`), `RADICAL_FIXED_DT=50`, **no** `RADICAL_LOG_SYNC`, saves sandboxed via `RADICAL_TEST_CALLS`. Unprofiled runs measure wall fps (`RUB_PERF_SEG` real `Stopwatch` for boss runs; `1000 / mean(work_ms + host_ms)` for non-bench scenes); matching `RADICAL_PROFILE=1` runs were collected separately for breakdown.
 
