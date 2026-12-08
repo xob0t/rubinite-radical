@@ -1,13 +1,13 @@
 // PS Vita static-cosmetic script cuts Cecil pass (C# 5 + Mono.Cecil 0.10.0-beta6).
-// Makes purely cosmetic per-frame scripts static (or event-driven / dirty-checked) on PS Vita
-// while keeping PC completely untouched.
+// Makes purely cosmetic per-frame scripts static or camera-dirty-driven on PS Vita
+// while keeping PC completely untouched (feature flags are checked in IL BEFORE any
+// argument evaluation or helper call).
 //
 // Dispatches by types present in `module`:
 //   - Assembly-CSharp.dll:
 //       Install (ApplicationCore.Awake)
-//       BrokenExplosion.{Start, Broken, SetBroken}
+//       BrokenExplosion.{Start, Broken}
 //       ParallaxObject.LateUpdate
-//       TextAutoSetRectSize.LateUpdate
 //   - Assembly-CSharp-firstpass.dll:
 //       BlendModes.BlendModeEffect.LateUpdate
 
@@ -47,7 +47,6 @@ static class VitaStaticCosmetics
             sites += PatchInstall(module, compatTypeRef, log, errors);
             sites += PatchBrokenExplosion(module, compatTypeRef, log, errors);
             sites += PatchParallaxObject(module, compatTypeRef, log, errors);
-            sites += PatchTextAutoSetRectSize(module, compatTypeRef, log, errors);
         }
         if (isFirstpass)
         {
@@ -78,6 +77,11 @@ static class VitaStaticCosmetics
         for (int i = 0; i < ptypes.Length; i++)
             mr.Parameters.Add(new ParameterDefinition(ptypes[i]));
         return mr;
+    }
+
+    static FieldReference MakeCompatBoolField(ModuleDefinition module, TypeReference compatTypeRef, string name)
+    {
+        return new FieldReference(name, module.TypeSystem.Boolean, compatTypeRef);
     }
 
     static void Prepend(MethodDefinition method, params Instruction[] ins)
@@ -132,88 +136,111 @@ static class VitaStaticCosmetics
             errors.Add("VitaStaticCosmetics: BrokenExplosion not found");
             return 0;
         }
+        FieldDefinition isBrokenField = t.Fields.FirstOrDefault(f => f.Name == "isBroken");
         FieldDefinition brokenParts = t.Fields.FirstOrDefault(f => f.Name == "brokenPartsPoint");
         MethodDefinition start = t.Methods.FirstOrDefault(m => m.Name == "Start" && !m.HasParameters);
         MethodDefinition broken = t.Methods.FirstOrDefault(m => m.Name == "Broken" && m.Parameters.Count == 1);
-        MethodDefinition setBroken = t.Methods.FirstOrDefault(m => m.Name == "SetBroken" && !m.HasParameters);
         TypeReference behaviourRef = FindCoreType(module, "UnityEngine", "Behaviour");
         TypeReference goRef = FindCoreType(module, "UnityEngine", "GameObject");
-        if (brokenParts == null || start == null || !start.HasBody || broken == null || !broken.HasBody ||
-            setBroken == null || !setBroken.HasBody || behaviourRef == null || goRef == null)
+        if (isBrokenField == null || brokenParts == null || start == null || !start.HasBody ||
+            broken == null || !broken.HasBody || behaviourRef == null || goRef == null)
         {
             errors.Add("VitaStaticCosmetics: BrokenExplosion members or Unity types not found");
             return 0;
         }
 
+        FieldReference brokenOnField = MakeCompatBoolField(module, compat, "s_BrokenOn");
         int sites = 0;
+
         if (!HasCallTo(start, "OnBrokenStart"))
         {
-            MethodReference onStartRef = MakeCompat(compat, "OnBrokenStart", module.TypeSystem.Void, behaviourRef, goRef);
+            MethodReference onStartRef = MakeCompat(compat, "OnBrokenStart", module.TypeSystem.Void,
+                behaviourRef, module.TypeSystem.Boolean, goRef);
             ILProcessor il = start.Body.GetILProcessor();
             List<Instruction> rets = start.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
-            Instruction epilogue = Instruction.Create(OpCodes.Ldarg_0);
+            Instruction epilogue = Instruction.Create(OpCodes.Ldsfld, brokenOnField);
+            Instruction done = Instruction.Create(OpCodes.Ret);
             il.Append(epilogue);
+            il.Append(Instruction.Create(OpCodes.Brfalse, done));
+            il.Append(Instruction.Create(OpCodes.Ldarg_0));
+            il.Append(Instruction.Create(OpCodes.Ldarg_0));
+            il.Append(Instruction.Create(OpCodes.Ldfld, isBrokenField));
             il.Append(Instruction.Create(OpCodes.Ldarg_0));
             il.Append(Instruction.Create(OpCodes.Ldfld, brokenParts));
             il.Append(Instruction.Create(OpCodes.Call, onStartRef));
-            il.Append(Instruction.Create(OpCodes.Ret));
+            il.Append(done);
             foreach (Instruction ret in rets)
             {
                 ret.OpCode = OpCodes.Br;
                 ret.Operand = epilogue;
             }
-            log.Add("VITA_STATIC_COSMETICS BrokenExplosion.Start -> park unbroken");
+            log.Add("VITA_STATIC_COSMETICS BrokenExplosion.Start -> guarded park unbroken");
             sites++;
         }
 
-        MethodReference wakeRef = MakeCompat(compat, "OnBrokenWake", module.TypeSystem.Void, behaviourRef);
-        if (!HasCallTo(broken, "OnBrokenWake"))
+        // Hook ONLY post-commit returns in Broken(Vector2) (after `stfld isBroken`), leaving the
+        // early `if (isBroken) return;` untouched so already-broken / disabled props are never woken.
+        if (!HasCallTo(broken, "OnBrokenCommitted"))
         {
-            Prepend(broken, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, wakeRef));
-            log.Add("VITA_STATIC_COSMETICS BrokenExplosion.Broken -> wake");
+            var body = broken.Body.Instructions;
+            int commitIdx = -1;
+            for (int i = 0; i < body.Count; i++)
+            {
+                var fr = body[i].Operand as FieldReference;
+                if (body[i].OpCode == OpCodes.Stfld && fr != null && fr.Name == "isBroken")
+                {
+                    commitIdx = i;
+                    break;
+                }
+            }
+            if (commitIdx < 0)
+            {
+                errors.Add("VitaStaticCosmetics: BrokenExplosion.Broken missing stfld isBroken");
+                return sites;
+            }
+            List<Instruction> postCommitRets = new List<Instruction>();
+            for (int i = commitIdx + 1; i < body.Count; i++)
+            {
+                if (body[i].OpCode == OpCodes.Ret)
+                    postCommitRets.Add(body[i]);
+            }
+            if (postCommitRets.Count == 0)
+            {
+                errors.Add("VitaStaticCosmetics: BrokenExplosion.Broken missing post-commit ret");
+                return sites;
+            }
+
+            MethodReference wakeRef = MakeCompat(compat, "OnBrokenCommitted", module.TypeSystem.Void, behaviourRef);
+            ILProcessor il = broken.Body.GetILProcessor();
+            Instruction epilogue = Instruction.Create(OpCodes.Ldsfld, brokenOnField);
+            Instruction done = Instruction.Create(OpCodes.Ret);
+            il.Append(epilogue);
+            il.Append(Instruction.Create(OpCodes.Brfalse, done));
+            il.Append(Instruction.Create(OpCodes.Ldarg_0));
+            il.Append(Instruction.Create(OpCodes.Call, wakeRef));
+            il.Append(done);
+            foreach (Instruction ret in postCommitRets)
+            {
+                ret.OpCode = OpCodes.Br;
+                ret.Operand = epilogue;
+            }
+            log.Add("VITA_STATIC_COSMETICS BrokenExplosion.Broken -> post-commit guarded wake (" + postCommitRets.Count + " rets)");
             sites++;
         }
-        if (!HasCallTo(setBroken, "OnBrokenWake"))
-        {
-            Prepend(setBroken, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, wakeRef));
-            log.Add("VITA_STATIC_COSMETICS BrokenExplosion.SetBroken -> wake");
-            sites++;
-        }
+
         return sites;
     }
 
     static int PatchParallaxObject(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("ParallaxObject");
-        TypeDefinition inf = module.GetType("InfinityArea");
         MethodDefinition late = t != null ? t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters) : null;
-        TypeReference behaviourRef = FindCoreType(module, "UnityEngine", "Behaviour");
-        TypeReference objRef = FindCoreType(module, "UnityEngine", "Object");
-        TypeReference compRef = FindCoreType(module, "UnityEngine", "Component");
-        if (t == null || inf == null || late == null || !late.HasBody || behaviourRef == null || objRef == null || compRef == null)
+        if (t == null || late == null || !late.HasBody)
         {
-            errors.Add("VitaStaticCosmetics: ParallaxObject/InfinityArea or Unity types not found");
+            errors.Add("VitaStaticCosmetics: ParallaxObject.LateUpdate not found");
             return 0;
         }
-        if (HasCallTo(late, "AfterParallaxLateUpdate")) return 0;
-
-        MethodReference opInequality = FindMethodRef(module, "UnityEngine.Object", "op_Inequality", 2);
-        if (opInequality == null)
-        {
-            errors.Add("VitaStaticCosmetics: Object.op_Inequality not found");
-            return 0;
-        }
-
-        // Build generic Component.GetComponentInParent<InfinityArea>() (zero reflection).
-        var getParentOpen = new MethodReference("GetComponentInParent", module.TypeSystem.Void, compRef)
-        {
-            HasThis = true,
-        };
-        var gp = new GenericParameter("T", getParentOpen);
-        getParentOpen.GenericParameters.Add(gp);
-        getParentOpen.ReturnType = gp;
-        var getParentInf = new GenericInstanceMethod(getParentOpen);
-        getParentInf.GenericArguments.Add(inf);
+        if (HasCallTo(late, "RegisterParallax")) return 0;
 
         // Insert right before the final `ret` (which only runs after Camera.main positioned the layer).
         Instruction lastRet = late.Body.Instructions.LastOrDefault(i => i.OpCode == OpCodes.Ret);
@@ -223,68 +250,14 @@ static class VitaStaticCosmetics
             return 0;
         }
 
-        MethodReference afterRef = MakeCompat(compat, "AfterParallaxLateUpdate", module.TypeSystem.Void, behaviourRef, module.TypeSystem.Boolean);
+        FieldReference parallaxOnField = MakeCompatBoolField(module, compat, "s_ParallaxOn");
+        MethodReference regRef = MakeCompat(compat, "RegisterParallax", module.TypeSystem.Void, t);
         ILProcessor il = late.Body.GetILProcessor();
+        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Ldsfld, parallaxOnField));
+        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Brfalse, lastRet));
         il.InsertBefore(lastRet, Instruction.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Call, getParentInf));
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Ldnull));
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Call, opInequality));
-        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Call, afterRef));
-        log.Add("VITA_STATIC_COSMETICS ParallaxObject.LateUpdate -> freeze static");
-        return 1;
-    }
-
-    static int PatchTextAutoSetRectSize(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition t = module.GetType("TextAutoSetRectSize");
-        FieldDefinition textField = t != null ? t.Fields.FirstOrDefault(f => f.Name == "_text") : null;
-        MethodDefinition late = t != null ? t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters) : null;
-        if (t == null || textField == null || late == null || !late.HasBody)
-        {
-            errors.Add("VitaStaticCosmetics: TextAutoSetRectSize.LateUpdate or _text not found");
-            return 0;
-        }
-        if (HasCallTo(late, "ShouldSkipTextAutoSize")) return 0;
-
-        // Reuse the exact TMP_Text::get_text() and Object::op_Equality / Object::GetInstanceID refs from the module.
-        MethodReference getText = late.Body.Instructions
-            .Select(i => i.Operand as MethodReference)
-            .FirstOrDefault(mr => mr != null && mr.Name == "get_text" && !mr.HasParameters);
-        MethodReference opEquality = FindMethodRef(module, "UnityEngine.Object", "op_Equality", 2);
-        MethodReference getId = FindMethodRef(module, "UnityEngine.Object", "GetInstanceID", 0);
-        if (getText == null || opEquality == null)
-        {
-            errors.Add("VitaStaticCosmetics: TextAutoSetRectSize helper refs not found");
-            return 0;
-        }
-        if (getId == null)
-        {
-            TypeReference objRef = FindCoreType(module, "UnityEngine", "Object");
-            getId = new MethodReference("GetInstanceID", module.TypeSystem.Int32, objRef) { HasThis = true };
-        }
-
-        MethodReference skipRef = MakeCompat(compat, "ShouldSkipTextAutoSize", module.TypeSystem.Boolean,
-            module.TypeSystem.Int32, module.TypeSystem.String);
-
-        // Emit at entry:
-        //   if (_text != null && ShouldSkipTextAutoSize(this.GetInstanceID(), _text.text)) return;
-        Instruction origFirst = late.Body.Instructions[0];
-        ILProcessor il = late.Body.GetILProcessor();
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Ldfld, textField));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Ldnull));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Call, opEquality));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Brtrue, origFirst));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Call, getId));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Ldfld, textField));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Callvirt, getText));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Call, skipRef));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Brfalse, origFirst));
-        il.InsertBefore(origFirst, Instruction.Create(OpCodes.Ret));
-        log.Add("VITA_STATIC_COSMETICS TextAutoSetRectSize.LateUpdate -> dirty-check text");
+        il.InsertBefore(lastRet, Instruction.Create(OpCodes.Call, regRef));
+        log.Add("VITA_STATIC_COSMETICS ParallaxObject.LateUpdate -> guarded hub registration");
         return 1;
     }
 
@@ -339,11 +312,15 @@ static class VitaStaticCosmetics
             return 0;
         }
 
+        FieldReference blendOnField = MakeCompatBoolField(module, compat, "s_BlendModeOn");
         MethodReference afterRef = MakeCompat(compat, "AfterBlendModeLateUpdate", module.TypeSystem.Void,
             behaviourRef, module.TypeSystem.Boolean, module.TypeSystem.Boolean);
         ILProcessor il = late.Body.GetILProcessor();
-        Instruction epilogue = Instruction.Create(OpCodes.Ldarg_0);
+        Instruction epilogue = Instruction.Create(OpCodes.Ldsfld, blendOnField);
+        Instruction done = Instruction.Create(OpCodes.Ret);
         il.Append(epilogue);
+        il.Append(Instruction.Create(OpCodes.Brfalse, done));
+        il.Append(Instruction.Create(OpCodes.Ldarg_0));
         il.Append(Instruction.Create(OpCodes.Ldarg_0));
         il.Append(Instruction.Create(OpCodes.Ldfld, skipping));
         il.Append(Instruction.Create(OpCodes.Ldarg_0));
@@ -351,14 +328,14 @@ static class VitaStaticCosmetics
         il.Append(Instruction.Create(OpCodes.Ldnull));
         il.Append(Instruction.Create(OpCodes.Call, opInequality));
         il.Append(Instruction.Create(OpCodes.Call, afterRef));
-        il.Append(Instruction.Create(OpCodes.Ret));
+        il.Append(done);
 
         for (int i = 0; i < tailRets.Count; i++)
         {
             tailRets[i].OpCode = OpCodes.Br;
             tailRets[i].Operand = epilogue;
         }
-        log.Add("VITA_STATIC_COSMETICS BlendModeEffect.LateUpdate -> freeze static world lights");
+        log.Add("VITA_STATIC_COSMETICS BlendModeEffect.LateUpdate -> guarded allowlist freeze");
         return 1;
     }
 }

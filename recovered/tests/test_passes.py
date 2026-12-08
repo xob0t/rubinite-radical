@@ -105,9 +105,34 @@ static class PassTestDriver
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int vscSites = RunPass("VitaStaticCosmetics(Assembly-CSharp)", mod, VitaStaticCosmetics.Run);
-            if (vscSites != 6) throw new Exception("Expected 6 VitaStaticCosmetics sites on Assembly-CSharp, got " + vscSites);
+            if (vscSites != 4) throw new Exception("Expected 4 VitaStaticCosmetics sites on Assembly-CSharp, got " + vscSites);
             if (RunPass("VitaStaticCosmetics(Assembly-CSharp, again)", mod, VitaStaticCosmetics.Run) != 0)
                 throw new Exception("VitaStaticCosmetics(Assembly-CSharp) not idempotent");
+            // Verify PC zero-overhead guard: every VitaStaticCosmetics patch checks s_*On BEFORE evaluating args.
+            {
+                Action<MethodDefinition, string, string> checkGuarded = (meth, fieldName, callName) =>
+                {
+                    var ins = meth.Body.Instructions;
+                    int fldIdx = -1, callIdx = -1;
+                    for (int idx = 0; idx < ins.Count; idx++)
+                    {
+                        var fr = ins[idx].Operand as FieldReference;
+                        if (fldIdx < 0 && ins[idx].OpCode == OpCodes.Ldsfld && fr != null && fr.Name == fieldName)
+                            fldIdx = idx;
+                        var mr = ins[idx].Operand as MethodReference;
+                        if (callIdx < 0 && ins[idx].OpCode == OpCodes.Call && mr != null && mr.Name == callName)
+                            callIdx = idx;
+                    }
+                    if (fldIdx < 0 || callIdx < 0 || fldIdx >= callIdx ||
+                        ins[fldIdx + 1].OpCode != OpCodes.Brfalse)
+                        throw new Exception(meth.FullName + " must guard " + callName + " with ldsfld " + fieldName + " + brfalse before args");
+                };
+                TypeDefinition be = mod.GetType("BrokenExplosion");
+                checkGuarded(be.Methods.Single(m => m.Name == "Start" && !m.HasParameters), "s_BrokenOn", "OnBrokenStart");
+                checkGuarded(be.Methods.Single(m => m.Name == "Broken" && m.Parameters.Count == 1), "s_BrokenOn", "OnBrokenCommitted");
+                TypeDefinition po = mod.GetType("ParallaxObject");
+                checkGuarded(po.Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters), "s_ParallaxOn", "RegisterParallax");
+            }
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(9, incl. MoveStepSoundTrigger) + FixPerfectDodgeWindow(8) + HoldFrameRate(4) = 24 sites, idempotent.
@@ -303,6 +328,22 @@ static class PassTestDriver
                 throw new Exception("VitaRenderCuts on firstpass must be idempotent");
             if (RunPass("VitaStaticCosmetics(firstpass, again)", fpCheck, VitaStaticCosmetics.Run) != 0)
                 throw new Exception("VitaStaticCosmetics on firstpass must be idempotent");
+            {
+                MethodDefinition bmLate = fpCheck.GetType("BlendModes.BlendModeEffect").Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
+                var ins = bmLate.Body.Instructions;
+                int fldIdx = -1, callIdx = -1;
+                for (int idx = 0; idx < ins.Count; idx++)
+                {
+                    var fr = ins[idx].Operand as FieldReference;
+                    if (fldIdx < 0 && ins[idx].OpCode == OpCodes.Ldsfld && fr != null && fr.Name == "s_BlendModeOn")
+                        fldIdx = idx;
+                    var mr = ins[idx].Operand as MethodReference;
+                    if (callIdx < 0 && ins[idx].OpCode == OpCodes.Call && mr != null && mr.Name == "AfterBlendModeLateUpdate")
+                        callIdx = idx;
+                }
+                if (fldIdx < 0 || callIdx < 0 || fldIdx >= callIdx || ins[fldIdx + 1].OpCode != OpCodes.Brfalse)
+                    throw new Exception("BlendModeEffect.LateUpdate must guard AfterBlendModeLateUpdate with ldsfld s_BlendModeOn + brfalse before args");
+            }
             if (VideoCalls(mod, "get_clip", "set_clip", "Play") != 0) throw new Exception("VideoRedirect left firstpass VideoPlayer calls");
             FieldDefinition state = mod.GetType("I2.Loc.TranslationJob").Fields.First(f => f.Name == "mJobState");
             int failed = Convert.ToInt32(state.FieldType.Resolve().Fields.First(f => f.Name == "Failed").Constant);
@@ -336,6 +377,7 @@ static class PassTestDriver
             var rp = new ReaderParameters { AssemblyResolver = bindResolver, ReadingMode = ReadingMode.Immediate, InMemory = true };
 
             int checkedCalls = 0;
+            int checkedFields = 0;
             foreach (string dllName in new[] { "Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll", "UniTask.dll" })
             {
                 ModuleDefinition m = ModuleDefinition.ReadModule(Path.Combine(outDir, dllName), rp);
@@ -344,18 +386,37 @@ static class PassTestDriver
                         foreach (Mono.Cecil.Cil.Instruction ins in meth.Body.Instructions)
                         {
                             var mr = ins.Operand as MethodReference;
-                            if (mr == null || mr.DeclaringType == null) continue;
-                            var scope = mr.DeclaringType.Scope as AssemblyNameReference;
-                            if (scope == null || !string.Equals(scope.Name, "RubCompat", StringComparison.OrdinalIgnoreCase)) continue;
-                            MethodDefinition resolved = mr.Resolve();
-                            if (resolved == null)
-                                throw new Exception("Unresolved RubCompat call in " + dllName + " " + meth.FullName + " -> " + mr.FullName);
-                            checkedCalls++;
+                            if (mr != null && mr.DeclaringType != null)
+                            {
+                                var scope = mr.DeclaringType.Scope as AssemblyNameReference;
+                                if (scope != null && string.Equals(scope.Name, "RubCompat", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    MethodDefinition resolved = mr.Resolve();
+                                    if (resolved == null)
+                                        throw new Exception("Unresolved RubCompat call in " + dllName + " " + meth.FullName + " -> " + mr.FullName);
+                                    checkedCalls++;
+                                }
+                                continue;
+                            }
+                            var fr = ins.Operand as FieldReference;
+                            if (fr != null && fr.DeclaringType != null)
+                            {
+                                var scope = fr.DeclaringType.Scope as AssemblyNameReference;
+                                if (scope != null && string.Equals(scope.Name, "RubCompat", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    FieldDefinition resolved = fr.Resolve();
+                                    if (resolved == null)
+                                        throw new Exception("Unresolved RubCompat field in " + dllName + " " + meth.FullName + " -> " + fr.FullName);
+                                    checkedFields++;
+                                }
+                            }
                         }
             }
-            Console.WriteLine("BIND_CHECK_OK: " + checkedCalls + " calls resolved against RubCompat.dll");
+            Console.WriteLine("BIND_CHECK_OK: " + checkedCalls + " calls, " + checkedFields + " fields resolved against RubCompat.dll");
             if (checkedCalls < 140)
                 throw new Exception("Expected >= 140 RubCompat/RubFmod call sites resolved, got " + checkedCalls);
+            if (checkedFields < 4)
+                throw new Exception("Expected >= 4 RubCompat field refs resolved, got " + checkedFields);
         }
 
         Console.WriteLine("PASSES_ALL_OK");
