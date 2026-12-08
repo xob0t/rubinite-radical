@@ -98,6 +98,8 @@ static class PassTestDriver
             if (vsSites != 8) throw new Exception("Expected 8 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
             if (scSites < 14) throw new Exception("Expected >= 14 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
+            int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
+            if (vrSites != 1) throw new Exception("Expected 1 VitaRenderCuts site on Assembly-CSharp, got " + vrSites);
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
@@ -130,6 +132,8 @@ static class PassTestDriver
                 throw new Exception("VitaSwitchCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaScriptCuts(Assembly-CSharp, again)", check, VitaScriptCuts.Run) != 0)
                 throw new Exception("VitaScriptCuts on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaRenderCuts(Assembly-CSharp, again)", check, VitaRenderCuts.Run) != 0)
+                throw new Exception("VitaRenderCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaQuality(Assembly-CSharp, again)", check, VitaQuality.Run) != 0)
                 throw new Exception("VitaQuality on Assembly-CSharp must be idempotent");
             if (RunPass("VitaPerf(Assembly-CSharp, again)", check, VitaPerf.Run) != 0)
@@ -278,11 +282,15 @@ static class PassTestDriver
             if (vSites != 3) throw new Exception("Expected 3 VideoRedirect sites on firstpass, got " + vSites);
             int scFpSites = RunPass("VitaScriptCuts(firstpass)", mod, VitaScriptCuts.Run);
             if (scFpSites < 2) throw new Exception("Expected >= 2 VitaScriptCuts sites on firstpass, got " + scFpSites);
+            int vrFpSites = RunPass("VitaRenderCuts(firstpass)", mod, VitaRenderCuts.Run);
+            if (vrFpSites != 4) throw new Exception("Expected 4 VitaRenderCuts sites on firstpass, got " + vrFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");
             mod.Write(fpOut);
             ModuleDefinition fpCheck = ReadMod(fpOut, managed);
             if (RunPass("VitaScriptCuts(firstpass, again)", fpCheck, VitaScriptCuts.Run) != 0)
                 throw new Exception("VitaScriptCuts on firstpass must be idempotent");
+            if (RunPass("VitaRenderCuts(firstpass, again)", fpCheck, VitaRenderCuts.Run) != 0)
+                throw new Exception("VitaRenderCuts on firstpass must be idempotent");
             if (VideoCalls(mod, "get_clip", "set_clip", "Play") != 0) throw new Exception("VideoRedirect left firstpass VideoPlayer calls");
             FieldDefinition state = mod.GetType("I2.Loc.TranslationJob").Fields.First(f => f.Name == "mJobState");
             int failed = Convert.ToInt32(state.FieldType.Resolve().Fields.First(f => f.Name == "Failed").Constant);
@@ -396,6 +404,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VitaPerf.cs"),
                 str(PASSES / "VitaSwitchCuts.cs"),
                 str(PASSES / "VitaScriptCuts.cs"),
+                str(PASSES / "VitaRenderCuts.cs"),
                 str(PASSES / "VitaQuality.cs"),
                 str(driver),
             ]
@@ -460,6 +469,7 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'InControl.dll'}",
                 f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
+                f"/r:{managed / 'Assembly-CSharp-firstpass.dll'}",
                 f"/r:{pp_dll}",
                 f"/out:{compat_dll}",
                 str(compat_dir / "RubJson.cs"),
@@ -478,6 +488,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "RubFightBench.cs"),
                 str(compat_dir / "VitaSwitchCuts.cs"),
                 str(compat_dir / "VitaScriptCuts.cs"),
+                str(compat_dir / "VitaRenderCuts.cs"),
                 str(compat_dir / "VitaQuality.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
