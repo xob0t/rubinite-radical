@@ -135,6 +135,8 @@ static class PassTestDriver
             if (vhSites != 26) throw new Exception("Expected 26 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
             if (vbSites != 31) throw new Exception("Expected 31 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
+            int vaSites = RunPass("VitaArenaScriptCuts(Assembly-CSharp)", mod, VitaArenaScriptCuts.Run);
+            if (vaSites != 31) throw new Exception("Expected 31 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
             // Verify EyeMoveController.Update still runs VitaLowCuts.ParkCosmetic BEFORE VitaBossScriptCuts.s_EyeMove,
             // and ParkCosmetic's brfalse jumps to s_EyeMove (not over it).
             {
@@ -191,6 +193,8 @@ static class PassTestDriver
                 throw new Exception("VitaHotScriptCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaBossScriptCuts(Assembly-CSharp, again)", check, VitaBossScriptCuts.Run) != 0)
                 throw new Exception("VitaBossScriptCuts on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaArenaScriptCuts(Assembly-CSharp, again)", check, VitaArenaScriptCuts.Run) != 0)
+                throw new Exception("VitaArenaScriptCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaPerf(Assembly-CSharp, again)", check, VitaPerf.Run) != 0)
                 throw new Exception("VitaPerf on Assembly-CSharp must be idempotent");
             MethodDefinition appUpd = check.GetType("ApplicationCore").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
@@ -244,10 +248,14 @@ static class PassTestDriver
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "Cinemachine.dll"), managed);
             int sites = RunPass("RubiniteFixes(Cinemachine)", mod, RubiniteFixes.Run);
             if (sites < 2) throw new Exception("Expected >= 2 optional-package strip sites on Cinemachine, got " + sites);
+            int vaCmSites = RunPass("VitaArenaScriptCuts(Cinemachine)", mod, VitaArenaScriptCuts.Run);
+            if (vaCmSites < 14) throw new Exception("Expected >= 14 VitaArenaScriptCuts sites on Cinemachine, got " + vaCmSites);
             string outPath = Path.Combine(outDir, "Cinemachine.dll");
             mod.Write(outPath);
 
             ModuleDefinition check = ReadMod(outPath, managed);
+            if (RunPass("VitaArenaScriptCuts(Cinemachine, again)", check, VitaArenaScriptCuts.Run) != 0)
+                throw new Exception("VitaArenaScriptCuts on Cinemachine must be idempotent");
             foreach (string asm in new[] { "Unity.Postprocessing.Runtime", "Unity.2D.PixelPerfect" })
             {
                 if (check.AssemblyReferences.Any(a => string.Equals(a.Name, asm, StringComparison.OrdinalIgnoreCase)))
@@ -349,6 +357,8 @@ static class PassTestDriver
             if (vrFpSites != 4) throw new Exception("Expected 4 VitaRenderCuts sites on firstpass, got " + vrFpSites);
             int vscFpSites = RunPass("VitaStaticCosmetics(firstpass)", mod, VitaStaticCosmetics.Run);
             if (vscFpSites != 1) throw new Exception("Expected 1 VitaStaticCosmetics site on firstpass, got " + vscFpSites);
+            int vaFpSites = RunPass("VitaArenaScriptCuts(firstpass)", mod, VitaArenaScriptCuts.Run);
+            if (vaFpSites != 3) throw new Exception("Expected 3 VitaArenaScriptCuts sites on firstpass, got " + vaFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");
             mod.Write(fpOut);
             ModuleDefinition fpCheck = ReadMod(fpOut, managed);
@@ -358,6 +368,8 @@ static class PassTestDriver
                 throw new Exception("VitaRenderCuts on firstpass must be idempotent");
             if (RunPass("VitaStaticCosmetics(firstpass, again)", fpCheck, VitaStaticCosmetics.Run) != 0)
                 throw new Exception("VitaStaticCosmetics on firstpass must be idempotent");
+            if (RunPass("VitaArenaScriptCuts(firstpass, again)", fpCheck, VitaArenaScriptCuts.Run) != 0)
+                throw new Exception("VitaArenaScriptCuts on firstpass must be idempotent");
             {
                 MethodDefinition bmLate = fpCheck.GetType("BlendModes.BlendModeEffect").Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
                 var ins = bmLate.Body.Instructions;
@@ -513,6 +525,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VitaStaticCosmetics.cs"),
                 str(PASSES / "VitaHotScriptCuts.cs"),
                 str(PASSES / "VitaBossScriptCuts.cs"),
+                str(PASSES / "VitaArenaScriptCuts.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
@@ -607,6 +620,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "TimelineCameras.cs"),
                 str(compat_dir / "VitaHotScriptCuts.cs"),
                 str(compat_dir / "VitaBossScriptCuts.cs"),
+                str(compat_dir / "VitaArenaScriptCuts.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")

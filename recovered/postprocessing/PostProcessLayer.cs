@@ -52,6 +52,13 @@ namespace UnityEngine.Rendering.PostProcessing
             return settings.m_CachedParams;
         }
 
+        internal string m_TypeName;
+        internal string CachedTypeName()
+        {
+            if (m_TypeName == null) m_TypeName = SettingsType.Name;
+            return m_TypeName;
+        }
+
         internal PostProcessEffectSettings defaults, blended;
     }
 
@@ -426,21 +433,6 @@ namespace UnityEngine.Rendering.PostProcessing
             if (s_LastBlendedLayer == this) s_LastBlendedLayer = null;
         }
 
-        bool HasAnyRelevantVolume()
-        {
-            int mask = volumeLayer.value;
-            List<PostProcessVolume> active = PostProcessVolume.s_Active;
-            for (int i = 0; i < active.Count; i++)
-            {
-                PostProcessVolume v = active[i];
-                if (v == null || !v.enabled || !v.gameObject.activeInHierarchy || v.weight <= 0f) continue;
-                if ((mask & (1 << v.gameObject.layer)) == 0) continue;
-                PostProcessProfile prof = v.profileRef;
-                if (prof != null && prof.HasRelevantEffect()) return true;
-            }
-            return false;
-        }
-
         // Vita lightweight evaluation: gathers only volumes with a relevant effect and blends active effects ONCE per
         // frame, caching results for Render() so neither GatherVolumes nor Blend runs twice in the same frame.
         bool EvaluateLightweight()
@@ -451,14 +443,13 @@ namespace UnityEngine.Rendering.PostProcessing
             m_ActiveUberSettings.Clear();
             m_ActiveAfter.Clear();
             m_ActiveAfterSettings.Clear();
-            if (!HasAnyRelevantVolume() && !PostFxEffects.hasForced) return false;
             GatherVolumes(true);
             if (s_Volumes.Count == 0 && !PostFxEffects.hasForced) return false;
             List<PostFxEffect> effects = PostFxEffects.list;
             for (int i = 0; i < effects.Count; i++)
             {
                 PostFxEffect effect = effects[i];
-                if (!PostFxEffects.Allowed(effect.SettingsType.Name)) continue;
+                if (!PostFxEffects.Allowed(effect.CachedTypeName())) continue;
                 PostProcessEffectSettings blended = Blend(effect);
                 if (blended == null || !effect.IsActive(blended)) continue;
                 if (effect.InUber)
@@ -676,8 +667,9 @@ namespace UnityEngine.Rendering.PostProcessing
             for (int i = 0; i < active.Count; i++)
             {
                 PostProcessVolume v = active[i];
-                if (v == null || !v.enabled || !v.gameObject.activeInHierarchy || v.weight <= 0f) continue;
-                if ((mask & (1 << v.gameObject.layer)) == 0) continue;
+                if (v == null || !v.enabled || v.weight <= 0f) continue;
+                GameObject vgo = v.gameObject;
+                if (!vgo.activeInHierarchy || (mask & (1 << vgo.layer)) == 0) continue;
                 PostProcessProfile prof = v.profileRef;
                 if (prof == null) continue;
                 if (filterRelevant && !prof.HasRelevantEffect()) continue;
