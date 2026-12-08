@@ -31,6 +31,6 @@ The FMOD Studio shim (`recovered/compat/Fmod*.cs`, `FmodRedirect`, `tools/fmod/`
 
 ## How changes land
 
-- Private repo `xob0t/rubinite-radical`, default branch `main`.
+- Public repo `xob0t/rubinite-radical`, default branch `main`. Like Radical, it holds no local setup: console addresses, host names, user paths and lock paths stay in the local config and the gitignored `AGENTS.local.md`, never in tracked files, commits or PR text.
 - Work in your own git worktree on a branch named `<area>/<short-topic>`. Push and open a PR against `main` with `gh pr create` describing what changed, how you verified it, and what's left.
 - If a PR changes what is drawn and you already have before/after screenshots from verifying it, attach them to the PR with `gh pr create --attach <file>` or `gh pr edit <n> --attach <file>` (alt text after `#`, e.g. `--attach "after.png#TitleMenu after"`). Never commit screenshots to the branch. Don't take screenshots only for the PR.
