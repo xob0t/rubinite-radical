@@ -28,6 +28,9 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
   - PS Vita hot-script & idle-animator cuts (adapted from tools/downgrade/rewriter/Perf{,3,4,8}.cs
     and tools/downgrade/compat/{FrameCosts,Perf3,Perf4,Perf8}.cs):
       recovered/passes/VitaScriptCuts.cs and recovered/compat/VitaScriptCuts.cs;
+  - PS Vita hot-script per-frame IL cuts (FlipOnlyOnChange adapted from
+    tools/downgrade/rewriter/Perf9.cs and tools/downgrade/compat/Perf9.cs):
+      recovered/passes/VitaHotScriptCuts.cs and recovered/compat/VitaHotScriptCuts.cs;
   - PS Vita Render ShareGrass material deduplication (adapted from tools/downgrade/compat/Render.cs):
       recovered/passes/VitaRenderCuts.cs and recovered/compat/VitaRenderCuts.cs;
   - PS Vita Low-preset cosmetic pruning & ParkCosmeticScripts (adapted from

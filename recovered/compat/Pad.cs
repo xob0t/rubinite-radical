@@ -14,6 +14,10 @@ namespace RubCompat
         static bool s_Checked;
         static bool s_Native;
         static bool s_Started;
+        static int s_CacheFrame = -1;
+        static bool s_HasL1, s_L1, s_HasR1, s_R1;
+        static bool s_HasAx4, s_HasAx5;
+        static float s_Ax4, s_Ax5;
 
         // Unity PSP2 / Radical input_vita.cpp axes:
         //   0, 1: left stick (x right, y down)
@@ -91,11 +95,45 @@ namespace RubCompat
         public static bool Button(int index)
         {
             if (index < 0 || index > 11) return false;
+            if (!VitaHotScriptCuts.s_InControl)
+            {
+                if (Input.GetKey((KeyCode)((int)KeyCode.Joystick1Button0 + index))) return true;
+                if (index == 8) return Input.GetAxisRaw(AxisNames[5]) > 0.5f;
+                if (index == 9) return Input.GetAxisRaw(AxisNames[4]) > 0.5f;
+                if (index == 10) return Input.GetAxisRaw(AxisNames[5]) < -0.5f;
+                if (index == 11) return Input.GetAxisRaw(AxisNames[4]) < -0.5f;
+                return false;
+            }
+            int frame = Time.frameCount;
+            if (s_CacheFrame != frame)
+            {
+                s_CacheFrame = frame;
+                s_HasL1 = false;
+                s_HasR1 = false;
+                s_HasAx4 = false;
+                s_HasAx5 = false;
+            }
+            if (index == 4)
+            {
+                if (!s_HasL1) { s_L1 = Input.GetKey(KeyCode.Joystick1Button4); s_HasL1 = true; }
+                return s_L1;
+            }
+            if (index == 5)
+            {
+                if (!s_HasR1) { s_R1 = Input.GetKey(KeyCode.Joystick1Button5); s_HasR1 = true; }
+                return s_R1;
+            }
             if (Input.GetKey((KeyCode)((int)KeyCode.Joystick1Button0 + index))) return true;
-            if (index == 8) return Input.GetAxisRaw(AxisNames[5]) > 0.5f;
-            if (index == 9) return Input.GetAxisRaw(AxisNames[4]) > 0.5f;
-            if (index == 10) return Input.GetAxisRaw(AxisNames[5]) < -0.5f;
-            if (index == 11) return Input.GetAxisRaw(AxisNames[4]) < -0.5f;
+            if (index == 8 || index == 10)
+            {
+                if (!s_HasAx5) { s_Ax5 = Input.GetAxisRaw(AxisNames[5]); s_HasAx5 = true; }
+                return index == 8 ? (s_Ax5 > 0.5f) : (s_Ax5 < -0.5f);
+            }
+            if (index == 9 || index == 11)
+            {
+                if (!s_HasAx4) { s_Ax4 = Input.GetAxisRaw(AxisNames[4]); s_HasAx4 = true; }
+                return index == 9 ? (s_Ax4 > 0.5f) : (s_Ax4 < -0.5f);
+            }
             return false;
         }
 

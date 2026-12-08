@@ -248,7 +248,8 @@
         "VitaRenderCuts",
         "VitaLowCuts",
         "VitaQuality",
-        "VitaStaticCosmetics"
+        "VitaStaticCosmetics",
+        "VitaHotScriptCuts"
       ],
       "forbid": [
         "Newtonsoft.Json",
@@ -328,7 +329,8 @@
     {
       "name": "FMODUnity",
       "passes": [
-        "FmodRedirect"
+        "FmodRedirect",
+        "VitaHotScriptCuts"
       ],
       "forbid_native": [
         "fmodstudio"
@@ -340,7 +342,8 @@
         "Platform",
         "RubiniteFixes",
         "VitaInput",
-        "VitaScriptCuts"
+        "VitaScriptCuts",
+        "VitaHotScriptCuts"
       ],
       "forbid_native": [
         "InControlNative",
