@@ -131,6 +131,8 @@ static class PassTestDriver
                 checkGuarded(be.Methods.Single(m => m.Name == "Start" && !m.HasParameters), "s_BrokenOn", "OnBrokenStart");
                 checkGuarded(be.Methods.Single(m => m.Name == "Broken" && m.Parameters.Count == 1), "s_BrokenOn", "OnBrokenCommitted");
             }
+            int vhSites = RunPass("VitaHotScriptCuts(Assembly-CSharp)", mod, VitaHotScriptCuts.Run);
+            if (vhSites != 26) throw new Exception("Expected 26 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
             // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(9, incl. MoveStepSoundTrigger) + FixPerfectDodgeWindow(8) + HoldFrameRate(4) = 24 sites, idempotent.
@@ -167,6 +169,8 @@ static class PassTestDriver
                 throw new Exception("VitaLowCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaQuality(Assembly-CSharp, again)", check, VitaQuality.Run) != 0)
                 throw new Exception("VitaQuality on Assembly-CSharp must be idempotent");
+            if (RunPass("VitaHotScriptCuts(Assembly-CSharp, again)", check, VitaHotScriptCuts.Run) != 0)
+                throw new Exception("VitaHotScriptCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaPerf(Assembly-CSharp, again)", check, VitaPerf.Run) != 0)
                 throw new Exception("VitaPerf on Assembly-CSharp must be idempotent");
             MethodDefinition appUpd = check.GetType("ApplicationCore").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
@@ -247,10 +251,14 @@ static class PassTestDriver
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "FMODUnity.dll"), managed);
             int sites = RunPass("FmodRedirect(FMODUnity)", mod, FmodRedirect.Run);
             if (sites != 583) throw new Exception("Expected 583 sites on FMODUnity, got " + sites);
+            int vhFmSites = RunPass("VitaHotScriptCuts(FMODUnity)", mod, VitaHotScriptCuts.Run);
+            if (vhFmSites < 4) throw new Exception("Expected >= 4 VitaHotScriptCuts sites on FMODUnity, got " + vhFmSites);
             string outPath = Path.Combine(outDir, "FMODUnity.dll");
             mod.Write(outPath);
 
             ModuleDefinition check = ReadMod(outPath, managed);
+            if (RunPass("VitaHotScriptCuts(FMODUnity, again)", check, VitaHotScriptCuts.Run) != 0)
+                throw new Exception("VitaHotScriptCuts on FMODUnity must be idempotent");
             var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
             if (pinvokes.Count > 0)
                 throw new Exception("Written FMODUnity still has P/Invokes: " + pinvokes.Count);
@@ -287,6 +295,8 @@ static class PassTestDriver
             if (vitaSites != 4) throw new Exception("Expected 4 VitaInput sites on InControl, got " + vitaSites);
             int scInSites = RunPass("VitaScriptCuts(InControl)", mod, VitaScriptCuts.Run);
             if (scInSites != 1) throw new Exception("Expected 1 VitaScriptCuts site on InControl, got " + scInSites);
+            int vhInSites = RunPass("VitaHotScriptCuts(InControl)", mod, VitaHotScriptCuts.Run);
+            if (vhInSites != 1) throw new Exception("Expected 1 VitaHotScriptCuts site on InControl, got " + vhInSites);
             string outPath = Path.Combine(outDir, "InControl.dll");
             mod.Write(outPath);
 
@@ -301,6 +311,8 @@ static class PassTestDriver
                 throw new Exception("VitaInput on InControl must be idempotent");
             if (RunPass("VitaScriptCuts(InControl, again)", check, VitaScriptCuts.Run) != 0)
                 throw new Exception("VitaScriptCuts on InControl must be idempotent");
+            if (RunPass("VitaHotScriptCuts(InControl, again)", check, VitaHotScriptCuts.Run) != 0)
+                throw new Exception("VitaHotScriptCuts on InControl must be idempotent");
         }
 
         // 5c. Assembly-CSharp-firstpass: Platform. I2.Loc's HTTP translation jobs are born Failed and
@@ -376,7 +388,7 @@ static class PassTestDriver
 
             int checkedCalls = 0;
             int checkedFields = 0;
-            foreach (string dllName in new[] { "Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll", "PugTool.dll", "InControl.dll", "FMODUnity.dll", "UniTask.dll" })
+            foreach (string dllName in new[] { "Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll", "PugTool.dll", "InControl.dll", "Cinemachine.dll", "FMODUnity.dll", "UniTask.dll" })
             {
                 ModuleDefinition m = ModuleDefinition.ReadModule(Path.Combine(outDir, dllName), rp);
                 foreach (TypeDefinition t in m.GetTypes())
@@ -413,8 +425,8 @@ static class PassTestDriver
             Console.WriteLine("BIND_CHECK_OK: " + checkedCalls + " calls, " + checkedFields + " fields resolved against RubCompat.dll");
             if (checkedCalls < 140)
                 throw new Exception("Expected >= 140 RubCompat/RubFmod call sites resolved, got " + checkedCalls);
-            if (checkedFields < 3)
-                throw new Exception("Expected >= 3 RubCompat field refs resolved, got " + checkedFields);
+            if (checkedFields < 21)
+                throw new Exception("Expected >= 21 RubCompat field refs resolved, got " + checkedFields);
         }
 
         Console.WriteLine("PASSES_ALL_OK");
@@ -479,6 +491,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VitaLowCuts.cs"),
                 str(PASSES / "VitaQuality.cs"),
                 str(PASSES / "VitaStaticCosmetics.cs"),
+                str(PASSES / "VitaHotScriptCuts.cs"),
                 str(driver),
             ]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
@@ -540,6 +553,9 @@ class CecilPassesTest(unittest.TestCase):
                 f"/r:{managed / 'UnityEngine.UIModule.dll'}",
                 f"/r:{managed / 'UnityEngine.UI.dll'}",
                 f"/r:{managed / 'InControl.dll'}",
+                f"/r:{managed / 'Cinemachine.dll'}",
+                f"/r:{managed / 'Unity.Timeline.dll'}",
+                f"/r:{managed / 'UnityEngine.DirectorModule.dll'}",
                 f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/r:{managed / 'Assembly-CSharp-firstpass.dll'}",
@@ -566,6 +582,8 @@ class CecilPassesTest(unittest.TestCase):
                 str(compat_dir / "VitaLowCuts.cs"),
                 str(compat_dir / "VitaQuality.cs"),
                 str(compat_dir / "VitaStaticCosmetics.cs"),
+                str(compat_dir / "TimelineCameras.cs"),
+                str(compat_dir / "VitaHotScriptCuts.cs"),
             ]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")

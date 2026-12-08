@@ -346,6 +346,7 @@ namespace RubFmod
         {
             if (snapshotUses[placement] == null) return;
             FmodRuntime.Snapshots.Remove(snapshotUses[placement]);
+            FmodRuntime.BusesDirty = true;
             snapshotUses[placement] = null;
         }
 
@@ -931,6 +932,7 @@ namespace RubFmod
                     {
                         snapshotUses[placement] = new FmodSnapshotUse { Data = FmodRuntime.Data.snapshots[instrument.snapshot], Intensity = instrument.intensity / 100f };
                         FmodRuntime.Snapshots.Add(snapshotUses[placement]);
+                        FmodRuntime.BusesDirty = true;
                     }
                     return;
                 case 5:

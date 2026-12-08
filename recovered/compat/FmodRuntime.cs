@@ -145,6 +145,7 @@ namespace RubFmod
         static GameObject host;
         static AudioListener ownListener;
         static int lastUpdateFrame = -1;
+        internal static bool BusesDirty = true;
         static bool isVita;
         static bool busDspAvailable;
         static bool dynamicBusPoolExhaustedLogged;
@@ -654,6 +655,7 @@ namespace RubFmod
 
         internal static void UpdateBuses()
         {
+            BusesDirty = false;
             for (int i = 0; i < Buses.Length; i++)
             {
                 Buses[i].SnapshotDb = Buses[i].Data.volume;
@@ -766,7 +768,8 @@ namespace RubFmod
         {
             if (Data == null || Quitting || lastUpdateFrame == Time.frameCount) return;
             lastUpdateFrame = Time.frameCount;
-            UpdateBuses();
+            if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || Snapshots.Count > 0)
+                UpdateBuses();
             double now = AudioSettings.dspTime;
             for (int i = updating.Count - 1; i >= 0; i--)
             {
