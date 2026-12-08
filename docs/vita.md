@@ -473,7 +473,53 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
 
-### Current scoreboard: all 9 boss fights + 4 key scenes (`radical` `4d56fd8` + `rubinite-radical` `77ed3ac`, 2026-12-08)
+### Batched bench #1: all 13 scenes (`radical` `e96e7fd` + `rubinite-radical` `d634a02`) + `#384`/`#103` follow-up (`radical` `c8b2724` + `rubinite-radical` `466b2ba`, 2026-12-08)
+
+Covers the merged batch after PR #101 (`radical` `#357`, `#359`, `#362`, `#366`–`#369`, `#371`–`#375`, `#377`, `#379`, `#380`, `#382`; `rubinite-radical` `#97`, `#102`), plus a follow-up pass on `radical` `c8b2724` (`#383` CanvasRenderer mesh reuse + `#384` `kMaxSpriteBatchVertices` cap fixing `#380`'s Vita LightMask regression) + `rubinite-radical` `466b2ba` (`#103` `VitaBossScriptCuts` for `EyesTreeLevel` & `WitchLevel`).
+
+Build & runtime config: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, `1,116/1,116` precompiled GXPs in `app0:shader-cache.bin`, `0` runtime shader compiles across all 33 runs, `libshacccg.suprx` never loaded, LiveArea injected), port#94 slim texture substitution pack (`2c857bd6`, ~545 MiB; `TutorialLevel` on PR #86 packed `.rvid` stills; verified on-device at boot via `radical#382`), **shipped Vita defaults** (`VitaQuality` `Low` + `960x544` RT caps, `VitaSwitchCuts` `lightmask_every=2`, `VitaScriptCuts` all ON, `VitaRenderCuts` `ShareGrass=static`, `VitaLowCuts` `glow,ambient,light-nestling`, `VitaHotScriptCuts` ON, `VitaBossScriptCuts` ON on `466b2ba`, `RUB_PERF` `fixed_step=auto(max=0.0333)` `unitask_idle=skip` `elide_locks=1`, `RADICAL_VITA_GXM_PREWARM_LPDDR_MIB=16`), `RADICAL_FIXED_DT=50`, **no** `RADICAL_LOG_SYNC`, **no** profiling for scoreboard runs, saves sandboxed via `RADICAL_TEST_CALLS`. Every scene was measured over **2 unprofiled runs** in separate processes (`0` gameplay managed exceptions; `1` benign `ObjectPooler.Start` NRE at `f11` during `RubFightBench` warp), with the exact same windows and protocol as PR #101.
+
+#### All 13 scenes (ranked slowest → fastest on `e96e7fd` + `d634a02`, with `c8b2724` + `466b2ba` follow-up)
+
+| Scene (build) | Active window (2 runs) | Wall fps (r1 / r2) | Δ vs `#101` (fps / p50) | `work_ms` p50 / p90 / p99 | `>16.7 ms` | `>33 ms` | Stalls `>50 ms` (r1 / r2, max) | Peak C / CDRAM / LPDDR (MiB) | Draws p50 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `PlagueRootLevel` (`e96e7fd+d634a02`) | `f501–935` (`n=435`), `f501–932` (`n=432`) | **28.79** (28.89 / 28.69) | **+3.48** / **-3.3 ms** | **33.5** / 38.1 / 70.1 | 100.0% | 56.2% | 5 / 9 (211 ms) | 78.3 / 39.0 / 12.6 | 68 |
+| `EyesTreeLevel` (`e96e7fd+d634a02`) | `f186–639` (`n=454`), `f180–629` (`n=450`) | **30.04** (30.20 / 29.87) | **-3.88** / +5.2 ms *(reg. #380)* | **31.1** / 38.9 / 50.6 | 100.0% | 36.8% | 8 / 5 (170 ms) | 60.4 / 49.8 / 12.5 | 83 |
+| ↳ `EyesTreeLevel` (`c8b2724+466b2ba`) | `f219–887` (`n=669`), `f206–877` (`n=672`) | **44.62** (44.52 / 44.71) | **+10.70** / **-5.3 ms** | **20.6** / 27.3 / 44.4 | 93.9% | 3.1% | 6 / 6 (150 ms) | 61.4 / 50.1 / 12.5 | 117 |
+| `BeastLevel` (`e96e7fd+d634a02`) | `f165–783` (`n=619`), `f165–781` (`n=617`) | **41.11** (41.18 / 41.03) | **-2.96** / +2.1 ms *(reg. #380*)* | **22.4** / 28.6 / 54.2 | 99.8% | 3.1% | 7 / 7 (132 ms) | 56.1 / 44.7 / 12.5 | 70 |
+| `GuardianLevel` (`e96e7fd+d634a02`) | `f177–878` (`n=702`), `f179–877` (`n=699`) | **46.60** (46.70 / 46.50) | **-1.26** / +1.9 ms *(reg. #380)* | **19.8** / 26.9 / 37.8 | 82.5% | 3.2% | 5 / 4 (146 ms) | 60.8 / 47.4 / 12.5 | 65 |
+| `TutorialLevel` *(traversal)* | `f1600–2199` (`n=600` ×2) | **50.25** (50.26 / 50.25) | **+1.14** / **-0.9 ms** | **16.5** / 33.2 / 41.5 | 22.7% | 17.4% | 4 / 4 (77 ms) | 54.3 / 57.1 / 12.1 | 172 |
+| `NestlingLevel` (`e96e7fd+d634a02`) | `f290–1076` (`n=787`), `f284–1067` (`n=784`) | **52.27** (52.39 / 52.16) | **+9.46** / **-3.9 ms** | **17.7** / 23.8 / 30.9 | 69.2% | 0.8% | 1 / 1 (112 ms) | 54.3 / 39.1 / 12.5 | 74 |
+| `MasterLevel` (`e96e7fd+d634a02`) | `f1343–2139` (`n=797`), `f1343–2149` (`n=807`) | **53.33** (53.04 / 53.62) | **+0.40** / +0.1 ms | **16.5** / 21.9 / 46.1 | 25.4% | 4.8% | 5 / 8 (248 ms) | 57.7 / **80.0** / **28.7** | 68 |
+| `WitchLevel` (`e96e7fd+d634a02`) | `f278–1104` (`n=827`), `f277–1079` (`n=803`) | **54.23** (55.03 / 53.43) | **+18.14** / **-8.3 ms** | **16.8** / 21.2 / 33.4 | 51.5% | 1.5% | 2 / 2 (146 ms) | 62.4 / **75.0** / 12.5 | 108 |
+| ↳ `WitchLevel` (`c8b2724+466b2ba`) | `f282–1093` (`n=812`), `f282–1107` (`n=826`) | **54.50** (54.04 / 54.97) | **+18.41** / **-8.4 ms** | **16.7** / 21.3 / 33.2 | 48.5% | 2.0% | 3 / 2 (144 ms) | 63.6 / **75.1** / 12.5 | 102 |
+| `GhostLevel` (`e96e7fd+d634a02`) | `f1250–2106` (`n=857`), `f1249–2107` (`n=859`) | **57.08** (57.01 / 57.14) | **+1.96** / 0.0 ms | **16.4** / 19.2 / 33.3 | 31.4% | 2.2% | 2 / 1 (64 ms) | 69.2 / 68.8 / 12.5 | 56 |
+| `QueenLevel` (`e96e7fd+d634a02`) | `f910–1784` (`n=875`), `f910–1782` (`n=873`) | **58.16** (58.22 / 58.09) | **+2.25** / 0.0 ms | **16.4** / 16.9 / 33.2 | 13.4% | 3.0% | 0 / 1 (52 ms) | 52.5 / 58.2 / 12.5 | 47 |
+| `Map` (`e96e7fd+d634a02`) | `f1600–2199` (`n=600` ×2) | **58.17** (58.28 / 58.07) | -0.42 / 0.0 ms | **16.5** / 16.5 / 24.6 | 2.2% | 0.7% | 4 / 4 (365 ms) | 51.5 / 53.3 / 12.5 | 27 |
+| `NamelessChurch` (`e96e7fd+d634a02`) | `f283–1166` (`n=884`), `f284–1167` (`n=884`) | **58.81** (58.81 / 58.81) | **+8.63** / **-2.1 ms** | **16.4** / 16.6 / 23.0 | 7.1% | 0.2% | 1 / 1 (197 ms) | 60.0 / 38.1 / 12.5 | 94 |
+| `TitleMenu` (`e96e7fd+d634a02`) | `f750–1199` (`n=450` ×2) | **60.59** (60.59 / 60.58) | 0.00 / 0.0 ms | **16.5** / 16.5 / 16.6 | 0.4% | 0.0% | 0 / 0 (17 ms) | 47.5 / 35.7 / 10.3 | 44 |
+
+*\* Regressions & memory notes:*
+- **LightMask batching regression (`radical#380`) fixed in `radical#384`:** On `e96e7fd`, `EyesTreeLevel` (-3.88 fps), `BeastLevel` (-2.96 fps), and `GuardianLevel` (-1.26 fps) regressed from CPU-transform batching of high-vertex `LightMaskCamera` sprites. On `c8b2724` + `466b2ba`, `EyesTreeLevel` jumped **+14.58 fps** (`30.04 → 44.62 fps`, `+10.70` vs `#101`), and even a **profiled** `BeastLevel` run on `c8b2724` hit **46.08 fps** (exceeding `e96e7fd`'s unprofiled `41.11 fps`).
+- **Stalls vs CDRAM (`radical#369` scene prewarm):** Mid-fight `>50 ms` stalls dropped sharply everywhere (`PlagueRoot` max `556 → 211 ms`, `EyesTree` `440 → 150 ms`, `Witch` `427 → 144 ms`, `Ghost` `443 → 64 ms`, `Queen` `1,974 → 52 ms`, `Tutorial` `172 → 77 ms`; `0.00 ms` GC stop max in all active windows), while peak CDRAM rose across all scenes — reaching **`75.0 MiB`** in `WitchLevel` and **`80.0 MiB`** CDRAM + **`28.7 MiB`** LPDDR spill in `MasterLevel` (worth watching against the Vita's CDRAM ceiling).
+- **`Map`:** `-0.42 fps` vs `#101` (`58.59 → 58.17 fps`) from a slightly higher `f1924` stall (`300 → 365 ms`); steady `p50`/`p90` remain `16.5 / 16.5 ms` (`gpu_wait` `11.7 ms`).
+
+#### Top 8 self-time zones on the slowest bosses (`RADICAL_PROFILE=1`, 1 run each, steady frames `≤100 ms`)
+
+| Rank | `PlagueRootLevel` (`e96e7fd+d634a02`, `f501–935`, `n=134`, avg `42.2 ms`) | `EyesTreeLevel` (`c8b2724+466b2ba`, `f184–705`, `n=92`, avg `32.9 ms`) | `BeastLevel` (`c8b2724+466b2ba`, `f167–859`, `n=115`, avg `30.2 ms`, `46.1 fps` prof) |
+|---:|---|---|---|
+| 1 | `render: scene_sprites` — **5.50 ms/f** (`7.7` c/f) | `render: scene_sprites` — **3.04 ms/f** (`5.7` c/f) | `render: scene_sprites` — **2.32 ms/f** (`5.5` c/f) |
+| 2 | `physics2d: trigger_pairs` — **2.10 ms/f** | `render: cull_and_sort` — **2.70 ms/f** (`3.8` c/f) | `render: cull_and_sort` — **1.95 ms/f** (`4.2` c/f) |
+| 3 | `anim: animators` — **2.03 ms/f** (`2.09` tot) | `render: overlay_canvases` — **1.39 ms/f** | `script: VitaLowCuts/LowCutsRunner.Update` — **1.82 ms/f** (`4.12` tot) |
+| 4 | `render: scene_particles` — **1.50 ms/f** | `anim: animators` — **1.38 ms/f** (`2.30` tot) | `io: read` — **1.71 ms/f** (`0.1` c/f) |
+| 5 | `render: prepare_canvases` — **1.48 ms/f** (`2.86` tot) | `io: read` — **1.04 ms/f** (`0.2` c/f) | `render: overlay_canvases` — **1.36 ms/f** |
+| 6 | `render: overlay_canvases` — **1.47 ms/f** | `player: Update dispatch` — **0.87 ms/f** (`10.49` tot) | `anim: animators` — **1.24 ms/f** (`2.79` tot) |
+| 7 | `render: cull_and_sort` — **1.40 ms/f** | `script: VitaLowCuts/LowCutsRunner.Update` — **0.83 ms/f** (`1.94` tot) | `physics2d: fixed_update` — **0.94 ms/f** (`5.43` tot) |
+| 8 | `player: Update dispatch` — **1.37 ms/f** (`10.39` tot) | `render: scene_particles` — **0.83 ms/f** (`player: render` `0.81`, `trigger_pairs` `0.81`) | `Component::GetComponentFastPath` — **0.88 ms/f** (`350.6` c/f) |
+
+*(New actionable hot spot exposed by per-script profiling: `RubCompat.VitaLowCuts/LowCutsRunner.Update` takes **1.82 ms/f** self / `4.12 ms/f` total in `BeastLevel` and **0.83 ms/f** self / `1.94 ms/f` total in `EyesTreeLevel`.)*
+
+### PR #101 baseline: all 9 boss fights + 4 key scenes (`radical` `4d56fd8` + `rubinite-radical` `77ed3ac`, 2026-12-08)
 
 Build & runtime config: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, `1,116/1,116` precompiled GXPs in `app0:shader-cache.bin`, `0` runtime shader compiles across all runs, `libshacccg.suprx` never loaded, LiveArea injected), port#94 slim texture substitution pack (`2c857bd6`, ~545 MiB; `TutorialLevel` on PR #86 packed `.rvid` stills), **shipped Vita defaults** (`VitaQuality` `Low` + `960x544` RT caps, `VitaSwitchCuts` all ON with `lightmask_every=2`, `VitaScriptCuts` all ON, `VitaRenderCuts` `ShareGrass=static`, `VitaLowCuts` `glow,ambient,light-nestling`, `RUB_PERF` `fixed_step=auto(max=0.0333)` `unitask_idle=skip` `elide_locks=1`, `RADICAL_VITA_GXM_PREWARM_LPDDR_MIB=16`), `RADICAL_FIXED_DT=50`, **no** `RADICAL_LOG_SYNC`, **no** profiling, saves sandboxed via `RADICAL_TEST_CALLS`. Every scene was measured over **2 unprofiled runs** in separate processes (`26` runs total, `0` gameplay managed exceptions; `1` benign `ObjectPooler.Start` NRE at `f11` during `RubFightBench` warp). Wall fps is `RUB_PERF_SEG` real `Stopwatch` fps (15 s active segment after 3 s warmup) for the 9 bosses and `NamelessChurch`, and `1000 / mean(work_ms + host_ms)` for `TutorialLevel`, `Map`, and `TitleMenu`.
 
