@@ -276,6 +276,27 @@ class LiveAreaComposeAndFetchTest(unittest.TestCase):
             self.assertEqual(sfo, {"TITLE_ID": "RUBI00001", "TITLE": "Rubinite", "STITLE": "Rubinite"})
             extracted = {p: zf.read(p) for p in digests}
             self.assertEqual(len(livearea.validate_livearea(extracted)), 5)
+            for rel in digests:
+                zi = zf.getinfo(rel)
+                self.assertEqual(zi.create_system, 3, rel)
+                self.assertEqual(zi.external_attr, 0o100644 << 16, rel)
+
+        # Non-palettised PNG or wrong size must fail pack_vpk_livearea instead of shipping blank art.
+        bad_dir = self.tmp / "bad-livearea"
+        shutil.copytree(out_dir, bad_dir)
+        rgb_buf = io.BytesIO()
+        Image.new("RGB", (840, 500), (10, 20, 30)).save(rgb_buf, format="PNG")
+        (bad_dir / "bg0.png").write_bytes(rgb_buf.getvalue())
+        with self.assertRaisesRegex(ValueError, "color_type"):
+            livearea.pack_vpk_livearea(vpk_in, bad_dir, out_vpk=self.tmp / "bad1.vpk")
+
+        shutil.rmtree(bad_dir)
+        shutil.copytree(out_dir, bad_dir)
+        (bad_dir / "icon0.png").write_bytes(
+            livearea.encode_png(livearea.indexed_png(Image.new("RGB", (64, 64), (10, 20, 30))))
+        )
+        with self.assertRaisesRegex(ValueError, "128x128"):
+            livearea.pack_vpk_livearea(vpk_in, bad_dir, out_vpk=self.tmp / "bad2.vpk")
 
 
 if __name__ == "__main__":
