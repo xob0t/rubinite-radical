@@ -32,7 +32,7 @@ static class VitaLowCutsUnitDriver
 
     static int Main()
     {
-        // 1. PC default is OFF with zero hooks/runner; Vita default is glow,ambient,light-nestling (particles/shadows/cosmetic/ui/aim/grass opt-in).
+        // 1. PC default is OFF with zero hooks/runner; Vita default is glow,ambient,light-nestling,aim-ui (particles/shadows/cosmetic/ui/aim/grass opt-in).
         string pcDef = VitaLowCuts.ResolveDefaultPreset(false, null);
         Assert(pcDef == "off", "PC default must be off, got " + pcDef);
         VitaLowCuts.PresetConfig pcCfg;
@@ -54,7 +54,8 @@ static class VitaLowCutsUnitDriver
         Assert(!vitaCfg.Particles, "Vita default must keep particles opt-in");
         Assert(!vitaCfg.MaskCams, "Vita default must keep shadows/masks opt-in");
         Assert(!vitaCfg.Ui, "Vita default must NOT fold UICamera");
-        Assert(!vitaCfg.Aim, "Vita default must NOT disable AimingEffectCore");
+        Assert(!vitaCfg.Aim, "Vita default must NOT fully disable AimingEffectCore without overlay");
+        Assert(vitaCfg.AimUi, "Vita default must enable aim-ui UICamera overlay");
         Assert(!vitaCfg.Grass, "Vita default must NOT hide grass (ShareGrass owns grass)");
         Assert(VitaLowCuts.NeedsHook(vitaCfg, null, null), "Vita default needs hook");
 
@@ -76,7 +77,9 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("0", out cfg) && cfg.PartsText == "off" && cfg.Light == "game" && !VitaLowCuts.NeedsHook(cfg, null, null), "0 -> off");
         Assert(VitaLowCuts.TryParsePreset("false", out cfg) && cfg.PartsText == "off", "false -> off");
         Assert(VitaLowCuts.TryParsePreset("game", out cfg) && cfg.PartsText == "off", "game -> off");
-        Assert(VitaLowCuts.TryParsePreset("1", out cfg) && cfg.Light == "flat-nestling" && cfg.Glow && cfg.Ambient && !cfg.Particles && !cfg.MaskCams && !cfg.Ui && !cfg.Aim && !cfg.Grass, "1 -> on (new Vita default)");
+        Assert(VitaLowCuts.TryParsePreset("1", out cfg) && cfg.Light == "flat-nestling" && cfg.Glow && cfg.Ambient && cfg.AimUi && !cfg.Particles && !cfg.MaskCams && !cfg.Ui && !cfg.Aim && !cfg.Grass, "1 -> on (new Vita default)");
+        Assert(VitaLowCuts.TryParsePreset("aim-ui", out cfg) && cfg.AimUi && !cfg.Aim && cfg.Light == "game", "explicit aim-ui");
+        Assert(VitaLowCuts.TryParsePreset("aim", out cfg) && cfg.Aim && !cfg.AimUi && cfg.Light == "game", "explicit aim");
         Assert(VitaLowCuts.TryParsePreset("glow,ambient", out cfg) && cfg.Glow && cfg.Ambient && cfg.Light == "game" && !cfg.Particles && !cfg.MaskCams, "explicit glow,ambient overrides Nestling light-flat OFF");
         Assert(VitaLowCuts.TryParsePreset("light-nestling", out cfg) && cfg.Light == "flat-nestling" && !cfg.Glow && !cfg.Ambient, "explicit light-nestling");
         Assert(VitaLowCuts.TryParsePreset("nestling-light-flat", out cfg) && cfg.Light == "flat-nestling", "alias nestling-light-flat");
@@ -182,9 +185,12 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.CanSkipParticleEarly("Scene_Particle_DustInAir", false, false),
             "Neither ambient nor particles enabled skips all particles early");
 
-        // Vita default in Beast/EyesTree (effLight=game): no camera maintenance, no periodic recheck, runner parks idle.
-        Assert(!VitaLowCuts.NeedsCameraMaintenance(vitaCfg, "game"), "Vita default in Beast/EyesTree needs no camera maintenance");
-        Assert(!VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "game", false, false), "Beast/EyesTree needs no periodic camera recheck");
+        // Vita default in Beast/EyesTree (effLight=game): aim-ui needs camera maintenance until AimingEffectCore is tracked, then parks idle.
+        Assert(VitaLowCuts.NeedsCameraMaintenance(vitaCfg, "game"), "Vita default with aim-ui needs camera maintenance");
+        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "game", false, false, false),
+            "Vita default with aim-ui rechecks until AimingEffectCore cameras are tracked");
+        Assert(!VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "game", false, false, true),
+            "Vita default with aim-ui stops periodic camera recheck once AimingEffectCore cameras are tracked");
         Assert(!VitaLowCuts.ShouldKeepRunnerEnabled(false, false, false, false, false, false, false),
             "Steady-state Beast/EyesTree must park LowCutsRunner disabled");
         Assert(VitaLowCuts.ShouldKeepRunnerEnabled(true, false, false, false, false, false, false),
@@ -192,13 +198,13 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, true, false, false, false, false, false),
             "Active incremental scan keeps runner enabled");
 
-        // Vita default in NestlingLevel (effLight=flat): needs camera maintenance; rechecks until flat mask + light cam found, then parks.
+        // Vita default in NestlingLevel (effLight=flat): needs camera maintenance; rechecks until flat mask + light cam + aim cam found, then parks.
         Assert(VitaLowCuts.NeedsCameraMaintenance(vitaCfg, "flat"), "NestlingLevel needs camera maintenance");
-        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", false, false), "NestlingLevel rechecks before cameras found");
-        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", true, false), "NestlingLevel rechecks until LightMaskCamera found");
-        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", false, true), "NestlingLevel rechecks until AmplifyColor_Dark found");
-        Assert(!VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", true, true),
-            "NestlingLevel stops periodic camera recheck once both flat mask and LightMaskCamera are tracked");
+        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", false, false, true), "NestlingLevel rechecks before cameras found");
+        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", true, false, true), "NestlingLevel rechecks until LightMaskCamera found");
+        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", false, true, true), "NestlingLevel rechecks until AmplifyColor_Dark found");
+        Assert(!VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", true, true, true),
+            "NestlingLevel stops periodic camera recheck once flat mask, LightMaskCamera, and aim cameras are tracked");
         Assert(!VitaLowCuts.ShouldKeepRunnerEnabled(false, false, false, false, false, true, true),
             "Steady-state NestlingLevel with PostLateUpdate hooked parks LowCutsRunner disabled");
         Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, false, false, false, false, true, false),

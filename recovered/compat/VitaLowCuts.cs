@@ -8,12 +8,13 @@
 // PC defaults are all OFF (zero hooks, zero tracking, zero runner).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling); PC: "off"
+//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui); PC: "off"
 //                                            Independently switchable parts:
 //                                              glow, ambient,
 //                                              light-nestling (flat LUT + LightMask off in NestlingLevel only),
+//                                              aim-ui (replace AimingEffectCore MaskCamera + AmplifyColor with UICamera overlay),
 //                                              light-flat / lighting-flat / lighting (opt-in global flat LUT + LightMask off),
-//                                              light-off (opt-in global), ui / ui-fold (opt-in), aim (opt-in),
+//                                              light-off (opt-in global), ui / ui-fold (opt-in), aim (opt-in full-off),
 //                                              masks / shadows (opt-in), particles (opt-in), grass (opt-in),
 //                                              one-camera, one-camera-flat
 //   RUBINITE_LOW_FLAT      = 0..1            Flat darkness LUT mask share for light-flat (default 0.5)
@@ -126,6 +127,22 @@ namespace RubCompat
         }
         static readonly List<FlatMask> s_FlatMasks = new List<FlatMask>();
         static Texture2D s_FlatTexture;
+
+        // Focus Aiming UICamera overlay (replaces AimingEffectCore MaskCamera + AmplifyColor LUT blend).
+        const float AimUiMaxAlpha = 0.82f;
+        const int AimUiSortingOrder = -1000;
+        static Texture2D s_AimUiTexture;
+        static Sprite s_AimUiEdgeSprite;
+        static Sprite s_AimUiFillSprite;
+        static AimingMaskAnimator s_AimMaskAnim;
+        static SpriteRenderer s_AimSrcLeft;
+        static SpriteRenderer s_AimSrcRight;
+        static SpriteRenderer s_AimUiLeftEdge;
+        static SpriteRenderer s_AimUiLeftFill;
+        static SpriteRenderer s_AimUiRightEdge;
+        static SpriteRenderer s_AimUiRightFill;
+        static float s_AimUiLastAlphaL = -1f;
+        static float s_AimUiLastAlphaR = -1f;
 
         sealed class CutPs
         {
@@ -252,6 +269,13 @@ namespace RubCompat
             return false;
         }
 
+        static bool HasAimGateCamera()
+        {
+            for (int i = 0; i < s_OffCameras.Count; i++)
+                if (s_OffCameras[i].IsAimGate && s_OffCameras[i].Cam != null) return true;
+            return false;
+        }
+
         static void RefreshCameraKeepWork()
         {
             s_HasCameraKeepWork = s_OffCameras.Count > 0 || s_UiFolds.Count > 0 || s_PoisonCameras.Count > 0;
@@ -267,7 +291,7 @@ namespace RubCompat
                 effLight = effLightOverride != null ? effLightOverride : EffectiveLightMode(null);
 
             bool needPeriodic = active && NeedsPeriodicCameraRecheck(
-                s_Config, effLight, s_FlatMasks.Count > 0, HasOffLightCamera());
+                s_Config, effLight, s_FlatMasks.Count > 0, HasOffLightCamera(), HasAimGateCamera());
             if (needPeriodic)
             {
                 if (s_NextCameraCheckFrame == int.MaxValue)
@@ -608,6 +632,17 @@ namespace RubCompat
             }
             for (int i = s_MaskTargets.Count - 1; i >= 0; i--)
                 if (s_MaskTargets[i] == null) s_MaskTargets.RemoveAt(i);
+            if (s_AimMaskAnim == null)
+            {
+                s_AimSrcLeft = null;
+                s_AimSrcRight = null;
+                s_AimUiLeftEdge = null;
+                s_AimUiLeftFill = null;
+                s_AimUiRightEdge = null;
+                s_AimUiRightFill = null;
+                s_AimUiLastAlphaL = -1f;
+                s_AimUiLastAlphaR = -1f;
+            }
             RefreshCameraKeepWork();
         }
 
@@ -1032,7 +1067,7 @@ namespace RubCompat
                 if (parent != "TransitionObj" && !parent.StartsWith("AimingEffectCore", StringComparison.Ordinal))
                     KeepCameraOff(c, false, true);
             }
-            else if (s_Config.Aim && (cname == "MaskCamera" || cname == "AmplifyColor"))
+            else if ((s_Config.Aim || s_Config.AimUi) && (cname == "MaskCamera" || cname == "AmplifyColor"))
             {
                 Transform pt = c.transform.parent;
                 if (pt != null && pt.name.StartsWith("AimingEffectCore", StringComparison.Ordinal))
@@ -1106,21 +1141,209 @@ namespace RubCompat
             }
         }
 
+        static bool IsAimUiActive()
+        {
+            return !s_Suspended && !s_Config.Aim && s_Config.AimUi;
+        }
+
+        static bool IsGameOverEffectActive()
+        {
+            ApplicationCore app = PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance;
+            GamePlayCore gpc = app != null ? app.GamePlayCore : null;
+            GameOverEffect goe = gpc != null ? gpc.gameOverEnd : null;
+            if (goe == null) return false;
+            if (goe.isInEffect) return true;
+            if (goe.mask != null && goe.mask.gameObject.activeInHierarchy) return true;
+            if (goe.mask_Round != null && goe.mask_Round.gameObject.activeInHierarchy) return true;
+            return false;
+        }
+
+        static void EnsureAimUiAssets()
+        {
+            if (s_AimUiTexture != null && s_AimUiEdgeSprite != null && s_AimUiFillSprite != null) return;
+            const int W = 64;
+            const int H = 4;
+            s_AimUiTexture = new Texture2D(W, H, TextureFormat.RGBA32, false);
+            s_AimUiTexture.wrapMode = TextureWrapMode.Clamp;
+            s_AimUiTexture.filterMode = FilterMode.Bilinear;
+            s_AimUiTexture.name = "RubAimUiMask";
+            Color[] pixels = new Color[W * H];
+            // Matches AimingEffect_Mask_RGBchannel_0 (rect 0..1024 of 2048): solid dark for u <= 0.88,
+            // smooth feather over 0.88..0.945, transparent corridor for u >= 0.945.
+            for (int x = 0; x < W; x++)
+            {
+                float u = (float)x / (float)(W - 1);
+                float a;
+                if (u <= 0.88f) a = 1f;
+                else if (u >= 0.945f) a = 0f;
+                else
+                {
+                    float t = (u - 0.88f) / (0.945f - 0.88f);
+                    a = 1f - (t * t * (3f - 2f * t));
+                }
+                Color c = new Color(1f, 1f, 1f, a);
+                for (int y = 0; y < H; y++) pixels[y * W + x] = c;
+            }
+            s_AimUiTexture.SetPixels(pixels);
+            s_AimUiTexture.Apply(false, true);
+            // Edge sprite covers 10.24 world units horizontally (64 / 6.25); child scales Y by 32 -> 20.48 units.
+            s_AimUiEdgeSprite = Sprite.Create(s_AimUiTexture, new Rect(0f, 0f, W, H), new Vector2(0.5f, 0.5f), (float)W / 10.24f);
+            s_AimUiEdgeSprite.name = "RubAimUiEdge";
+            // Fill sprite reuses opaque pixels (0..4, 0..4) of the SAME texture so all 4 quads batch into 1 draw call.
+            s_AimUiFillSprite = Sprite.Create(s_AimUiTexture, new Rect(0f, 0f, 4f, 4f), new Vector2(0.5f, 0.5f), 4f);
+            s_AimUiFillSprite.name = "RubAimUiFill";
+        }
+
+        static SpriteRenderer GetOrCreateAimUiChild(Transform parent, string name, Sprite sprite, Vector3 localPos, Vector3 localScale)
+        {
+            Transform existing = parent.Find(name);
+            GameObject go = existing != null ? existing.gameObject : new GameObject(name);
+            if (existing == null)
+            {
+                go.transform.SetParent(parent, false);
+                go.transform.localPosition = localPos;
+                go.transform.localRotation = Quaternion.identity;
+                go.transform.localScale = localScale;
+            }
+            go.layer = 5; // UI layer (rendered by Main Camera/UICamera)
+            SpriteRenderer sr = go.GetComponent<SpriteRenderer>();
+            if (sr == null) sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = sprite;
+            sr.sortingLayerID = 0;
+            sr.sortingOrder = AimUiSortingOrder;
+            sr.color = new Color(0.02f, 0.02f, 0.03f, 0f);
+            sr.enabled = false;
+            return sr;
+        }
+
+        static bool EnsureAimUiOverlay(PlayerCore player)
+        {
+            if (s_AimMaskAnim != null &&
+                s_AimUiLeftEdge != null && s_AimUiLeftFill != null &&
+                s_AimUiRightEdge != null && s_AimUiRightFill != null)
+                return true;
+            if (player == null) return false;
+            AimingMaskAnimator ama = player.GetComponentInChildren<AimingMaskAnimator>(true);
+            if (ama == null || ama.maskLeft == null || ama.maskRight == null) return false;
+            EnsureAimUiAssets();
+            s_AimMaskAnim = ama;
+            s_AimSrcLeft = ama.maskLeft.GetComponent<SpriteRenderer>();
+            s_AimSrcRight = ama.maskRight.GetComponent<SpriteRenderer>();
+            Vector3 edgeScale = new Vector3(1f, 32f, 1f);
+            Vector3 fillPos = new Vector3(-13.05f, 0f, 0f);
+            Vector3 fillScale = new Vector3(15.86f, 20.54f, 1f);
+            s_AimUiLeftEdge = GetOrCreateAimUiChild(ama.maskLeft, "RubAimUiEdge", s_AimUiEdgeSprite, Vector3.zero, edgeScale);
+            s_AimUiLeftFill = GetOrCreateAimUiChild(ama.maskLeft, "RubAimUiFill", s_AimUiFillSprite, fillPos, fillScale);
+            s_AimUiRightEdge = GetOrCreateAimUiChild(ama.maskRight, "RubAimUiEdge", s_AimUiEdgeSprite, Vector3.zero, edgeScale);
+            s_AimUiRightFill = GetOrCreateAimUiChild(ama.maskRight, "RubAimUiFill", s_AimUiFillSprite, fillPos, fillScale);
+            s_AimUiLastAlphaL = -1f;
+            s_AimUiLastAlphaR = -1f;
+            return true;
+        }
+
+        static void SetAimUiPair(SpriteRenderer edge, SpriteRenderer fill, float alpha, ref float lastAlpha)
+        {
+            if (edge == null || fill == null) return;
+            if (Mathf.Abs(alpha - lastAlpha) <= 0.002f) return;
+            lastAlpha = alpha;
+            bool show = alpha > 0.002f;
+            if (show)
+            {
+                Color c = new Color(0.02f, 0.02f, 0.03f, alpha);
+                edge.color = c;
+                fill.color = c;
+            }
+            if (edge.enabled != show) edge.enabled = show;
+            if (fill.enabled != show) fill.enabled = show;
+        }
+
+        static void HideAimUiOverlay()
+        {
+            SetAimUiPair(s_AimUiLeftEdge, s_AimUiLeftFill, 0f, ref s_AimUiLastAlphaL);
+            SetAimUiPair(s_AimUiRightEdge, s_AimUiRightFill, 0f, ref s_AimUiLastAlphaR);
+        }
+
+        static void DestroyAimUiOverlay()
+        {
+            if (s_AimUiLeftEdge != null) UnityEngine.Object.Destroy(s_AimUiLeftEdge.gameObject);
+            if (s_AimUiLeftFill != null) UnityEngine.Object.Destroy(s_AimUiLeftFill.gameObject);
+            if (s_AimUiRightEdge != null) UnityEngine.Object.Destroy(s_AimUiRightEdge.gameObject);
+            if (s_AimUiRightFill != null) UnityEngine.Object.Destroy(s_AimUiRightFill.gameObject);
+            s_AimMaskAnim = null;
+            s_AimSrcLeft = null;
+            s_AimSrcRight = null;
+            s_AimUiLeftEdge = null;
+            s_AimUiLeftFill = null;
+            s_AimUiRightEdge = null;
+            s_AimUiRightFill = null;
+            s_AimUiLastAlphaL = -1f;
+            s_AimUiLastAlphaR = -1f;
+        }
+
+        static void UpdateAimUiOverlay(bool gameOverActive)
+        {
+            if (gameOverActive)
+            {
+                HideAimUiOverlay();
+                return;
+            }
+            ApplicationCore app = PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance;
+            GamePlayCore gpc = app != null ? app.GamePlayCore : null;
+            PlayerCore player = gpc != null ? gpc.player : null;
+            AimingAction act = player != null ? player.aimingAction : null;
+            bool aiming = act != null && act.aim != null && act.aim.activeInHierarchy;
+            if (!aiming)
+            {
+                if (s_AimUiLastAlphaL > 0f || s_AimUiLastAlphaR > 0f) HideAimUiOverlay();
+                return;
+            }
+            if (!EnsureAimUiOverlay(player)) return;
+            float aL = (s_AimSrcLeft != null && s_AimSrcLeft.gameObject.activeInHierarchy)
+                ? Mathf.Clamp01(s_AimSrcLeft.color.a * AimUiMaxAlpha) : 0f;
+            float aR = (s_AimSrcRight != null && s_AimSrcRight.gameObject.activeInHierarchy)
+                ? Mathf.Clamp01(s_AimSrcRight.color.a * AimUiMaxAlpha) : 0f;
+            SetAimUiPair(s_AimUiLeftEdge, s_AimUiLeftFill, aL, ref s_AimUiLastAlphaL);
+            SetAimUiPair(s_AimUiRightEdge, s_AimUiRightFill, aR, ref s_AimUiLastAlphaR);
+        }
+
         static void KeepCameras()
         {
             if (s_Suspended || !s_HasCameraKeepWork) return;
             bool removed = false;
+            bool aimUi = IsAimUiActive();
+            bool gameOverChecked = false;
+            bool gameOver = false;
+            bool aimCamActive = false;
             for (int i = s_OffCameras.Count - 1; i >= 0; i--)
             {
-                Camera c = s_OffCameras[i].Cam;
+                TrackedCamera tc = s_OffCameras[i];
+                Camera c = tc.Cam;
                 if (c == null)
                 {
-                    s_OffCameraIds.Remove(s_OffCameras[i].Id);
+                    s_OffCameraIds.Remove(tc.Id);
                     s_OffCameras.RemoveAt(i);
                     removed = true;
                 }
+                else if (tc.IsAimGate && aimUi)
+                {
+                    if (c.enabled)
+                    {
+                        if (!gameOverChecked)
+                        {
+                            gameOver = IsGameOverEffectActive();
+                            gameOverChecked = true;
+                        }
+                        if (!gameOver)
+                        {
+                            c.enabled = false;
+                            aimCamActive = true;
+                        }
+                    }
+                }
                 else if (c.enabled) c.enabled = false;
             }
+            if (aimUi && (aimCamActive || s_AimUiLastAlphaL > 0f || s_AimUiLastAlphaR > 0f))
+                UpdateAimUiOverlay(gameOver);
             for (int i = s_UiFolds.Count - 1; i >= 0; i--)
             {
                 UiFold f = s_UiFolds[i];
@@ -1225,6 +1448,7 @@ namespace RubCompat
             s_StoppedPsIds.Clear();
 
             s_MaskTargets.Clear();
+            DestroyAimUiOverlay();
             ClearScanState();
             RefreshCameraKeepWork();
         }
