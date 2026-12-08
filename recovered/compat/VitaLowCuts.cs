@@ -3,21 +3,23 @@
 //   - tools/downgrade/compat/Low.cs   (independently switchable parts: lighting-flat, ui-fold, aim, shadows/masks, glow, ambient, particles, grass)
 //   - tools/downgrade/compat/Perf8.cs (ParkCosmeticScripts: EyeMoveController, MoveOnWaterFX)
 //
-// Visual-only cuts: actors, attacks, hazards and their telegraphs, hit effects, game lighting (LightMaskCamera),
-// grass (owned by ShareGrass), FocusAiming cue, HUD/UICamera grading, and TitleMenu stay untouched by default.
+// Visual-only cuts: actors, attacks, hazards and their telegraphs, hit effects, grass (owned by ShareGrass),
+// FocusAiming cue, HUD/UICamera grading, TitleMenu, and game lighting outside NestlingLevel stay untouched by default.
 // PC defaults are all OFF (zero hooks, zero tracking, zero runner).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= shadows,glow,ambient,particles); PC: "off"
+//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling); PC: "off"
 //                                            Independently switchable parts:
-//                                              light-flat / lighting-flat / lighting (opt-in flat LUT + LightMask off),
-//                                              light-off, ui / ui-fold (opt-in), aim (opt-in),
-//                                              masks / shadows, glow, ambient, particles, grass (opt-in),
+//                                              glow, ambient,
+//                                              light-nestling (flat LUT + LightMask off in NestlingLevel only),
+//                                              light-flat / lighting-flat / lighting (opt-in global flat LUT + LightMask off),
+//                                              light-off (opt-in global), ui / ui-fold (opt-in), aim (opt-in),
+//                                              masks / shadows (opt-in), particles (opt-in), grass (opt-in),
 //                                              one-camera, one-camera-flat
 //   RUBINITE_LOW_FLAT      = 0..1            Flat darkness LUT mask share for light-flat (default 0.5)
 //   RUBINITE_LOW_SHARE     = 0.05..1         Particle max/emission multiplier for decorative allowlist (default 0.5)
 //   RUBINITE_LOW_DUMP_GLOW = 1|0             Log full hierarchy path of every hidden glow renderer (default 0)
-//   RUBINITE_COSMETIC_OFF  = 1|0             Park purely cosmetic EyeMoveController / MoveOnWaterFX (Vita 1, PC 0)
+//   RUBINITE_COSMETIC_OFF  = 1|0             Park purely cosmetic EyeMoveController / MoveOnWaterFX (opt-in; default 0)
 //   RUBINITE_LOW_AB        = <mode>:<secs>   Optional in-session A-B-B-A toggler (all, low, cosmetic, or part list; default 10s/seg)
 //   RUBINITE_LOW_WARP      = <SceneName>     Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
 
@@ -82,6 +84,7 @@ namespace RubCompat
         {
             public Behaviour Behaviour;
             public int Id;
+            public bool IsLight;
         }
         static readonly List<TrackedRenderer> s_OffRenderers = new List<TrackedRenderer>();
         static readonly HashSet<int> s_OffRendererIds = new HashSet<int>();
@@ -94,6 +97,7 @@ namespace RubCompat
             public int Id;
             public bool WasEnabled;
             public bool IsAimGate;
+            public bool IsLightCam;
         }
         static readonly List<TrackedCamera> s_OffCameras = new List<TrackedCamera>();
         static readonly HashSet<int> s_OffCameraIds = new HashSet<int>();
@@ -190,12 +194,114 @@ namespace RubCompat
             return true;
         }
 
-        static void SyncSwitchThrottleFlags()
+        static string CurrentSceneName()
+        {
+            string active = SceneManager.GetActiveScene().name ?? "";
+            if (!string.IsNullOrEmpty(active) &&
+                !string.Equals(active, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return active;
+            for (int i = SceneManager.sceneCount - 1; i >= 0; i--)
+            {
+                Scene sc = SceneManager.GetSceneAt(i);
+                if (!sc.IsValid() || !sc.isLoaded) continue;
+                string n = sc.name ?? "";
+                if (!string.IsNullOrEmpty(n) &&
+                    !string.Equals(n, "SceneTransition", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(n, "GameStartup", StringComparison.OrdinalIgnoreCase))
+                    return n;
+            }
+            return active;
+        }
+
+        static string EffectiveLightMode(string sceneOverride)
+        {
+            string sc = !string.IsNullOrEmpty(sceneOverride) ? sceneOverride : CurrentSceneName();
+            return ResolveEffectiveLightMode(s_Config.Light, sc, s_Suspended);
+        }
+
+        static void SyncSwitchThrottleFlags(string sceneOverride)
         {
             bool active = s_Config.PartsText != "off" && !s_Suspended;
-            VitaSwitchCuts.LowForceLightMaskOff = active && s_Config.Light != "game";
+            string effLight = active ? EffectiveLightMode(sceneOverride) : "game";
+            VitaSwitchCuts.LowForceLightMaskOff = active && effLight != "game";
             VitaSwitchCuts.LowDisableShadowMasks = active && s_Config.MaskCams;
             VitaSwitchCuts.LowPoisonMaskEvery = (active && s_Config.MaskCams) ? PoisonEvery : 0;
+        }
+
+        static void RevertLightState()
+        {
+            VitaSwitchCuts.LowForceLightMaskOff = false;
+
+            for (int i = 0; i < s_FlatMasks.Count; i++)
+                if (s_FlatMasks[i].Effect != null) s_FlatMasks[i].Effect.MaskTexture = s_FlatMasks[i].OriginalTexture;
+            s_FlatMasks.Clear();
+
+            for (int i = s_OffCameras.Count - 1; i >= 0; i--)
+            {
+                TrackedCamera tc = s_OffCameras[i];
+                if (!tc.IsLightCam) continue;
+                if (tc.Cam != null && tc.WasEnabled)
+                    tc.Cam.enabled = true;
+                s_OffCameraIds.Remove(tc.Id);
+                s_OffCameras.RemoveAt(i);
+            }
+
+            for (int i = s_OffBehaviours.Count - 1; i >= 0; i--)
+            {
+                TrackedBehaviour tb = s_OffBehaviours[i];
+                if (!tb.IsLight) continue;
+                if (tb.Behaviour != null && ShouldRestoreOnRevert(true, tb.Behaviour.enabled, tb.Behaviour.gameObject.activeInHierarchy))
+                    tb.Behaviour.enabled = true;
+                s_OffBehaviourIds.Remove(tb.Id);
+                s_OffBehaviours.RemoveAt(i);
+            }
+        }
+
+        static void LogLightState(string sceneName)
+        {
+            string sc = !string.IsNullOrEmpty(sceneName) ? sceneName : CurrentSceneName();
+            string effLight = (s_Config.PartsText != "off" && !s_Suspended) ? EffectiveLightMode(sc) : "game";
+            string lmState = "none";
+            string lutName = "none";
+            int flatLut = 0;
+            int n = Camera.GetAllCameras(s_ActiveCamBuf);
+            for (int i = 0; i < n; i++)
+            {
+                Camera c = s_ActiveCamBuf[i];
+                s_ActiveCamBuf[i] = null;
+                if (c == null) continue;
+                if (c.name == "LightMaskCamera")
+                    lmState = c.enabled ? "on" : "off";
+                else if (c.name == "AmplifyColor_Dark")
+                {
+                    AmplifyColorEffect eff = c.GetComponent<AmplifyColorEffect>();
+                    if (eff != null)
+                    {
+                        lutName = eff.MaskTexture != null ? eff.MaskTexture.name : "null";
+                        if (s_FlatTexture != null && eff.MaskTexture == s_FlatTexture)
+                            flatLut = 1;
+                    }
+                }
+            }
+            if (lmState == "none")
+            {
+                for (int i = 0; i < s_OffCameras.Count; i++)
+                {
+                    Camera c = s_OffCameras[i].Cam;
+                    if (c != null && c.name == "LightMaskCamera")
+                    {
+                        lmState = c.enabled ? "on" : "off";
+                        break;
+                    }
+                }
+            }
+            Debug.Log("RUB_LOW light scene=" + sc +
+                " mode=" + effLight +
+                " lightMask=" + lmState +
+                " maskTex=" + lutName +
+                " flatLut=" + flatLut +
+                " switchOff=" + (VitaSwitchCuts.LowForceLightMaskOff ? "1" : "0") +
+                " frame=" + Time.frameCount);
         }
 
         static void EnsureHooked()
@@ -206,6 +312,7 @@ namespace RubCompat
             UnityEngine.Object.DontDestroyOnLoad(s_Anchor);
             s_Anchor.AddComponent<LowCutsRunner>();
             SceneManager.sceneLoaded += OnSceneLoaded;
+            SceneManager.sceneUnloaded += OnSceneUnloaded;
             ScheduleLoadScans();
         }
 
@@ -222,7 +329,7 @@ namespace RubCompat
             s_Flat = ParseFloat(GetEnv("RUBINITE_LOW_FLAT", "RADICAL_GAME_LOW_FLAT"), 0.5f, 0f, 1f);
             s_Share = ParseFloat(GetEnv("RUBINITE_LOW_SHARE", "RADICAL_GAME_LOW_SHARE"), 0.5f, 0.05f, 1f);
             s_DumpGlow = ParseBool(GetEnv("RUBINITE_LOW_DUMP_GLOW", "RADICAL_GAME_LOW_DUMP_GLOW"), false);
-            s_CosmeticOff = ParseBool(GetEnv("RUBINITE_COSMETIC_OFF", "RADICAL_GAME_COSMETIC_OFF"), s_IsVita);
+            s_CosmeticOff = ResolveDefaultCosmeticOff(s_IsVita, GetEnv("RUBINITE_COSMETIC_OFF", "RADICAL_GAME_COSMETIC_OFF"));
 
             string presetRaw = ResolveDefaultPreset(s_IsVita, GetEnv("RUBINITE_LOW_PRESET", "RADICAL_GAME_LOW_PRESET"));
             if (!ParsePreset(presetRaw))
@@ -249,7 +356,7 @@ namespace RubCompat
             }
             s_WarpScene = GetEnv("RUBINITE_LOW_WARP", "RADICAL_GAME_LOW_WARP");
 
-            SyncSwitchThrottleFlags();
+            SyncSwitchThrottleFlags(null);
 
             if (NeedsHook(s_Config, s_AbMode, s_WarpScene))
                 EnsureHooked();
@@ -311,6 +418,18 @@ namespace RubCompat
             return s.IsValid() && s.isLoaded;
         }
 
+        static void OnSceneUnloaded(Scene scene)
+        {
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (string.Equals(scene.name, FlatLightDefaultScene, StringComparison.OrdinalIgnoreCase) &&
+                s_Config.Light == "flat-nestling")
+            {
+                RevertLightState();
+                SyncSwitchThrottleFlags(null);
+            }
+        }
+
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
@@ -323,6 +442,7 @@ namespace RubCompat
             {
                 s_Suspended = true;
                 RevertLow();
+                LogLightState("TitleMenu");
                 s_DueFrames.Clear();
                 s_NextPeriodicFrame = Time.frameCount + 60;
                 return;
@@ -330,7 +450,9 @@ namespace RubCompat
 
             s_Suspended = false;
             PruneDeadTracked();
-            SyncSwitchThrottleFlags();
+            if (EffectiveLightMode(scene.name) == "game")
+                RevertLightState();
+            SyncSwitchThrottleFlags(scene.name);
             if (s_Config.PartsText != "off")
                 ScheduleLoadScans();
         }
@@ -421,10 +543,12 @@ namespace RubCompat
         {
             if (s_Config.PartsText == "off" || s_Suspended) return;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            s_ScanScene = SceneManager.GetActiveScene().name ?? "";
+            s_ScanScene = CurrentSceneName();
             s_ScanFrames = 0;
 
-            SyncSwitchThrottleFlags();
+            if (EffectiveLightMode(s_ScanScene) == "game")
+                RevertLightState();
+            SyncSwitchThrottleFlags(s_ScanScene);
             ScanCameras(true);
             RelinquishGameReenabled();
 
@@ -472,6 +596,7 @@ namespace RubCompat
                 " ms=" + ms.ToString("0.00", inv) +
                 " frames=" + frames +
                 " frame=" + Time.frameCount);
+            LogLightState(s_ScanScene);
         }
 
         static void AddSceneRoots(Scene scene)
@@ -599,13 +724,13 @@ namespace RubCompat
             return true;
         }
 
-        static bool DisableBehaviour(Behaviour b)
+        static bool DisableBehaviour(Behaviour b, bool isLight)
         {
             if (b == null || !b.enabled || !b.gameObject.activeInHierarchy) return false;
             int id = b.GetInstanceID();
             if (!s_OffBehaviourIds.Add(id)) return false;
             b.enabled = false;
-            s_OffBehaviours.Add(new TrackedBehaviour { Behaviour = b, Id = id });
+            s_OffBehaviours.Add(new TrackedBehaviour { Behaviour = b, Id = id, IsLight = isLight });
             return true;
         }
 
@@ -657,7 +782,7 @@ namespace RubCompat
                 if (DisableRenderer(r))
                 {
                     BlendModeEffect bm = r.GetComponent<BlendModeEffect>();
-                    if (bm != null) DisableBehaviour(bm);
+                    if (bm != null) DisableBehaviour(bm, false);
                     if (s_DumpGlow)
                     {
                         Debug.Log("RUB_LOW_GLOW " + r.gameObject.scene.name + " | " +
@@ -761,16 +886,16 @@ namespace RubCompat
             s_CutPsIds.Add(id);
         }
 
-        static void KeepCameraOff(Camera c, bool isAimGate)
+        static void KeepCameraOff(Camera c, bool isAimGate, bool isLightCam)
         {
             if (c == null) return;
             int id = c.GetInstanceID();
             if (s_OffCameraIds.Add(id))
-                s_OffCameras.Add(new TrackedCamera { Cam = c, Id = id, WasEnabled = c.enabled, IsAimGate = isAimGate });
+                s_OffCameras.Add(new TrackedCamera { Cam = c, Id = id, WasEnabled = c.enabled, IsAimGate = isAimGate, IsLightCam = isLightCam });
             if (c.enabled) c.enabled = false;
         }
 
-        static void InspectCamera(Camera c)
+        static void InspectCamera(Camera c, string effLight)
         {
             if (c == null || !c.gameObject.scene.IsValid()) return;
             string parent = c.transform.parent != null ? c.transform.parent.name : "";
@@ -778,7 +903,7 @@ namespace RubCompat
 
             if (cname == "LightMaskCamera")
             {
-                if (s_Config.Light != "game") KeepCameraOff(c, false);
+                if (effLight != "game") KeepCameraOff(c, false, true);
             }
             else if (cname == "UICamera" && s_Config.Ui && c.targetTexture == null && c.transform.parent != null)
             {
@@ -791,20 +916,20 @@ namespace RubCompat
                 s_UiFolds.Add(new UiFold { Ui = c, Main = owner, AddedMask = added });
                 if (c.enabled) c.enabled = false;
             }
-            else if (s_Config.Light != "game" && cname.StartsWith("AmplifyColor_", StringComparison.Ordinal) &&
+            else if (effLight != "game" && cname.StartsWith("AmplifyColor_", StringComparison.Ordinal) &&
                      cname != "AmplifyColor_Dark" && c.cullingMask == 0 && c.targetTexture == null &&
                      parent != "TransitionObj" && !parent.StartsWith("AimingEffectCore", StringComparison.Ordinal))
             {
-                KeepCameraOff(c, false);
+                KeepCameraOff(c, false, true);
             }
             else if (s_Config.Aim && (cname == "MaskCamera" || cname == "AmplifyColor") &&
                      parent.StartsWith("AimingEffectCore", StringComparison.Ordinal))
             {
-                KeepCameraOff(c, true);
+                KeepCameraOff(c, true, false);
             }
             else if (s_Config.MaskCams && (cname == "ShadowInWaterMaskCamera" || cname == "ShadowInPlatformMaskCamera"))
             {
-                KeepCameraOff(c, false);
+                KeepCameraOff(c, false, false);
                 if (c.targetTexture != null && !s_MaskTargets.Contains(c.targetTexture))
                     s_MaskTargets.Add(c.targetTexture);
             }
@@ -814,18 +939,18 @@ namespace RubCompat
                 // (preserving hasContent). Only track unmanaged PoisonGroundMaskCameras here as a fallback.
                 int id = c.GetInstanceID();
                 if (!VitaSwitchCuts.IsMaskThrottleManaged(id) && s_PoisonCameraIds.Add(id))
-                    s_PoisonCameras.Add(new TrackedCamera { Cam = c, Id = id, WasEnabled = c.enabled, IsAimGate = false });
+                    s_PoisonCameras.Add(new TrackedCamera { Cam = c, Id = id, WasEnabled = c.enabled, IsAimGate = false, IsLightCam = false });
             }
-            else if (cname == "AmplifyColor_Dark" && s_Config.Light != "game")
+            else if (cname == "AmplifyColor_Dark" && effLight != "game")
             {
                 AmplifyColorEffect effect = c.GetComponent<AmplifyColorEffect>();
                 if (effect == null) return;
-                if (s_Config.Light == "off")
+                if (effLight == "off")
                 {
-                    DisableBehaviour(effect);
-                    if (c.enabled) KeepCameraOff(c, false);
+                    DisableBehaviour(effect, true);
+                    if (c.enabled) KeepCameraOff(c, false, true);
                 }
-                else if (s_Config.Light == "flat")
+                else if (effLight == "flat")
                 {
                     for (int k = 0; k < s_FlatMasks.Count; k++)
                         if (s_FlatMasks[k].Effect == effect) return;
@@ -847,19 +972,22 @@ namespace RubCompat
 
         static void ScanCameras(bool includeInactive)
         {
-            if (s_Config.Light == "game" && !s_Config.Ui && !s_Config.Aim && !s_Config.MaskCams) return;
+            string effLight = EffectiveLightMode(null);
+            if (effLight == "game")
+                RevertLightState();
+            if (effLight == "game" && !s_Config.Ui && !s_Config.Aim && !s_Config.MaskCams) return;
             if (includeInactive)
             {
                 Camera[] cams = Resources.FindObjectsOfTypeAll<Camera>();
                 for (int i = 0; i < cams.Length; i++)
-                    InspectCamera(cams[i]);
+                    InspectCamera(cams[i], effLight);
             }
             else
             {
                 int n = Camera.GetAllCameras(s_ActiveCamBuf);
                 for (int i = 0; i < n; i++)
                 {
-                    InspectCamera(s_ActiveCamBuf[i]);
+                    InspectCamera(s_ActiveCamBuf[i], effLight);
                     s_ActiveCamBuf[i] = null;
                 }
             }
@@ -1041,7 +1169,7 @@ namespace RubCompat
             {
                 RevertLow();
                 ParsePreset(on ? s_AbOnPreset : "off");
-                SyncSwitchThrottleFlags();
+                SyncSwitchThrottleFlags(null);
                 if (on && !s_Suspended) ScanAll(true);
             }
             if (doCos)
@@ -1064,7 +1192,7 @@ namespace RubCompat
                     if (!IsTitleSceneLoaded())
                     {
                         s_Suspended = false;
-                        SyncSwitchThrottleFlags();
+                        SyncSwitchThrottleFlags(null);
                         if (s_Config.PartsText != "off") ScheduleLoadScans();
                     }
                 }

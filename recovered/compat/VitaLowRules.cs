@@ -9,7 +9,8 @@ namespace RubCompat
     {
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
-        public const string LowDefault = "shadows,glow,ambient,particles";
+        public const string FlatLightDefaultScene = "NestlingLevel";
+        public const string LowDefault = "glow,ambient,light-nestling";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -22,7 +23,7 @@ namespace RubCompat
             public bool Ui;
             public bool Aim;
             public bool MaskCams;
-            public string Light; // game | flat | off
+            public string Light; // game | flat | flat-nestling | off
             public string PartsText;
         }
 
@@ -30,6 +31,26 @@ namespace RubCompat
         {
             if (!string.IsNullOrEmpty(envValue)) return envValue.Trim();
             return isVita ? "on" : "off";
+        }
+
+        public static bool ResolveDefaultCosmeticOff(bool isVita, string envValue)
+        {
+            // ParkCosmeticScripts (EyeMoveController, MoveOnWaterFX) is opt-in on all targets
+            // because real Vita benchmarks showed no measurable win over noise.
+            if (string.IsNullOrEmpty(envValue)) return false;
+            string s = envValue.Trim().ToLowerInvariant();
+            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
+            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
+            return false;
+        }
+
+        public static string ResolveEffectiveLightMode(string configuredLight, string sceneName, bool suspended)
+        {
+            if (suspended || string.IsNullOrEmpty(configuredLight) || configuredLight == "game")
+                return "game";
+            if (configuredLight == "flat-nestling")
+                return string.Equals(sceneName, FlatLightDefaultScene, StringComparison.OrdinalIgnoreCase) ? "flat" : "game";
+            return configuredLight;
         }
 
         public static bool NeedsHook(PresetConfig cfg, string abMode, string warpScene)
@@ -61,6 +82,9 @@ namespace RubCompat
                         case "light-flat":
                         case "lighting-flat":
                         case "lighting": cfg.Light = "flat"; break;
+                        case "light-nestling":
+                        case "lighting-nestling":
+                        case "nestling-light-flat": cfg.Light = "flat-nestling"; break;
                         case "light-off": cfg.Light = "off"; break;
                         case "ui":
                         case "ui-fold": cfg.Ui = true; break;

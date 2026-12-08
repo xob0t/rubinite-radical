@@ -32,39 +32,61 @@ static class VitaLowCutsUnitDriver
 
     static int Main()
     {
-        // 1. PC default is OFF with zero hooks/runner; Vita default is ON without ui/aim/grass.
+        // 1. PC default is OFF with zero hooks/runner; Vita default is glow,ambient,light-nestling (particles/shadows/cosmetic/ui/aim/grass opt-in).
         string pcDef = VitaLowCuts.ResolveDefaultPreset(false, null);
         Assert(pcDef == "off", "PC default must be off, got " + pcDef);
         VitaLowCuts.PresetConfig pcCfg;
         Assert(VitaLowCuts.TryParsePreset(pcDef, out pcCfg), "Parse PC default");
         Assert(pcCfg.PartsText == "off", "PC PartsText must be off");
         Assert(!VitaLowCuts.NeedsHook(pcCfg, null, null), "PC default must not spawn runner or hooks");
+        Assert(!VitaLowCuts.ResolveDefaultCosmeticOff(false, null), "PC ParkCosmetic default must be off");
+        Assert(!VitaLowCuts.ResolveDefaultCosmeticOff(true, null), "Vita ParkCosmetic default must be opt-in (off)");
+        Assert(VitaLowCuts.ResolveDefaultCosmeticOff(true, "1"), "Vita ParkCosmetic env=1 enables");
+        Assert(!VitaLowCuts.ResolveDefaultCosmeticOff(true, "0"), "Vita ParkCosmetic env=0 disables");
 
         string vitaDef = VitaLowCuts.ResolveDefaultPreset(true, null);
         Assert(vitaDef == "on", "Vita default must be on, got " + vitaDef);
         VitaLowCuts.PresetConfig vitaCfg;
         Assert(VitaLowCuts.TryParsePreset(vitaDef, out vitaCfg), "Parse Vita default");
-        Assert(vitaCfg.Light == "game", "Vita default must keep game lighting (light-flat is opt-in)");
-        Assert(vitaCfg.MaskCams, "Vita default shadows/masks");
+        Assert(vitaCfg.Light == "flat-nestling", "Vita default must scope flat lighting to NestlingLevel, got " + vitaCfg.Light);
         Assert(vitaCfg.Glow, "Vita default glow");
         Assert(vitaCfg.Ambient, "Vita default ambient");
-        Assert(vitaCfg.Particles, "Vita default particles");
+        Assert(!vitaCfg.Particles, "Vita default must keep particles opt-in");
+        Assert(!vitaCfg.MaskCams, "Vita default must keep shadows/masks opt-in");
         Assert(!vitaCfg.Ui, "Vita default must NOT fold UICamera");
         Assert(!vitaCfg.Aim, "Vita default must NOT disable AimingEffectCore");
         Assert(!vitaCfg.Grass, "Vita default must NOT hide grass (ShareGrass owns grass)");
         Assert(VitaLowCuts.NeedsHook(vitaCfg, null, null), "Vita default needs hook");
 
-        // 2. Preset parsing (aliases, opt-in parts, invalid tokens).
+        // 1b. Nestling-only light scoping & bidirectional env overrides.
+        Assert(VitaLowCuts.ResolveEffectiveLightMode(vitaCfg.Light, "NestlingLevel", false) == "flat", "NestlingLevel gets flat light by default");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode(vitaCfg.Light, "nestlinglevel", false) == "flat", "NestlingLevel match is case-insensitive");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode(vitaCfg.Light, "BeastLevel", false) == "game", "BeastLevel keeps real lighting");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode(vitaCfg.Light, "EyesTreeLevel", false) == "game", "EyesTreeLevel keeps real lighting");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode(vitaCfg.Light, "DarkRubyLevel", false) == "game", "DarkRubyLevel keeps real lighting");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode(vitaCfg.Light, "WitchLevel", false) == "game", "WitchLevel keeps real lighting");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode(vitaCfg.Light, "TitleMenu", false) == "game", "TitleMenu keeps real lighting");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode(vitaCfg.Light, "NestlingLevel", true) == "game", "Suspended restores real lighting");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode("flat", "BeastLevel", false) == "flat", "Explicit light-flat overrides globally");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode("flat", "TitleMenu", true) == "game", "TitleMenu suspend overrides even global light-flat");
+        Assert(VitaLowCuts.ResolveEffectiveLightMode("game", "NestlingLevel", false) == "game", "Explicit glow,ambient disables Nestling flat lighting");
+
+        // 2. Preset parsing (aliases, opt-in parts, overrides in both directions, invalid tokens).
         VitaLowCuts.PresetConfig cfg;
-        Assert(VitaLowCuts.TryParsePreset("0", out cfg) && cfg.PartsText == "off" && !VitaLowCuts.NeedsHook(cfg, null, null), "0 -> off");
+        Assert(VitaLowCuts.TryParsePreset("0", out cfg) && cfg.PartsText == "off" && cfg.Light == "game" && !VitaLowCuts.NeedsHook(cfg, null, null), "0 -> off");
         Assert(VitaLowCuts.TryParsePreset("false", out cfg) && cfg.PartsText == "off", "false -> off");
         Assert(VitaLowCuts.TryParsePreset("game", out cfg) && cfg.PartsText == "off", "game -> off");
-        Assert(VitaLowCuts.TryParsePreset("1", out cfg) && cfg.Light == "game" && cfg.MaskCams && cfg.Glow && cfg.Ambient && cfg.Particles && !cfg.Ui && !cfg.Aim && !cfg.Grass, "1 -> on");
+        Assert(VitaLowCuts.TryParsePreset("1", out cfg) && cfg.Light == "flat-nestling" && cfg.Glow && cfg.Ambient && !cfg.Particles && !cfg.MaskCams && !cfg.Ui && !cfg.Aim && !cfg.Grass, "1 -> on (new Vita default)");
+        Assert(VitaLowCuts.TryParsePreset("glow,ambient", out cfg) && cfg.Glow && cfg.Ambient && cfg.Light == "game" && !cfg.Particles && !cfg.MaskCams, "explicit glow,ambient overrides Nestling light-flat OFF");
+        Assert(VitaLowCuts.TryParsePreset("light-nestling", out cfg) && cfg.Light == "flat-nestling" && !cfg.Glow && !cfg.Ambient, "explicit light-nestling");
+        Assert(VitaLowCuts.TryParsePreset("nestling-light-flat", out cfg) && cfg.Light == "flat-nestling", "alias nestling-light-flat");
+        Assert(VitaLowCuts.TryParsePreset("glow,ambient,light-flat", out cfg) && cfg.Light == "flat" && cfg.Glow && cfg.Ambient, "explicit light-flat overrides to global");
         Assert(VitaLowCuts.TryParsePreset("light-flat", out cfg) && cfg.Light == "flat" && !cfg.Ui && !cfg.Aim && !cfg.MaskCams && !cfg.Glow, "opt-in light-flat");
         Assert(VitaLowCuts.TryParsePreset("lighting-flat", out cfg) && cfg.Light == "flat", "alias lighting-flat");
         Assert(VitaLowCuts.TryParsePreset("lighting", out cfg) && cfg.Light == "flat", "alias lighting");
         Assert(VitaLowCuts.TryParsePreset("ui-fold", out cfg) && cfg.Ui && cfg.Light == "game", "alias ui-fold");
         Assert(VitaLowCuts.TryParsePreset("shadows", out cfg) && cfg.MaskCams && cfg.Light == "game", "alias shadows");
+        Assert(VitaLowCuts.TryParsePreset("particles", out cfg) && cfg.Particles && cfg.Light == "game", "opt-in particles");
         Assert(VitaLowCuts.TryParsePreset("one_camera_flat", out cfg) && cfg.Light == "flat" && cfg.Ui && cfg.Aim && cfg.MaskCams, "explicit one_camera_flat");
         Assert(VitaLowCuts.TryParsePreset("one-camera", out cfg) && cfg.Light == "off" && cfg.Ui && cfg.Aim && cfg.MaskCams, "explicit one-camera");
         Assert(VitaLowCuts.TryParsePreset("grass,glow", out cfg) && cfg.Grass && cfg.Glow && !cfg.Particles && cfg.Light == "game", "explicit grass,glow");
@@ -169,6 +191,8 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertNotIn("DisableBehaviour(grassComp)", src)
         self.assertNotIn("_2dxFX_GrassFX grassComp", src)
         self.assertNotIn("static void Reassert()", src)
+        self.assertIn("SceneManager.sceneUnloaded += OnSceneUnloaded", src)
+        self.assertIn("RevertLightState()", src)
 
     def test_low_preset_rules_and_revert_symmetry(self):
         csc = find_csc()
