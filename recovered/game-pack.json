@@ -251,7 +251,8 @@
         "VitaQuality",
         "VitaStaticCosmetics",
         "VitaHotScriptCuts",
-        "VitaBossScriptCuts"
+        "VitaBossScriptCuts",
+        "VitaArenaScriptCuts"
       ],
       "forbid": [
         "Newtonsoft.Json",
@@ -281,7 +282,8 @@
         "VideoRedirect",
         "VitaScriptCuts",
         "VitaRenderCuts",
-        "VitaStaticCosmetics"
+        "VitaStaticCosmetics",
+        "VitaArenaScriptCuts"
       ],
       "forbid_native": [
         "steam_api64",
@@ -321,7 +323,8 @@
     {
       "name": "Cinemachine",
       "passes": [
-        "RubiniteFixes"
+        "RubiniteFixes",
+        "VitaArenaScriptCuts"
       ],
       "forbid": [
         "Unity.Postprocessing.Runtime",

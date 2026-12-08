@@ -73,7 +73,10 @@ namespace RubCompat
         {
             public int OwnerId;
             public MonoBehaviour Owner;
+            public GameObject OwnerGo;
             public Animator Anim;
+            public GameObject AnimGo;
+            public bool NoAnim;
             public float AwakeTime;
             public bool Keep;
             public bool Slept;
@@ -90,6 +93,7 @@ namespace RubCompat
             public int AnimId;
             public Component Owner;
             public Animator Anim;
+            public GameObject AnimGo;
             public float Value = float.NaN;
             public int Repeats;
             public bool Keep;
@@ -315,17 +319,36 @@ namespace RubCompat
             if (!s_SleepById.TryGetValue(id, out s) || s.Owner == null)
             {
                 if (anim == null && !isEye) anim = owner.GetComponentInChildren<Animator>(false);
-                s = new SleepAnim { OwnerId = id, Owner = owner, Anim = anim, IsEye = isEye };
+                s = new SleepAnim {
+                    OwnerId = id,
+                    Owner = owner,
+                    OwnerGo = owner.gameObject,
+                    Anim = anim,
+                    AnimGo = anim != null ? anim.gameObject : null,
+                    NoAnim = false,
+                    IsEye = isEye
+                };
                 s_SleepById[id] = s;
                 s_SleepAnims.Add(s);
             }
             else if (anim != null)
             {
-                s.Anim = anim;
+                if (s.Anim != anim)
+                {
+                    s.Anim = anim;
+                    s.AnimGo = anim.gameObject;
+                }
+                s.NoAnim = false;
             }
             else if (s.Anim == null && !isEye)
             {
-                s.Anim = owner.GetComponentInChildren<Animator>(false);
+                s.NoAnim = false;
+                if (s.OwnerGo == null) s.OwnerGo = owner.gameObject;
+                if (s.OwnerGo.activeInHierarchy)
+                {
+                    s.Anim = owner.GetComponentInChildren<Animator>(false);
+                    if (s.Anim != null) s.AnimGo = s.Anim.gameObject;
+                }
             }
             return s;
         }
@@ -402,6 +425,7 @@ namespace RubCompat
         {
             if (s_SleepAnims.Count == 0) return;
             float dt = Time.deltaTime;
+            bool fast = VitaArenaScriptCuts.s_SleepTick;
             for (int i = s_SleepAnims.Count - 1; i >= 0; i--)
             {
                 SleepAnim s = s_SleepAnims[i];
@@ -414,16 +438,34 @@ namespace RubCompat
                 Animator a = s.Anim;
                 if (a == null)
                 {
-                    if (!s.IsEye) a = s.Anim = s.Owner.GetComponentInChildren<Animator>(false);
+                    if (!s.IsEye)
+                    {
+                        if (fast)
+                        {
+                            if (s.NoAnim) continue;
+                            if (s.OwnerGo == null) s.OwnerGo = s.Owner.gameObject;
+                            if (!s.OwnerGo.activeInHierarchy) continue;
+                            a = s.Anim = s.Owner.GetComponentInChildren<Animator>(false);
+                            if (a != null) s.AnimGo = a.gameObject;
+                            else { s.NoAnim = true; continue; }
+                        }
+                        else
+                        {
+                            a = s.Anim = s.Owner.GetComponentInChildren<Animator>(false);
+                            if (a != null) s.AnimGo = a.gameObject;
+                        }
+                    }
                     if (a == null) continue;
                 }
-                if (!a.gameObject.activeInHierarchy)
+                GameObject animGo = fast ? (s.AnimGo ?? (s.AnimGo = a.gameObject)) : a.gameObject;
+                if (!animGo.activeInHierarchy)
                 {
                     if (s.Slept) WakeSleepAnim(s);
                     else s.AwakeTime = 0f;
                     continue;
                 }
-                if (a.enabled) s.Slept = false;
+                bool animEnabled = a.enabled;
+                if (animEnabled) s.Slept = false;
                 bool allow = s.IsEye ? s_EyeSleep : s_LavaSleep;
                 if (!allow)
                 {
@@ -431,7 +473,7 @@ namespace RubCompat
                     s.AwakeTime = 0f;
                     continue;
                 }
-                if (!a.enabled) continue;
+                if (!animEnabled) continue;
                 s.AwakeTime += dt;
                 float hold = s.IsEye ? EyeHoldSec : LavaHoldSec;
                 if (s.AwakeTime < hold || a.IsInTransition(0)) continue;
@@ -450,7 +492,7 @@ namespace RubCompat
             HudAnim h;
             if (!s_HudById.TryGetValue(id, out h) || h.Owner == null || h.Anim == null)
             {
-                h = new HudAnim { AnimId = id, Owner = owner, Anim = animator, IsPlayerUi = (owner is PlayerUI) };
+                h = new HudAnim { AnimId = id, Owner = owner, Anim = animator, AnimGo = animator.gameObject, IsPlayerUi = (owner is PlayerUI) };
                 s_HudById[id] = h;
                 s_HudAnims.Add(h);
             }
@@ -540,6 +582,7 @@ namespace RubCompat
 
         static void TickHudAnims()
         {
+            bool fast = VitaArenaScriptCuts.s_SleepTick;
             for (int i = s_HudAnims.Count - 1; i >= 0; i--)
             {
                 HudAnim h = s_HudAnims[i];
@@ -549,7 +592,11 @@ namespace RubCompat
                     s_HudAnims.RemoveAt(i);
                     continue;
                 }
-                if (h.Slept && !h.Anim.gameObject.activeInHierarchy) WakeHud(h);
+                if (h.Slept)
+                {
+                    GameObject go = fast ? (h.AnimGo ?? (h.AnimGo = h.Anim.gameObject)) : h.Anim.gameObject;
+                    if (!go.activeInHierarchy) WakeHud(h);
+                }
             }
         }
 
@@ -680,6 +727,9 @@ namespace RubCompat
 
             TickSleepAnims();
             TickHudAnims();
+
+            if (VitaArenaScriptCuts.s_SleepTick && s_TitleReached && string.IsNullOrEmpty(s_AbMode) && string.IsNullOrEmpty(s_WarpScene))
+                return;
 
             string active = SceneManager.GetActiveScene().name ?? "";
             if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
