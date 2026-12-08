@@ -168,6 +168,53 @@ static class VitaLowCutsUnitDriver
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, false, false), "do not force on renderer whose GO was deactivated");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(false, false, true), "do not restore renderer we did not disable");
 
+        // 7. Runner idle-parking, periodic camera gating, and fast particle/glow early-skip rules.
+        Assert(VitaLowCuts.HasGlowName("Light_Glow_01"), "HasGlowName light/glow");
+        Assert(VitaLowCuts.HasGlowName("FadeCircle_BG"), "HasGlowName FadeCircle");
+        Assert(!VitaLowCuts.HasGlowName("BrickWall_01"), "HasGlowName rejects plain sprite");
+
+        Assert(VitaLowCuts.CanSkipParticleEarly("BloodSlash_Particle", true, false),
+            "Ambient-only preset must early-skip non-ambient particles before component walk");
+        Assert(!VitaLowCuts.CanSkipParticleEarly("Scene_Particle_DustInAir", true, false),
+            "Ambient-only preset must NOT early-skip ambient particle names");
+        Assert(!VitaLowCuts.CanSkipParticleEarly("BloodSlash_Particle", true, true),
+            "Opt-in particles preset must NOT early-skip before checking root allowlist");
+        Assert(VitaLowCuts.CanSkipParticleEarly("Scene_Particle_DustInAir", false, false),
+            "Neither ambient nor particles enabled skips all particles early");
+
+        // Vita default in Beast/EyesTree (effLight=game): no camera maintenance, no periodic recheck, runner parks idle.
+        Assert(!VitaLowCuts.NeedsCameraMaintenance(vitaCfg, "game"), "Vita default in Beast/EyesTree needs no camera maintenance");
+        Assert(!VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "game", false, false), "Beast/EyesTree needs no periodic camera recheck");
+        Assert(!VitaLowCuts.ShouldKeepRunnerEnabled(false, false, false, false, false, false, false),
+            "Steady-state Beast/EyesTree must park LowCutsRunner disabled");
+        Assert(VitaLowCuts.ShouldKeepRunnerEnabled(true, false, false, false, false, false, false),
+            "Pending scene-load scan keeps runner enabled");
+        Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, true, false, false, false, false, false),
+            "Active incremental scan keeps runner enabled");
+
+        // Vita default in NestlingLevel (effLight=flat): needs camera maintenance; rechecks until flat mask + light cam found, then parks.
+        Assert(VitaLowCuts.NeedsCameraMaintenance(vitaCfg, "flat"), "NestlingLevel needs camera maintenance");
+        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", false, false), "NestlingLevel rechecks before cameras found");
+        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", true, false), "NestlingLevel rechecks until LightMaskCamera found");
+        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", false, true), "NestlingLevel rechecks until AmplifyColor_Dark found");
+        Assert(!VitaLowCuts.NeedsPeriodicCameraRecheck(vitaCfg, "flat", true, true),
+            "NestlingLevel stops periodic camera recheck once both flat mask and LightMaskCamera are tracked");
+        Assert(!VitaLowCuts.ShouldKeepRunnerEnabled(false, false, false, false, false, true, true),
+            "Steady-state NestlingLevel with PostLateUpdate hooked parks LowCutsRunner disabled");
+        Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, false, false, false, false, true, false),
+            "Fallback LateUpdate keeps runner enabled if PostLateUpdate hook is not installed");
+
+        // Suspended TitleMenu parks runner unless AB/warp is active.
+        Assert(!VitaLowCuts.ShouldKeepRunnerEnabled(false, false, true, false, false, false, false),
+            "Suspended TitleMenu parks runner disabled");
+        Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, false, true, true, false, false, false),
+            "AB/warp mode keeps runner enabled even on TitleMenu");
+
+        // Opt-in camera cuts (aim/ui/masks) retain periodic camera recheck.
+        VitaLowCuts.PresetConfig aimCfg;
+        Assert(VitaLowCuts.TryParsePreset("aim", out aimCfg), "Parse aim");
+        Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(aimCfg, "game", false, false), "Opt-in aim retains periodic camera check");
+
         Console.WriteLine("VITA_LOW_CUTS_UNIT_OK");
         return 0;
     }
@@ -191,6 +238,11 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertNotIn("DisableBehaviour(grassComp)", src)
         self.assertNotIn("_2dxFX_GrassFX grassComp", src)
         self.assertNotIn("static void Reassert()", src)
+        self.assertNotIn("GetRootGameObjects(", src)
+        self.assertNotIn("s_DueFrames", src)
+        self.assertIn("FindObjectsByType<Renderer>", src)
+        self.assertIn("FindObjectsByType<ParticleSystem>", src)
+        self.assertIn("UpdateRunnerEnabled(", src)
         self.assertIn("SceneManager.sceneUnloaded += OnSceneUnloaded", src)
         self.assertIn("RevertLightState()", src)
 
