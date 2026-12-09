@@ -373,15 +373,36 @@ and injects the validated LiveArea set atomically.
 
 `recovered/passes/VitaQuality.cs` and `recovered/compat/VitaQuality.cs` apply three Vita-only defaults (PC stays completely untouched — zero scene-load hooks, zero `FindObjectsOfTypeAll` scans, zero RT resizes; every switch is overridable with `RUBINITE_*` or `RADICAL_GAME_*`):
 
-1. **Default `GraphicQuality = Low (2)` on Vita (`GraphicData.SetDefault`):**
+1. **Force `GraphicQuality = Low (2)` on Vita (`DataSaver.GetGraphicQuality` + `GraphicData.SetDefault`):**
    - In Rubinite's `Assembly-CSharp`, `GraphicQuality` controls only `DataSaver.GetRenderScale()` (`High = 0 -> 1.0`, `Medium = 1 -> 0.5`, `Low = 2 -> 0.25`), consumed by `RenderTextureResizeWithScreen.ApplySize()`.
-   - Fresh Vita saves now default to `Low` (`240x136` masks instead of `960x544`) and `FrameRateMode.VSync` (`0`, 60 fps target). Existing console saves with `"graphicQuality": 0` can switch to `Low` in Options -> Graphics or clear `SettingData.json` (or override at runtime via `RUBINITE_GRAPHIC_QUALITY=low`).
-2. **Hide PC-only Graphics menu rows & force VSync (`RUBINITE_PC_SETTINGS=0` on Vita):**
-   - Hides the `fullScreen`, `resolution`, and `frameRate` rows in `GraphSettingPaper` and re-lays out the remaining rows (`graphicQuality`, talisman) and navigation, adapted from `rubinite-vita`'s `Menus.cs` (MIT).
+   - Fresh Vita saves default to `Low` (`240x136` masks instead of `960x544`) and `FrameRateMode.VSync` (`0`, 60 fps target), and the Vita read path (`DataSaver.GetGraphicQuality` -> `GetRenderScale`) always returns `Low` regardless of what `SettingData.json` stores (so legacy saves with `"graphicQuality": 0` still run at `Low` without rewriting the save file, and saves remain PC-compatible). `RUBINITE_GRAPHIC_QUALITY` / `RADICAL_GAME_GRAPHIC_QUALITY` (`high|medium|low|save`) remains supported as an explicit override for A/B testing.
+2. **Hide PC-only Graphics menu rows & `GraphicQuality`, force VSync (`RUBINITE_PC_SETTINGS=0` on Vita):**
+   - Hides the `fullScreen`, `resolution`, `frameRate`, and `graphicQuality` rows in `GraphSettingPaper` (leaving only `Display Equipped Talismans`, moved into the top row slot, selected on entry with `selectOnUp = null` and `selectOnDown` preserved to `Default` unless pointing at a hidden row), and hides the Keyboard/Mouse tab in `SettingMenu.Init`, adapted from `rubinite-vita`'s `Menus.cs` (MIT).
    - Forces `DataSaver.GetFrameRateMode()` to `FrameRateMode.VSync` (`0`, 60 fps). (`radical#331` pins `Screen.width/height` to `960x544` on Vita, so no `ApplyResolution` guard is needed.)
 3. **Cap fixed-size `1920x1080` RenderTexture assets & downgrade HDR/D32 formats (`RUBINITE_RT_CAP=1`, `RUBINITE_RT_HALF=1` on Vita):**
    - Scales oversized fixed-size RT assets (`1920x1080` -> `960x544`, screen-space masks `<= 0.5x` or quality scale, keeping `FoucsTutorial` readable at `0.5x` = `360x240` regardless of quality, skipping RTs owned by `RenderTextureResizeWithScreen` which `MaskScale` already sizes, and leaving `1024x32` LUT strips untouched) and converts `R16G16B16A16_SFloat` -> `R8G8B8A8_UNorm` and `D32_SFloat_S8_UInt` -> `D24_UNorm_S8_UInt` before GXM allocates GPU memory (clearing any already-created RT after recreation).
    - Optional RT inventory dump (`RUBINITE_RT_DUMP=1`) and benchmark harness (`RUBINITE_QUALITY_BENCH=1` + `RUBINITE_QUALITY_AB` / `RUBINITE_WARP_SCENE`) are strictly opt-in behind port environment variables.
+
+### Real PS Vita `High` vs `Low` visual & perf check (`RADICAL_GAME_GRAPHIC_QUALITY=high` vs `low`)
+
+Measured on real PS Vita hardware (`444/222/166 MHz`, `RADICAL_FIXED_DT=50`, shipped `RT_CAP=1` + `RT_HALF=1`, where `High` renders `LightMaskCamera` / `AimingMask` at `480x272` and `Low` at `240x136`, saves sandboxed via `RADICAL_TEST_CALLS`):
+
+| Scene (same-frame `960x544` backbuffer pairs) | Frames | Per-shot MAE (`/255`) | Max channel diff (`/255`) | Pixels `>2` / `>10` | Visible difference |
+|---|---:|---:|---:|---:|---|
+| `TutorialLevel` (misty water + campfire) | `1100, 1650, 1740` | `0.0027–0.0031` | `4–7` | `0.013–0.020%` / `0.000%` | Imperceptible |
+| `TutorialSpecialAttackLevel` (water + campfire + mask) | `1050, 1180, 1270` | `0.0030–0.0031` | `6–7` | `0.016–0.018%` / `0.000%` | Imperceptible |
+| `BeastLevel` (dark forest arena + boss) | `1150, 1310, 1390` | `0.0102–0.0253` | `1–2` | `0.000%` / `0.000%` | Imperceptible |
+| `EyesTreeLevel` (arena + active Focus Aim `f1710`) | `1250, 1600, 1710` | `0.0699–0.0939` | `3–10` | `0.003–0.014%` / `0.000%` | Imperceptible (`Focus` corridor draws on `UICamera` at `960x544`) |
+| `NamelessChurch` (stained-glass light beams + Focus `f1270`) | `1050, 1180, 1270` | `0.0564–0.0618` | `3–4` | `0.002–0.005%` / `0.000%` | Imperceptible (sub-step softening along soft diagonal light edges) |
+
+Because `GraphicQuality` only scales smooth, low-frequency screen-space masks (`LightingMap`, `AimingMask`, `CharacterMask`) sampled bilinearly by `Amplify Color` — never the `960x544` backbuffer, pixel art, or UI — players cannot distinguish `Low` (`240x136`) from `High` (`480x272`) on the Vita screen.
+
+Un-shot fps and GPU memory (1 run each, `RADICAL_FIXED_DT=50`, `RT_HALF=1`):
+
+| Scene | `High` (`480x272` masks) fps / `work_ms` p50 (p90) | `Low` (`240x136` masks) fps / `work_ms` p50 (p90) | Peak CDRAM (`High → Low`) | Peak LPDDR (`High → Low`) |
+|---|---:|---:|---:|---:|
+| `TutorialLevel` (`f1600–2199`, `n=600`) | `60.68 fps` / `16.47 ms` (`16.53`) | `60.69 fps` / `16.47 ms` (`16.55`) | `40.00 → 39.10 MiB` (`-0.90 MiB`) | `13.50 → 12.40 MiB` (`-1.10 MiB`) |
+| `BeastLevel` (`RUB_PERF_SEG`, `n=884–885`) | `58.91 fps` / `16.43 ms` (`17.70`, `p99 24.42`) | `58.94 fps` / `16.43 ms` (`17.66`, `p99 23.99`) | `41.70 → 40.80 MiB` (`-0.90 MiB`) | `11.60 → 10.50 MiB` (`-1.10 MiB`) |
 
 ### RenderTexture inventory & Vita3K memory before/after (`TutorialLevel`, 3,500 frames)
 
