@@ -5,7 +5,9 @@
 // Plus restores the game's own compiled-out SwitchAnimatorHalfRate and PlagueRootCausticDisable cuts.
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_LIGHTMASK_EVERY = 1|N        LightMaskCamera interval while main camera is still (Vita default 2, PC default 1)
+//   RUBINITE_LIGHTMASK_EVERY = 1|N        LightMaskCamera interval (Vita default 2, PC default 1)
+//   RUBINITE_LIGHTMASK_SNAP  = float      World-unit jump that forces an immediate off-cadence LightMaskCamera redraw
+//                                         (Vita default 1.0; 0 restores legacy exact-equality motion redraw)
 //   RUBINITE_FOCUS_THROTTLE  = 1|0        SwitchFocusBarThrottle (Vita default 1, PC default 0)
 //   RUBINITE_IDLE_SLEEP      = 1|0        SwitchAnimatorIdleSleep (Vita default 1, PC default 0)
 //   RUBINITE_ANIM_HALFRATE   = 1|0        SwitchAnimatorHalfRate (Vita default 1, PC default 0)
@@ -29,6 +31,7 @@ namespace RubCompat
         static bool s_IsVita;
 
         static int s_LightMaskEvery = 1;
+        static float s_LightMaskSnap = 1.0f;
         static bool s_FocusThrottle;
         static bool s_IdleSleep;
         static bool s_AnimHalfRate;
@@ -110,6 +113,15 @@ namespace RubCompat
             return fallback;
         }
 
+        static float ParseFloat(string raw, float fallback, float minVal, float maxVal)
+        {
+            if (string.IsNullOrEmpty(raw)) return fallback;
+            float f;
+            if (float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out f))
+                return Mathf.Clamp(f, minVal, maxVal);
+            return fallback;
+        }
+
         static int ParseMaskMode(string raw, int fallback)
         {
             if (string.IsNullOrEmpty(raw)) return fallback;
@@ -133,6 +145,7 @@ namespace RubCompat
             s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
 
             s_LightMaskEvery = ParseInt(GetEnv("RUBINITE_LIGHTMASK_EVERY", "RADICAL_GAME_LIGHTMASK_EVERY"), s_IsVita ? 2 : 1, 1, 8);
+            s_LightMaskSnap = ParseFloat(GetEnv("RUBINITE_LIGHTMASK_SNAP", "RADICAL_GAME_LIGHTMASK_SNAP"), s_IsVita ? 1.0f : 0f, 0f, 100f);
             s_FocusThrottle = ParseBool(GetEnv("RUBINITE_FOCUS_THROTTLE", "RADICAL_GAME_FOCUS_THROTTLE"), s_IsVita);
             s_IdleSleep = ParseBool(GetEnv("RUBINITE_IDLE_SLEEP", "RADICAL_GAME_IDLE_SLEEP"), s_IsVita);
             s_AnimHalfRate = ParseBool(GetEnv("RUBINITE_ANIM_HALFRATE", "RADICAL_GAME_ANIM_HALFRATE"), s_IsVita);
@@ -171,6 +184,7 @@ namespace RubCompat
             Debug.Log(
                 "RubCompat.VitaSwitchCuts: target=" + target +
                 " lightmask_every=" + s_LightMaskEvery +
+                " lightmask_snap=" + s_LightMaskSnap.ToString("0.##", CultureInfo.InvariantCulture) +
                 " focus_throttle=" + (s_FocusThrottle ? "1" : "0") +
                 " idle_sleep=" + (s_IdleSleep ? "1" : "0") +
                 " anim_halfrate=" + (s_AnimHalfRate ? "1" : "0") +
@@ -202,6 +216,19 @@ namespace RubCompat
                 s_MainCamFrame = frame;
             }
             return s_MainCam;
+        }
+
+        // Pure decision helper (unit-tested in recovered/tests): decides whether LightMaskCamera should
+        // render on `frame` given its last rendered pose, interval `every`, and off-cadence jump threshold `snap`.
+        public static bool ShouldRedrawLightMask(
+            int frame, int lastFrame, int every, bool targetChanged,
+            float dx, float dy, float dz, float dSize, float snap)
+        {
+            if (targetChanged || lastFrame < 0 || frame < lastFrame) return true;
+            if ((frame - lastFrame) >= every) return true;
+            if (snap <= 0f)
+                return (dx * dx + dy * dy + dz * dz) > 1e-10f || (dSize > 1e-5f || dSize < -1e-5f);
+            return (dx * dx + dy * dy + dz * dz) > (snap * snap) || (dSize > 0.25f || dSize < -0.25f);
         }
 
         // Prepended to SwitchLightMaskCameraThrottle.LateUpdate.
@@ -240,14 +267,21 @@ namespace RubCompat
             }
 
             Camera main = MainCamera();
-            bool moved = true;
-            if (main != null)
+            Vector3 pos = st.LastPos;
+            float size = st.LastSize;
+            float dx = 0f, dy = 0f, dz = 0f, ds = 0f;
+            bool noMain = (main == null);
+            if (!noMain)
             {
-                Vector3 pos = main.transform.position;
-                float size = main.orthographicSize;
-                moved = (st.LastFrame < 0 || pos != st.LastPos || size != st.LastSize);
-                st.LastPos = pos;
-                st.LastSize = size;
+                pos = main.transform.position;
+                size = main.orthographicSize;
+                if (st.LastFrame >= 0)
+                {
+                    dx = pos.x - st.LastPos.x;
+                    dy = pos.y - st.LastPos.y;
+                    dz = pos.z - st.LastPos.z;
+                    ds = size - st.LastSize;
+                }
             }
 
             RenderTexture rt = lightCamera.targetTexture;
@@ -262,11 +296,13 @@ namespace RubCompat
             }
 
             int frame = Time.frameCount;
-            bool draw = moved || targetChanged || st.LastFrame < 0 ||
-                        (frame - st.LastFrame) >= s_LightMaskEvery || frame < st.LastFrame;
+            bool draw = noMain || ShouldRedrawLightMask(
+                frame, st.LastFrame, s_LightMaskEvery, targetChanged, dx, dy, dz, ds, s_LightMaskSnap);
             if (draw)
             {
                 st.LastFrame = frame;
+                st.LastPos = pos;
+                st.LastSize = size;
                 st.DisabledByUs = false;
             }
             else
