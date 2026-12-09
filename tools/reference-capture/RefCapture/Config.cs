@@ -11,6 +11,8 @@
 //   dumprt <name>...                   diagnostics: RenderTextures saved beside every shot
 //   hide <path suffix>                 diagnostics: Renderers kept disabled (one per line; may hold spaces)
 //   probe <path suffix>|camera:<name> diagnostics: Renderers logged at every shot (one per line)
+//   pulses <tsv>                       diagnostics: AnimationClip activation pulses to watch (PulseWatch.cs);
+//                                      per-frame log in <out>/pulses.log
 //   perf <frames>                      diagnostics: at every shot, the process's memory and the last <frames> frames'
 //                                      wall times (refcap.log `perf` lines)
 //   key <anchor> <offset> down|up <KeyCode name>
@@ -63,6 +65,8 @@ namespace RefCapture
         public readonly List<string> Probe = new List<string>();
         // Diagnostics: frames in the window of the `perf` line at every shot (0: off).
         public int Perf;
+        // Diagnostics: the pulse list PulseWatch watches (clip, path, attribute, start, end, value per line), or null.
+        public string Pulses;
 
         public static Config Load(string path)
         {
@@ -89,6 +93,7 @@ namespace RefCapture
                     case "hide": c.Hide.Add(Rest(line)); break;
                     case "probe": c.Probe.Add(Rest(line)); break;
                     case "perf": c.Perf = Int(t, 1, n); break;
+                    case "pulses": c.Pulses = Rest(line); break;
                     case "key":
                         Need(t, 5, n);
                         c.Keys.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Key = t[4], Line = n });
