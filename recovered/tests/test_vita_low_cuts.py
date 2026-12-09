@@ -32,13 +32,14 @@ static class VitaLowCutsUnitDriver
 
     static int Main()
     {
-        // 1. PC default is OFF with zero hooks/runner; Vita default is glow,ambient,light-nestling,aim-ui (particles/shadows/cosmetic/ui/aim/grass opt-in).
+        // 1. PC default is OFF with zero hooks/runner; Vita default is glow,ambient,light-nestling,aim-ui,particles,bursts.
         string pcDef = VitaLowCuts.ResolveDefaultPreset(false, null);
         Assert(pcDef == "off", "PC default must be off, got " + pcDef);
         VitaLowCuts.PresetConfig pcCfg;
         Assert(VitaLowCuts.TryParsePreset(pcDef, out pcCfg), "Parse PC default");
         Assert(pcCfg.PartsText == "off", "PC PartsText must be off");
         Assert(!VitaLowCuts.NeedsHook(pcCfg, null, null), "PC default must not spawn runner or hooks");
+        Assert(VitaLowCuts.NeedsHook(pcCfg, null, null, true), "dumpParticles opt-in installs hook");
         Assert(!VitaLowCuts.ResolveDefaultCosmeticOff(false, null), "PC ParkCosmetic default must be off");
         Assert(!VitaLowCuts.ResolveDefaultCosmeticOff(true, null), "Vita ParkCosmetic default must be opt-in (off)");
         Assert(VitaLowCuts.ResolveDefaultCosmeticOff(true, "1"), "Vita ParkCosmetic env=1 enables");
@@ -51,7 +52,8 @@ static class VitaLowCutsUnitDriver
         Assert(vitaCfg.Light == "flat-nestling", "Vita default must scope flat lighting to NestlingLevel, got " + vitaCfg.Light);
         Assert(vitaCfg.Glow, "Vita default glow");
         Assert(vitaCfg.Ambient, "Vita default ambient");
-        Assert(!vitaCfg.Particles, "Vita default must keep particles opt-in");
+        Assert(vitaCfg.Particles, "Vita default must enable decorative particles cut");
+        Assert(vitaCfg.Bursts, "Vita default must enable pooled burst/wake cut");
         Assert(!vitaCfg.MaskCams, "Vita default must keep shadows/masks opt-in");
         Assert(!vitaCfg.Ui, "Vita default must NOT fold UICamera");
         Assert(!vitaCfg.Aim, "Vita default must NOT fully disable AimingEffectCore without overlay");
@@ -77,10 +79,10 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("0", out cfg) && cfg.PartsText == "off" && cfg.Light == "game" && !VitaLowCuts.NeedsHook(cfg, null, null), "0 -> off");
         Assert(VitaLowCuts.TryParsePreset("false", out cfg) && cfg.PartsText == "off", "false -> off");
         Assert(VitaLowCuts.TryParsePreset("game", out cfg) && cfg.PartsText == "off", "game -> off");
-        Assert(VitaLowCuts.TryParsePreset("1", out cfg) && cfg.Light == "flat-nestling" && cfg.Glow && cfg.Ambient && cfg.AimUi && !cfg.Particles && !cfg.MaskCams && !cfg.Ui && !cfg.Aim && !cfg.Grass, "1 -> on (new Vita default)");
+        Assert(VitaLowCuts.TryParsePreset("1", out cfg) && cfg.Light == "flat-nestling" && cfg.Glow && cfg.Ambient && cfg.AimUi && cfg.Particles && cfg.Bursts && !cfg.MaskCams && !cfg.Ui && !cfg.Aim && !cfg.Grass, "1 -> on (new Vita default)");
         Assert(VitaLowCuts.TryParsePreset("aim-ui", out cfg) && cfg.AimUi && !cfg.Aim && cfg.Light == "game", "explicit aim-ui");
         Assert(VitaLowCuts.TryParsePreset("aim", out cfg) && cfg.Aim && !cfg.AimUi && cfg.Light == "game", "explicit aim");
-        Assert(VitaLowCuts.TryParsePreset("glow,ambient", out cfg) && cfg.Glow && cfg.Ambient && cfg.Light == "game" && !cfg.Particles && !cfg.MaskCams, "explicit glow,ambient overrides Nestling light-flat OFF");
+        Assert(VitaLowCuts.TryParsePreset("glow,ambient", out cfg) && cfg.Glow && cfg.Ambient && cfg.Light == "game" && !cfg.Particles && !cfg.Bursts && !cfg.MaskCams, "explicit glow,ambient overrides Nestling light-flat, particles, bursts OFF");
         Assert(VitaLowCuts.TryParsePreset("light-nestling", out cfg) && cfg.Light == "flat-nestling" && !cfg.Glow && !cfg.Ambient, "explicit light-nestling");
         Assert(VitaLowCuts.TryParsePreset("nestling-light-flat", out cfg) && cfg.Light == "flat-nestling", "alias nestling-light-flat");
         Assert(VitaLowCuts.TryParsePreset("glow,ambient,light-flat", out cfg) && cfg.Light == "flat" && cfg.Glow && cfg.Ambient, "explicit light-flat overrides to global");
@@ -89,7 +91,9 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("lighting", out cfg) && cfg.Light == "flat", "alias lighting");
         Assert(VitaLowCuts.TryParsePreset("ui-fold", out cfg) && cfg.Ui && cfg.Light == "game", "alias ui-fold");
         Assert(VitaLowCuts.TryParsePreset("shadows", out cfg) && cfg.MaskCams && cfg.Light == "game", "alias shadows");
-        Assert(VitaLowCuts.TryParsePreset("particles", out cfg) && cfg.Particles && cfg.Light == "game", "opt-in particles");
+        Assert(VitaLowCuts.TryParsePreset("particles", out cfg) && cfg.Particles && !cfg.Bursts && cfg.Light == "game", "opt-in particles");
+        Assert(VitaLowCuts.TryParsePreset("bursts", out cfg) && cfg.Bursts && !cfg.Particles && cfg.Light == "game", "explicit bursts");
+        Assert(VitaLowCuts.TryParsePreset("particle-bursts", out cfg) && cfg.Bursts && !cfg.Particles && cfg.Light == "game", "alias particle-bursts");
         Assert(VitaLowCuts.TryParsePreset("one_camera_flat", out cfg) && cfg.Light == "flat" && cfg.Ui && cfg.Aim && cfg.MaskCams, "explicit one_camera_flat");
         Assert(VitaLowCuts.TryParsePreset("one-camera", out cfg) && cfg.Light == "off" && cfg.Ui && cfg.Aim && cfg.MaskCams, "explicit one-camera");
         Assert(VitaLowCuts.TryParsePreset("grass,glow", out cfg) && cfg.Grass && cfg.Glow && !cfg.Particles && cfg.Light == "game", "explicit grass,glow");
@@ -151,6 +155,180 @@ static class VitaLowCutsUnitDriver
             false, false, false, false, true, true, true, out isAmb),
             "stopAction != None must skip allowlisted particle");
 
+        // 4b. ClassifyParticle: Vita undrawable distortion shaders, expanded ambient paths, telegraphs, PoisonSmoke, and pooled bursts.
+        Assert(VitaLowCuts.ClassifyParticle(
+            "L_Top", "DistortionFX_AroundPilliar", "PlagueRootLevel_Effect",
+            "PlagueRootLevel_Effect/DistortionFX_AroundPilliar/L_Top",
+            "Legacy Shaders/Particles/Additive", true,
+            false, false, false, false, false, false, true, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "Border mist around pillars (even with stopAction=Disable) stops as StopAmbient");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "WaveRain", "SideRain", "PlagueRootLevel_Effect",
+            "PlagueRootLevel_Effect/SideRain/WaveRain",
+            "Sprites/Default", true,
+            false, false, false, false, false, false, false, true,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "SideRain/WaveRain stops as StopAmbient");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System (2)", "Ambience_FX", "Ambience_FX",
+            "Ambience_FX/Particle System (2)",
+            "Sprites/Default", true,
+            false, false, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "Ambience_FX children stop as StopAmbient");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System_WaterFall", "ParticleCollection_", "MasterLevel_Art",
+            "MasterLevel_Art/RunningWater/Animator/ParticleCollection_/Particle System_WaterFall",
+            "Sprites/Default", true,
+            false, false, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "_Art RunningWater stops as StopAmbient");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System", "PlayerTransform", "PlayerTransform",
+            "PlayerTransform/Particle System",
+            "Sprites/Default", true,
+            false, false, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "PlayerTransform ambient dust box stops as StopAmbient");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Ripple_DistortionFX", "IntoWaterFX", "[Battle]",
+            "[Battle]/PlagueRootBodyManager_1/IntoOutWaterFX/IntoWaterFX/Ripple_DistortionFX",
+            "Game/Distortion_NamedGrab", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopUndrawable,
+            "Undrawable GrabPass distortion shader stops on Vita");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Ripple_DistortionFX", "IntoWaterFX", "[Battle]",
+            "[Battle]/PlagueRootBodyManager_1/IntoOutWaterFX/IntoWaterFX/Ripple_DistortionFX",
+            "Game/Distortion_NamedGrab", false,
+            false, true, false, false, false, false, false, false,
+            true, false, false) == VitaLowCuts.ParticleCutKind.None,
+            "Undrawable GrabPass shader must NOT be StopUndrawable on PC target");
+
+        // Telegraphs MUST stay untouched even when ambient, particles, bursts are all ON.
+        Assert(VitaLowCuts.ClassifyParticle(
+            "WaterSplash", "OutWaterFX", "[Battle]",
+            "[Battle]/PlagueRootBodyManager_1/IntoOutWaterFX/OutWaterFX/WaterSplash",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.None,
+            "OutWaterFX telegraph must never be cut");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Ripple_DistortionFX", "FlyingFish_OutWaterFX", "[Battle]",
+            "[Battle]/FlyingFish/FlyingFish_OutWaterFX/Ripple_DistortionFX",
+            "Game/Distortion_NamedGrab", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.None,
+            "FlyingFish_OutWaterFX telegraph must never be cut even with distortion shader");
+
+        // PoisonSmoke root drives collider via isPlaying -> NEVER cut; decorative child LittleParticleRound -> CutBurst.
+        Assert(VitaLowCuts.ClassifyParticle(
+            "PoisonSmoke(Clone)", "ObjectpoolPoint", "ObjectpoolPoint",
+            "ObjectpoolPoint/PoisonSmoke(Clone)",
+            "Sprites/Default", true,
+            false, true, true, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.None,
+            "PoisonSmoke root must never be cut");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "LittleParticleRound (1)", "PoisonSmoke(Clone)", "ObjectpoolPoint",
+            "ObjectpoolPoint/PoisonSmoke(Clone)/LittleParticleRound (1)",
+            "Sprites/Default", true,
+            false, true, true, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "PoisonSmoke decorative LittleParticleRound child uses CutBurst");
+
+        // Pooled combat bursts, blood, poison water bubbles, and boss water wakes use CutBurst.
+        Assert(VitaLowCuts.ClassifyParticle(
+            "CoverDrip", "IntoWaterSplash(Clone)", "ObjectpoolPoint",
+            "ObjectpoolPoint/IntoWaterSplash(Clone)/CoverDrip",
+            "Sprites/Default", true,
+            false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "Pooled IntoWaterSplash/CoverDrip uses CutBurst");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System", "Mask", "ObjectpoolPoint",
+            "ObjectpoolPoint/PoisonWater(Clone)/Animator/Mask/Particle System",
+            "Sprites/Default", true,
+            false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "Pooled PoisonWater bubble emitter uses CutBurst");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "FX_Blood(Clone)", "ObjectpoolPoint", "ObjectpoolPoint",
+            "ObjectpoolPoint/FX_Blood(Clone)",
+            "Sprites/Default", true,
+            false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "Pooled FX_Blood uses CutBurst");
+
+        // Cosmetic continuous water wakes stop cleanly (Ripple_Line and OutWaterFX telegraphs stay untouched).
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System", "MoveOnWaterFX", "[Battle]",
+            "[Battle]/PlagueRootBodyManager_1/MoveOnWaterFX/Particle System",
+            "Particles/Standard Unlit", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "Boss MoveOnWaterFX cosmetic wake stops as StopAmbient");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "MoveSplash_Side", "PlagueBody", "[Battle]",
+            "[Battle]/PlagueRootBodyManager_1/PlagueRootBody/Pivot/Animator/Art/PlagueBody/MoveSplash_Side",
+            "Particles/Standard Unlit", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "Boss MoveSplash_Side cosmetic wake stops as StopAmbient");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Smoke", "Enemy_EyesTree_Scene_SmashOnWallall", "EyesTreeLevel_GamePlay",
+            "EyesTreeLevel_GamePlay/EyesTree/Items/TreeRootManager/Roots/TreeRootCore/Pivot/Animator/AttackPart/PointC/FXs/Enemy_EyesTree_Scene_SmashOnWallall/Smoke",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "SmashOnWall burst uses CutBurst");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System", "FeatherFX", "[Battle]",
+            "[Battle]/MasterCore/Pivot/Animator/FXs/FeatherFX/Particle System",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "FeatherFX uses CutBurst");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "ParticleSystem", "Mask_Left", "(singleton) ApplicationCore",
+            "(singleton) ApplicationCore/GamePlayCore(Clone)/Player/UnscaleAction/AimingAction/MaskPivot/MaskAnimator/Left_Offset/Mask_Left/ParticleSystem",
+            "2DxFX/AL/Color", true,
+            false, true, false, true, false, false, false, false,
+            true, true, true, true) == VitaLowCuts.ParticleCutKind.StopUndrawable,
+            "AimingAction MaskAnimator ParticleSystem stops when aimMaskDisabled is true");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "ParticleSystem", "Mask_Left", "(singleton) ApplicationCore",
+            "(singleton) ApplicationCore/GamePlayCore(Clone)/Player/UnscaleAction/AimingAction/MaskPivot/MaskAnimator/Left_Offset/Mask_Left/ParticleSystem",
+            "2DxFX/AL/Color", true,
+            false, true, false, true, false, false, false, false,
+            true, true, true, false) == VitaLowCuts.ParticleCutKind.None,
+            "AimingAction MaskAnimator ParticleSystem stays untouched when MaskCamera is enabled");
+
+        // Gameplay script components always override every cut kind.
+        Assert(VitaLowCuts.ClassifyParticle(
+            "FX_Blood(Clone)", "ObjectpoolPoint", "ObjectpoolPoint",
+            "ObjectpoolPoint/FX_Blood(Clone)",
+            "Sprites/Default", true,
+            true, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.None,
+            "Gameplay script component always prevents cutting");
+
         // 5. Glow heuristic & exclusions.
         Assert(VitaLowCuts.ShouldHideGlow("Light_Glow_01", "Near", "BlendModes/SpriteDefault/Grab", "light_fade",
             true, false, true, 0, false), "decorative Near BlendModes glow hidden");
@@ -176,14 +354,14 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.HasGlowName("FadeCircle_BG"), "HasGlowName FadeCircle");
         Assert(!VitaLowCuts.HasGlowName("BrickWall_01"), "HasGlowName rejects plain sprite");
 
-        Assert(VitaLowCuts.CanSkipParticleEarly("BloodSlash_Particle", true, false),
-            "Ambient-only preset must early-skip non-ambient particles before component walk");
+        Assert(!VitaLowCuts.CanSkipParticleEarly("BloodSlash_Particle", true, false),
+            "Ambient preset checks ancestor paths and shaders so cannot early-skip by psName alone");
         Assert(!VitaLowCuts.CanSkipParticleEarly("Scene_Particle_DustInAir", true, false),
-            "Ambient-only preset must NOT early-skip ambient particle names");
-        Assert(!VitaLowCuts.CanSkipParticleEarly("BloodSlash_Particle", true, true),
-            "Opt-in particles preset must NOT early-skip before checking root allowlist");
-        Assert(VitaLowCuts.CanSkipParticleEarly("Scene_Particle_DustInAir", false, false),
-            "Neither ambient nor particles enabled skips all particles early");
+            "Ambient preset must NOT early-skip ambient particle names");
+        Assert(!VitaLowCuts.CanSkipParticleEarly("BloodSlash_Particle", false, false, true),
+            "Bursts preset must NOT early-skip before checking ancestor path");
+        Assert(VitaLowCuts.CanSkipParticleEarly("Scene_Particle_DustInAir", false, false, false),
+            "None of ambient/particles/bursts enabled skips all particles early");
 
         // Vita default in Beast/EyesTree (effLight=game): aim-ui needs camera maintenance until AimingEffectCore is tracked, then parks idle.
         Assert(VitaLowCuts.NeedsCameraMaintenance(vitaCfg, "game"), "Vita default with aim-ui needs camera maintenance");
@@ -210,11 +388,13 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, false, false, false, false, true, false),
             "Fallback LateUpdate keeps runner enabled if PostLateUpdate hook is not installed");
 
-        // Suspended TitleMenu parks runner unless AB/warp is active.
-        Assert(!VitaLowCuts.ShouldKeepRunnerEnabled(false, false, true, false, false, false, false),
+        // Suspended TitleMenu parks runner unless AB/warp or dumpParticles is active.
+        Assert(!VitaLowCuts.ShouldKeepRunnerEnabled(false, false, true, false, false, false, false, false),
             "Suspended TitleMenu parks runner disabled");
-        Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, false, true, true, false, false, false),
+        Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, false, true, true, false, false, false, false),
             "AB/warp mode keeps runner enabled even on TitleMenu");
+        Assert(VitaLowCuts.ShouldKeepRunnerEnabled(false, false, false, false, false, false, false, true),
+            "dumpParticles opt-in keeps runner enabled");
 
         // Opt-in camera cuts (aim/ui/masks) retain periodic camera recheck.
         VitaLowCuts.PresetConfig aimCfg;
