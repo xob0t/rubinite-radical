@@ -96,15 +96,20 @@ RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py      # into work/t
 ```
 
 What each becomes is `tools/textures/rules.py`, adapted from rubinite-vita's measured rules (MIT, its commit `ab4b882`):
-at most 2048 on the longer side for point-filtered pixel-art sprites, cutscenes and UI (`VITA_MAX_POINT_TEXTURE`), at
-most 1024 for bilinear textures (`VITA_MAX_TEXTURE`), 1024 for the finishing moves and the water splash; Alpha8 font
-atlases at most 2048, SILVER at 1024 and NotJamOldStyle11 and Butler_Black at 512 (48 texels to an em); `smooth_factor`'s
-round trip for fades, glows and gradients (2, 4 or 8 times smaller than the measured image, RGBA8 at 4 and 8); DXT1,
-DXT1 with one-bit alpha (rubinite-vita's `binary_alpha`) or DXT5 by the game's own alpha, at powers of two with the
-asset's mips. This port's own: colour-grading LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red`
-shifted every colour of the title), and RGBA8 for anything under 4 texels on a side (`White1px`, the 4x1 palettes; D3D11
-makes block textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB, which no Vita texture can hold) is A8 at
-2048, 4 MiB.
+at most 4096 on the longer side for point-filtered pixel-art sprites, bosses, executions, cutscenes and UI
+(`VITA_MAX_POINT_TEXTURE`), at most 1024 for bilinear textures (`VITA_MAX_TEXTURE`) and the witch's water splash
+(`T_Water_Splash_*`, 80 translucent VFX frames); Alpha8 font atlases at most 2048, with NotJamOldStyle11, Butler_Black
+and the SILVER atlases at 1024; `smooth_factor`'s round trip for fades, glows and gradients (2, 4 or 8 times smaller
+than the measured image, RGBA8 at 4 and 8); DXT1, DXT1 with one-bit alpha (rubinite-vita's `binary_alpha`) or DXT5 by
+the game's own alpha, at powers of two with the asset's mips (rounding up to ceiling POT for medium point-filtered
+sheets up to 512 px so pixel rows aren't discarded on one axis, e.g. `Beast_Idle` `507x338 -> 512x512`). This port's
+own: colour-grading LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red` shifted every colour of
+the title), lossless native-size RGBA8 for point-filtered UI/controller glyph and icon sheets (`PSControllerIcon`,
+`XboxControllerIcon`, `SwitchControllerIcon`, `KeyboardIcon_*`, `MouseIcon`, `SkillsTreeIcon*`, `ItemsIcon`,
+`TalismansIcon`, `UI_SavingIcon`, etc., up to 512x512 px; non-POT Lanczos + 3-color DXT1A destroyed 1 px button
+outlines) and tiny point-filtered sprites (`<= 128x128` px), and RGBA8 for anything under 4 texels on a side
+(`White1px`, the 4x1 palettes; D3D11 makes block textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB,
+which no Vita texture can hold) is A8 at 2048, 4 MiB.
 
 ### Readable textures
 
@@ -163,8 +168,8 @@ game's file). Radical takes such an asset as the pack's only in data bound to th
 
 ### What the stager stages
 
-The pack: 1,883 textures, 81.9 MiB stored (LZ4), 471.2 MiB of texels (DXT1A 208.7, DXT5 173.1, DXT1 72.5, A8 12.3,
-RGBA8 4.6).
+The pack: 1,883 textures, 90.5 MiB stored (LZ4), 555.6 MiB of texels (DXT1A 266.8, DXT5 185.2, DXT1 73.2, RGBA8 16.6,
+A8 13.8).
 The stager leaves out what it stands in for and writes `radical-textures.required` (the manifest's SHA-256), so
 Radical runs that data only with that very pack:
 
@@ -176,8 +181,8 @@ Radical runs that data only with that very pack:
 | the video at the end of `resources.resource`, after its two AudioClips (`staging.json` "trimmed") | -58.9 |
 | the approved readable textures' inline texels, cut from 13 serialized files ("stripped") | -236.6 |
 | the FMOD banks no clip of the events table names (`Queen&King.bank`, `Master.strings.bank`) | -2.4 |
-| the pack and its marker | +82.2 |
-| **staged** | **545.4** (as staged on `ux0:`; 747.0 before the shape-texture sheets joined the pack) |
+| the pack and its marker | +90.8 |
+| **staged** | **553.4** (560.7 with video stills; 545.4 at the earlier 2048/1024 DXT-all caps) |
 
 The builder writes the cut copies (`stripped/`, `trimmed/`) beside the pack, and the stager sends them in place of the
 game's files after checking both against the SHA-256s the builder recorded. The video cut works because Radical reads
