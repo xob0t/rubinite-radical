@@ -15,6 +15,8 @@
 //                                      per-frame log in <out>/pulses.log
 //   perf <frames>                      diagnostics: at every shot, the process's memory and the last <frames> frames'
 //                                      wall times (refcap.log `perf` lines)
+//   bosstrace <n>                      diagnostics: every n frames, Ruby and the level boss (refcap.log `bosstrace`
+//                                      lines, the fields of RubTrace's RUB_TRACE)
 //   key <anchor> <offset> down|up <KeyCode name>
 //   shot <anchor> <offset> <png path relative to out, no spaces>
 //   quit <anchor> <offset>
@@ -65,6 +67,8 @@ namespace RefCapture
         public readonly List<string> Probe = new List<string>();
         // Diagnostics: frames in the window of the `perf` line at every shot (0: off).
         public int Perf;
+        // Diagnostics: every this many frames a `bosstrace` line (0: off).
+        public int BossTrace;
         // Diagnostics: the pulse list PulseWatch watches (clip, path, attribute, start, end, value per line), or null.
         public string Pulses;
 
@@ -93,6 +97,7 @@ namespace RefCapture
                     case "hide": c.Hide.Add(Rest(line)); break;
                     case "probe": c.Probe.Add(Rest(line)); break;
                     case "perf": c.Perf = Int(t, 1, n); break;
+                    case "bosstrace": c.BossTrace = Int(t, 1, n); break;
                     case "pulses": c.Pulses = Rest(line); break;
                     case "key":
                         Need(t, 5, n);

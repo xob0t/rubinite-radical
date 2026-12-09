@@ -178,6 +178,26 @@ sample reaches (`<clip>\t\tm_Enabled\t1000\t1000.001\t1`): each Animator playing
 its `ENTER` / `NEW` lines show the time Unity samples on a state's first frame (radical's
 `anim/entry-time-sampling` measured `Play()`, `CrossFadeInFixedTime` and controller transitions this way).
 
+### Diagnostics: the boss fight against Radical's
+
+`--boss-trace N` logs a `bosstrace` line to refcap.log every N frames: Ruby's position, HP and state, and the level
+boss's name, position, HP, dead flag and behaviour tree's current node (plus the worms' HP in PlagueRootLevel), the
+fields of RubTrace's `RUB_TRACE`. Run a win route with it in the real game, and the same route in Radical with the
+calls file's `RubTrace Install` at the same interval, then line them up:
+
+```
+python -I tools/reference-capture/compare_traces.py <run>/refcap.log <level scene> --radical-load <frame> \
+    <main radical.log or traces.txt> <PR's> --label main --label pr
+```
+
+`--radical-load` is the level's load frame in the Radical runs (what `--scene-frames` gave capture.py). It reports
+the boss's death frame (or its HP at the end), the first frame the boss's HP and current node differ from the real
+game's, how many of the real game's node changes each run makes within 3 frames, how far Ruby is from her real-game
+position, and the frame each of her attacks enters `Attack` and the first frame she moves. With `--boss-trace 1` and
+`RubTrace Install 1` both sides are per frame; that shows a one-frame shift (radical#423's entry-time sampling was
+checked this way: Ruby's lunge starts 5 frames after she enters an attack in the real game and on #423, 4 on the
+build before it).
+
 The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
 load+700), so a difference that survives one of these comparisons is Radical's.
 

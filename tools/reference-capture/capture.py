@@ -312,6 +312,7 @@ def make_plan(args, run_dir, sandbox):
         *[f"hide {h}" for h in getattr(args, "hide", None) or []],
         *[f"probe {h}" for h in getattr(args, "probe", None) or []],
         *([f"perf {args.perf}"] if getattr(args, "perf", None) else []),
+        *([f"bosstrace {args.boss_trace}"] if getattr(args, "boss_trace", None) else []),
         *([f"pulses {Path(args.pulses).resolve()}"] if getattr(args, "pulses", None) else []),
         f"max_frames {args.max_frames}",
     ]
@@ -526,6 +527,9 @@ def main():
                     "on a layer that camera draws; repeatable")
     ap.add_argument("--perf", type=int, help="diagnostics: at every shot, log the process's memory and the last N "
                     "frames' wall times to refcap.log (with --pace above --fps, the game runs as fast as it can)")
+    ap.add_argument("--boss-trace", type=int, metavar="N", help="diagnostics: every N frames, log Ruby's and the level "
+                    "boss's position, HP, state and behaviour-tree node to refcap.log (`bosstrace` lines, RUB_TRACE's "
+                    "fields): compare_traces.py lines them up with a Radical run's RUB_TRACE lines")
     ap.add_argument("--pulses", help="diagnostics: a TSV of AnimationClip activation pulses (clip, binding path, "
                     "m_IsActive|m_Enabled, start s, end s, value[, clip length]) to watch: <run>/pulses.log logs, after the Animators ran, "
                     "each watched layer's state and its targets' active/enabled flags every frame a pulse clip plays, the "
