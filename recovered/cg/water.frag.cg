@@ -1,8 +1,8 @@
 // Shader Graphs/WaterShader fragment program (Vita SGX543MP4+ fast variant):
-// pixelized world-space caustics + highlight + shore foam over _MainColour, masked by _MainTex.a.
-// Fader noise is evaluated per vertex (world.z), value noise is periodic pure-ALU (zero sin),
-// and the 5-tap foam blur + second specular noise pass are omitted so water stays 3 texture taps
-// with half-precision color blending on SGX543.
+// world-space caustics + highlight + shore foam over _MainColour, masked by _MainTex.a.
+// Fader wave is evaluated per vertex (world.z), caustic ripple uses a periodic 2D triangle wave
+// (zero vnoise hash, zero per-pixel floor/rcp pixelization, zero sin), and the 5-tap foam blur +
+// second specular noise pass are omitted so water stays 3 texture taps with minimal ALU on SGX543.
 uniform sampler2D _MainTex;
 uniform sampler2D _CausticTexture;
 uniform sampler2D _CausticHighlightTexture;
@@ -30,11 +30,6 @@ uniform half4 _CausticHighlightColour;
 uniform half4 _FoamColour;
 #else
 #define _FoamColour half4(1.0, 1.0, 1.0, 0.0)
-#endif
-#ifdef HAS__Pixelization
-uniform float _Pixelization;
-#else
-#define _Pixelization 32.0
 #endif
 #ifdef HAS__CausticScale
 uniform float _CausticScale;
@@ -72,29 +67,13 @@ uniform half _Alpha;
 #define _Alpha half(1.0)
 #endif
 
-// Periodic (period 256) pure-ALU value noise: zero sin/cos SFU ops and exact wrap with time.
-float vnoise(float2 p) {
-    float2 i = floor(p);
-    float2 f = frac(p);
-    float2 u = f * f * (3.0 - 2.0 * f);
-    float2 ix = frac((i.x + float2(0.0, 1.0)) * 0.00390625);
-    float2 iy = frac((i.y + float2(0.0, 1.0)) * 0.00390625);
-    float2 bx = frac(ix * 37.719 + 0.173);
-    float2 by = frac(iy * 59.371 + 0.317);
-    float4 x4 = bx.xyxy;
-    float4 y4 = by.xxyy;
-    float4 h = frac((x4 + y4) * (x4 * 19.31 + y4 * 31.73 + 11.17));
-    float2 r = lerp(h.xz, h.yw, u.x);
-    return lerp(r.x, r.y, u.y);
-}
-
 half4 main(float4 texcoord : TEXCOORD0, float3 world : TEXCOORD1) : COLOR {
     half4 tile = half4(tex2D(_MainTex, texcoord.xy));
-    float pix = max(_Pixelization, 1.0);
-    float2 p = floor(world.xy * pix) / pix;
-    float2 ps = float2(p.x, p.y * _CausticSquashAmount);
-    float tCaust = frac(_Time.y * _CausticSpeed * _CausticMovementScale * 0.00390625) * 256.0;
-    float n = vnoise(ps * _CausticMovementScale + float2(tCaust, tCaust));
+    float2 ps = float2(world.x, world.y * _CausticSquashAmount);
+    float moveScale = _CausticMovementScale * 0.5;
+    float tCaust = frac(_Time.y * (_CausticSpeed * moveScale));
+    half2 w = abs(half2(frac(ps * moveScale + tCaust)) - half(0.5));
+    float n = float(w.x + w.y);
     float2 cuv = ps * _CausticScale - n * _CausticMovementAmount;
     half4 caust = half4(tex2D(_CausticTexture, cuv)) * _CausticColour;
     half4 hl = half4(tex2D(_CausticHighlightTexture, cuv));
