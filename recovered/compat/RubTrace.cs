@@ -8,7 +8,8 @@
 //             player=(x,y) hp=<hp>/<max> st=<state> bottles=<n> cam=(x,y)
 //             boss=<name> (x,y) hp=<hp>/<max> dead=<bool> bossnodes=<the boss's behaviour tree's current nodes>
 //             dummy=(x,y) hp=<hp> type=<training type> tut=<step type> nodes=<the tutorial tree's current nodes>
-//             dialogue=<state> cutscene=<playing controller>
+//             dialogue=<state> cutscene=<playing controller> current=<ApplicationCore.currentCutScene>
+//             titlebuttons=<TitleMenu.buttonActive> option=<MenuCore.enableOption> (on the TitleMenu)
 // and a line at each scene change. The trace changes nothing in the game.
 //
 // RubTrace.LoadLevel(<build index>) (allowlist "RubCompat.RubTrace.LoadLevel(i)") is the one call that does: it
@@ -358,6 +359,12 @@ namespace RubCompat
             ApplicationCore app = null;
             try { app = PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance; } catch (Exception) { }
             if (app != null) sb.Append(" app=").Append(app.currentState).Append(" ctl=").Append(app.controllerType);
+            if (app != null && app.currentCutScene != null) sb.Append(" current=").Append(app.currentCutScene.name);
+            foreach (var t in FindObjectsByType<TitleMenu>(FindObjectsSortMode.None))
+            {
+                sb.Append(" titlebuttons=").Append(t.buttonActive ? "on" : "off");
+                if (MenuCore.Instance != null) sb.Append(" option=").Append(MenuCore.Instance.enableOption ? "on" : "off");
+            }
             if (player != null)
             {
                 sb.Append(" player=").Append(V(player.transform.position))

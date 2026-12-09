@@ -135,6 +135,7 @@
     "cg_programs": "cg/cg-programs.txt",
     "gc_time_slice_ms": 3,
     "env": {
+      "RADICAL_PRELOAD_RESOURCES": "TitleMenu:TalismanDataOverview,ItemDataOverview,SkillTreeDataOverview,ControlActionDataOverview",
       "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "16"
     }
   },

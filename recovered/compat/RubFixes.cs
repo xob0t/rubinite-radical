@@ -99,17 +99,53 @@ namespace RubCompat
             }
         }
 
-        // TitleMenu.WarmSaveMenuUI activates SaveMenu for 2 frames right as TransitionsMask begins FadeOut, causing a
-        // ~2 s stutter on PS Vita that destroys both the fade-out and the TitleMenu music opening. On Vita, SaveMenu
-        // initializes inside CrossFadeMenu when Start Game is pressed instead (PC / deterministic routes unchanged).
-        public static bool SkipWarmSaveMenuOnVita()
+        // TitleMenu.Start starts WarmSaveMenuUI, the game's own warm-up: from the next frame it activates SaveMenu,
+        // invisible, for 2 frames (so the menu is laid out and drawn once), then deactivates it and puts back the save
+        // slot the title shows, so the slots' Awake (each save's flags, the data overviews they read) and the menu's
+        // first draw don't land on its first open. On PS Vita that is seconds of work with saved games, and it fell on
+        // the first frames the TitleMenu shows. On Vita it all runs in the scene load's own frame: the activation inside
+        // Start, the rest at that frame's end, after the menu has been drawn once (PC / deterministic routes unchanged).
+        static bool warmingInLoad;
+
+        public static Coroutine StartWarmSaveMenu(MonoBehaviour host, IEnumerator warm)
         {
-            return RubFmod.FmodRuntime.IsVita;
+            if (!RubFmod.FmodRuntime.IsVita || warm == null) return host.StartCoroutine(warm);
+            // WarmSaveMenuUI: `yield return null`, activate, `yield return null` twice, deactivate and restore. Its
+            // yields are only frames, so its steps can run back to back.
+            if (!StepWarmSaveMenu(warm) || !StepWarmSaveMenu(warm)) return null;
+            return host.StartCoroutine(FinishWarmSaveMenu(warm));
         }
 
-        public static IEnumerator EmptyCoroutine()
+        static IEnumerator FinishWarmSaveMenu(IEnumerator warm)
         {
-            yield break;
+            yield return new WaitForEndOfFrame();
+            while (StepWarmSaveMenu(warm)) { }
+        }
+
+        static bool StepWarmSaveMenu(IEnumerator warm)
+        {
+            warmingInLoad = true;
+            try
+            {
+                return warm.MoveNext();
+            }
+            finally
+            {
+                warmingInLoad = false;
+            }
+        }
+
+        // WarmSaveMenuUI puts the save slot back only when no level load is running, which the game's own timing (three
+        // frames after the TitleMenu loads) meets. Run in the TitleMenu's load, it must still put it back.
+        public static bool WarmSaveMenuLoading(bool isLoading)
+        {
+            return isLoading && !warmingInLoad;
+        }
+
+        // Whether WarmSaveMenuUI is running in the TitleMenu's load (its restore then keeps a cutscene Start began).
+        public static bool WarmSaveMenuInLoad()
+        {
+            return warmingInLoad;
         }
     }
 }

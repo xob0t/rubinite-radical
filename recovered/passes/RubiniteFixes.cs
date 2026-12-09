@@ -52,7 +52,7 @@ static class RubiniteFixes
         sites += InstallPostFx(module, log, errors);
         sites += InstallCompat(module, "RubVideo", log, errors);
         sites += InstallCompat(module, "TimelineFmod", log, errors);
-        sites += SkipWarmSaveMenu(module, log, errors);
+        sites += WarmSaveMenuInStart(module, log, errors);
         return sites;
     }
 
@@ -584,39 +584,156 @@ static class RubiniteFixes
         }
     }
 
-    // Short-circuits TitleMenu.WarmSaveMenuUI on PS Vita so it doesn't freeze TitleMenu for ~2 s right as
-    // TransitionsMask begins FadeOut and TitleMenu BGM begins.
-    public static int SkipWarmSaveMenu(ModuleDefinition module, List<string> log, List<string> errors)
+    // TitleMenu.Start's MenuCore.Instance.StartCoroutine(WarmSaveMenuUI()) goes through RubFixes.StartWarmSaveMenu,
+    // which on PS Vita runs the whole warm-up in the scene load's frame instead of on the first frames the TitleMenu
+    // shows; the warm-up's levelLoader.isLoading read goes through RubFixes.WarmSaveMenuLoading, so it still puts the
+    // save slot back when run inside the load. That restore's RefreshForSaveSlot clears the running cutscene and
+    // re-enables the menu (ApplyRefreshForSlot), and inside the load it can run after Start began the WhiteRoom
+    // cutscene: there, the cutscene registration, buttonActive and enableOption are kept across it. Three sites.
+    public static int WarmSaveMenuInStart(ModuleDefinition module, List<string> log, List<string> errors)
     {
         TypeDefinition titleMenu = module.GetType("TitleMenu");
         if (titleMenu == null) return 0;
-        MethodDefinition warm = titleMenu.Methods.SingleOrDefault(m => m.Name == "WarmSaveMenuUI" && !m.HasParameters && m.HasBody);
-        if (warm == null)
+        MethodDefinition start = titleMenu.Methods.SingleOrDefault(m => m.Name == "Start" && !m.HasParameters && m.HasBody);
+        TypeDefinition machine = titleMenu.NestedTypes.SingleOrDefault(t => t.Name.Contains("WarmSaveMenuUI"));
+        MethodDefinition moveNext = machine == null ? null : machine.Methods.SingleOrDefault(m => m.Name == "MoveNext" && m.HasBody);
+        if (start == null || moveNext == null)
         {
-            errors.Add("SkipWarmSaveMenu: TitleMenu.WarmSaveMenuUI not found");
+            errors.Add("WarmSaveMenuInStart: TitleMenu.Start or WarmSaveMenuUI's MoveNext not found");
             return 0;
         }
-        foreach (Instruction i in warm.Body.Instructions)
+        Func<MethodDefinition, string, bool> calls = (m, name) => m.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call && i.Operand is MethodReference && ((MethodReference)i.Operand).Name == name);
+        if (calls(start, "StartWarmSaveMenu") && calls(moveNext, "WarmSaveMenuLoading"))
         {
-            var mr = i.Operand as MethodReference;
-            if (i.OpCode == OpCodes.Call && mr != null && mr.Name == "SkipWarmSaveMenuOnVita")
-            {
-                log.Add("FIXES SkipWarmSaveMenu: TitleMenu.WarmSaveMenuUI already hooked");
-                return 0;
-            }
+            log.Add("FIXES WarmSaveMenuInStart: TitleMenu.Start already hooked");
+            return 0;
         }
         TypeReference rubFixes = FindOrMakeCompatType(module, "RubFixes");
-        var check = new MethodReference("SkipWarmSaveMenuOnVita", module.TypeSystem.Boolean, rubFixes) { HasThis = false };
-        var empty = new MethodReference("EmptyCoroutine", warm.ReturnType, rubFixes) { HasThis = false };
-        ExpandShortBranches(warm.Body);
-        ILProcessor il = warm.Body.GetILProcessor();
-        Instruction first = warm.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Call, check));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-        il.InsertBefore(first, il.Create(OpCodes.Call, empty));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
-        log.Add("FIXES SkipWarmSaveMenu: guarded TitleMenu.WarmSaveMenuUI with SkipWarmSaveMenuOnVita");
-        return 1;
+        var ins = start.Body.Instructions;
+        int site = -1;
+        for (int k = 0; k + 1 < ins.Count && site < 0; k++)
+        {
+            var warm = ins[k].Operand as MethodReference;
+            var startCo = ins[k + 1].Operand as MethodReference;
+            if (warm != null && warm.Name == "WarmSaveMenuUI" && startCo != null && startCo.Name == "StartCoroutine" &&
+                ins[k + 1].OpCode == OpCodes.Callvirt && startCo.Parameters.Count == 1 &&
+                startCo.Parameters[0].ParameterType.FullName == "System.Collections.IEnumerator")
+                site = k + 1;
+        }
+        var loading = moveNext.Body.Instructions.Where(i =>
+            (i.OpCode == OpCodes.Callvirt || i.OpCode == OpCodes.Call) && i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).Name == "get_isLoading" &&
+            ((MethodReference)i.Operand).DeclaringType.Name == "LevelLoader").ToList();
+        if (site < 0 || loading.Count != 1)
+        {
+            errors.Add("WarmSaveMenuInStart: expected StartCoroutine(WarmSaveMenuUI()) in TitleMenu.Start and one " +
+                       "LevelLoader.isLoading read in WarmSaveMenuUI, found " + (site < 0 ? 0 : 1) + " and " + loading.Count);
+            return 0;
+        }
+        var startCoRef = (MethodReference)ins[site].Operand;
+        var hook = new MethodReference("StartWarmSaveMenu", startCoRef.ReturnType, rubFixes) { HasThis = false };
+        hook.Parameters.Add(new ParameterDefinition(startCoRef.DeclaringType));
+        hook.Parameters.Add(new ParameterDefinition(startCoRef.Parameters[0].ParameterType));
+        ins[site].OpCode = OpCodes.Call;
+        ins[site].Operand = hook;
+        var filter = new MethodReference("WarmSaveMenuLoading", module.TypeSystem.Boolean, rubFixes) { HasThis = false };
+        filter.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+        ExpandShortBranches(moveNext.Body);
+        moveNext.Body.GetILProcessor().InsertAfter(loading[0], Instruction.Create(OpCodes.Call, filter));
+        if (!KeepCutsceneAcrossWarmRefresh(module, titleMenu, machine, moveNext, rubFixes, errors)) return 0;
+        log.Add("FIXES WarmSaveMenuInStart: TitleMenu.Start starts WarmSaveMenuUI through RubFixes.StartWarmSaveMenu; " +
+                "its isLoading read goes through RubFixes.WarmSaveMenuLoading; its restore keeps a running cutscene");
+        return 3;
+    }
+
+    // Around WarmSaveMenuUI's RefreshForSaveSlot(originalSlot): while RubFixes.WarmSaveMenuInLoad(), snapshot
+    // ApplicationCore.Instance.currentCutScene, TitleMenu.buttonActive and MenuCore.Instance.enableOption before it and put
+    // them back after it. The field and accessor references come from TitleMenu.ApplyRefreshForSlot, which sets them.
+    static bool KeepCutsceneAcrossWarmRefresh(ModuleDefinition module, TypeDefinition titleMenu, TypeDefinition machine,
+                                              MethodDefinition moveNext, TypeReference rubFixes, List<string> errors)
+    {
+        MethodDefinition apply = titleMenu.Methods.SingleOrDefault(m => m.Name == "ApplyRefreshForSlot" && m.HasBody);
+        FieldReference cutField = null, buttonField = null;
+        MethodReference appInstance = null, menuInstance = null, setOption = null;
+        if (apply != null)
+        {
+            var a = apply.Body.Instructions;
+            for (int k = 0; k < a.Count; k++)
+            {
+                var f = a[k].Operand as FieldReference;
+                var m = a[k].Operand as MethodReference;
+                if (a[k].OpCode == OpCodes.Stfld && f != null && f.Name == "currentCutScene" && cutField == null)
+                {
+                    cutField = f;
+                    for (int j = k - 1; j >= 0 && appInstance == null; j--)
+                    {
+                        var g = a[j].Operand as MethodReference;
+                        if (g != null && g.Name == "get_Instance") appInstance = g;
+                    }
+                }
+                if (a[k].OpCode == OpCodes.Stfld && f != null && f.Name == "buttonActive") buttonField = f;
+                if ((a[k].OpCode == OpCodes.Callvirt || a[k].OpCode == OpCodes.Call) && m != null && m.Name == "set_enableOption")
+                {
+                    setOption = m;
+                    for (int j = k - 1; j >= 0 && menuInstance == null; j--)
+                    {
+                        var g = a[j].Operand as MethodReference;
+                        if (g != null && g.Name == "get_Instance" && g.DeclaringType.Name == "MenuCore") menuInstance = g;
+                    }
+                }
+            }
+        }
+        FieldDefinition owner = machine.Fields.FirstOrDefault(f => f.FieldType.FullName == titleMenu.FullName);
+        var ins = moveNext.Body.Instructions;
+        var refreshes = ins.Where(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                                       ((MethodReference)i.Operand).Name == "RefreshForSaveSlot").ToList();
+        if (cutField == null || buttonField == null || appInstance == null || menuInstance == null || setOption == null ||
+            owner == null || refreshes.Count != 1)
+        {
+            errors.Add("WarmSaveMenuInStart: ApplyRefreshForSlot's cutscene/button/option writes, the warm-up's TitleMenu " +
+                       "field or its one RefreshForSaveSlot call not found");
+            return false;
+        }
+        var getOption = new MethodReference("get_enableOption", module.TypeSystem.Boolean, setOption.DeclaringType) { HasThis = true };
+        var inLoad = new MethodReference("WarmSaveMenuInLoad", module.TypeSystem.Boolean, rubFixes) { HasThis = false };
+        var keep = new VariableDefinition(module.TypeSystem.Boolean);
+        var cut = new VariableDefinition(cutField.FieldType);
+        var button = new VariableDefinition(module.TypeSystem.Boolean);
+        var option = new VariableDefinition(module.TypeSystem.Boolean);
+        foreach (var v in new[] { keep, cut, button, option }) moveNext.Body.Variables.Add(v);
+        moveNext.Body.InitLocals = true;
+        ExpandShortBranches(moveNext.Body);
+        ILProcessor il = moveNext.Body.GetILProcessor();
+        Instruction call = refreshes[0];
+        Instruction after = call.Next;
+        // Before: keep = WarmSaveMenuInLoad(); if (keep) { cut = ...; button = ...; option = ...; }
+        var before = new List<Instruction>
+        {
+            il.Create(OpCodes.Call, inLoad), il.Create(OpCodes.Stloc, keep),
+            il.Create(OpCodes.Ldloc, keep), il.Create(OpCodes.Brfalse, call),
+            il.Create(OpCodes.Call, appInstance), il.Create(OpCodes.Ldfld, cutField), il.Create(OpCodes.Stloc, cut),
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, owner), il.Create(OpCodes.Ldfld, buttonField),
+            il.Create(OpCodes.Stloc, button),
+            il.Create(OpCodes.Call, menuInstance), il.Create(OpCodes.Callvirt, getOption), il.Create(OpCodes.Stloc, option),
+        };
+        foreach (Instruction i in before) il.InsertBefore(call, i);
+        // After: if (keep) { put them back }
+        var back = new List<Instruction>
+        {
+            il.Create(OpCodes.Ldloc, keep), il.Create(OpCodes.Brfalse, after),
+            il.Create(OpCodes.Call, appInstance), il.Create(OpCodes.Ldloc, cut), il.Create(OpCodes.Stfld, cutField),
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, owner), il.Create(OpCodes.Ldloc, button),
+            il.Create(OpCodes.Stfld, buttonField),
+            il.Create(OpCodes.Call, menuInstance), il.Create(OpCodes.Ldloc, option), il.Create(OpCodes.Callvirt, setOption),
+        };
+        Instruction at = call;
+        foreach (Instruction i in back)
+        {
+            il.InsertAfter(at, i);
+            at = i;
+        }
+        return true;
     }
 
     static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
