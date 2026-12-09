@@ -96,18 +96,20 @@ RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py      # into work/t
 ```
 
 What each becomes is `tools/textures/rules.py`, adapted from rubinite-vita's measured rules (MIT, its commit `ab4b882`):
-at most 4096 on the longer side for point-filtered pixel-art sprites, bosses, executions, cutscenes and UI
-(`VITA_MAX_POINT_TEXTURE`), at most 1024 for bilinear textures (`VITA_MAX_TEXTURE`) and the witch's water splash
-(`T_Water_Splash_*`, 80 translucent VFX frames); Alpha8 font atlases at most 2048, with NotJamOldStyle11, Butler_Black
-and the SILVER atlases at 1024; `smooth_factor`'s round trip for fades, glows and gradients (2, 4 or 8 times smaller
-than the measured image, RGBA8 at 4 and 8); DXT1, DXT1 with one-bit alpha (rubinite-vita's `binary_alpha`) or DXT5 by
-the game's own alpha, at powers of two with the asset's mips (rounding up to ceiling POT for medium point-filtered
-sheets up to 512 px so pixel rows aren't discarded on one axis, e.g. `Beast_Idle` `507x338 -> 512x512`). This port's
-own: colour-grading LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red` shifted every colour of
-the title), lossless native-size RGBA8 for point-filtered UI/controller glyph and icon sheets (`PSControllerIcon`,
+at most 2048 on the longer side for point-filtered pixel-art sprites (`VITA_MAX_POINT_TEXTURE`), promoted to 4096
+(`VITA_MAX_POINT_HUGE_TEXTURE`) only for very wide/tall sprite sheets `>= 3200` px where 2048 would crush frames
+below 0.65x (and never emitting `4096x4096`), at most 1024 for bilinear textures (`VITA_MAX_TEXTURE`) and the witch's
+water splash (`T_Water_Splash_*`, 80 translucent VFX frames); Alpha8 font atlases at most 2048, with NotJamOldStyle11,
+Butler_Black and the SILVER atlases at 1024; `smooth_factor`'s round trip for fades, glows and gradients (2, 4 or 8
+times smaller than the measured image, RGBA8 at 4 and 8); DXT1, DXT1 with one-bit alpha (rubinite-vita's
+`binary_alpha`) or DXT5 by the game's own alpha, at powers of two with the asset's mips (rounding an axis up for
+medium point-filtered sheets up to 512 px when it exceeds 1.25x the lower power of two, e.g. `Beast_Idle`
+`507x338 -> 512x512`, while sheets barely over a power of two stay at the lower one). This port's own: colour-grading
+LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red` shifted every colour of the title),
+lossless native-size RGBA8 for point-filtered UI/controller glyph and icon sheets (`PSControllerIcon`,
 `XboxControllerIcon`, `SwitchControllerIcon`, `KeyboardIcon_*`, `MouseIcon`, `SkillsTreeIcon*`, `ItemsIcon`,
 `TalismansIcon`, `UI_SavingIcon`, etc., up to 512x512 px; non-POT Lanczos + 3-color DXT1A destroyed 1 px button
-outlines) and tiny point-filtered sprites (`<= 128x128` px), and RGBA8 for anything under 4 texels on a side
+outlines) and tiny point-filtered sprites (`<= 64x64` px), and RGBA8 for anything under 4 texels on a side
 (`White1px`, the 4x1 palettes; D3D11 makes block textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB,
 which no Vita texture can hold) is A8 at 2048, 4 MiB.
 

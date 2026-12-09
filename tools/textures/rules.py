@@ -3,11 +3,12 @@
 Reused, with their measurements, from the earlier Unity 2018.2 Vita port of the same game, xob0t/rubinite-vita (MIT,
 (c) 2026 xob0t; the files as of its commit ab4b882, before its builder moved out), whose console runs set them; its docs/performance.md, "Memory", has why each is there:
 - tools/downgrade/asset_rules.py: VITA_MAX_TEXTURE (1024 on the longer side for bilinear textures),
-  VITA_MAX_POINT_TEXTURE (4096 for point-filtered pixel-art sprites, bosses, executions, cutscenes and UI),
-  VITA_MAX_ALPHA8 (2048), the cap on the witch's water splash (1024), and vita_texture()'s order;
+  VITA_MAX_POINT_TEXTURE (2048 for point-filtered pixel-art sprites, promoted to 4096 when the longer side is
+  >= 3200 px and never 4096x4096), VITA_MAX_ALPHA8 (2048), the cap on the witch's water splash (1024), and
+  vita_texture()'s order;
 - tools/builder/textures.py: target_size() (the aspect kept, then the nearest power of two on a log scale on each
-  side when the texture is compressed, or ceiling power of two for medium point-filtered sheets up to 512 px so pixel
-  rows aren't discarded) and resample() (Lanczos on premultiplied alpha);
+  side when the texture is compressed, or biased upward for medium point-filtered sheets up to 512 px when an axis
+  exceeds 1.25x the lower power of two so pixel rows aren't discarded) and resample() (Lanczos on premultiplied alpha);
 - tools/downgrade/perf_rules.py: smooth_factor() (each texture made 2, 4 and 8 times smaller and drawn back with its
   own filter; the largest factor whose 99.5th percentile difference stays within 4/255 and mean within 1/255; at 4
   or 8 stored uncompressed) and binary_alpha() (at most 0.1% of visible texels of partial alpha: DXT1 with one-bit
@@ -19,7 +20,7 @@ What differs, because this is substitution at run time and not a Unity project b
 - Colour-grading lookup tables (a width the square of the height, 16 to 64) are stored as RGBA8 at their own size:
   DXT1 on one shifted every colour of the title (its amp_light_red, measured on PC).
 - Pixel-art UI/controller glyph & icon sheets (point-filtered, up to 512x512 px) and tiny point-filtered sprites
-  (up to 128x128 px) stay lossless native-size RGBA8: non-POT Lanczos resampling plus 3-color DXT1A destroyed 1 px
+  (up to 64x64 px) stay lossless native-size RGBA8: non-POT Lanczos resampling plus 3-color DXT1A destroyed 1 px
   button outlines and small pixel-art glyphs.
 - Formats: Alpha8 assets stay A8 (R8 ones R8); everything else is DXT1 (no texel below 255 alpha), DXT1A (binary
   alpha) or DXT5, or RGBA8 at a smooth factor of 4 or 8 (2018.2's RGBA32/RGB24, which Radical stores as RGBA8).
@@ -38,11 +39,14 @@ import re
 
 import numpy as np
 
-# rubinite-vita asset_rules.py (POINT sprite cap raised to GXM's 4096 max and execution cap dropped so
-# multi-frame boss attack/opening/execution sheets stay sharp instead of downscaling to 0.27x-0.45x;
+# rubinite-vita asset_rules.py (POINT sprite cap is 2048 by default, promoted to GXM's 4096 max only for
+# very wide/tall pixel-art sprite sheets >= 3200 px where 2048 would crush frames below 0.65x, while never
+# emitting 4096x4096 = 8-16 MiB single textures; execution cap dropped so boss execution sheets stay sharp;
 # water-splash stays at 1024 since its 80 translucent VFX frames don't need >1024).
 VITA_MAX_TEXTURE = 1024
-VITA_MAX_POINT_TEXTURE = 4096
+VITA_MAX_POINT_TEXTURE = 2048
+VITA_MAX_POINT_HUGE_TEXTURE = 4096
+VITA_POINT_4096_MIN_SIDE = 3200
 VITA_MAX_ALPHA8 = 2048
 VITA_TEXTURE_CAPS = [
     ('water-splash', re.compile(r'^T_Water_Splash_', re.IGNORECASE), 1024),
@@ -53,12 +57,14 @@ VITA_TEXTURE_CAPS = [
 # lossless at their exact native size (GXM samples non-POT linear RGBA8 directly).
 LOSSLESS_ICON_PATTERNS = re.compile(r'(?:Icon|Controller|Keyboard|Mouse|Glyph)', re.IGNORECASE)
 LOSSLESS_ICON_MAX_PIXELS = 512 * 512
-# Tiny point-filtered pixel-art sprites (Ruby sheets, small HUD/UI elements): keep lossless native RGBA8
-# instead of distorting non-POT aspect ratios and compressing with DXT1A (<= 64 KiB each).
-LOSSLESS_SMALL_POINT_PIXELS = 128 * 128
-# Medium point-filtered pixel-art sheets (e.g. Beast_Idle 507x338 -> 512x512 instead of 512x256): round
-# up to the next power of two so DXT sheets don't discard pixel rows on one axis.
+# Tiny point-filtered pixel-art sprites (small HUD/UI elements, <= 64x64 px / <= 16 KiB each): keep lossless
+# native RGBA8 instead of distorting non-POT aspect ratios and compressing with DXT1A.
+LOSSLESS_SMALL_POINT_PIXELS = 64 * 64
+# Medium point-filtered pixel-art sheets (<= 512 px): round an axis up to the next power of two when
+# rounding down would discard > 20% of pixel rows/columns (side > 1.25 * lower_pot, e.g. Beast_Idle
+# 507x338 -> 512x512 instead of 512x256, while 260x260 stays 256x256 instead of quadrupling to 512x512).
 POINT_CEIL_POT_MAX_SIDE = 512
+POINT_CEIL_POT_RATIO = 1.25
 # rubinite-vita perf_rules.font_atlas_caps, raised to at least 1024 so serif/pixel SDF atlases
 # (NotJamOldStyle11, Butler_Black) avoid thin-stroke chipping.
 FONT_ATLAS_CAPS = [
@@ -85,11 +91,15 @@ def nearest_pot(n, limit):
     return min(limit, 1 << max(0, round(math.log2(max(1, n)))))
 
 
-def ceil_pot(n, limit):
-    """The smallest power of two >= n, at most limit."""
+def biased_pot(n, limit, ratio=POINT_CEIL_POT_RATIO):
+    """Power of two >= n when n exceeds lower_pot * ratio (would lose > 1 - 1/ratio of rows), else lower_pot."""
     if n <= 1:
         return 1
-    return min(limit, 1 << (n - 1).bit_length())
+    lo = 1 << (n.bit_length() - 1)
+    if lo >= limit:
+        return limit
+    hi = min(limit, lo * 2)
+    return hi if n > lo * ratio else lo
 
 
 def fit(width, height, size):
@@ -103,9 +113,9 @@ def pot(width, height, size):
     return nearest_pot(width, limit), nearest_pot(height, limit)
 
 
-def ceil_pot_size(width, height, size):
+def biased_pot_size(width, height, size):
     limit = 1 << int(math.log2(size))
-    return ceil_pot(width, limit), ceil_pot(height, limit)
+    return biased_pot(width, limit), biased_pot(height, limit)
 
 
 def resample(rgba, width, height, point=False):
@@ -179,7 +189,10 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
             return 'RGBA8', width, height, _mips(width, height, mips_wanted), 'glyph-icon'
         if width * height <= LOSSLESS_SMALL_POINT_PIXELS:
             return 'RGBA8', width, height, _mips(width, height, mips_wanted), 'small-point'
-    cap_limit = VITA_MAX_POINT_TEXTURE if filter_mode == POINT else VITA_MAX_TEXTURE
+    if filter_mode == POINT:
+        cap_limit = VITA_MAX_POINT_HUGE_TEXTURE if max(width, height) >= VITA_POINT_4096_MIN_SIDE else VITA_MAX_POINT_TEXTURE
+    else:
+        cap_limit = VITA_MAX_TEXTURE
     size, why = cap_limit, None
     for cap_name, pattern, cap in VITA_TEXTURE_CAPS:
         if cap < size and pattern.search(name):
@@ -197,9 +210,12 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
         # Stored uncompressed, sides as they come (rubinite-vita: 'raw').
         return 'RGBA8', w, h, _mips(w, h, mips_wanted), why
     if filter_mode == POINT and factor == 1 and max(w, h) <= POINT_CEIL_POT_MAX_SIDE:
-        pw, ph = ceil_pot_size(w, h, cap_limit)
+        pw, ph = biased_pot_size(w, h, cap_limit)
     else:
         pw, ph = pot(w, h, cap_limit)
+    if pw == VITA_MAX_POINT_HUGE_TEXTURE and ph == VITA_MAX_POINT_HUGE_TEXTURE:
+        # Never emit a 4096x4096 single texture (8 MiB DXT1A / 16 MiB DXT5): step both axes down cleanly.
+        pw = ph = VITA_MAX_POINT_TEXTURE
     if min(pw, ph) < 4:
         # Smaller than a 4x4 block on a side (White1px, palette strips): D3D11 makes block textures only of whole
         # blocks, and the bytes are few anyway.
