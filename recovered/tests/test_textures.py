@@ -38,23 +38,57 @@ class Rules(unittest.TestCase):
         fmt, w, h, mips, why = rules.decide("Cubic_11_1 Atlas", 8192, 8192, rules.TF_ALPHA8, 1, 1)
         self.assertEqual((fmt, w, h, mips), ("A8", 2048, 2048, 1))
         self.assertEqual(rules.decide("SILVER SDF Atlas", 4096, 4096, rules.TF_ALPHA8, 1, 1)[1:3], (1024, 1024))
+        self.assertEqual(rules.decide("NotJamOldStyle11 SDF Atlas", 2048, 2048, rules.TF_ALPHA8, 1, 1)[1:3], (1024, 1024))
+        self.assertEqual(rules.decide("Butler_Black SDF Atlas", 2048, 2048, rules.TF_ALPHA8, 1, 1)[1:3], (1024, 1024))
 
     def test_big_colour_textures_are_capped_and_dxt_at_powers_of_two(self):
         opaque = np.full((64, 64, 4), 255, np.uint8)
         fmt, w, h, mips, why = rules.decide("bg", 3000, 1500, 4, 1, 1, source=opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 512, "cap"))
-        # Point-filtered pixel-art sprite sheets keep up to 2048 on the longer side.
-        fmt, w, h, mips, why = rules.decide("IntroSheet_5", 2181, 1352, 4, 1, rules.POINT, source=opaque)
-        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 1024, "cap"))
-        # Execution and water-splash sheets cap at 1024.
+        # Point-filtered pixel-art boss and execution sheets >= 3200 px keep up to 4096 on the longer side
+        # (never 4096x4096); sheets under 3200 px stay capped at 2048 to preserve CDRAM headroom.
+        fmt, w, h, mips, why = rules.decide("Beast_Execution", 3480, 1881, 4, 1, rules.POINT, source=opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "pot"))
+        fmt, w, h, mips, why = rules.decide("Beast_Attack4", 4860, 2630, 4, 1, rules.POINT, source=opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "cap"))
         fmt, w, h, mips, why = rules.decide("Nestling_Execution", 3276, 2580, 4, 1, rules.POINT, source=opaque)
-        self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 1024, "execution"))
+        self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "pot"))
+        fmt, w, h, mips, why = rules.decide("Master_OpeningBattle_Master", 2928, 2336, 4, 1, rules.POINT, source=opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "cap"))
+        fmt, w, h, mips, why = rules.decide("DragonBreath_UpperJaw", 3168, 3552, 4, 1, rules.POINT, source=opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "pot"))
+        # Water-splash VFX frames stay capped at 1024.
+        fmt, w, h, mips, why = rules.decide("T_Water_Splash_8_10", 1920, 828, 4, 1, rules.POINT, source=opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 512, "water-splash"))
         binary = opaque.copy()
         binary[:8, :, 3] = 0
-        self.assertEqual(rules.decide("s", 100, 60, 4, 1, 0, source=binary)[:3], ("DXT1A", 128, 64))
+        self.assertEqual(rules.decide("s", 100, 60, 4, 1, 1, source=binary)[:3], ("DXT1A", 128, 64))
         soft = opaque.copy()
         soft[..., 3] = 128
-        self.assertEqual(rules.decide("s", 100, 60, 4, 1, 0, source=soft)[0], "DXT5")
+        self.assertEqual(rules.decide("s", 100, 60, 4, 1, 1, source=soft)[0], "DXT5")
+
+    def test_pixel_art_glyphs_icons_and_small_sprites_stay_lossless(self):
+        binary = np.full((64, 64, 4), 255, np.uint8)
+        binary[:8, :, 3] = 0
+        # Controller and UI icon glyph sheets stay lossless at exact native (non-POT) size.
+        self.assertEqual(rules.decide("PSControllerIcon", 123, 160, 4, 1, rules.POINT, source=binary),
+                         ("RGBA8", 123, 160, 1, "glyph-icon"))
+        self.assertEqual(rules.decide("XboxControllerIcon", 169, 295, 4, 1, rules.POINT, source=binary),
+                         ("RGBA8", 169, 295, 1, "glyph-icon"))
+        self.assertEqual(rules.decide("SkillsTreeIcon", 524, 156, 4, 1, rules.POINT, source=binary),
+                         ("RGBA8", 524, 156, 1, "glyph-icon"))
+        # Tiny point-filtered sprites (<= 64x64 px) stay lossless RGBA8; larger non-icon sprites compress to DXT.
+        self.assertEqual(rules.decide("Ruby_Small", 64, 60, 4, 1, rules.POINT, source=binary),
+                         ("RGBA8", 64, 60, 1, "small-point"))
+        self.assertEqual(rules.decide("Ruby_Walk_B", 88, 100, 4, 1, rules.POINT, source=binary)[:3],
+                         ("DXT1A", 128, 128))
+        self.assertEqual(rules.decide("Icon_Bilinear", 619, 469, 4, 1, 1, source=binary)[0], "DXT1A")
+        # Medium point-filtered sheets (<=512 px) bump up when an axis exceeds 1.25x lower POT (e.g. Beast_Idle
+        # 507x338 -> 512x512), while sheets barely above a POT (e.g. 260x260) stay at 256x256.
+        self.assertEqual(rules.decide("Beast_Idle", 507, 338, 4, 1, rules.POINT, source=binary),
+                         ("DXT1A", 512, 512, 1, "pot"))
+        self.assertEqual(rules.decide("Ruby_Get_Thing", 258, 260, 4, 1, rules.POINT, source=binary),
+                         ("DXT1A", 256, 256, 1, "pot"))
 
     def test_smooth_factor_2_does_not_clamp_pot_below_target(self):
         # Smooth factor 2 on a 436x477 texture halves to 218x238; POT rounding must clamp against the texture cap,
