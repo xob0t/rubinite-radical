@@ -3,26 +3,30 @@
 //   - tools/downgrade/compat/Low.cs   (independently switchable parts: lighting-flat, ui-fold, aim, shadows/masks, glow, ambient, particles, grass)
 //   - tools/downgrade/compat/Perf8.cs (ParkCosmeticScripts: EyeMoveController, MoveOnWaterFX)
 //
-// Visual-only cuts: actors, attacks, hazards and their telegraphs, hit effects, grass (owned by ShareGrass),
+// Visual-only cuts: actors, attacks, hazards and their telegraphs (e.g. OutWaterFX), grass (owned by ShareGrass),
 // FocusAiming cue, HUD/UICamera grading, TitleMenu, and game lighting outside NestlingLevel stay untouched by default.
 // PC defaults are all OFF (zero hooks, zero tracking, zero runner).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_LOW_PRESET    = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui); PC: "off"
-//                                            Independently switchable parts:
-//                                              glow, ambient,
-//                                              light-nestling (flat LUT + LightMask off in NestlingLevel only),
-//                                              aim-ui (replace AimingEffectCore MaskCamera + AmplifyColor with UICamera overlay),
-//                                              light-flat / lighting-flat / lighting (opt-in global flat LUT + LightMask off),
-//                                              light-off (opt-in global), ui / ui-fold (opt-in), aim (opt-in full-off),
-//                                              masks / shadows (opt-in), particles (opt-in), grass (opt-in),
-//                                              one-camera, one-camera-flat
-//   RUBINITE_LOW_FLAT      = 0..1            Flat darkness LUT mask share for light-flat (default 0.5)
-//   RUBINITE_LOW_SHARE     = 0.05..1         Particle max/emission multiplier for decorative allowlist (default 0.5)
-//   RUBINITE_LOW_DUMP_GLOW = 1|0             Log full hierarchy path of every hidden glow renderer (default 0)
-//   RUBINITE_COSMETIC_OFF  = 1|0             Park purely cosmetic EyeMoveController / MoveOnWaterFX (opt-in; default 0)
-//   RUBINITE_LOW_AB        = <mode>:<secs>   Optional in-session A-B-B-A toggler (all, low, cosmetic, or part list; default 10s/seg)
-//   RUBINITE_LOW_WARP      = <SceneName>     Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
+//   RUBINITE_LOW_PRESET         = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui,particles,bursts); PC: "off"
+//                                                 Independently switchable parts:
+//                                                   glow, ambient (cosmetic env emitters + undrawable Vita distortion shaders),
+//                                                   particles (decorative allowlist density + NoiseModule off),
+//                                                   bursts / particle-bursts (lighter pooled blood/hit/splash/wake bursts; telegraphs untouched),
+//                                                   light-nestling (flat LUT + LightMask off in NestlingLevel only),
+//                                                   aim-ui (replace AimingEffectCore MaskCamera + AmplifyColor with UICamera overlay),
+//                                                   light-flat / lighting-flat / lighting (opt-in global flat LUT + LightMask off),
+//                                                   light-off (opt-in global), ui / ui-fold (opt-in), aim (opt-in full-off),
+//                                                   masks / shadows (opt-in), grass (opt-in),
+//                                                   one-camera, one-camera-flat
+//   RUBINITE_LOW_FLAT           = 0..1            Flat darkness LUT mask share for light-flat (default 0.5)
+//   RUBINITE_LOW_SHARE          = 0.05..1         Particle max/emission multiplier for decorative allowlist (default 0.5)
+//   RUBINITE_LOW_BURST_SHARE    = 0.1..1          Particle max/emission/burst multiplier for pooled burst/wake allowlist (default 0.4)
+//   RUBINITE_LOW_DUMP_GLOW      = 1|0             Log full hierarchy path of every hidden glow renderer (default 0)
+//   RUBINITE_LOW_DUMP_PARTICLES = 1|0             Diagnostic: sample active ParticleSystems and log per-system counts (default 0)
+//   RUBINITE_COSMETIC_OFF       = 1|0             Park purely cosmetic EyeMoveController / MoveOnWaterFX (opt-in; default 0)
+//   RUBINITE_LOW_AB             = <mode>:<secs>   Optional in-session A-B-B-A toggler (all, low, cosmetic, or part list; default 10s/seg)
+//   RUBINITE_LOW_WARP           = <SceneName>     Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
 
 using System;
 using System.Collections.Generic;
@@ -55,7 +59,9 @@ namespace RubCompat
         static PresetConfig s_Config = new PresetConfig { Light = "game", PartsText = "off" };
         static float s_Flat = 0.5f;
         static float s_Share = 0.5f;
+        static float s_BurstShare = 0.4f;
         static bool s_DumpGlow;
+        static bool s_DumpParticles;
         static bool s_Suspended; // TitleMenu keeps full visuals
 
         // ParkCosmeticScripts (EyeMoveController, MoveOnWaterFX).
@@ -76,6 +82,8 @@ namespace RubCompat
         static readonly Camera[] s_ActiveCamBuf = new Camera[16];
         static readonly Dictionary<int, string> s_MatShaderCache = new Dictionary<int, string>();
         static readonly Dictionary<int, bool> s_ExcludedRendAncestors = new Dictionary<int, bool>();
+        static readonly List<string> s_PathScratch = new List<string>(16);
+        static readonly StringBuilder s_PathSb = new StringBuilder(128);
         static double s_ScanMs;
         static int s_ScanFrames;
         static string s_ScanScene = "";
@@ -152,6 +160,7 @@ namespace RubCompat
             public float Rate;
             public float Distance;
             public bool Noise;
+            public ParticleSystem.Burst[] OrigBursts;
         }
         static readonly List<CutPs> s_CutPs = new List<CutPs>();
         static readonly HashSet<int> s_CutPsIds = new HashSet<int>();
@@ -161,10 +170,39 @@ namespace RubCompat
             public ParticleSystem Ps;
             public int Id;
             public bool WasPlaying;
+            public bool OrigEmissionEnabled;
+            public bool OrigPlayOnAwake;
+            public bool ModifiedStopState;
+            public ParticleSystemStopAction OrigStopAction;
             public Renderer Renderer;
         }
         static readonly List<StoppedPs> s_StoppedPs = new List<StoppedPs>();
         static readonly HashSet<int> s_StoppedPsIds = new HashSet<int>();
+
+        // Opt-in diagnostic sampler (RUBINITE_LOW_DUMP_PARTICLES=1). Zero cost when disabled.
+        const int DumpSampleEvery = 10;
+        const int DumpFlushEvery = 300;
+        sealed class PsStat
+        {
+            public string Path;
+            public string Shader;
+            public string CutStatus;
+            public int Samples;
+            public int SumParticles;
+            public int MaxParticlesSeen;
+            public int MaxCap;
+            public float RateT;
+            public float RateD;
+            public int BurstTotal;
+            public bool Noise;
+            public int StopAction;
+            public bool PsrEnabled;
+        }
+        static Dictionary<string, PsStat> s_PsStats;
+        static string s_DumpScene = "";
+        static int s_DumpLastSampleFrame = -1;
+        static int s_DumpLastFlushFrame = -1;
+        static int s_DumpSampleCount;
 
         // Optional A-B-B-A runner & scene warp.
         static string s_AbMode;
@@ -309,7 +347,8 @@ namespace RubCompat
                 HasAbOrWarp(),
                 needPeriodic,
                 s_HasCameraKeepWork,
-                s_PostLateHooked);
+                s_PostLateHooked,
+                s_DumpParticles);
 
             if (s_Runner != null && s_Runner.enabled != keep)
                 s_Runner.enabled = keep;
@@ -425,7 +464,9 @@ namespace RubCompat
 
             s_Flat = ParseFloat(GetEnv("RUBINITE_LOW_FLAT", "RADICAL_GAME_LOW_FLAT"), 0.5f, 0f, 1f);
             s_Share = ParseFloat(GetEnv("RUBINITE_LOW_SHARE", "RADICAL_GAME_LOW_SHARE"), 0.5f, 0.05f, 1f);
+            s_BurstShare = ParseFloat(GetEnv("RUBINITE_LOW_BURST_SHARE", "RADICAL_GAME_LOW_BURST_SHARE"), 0.4f, 0.1f, 1f);
             s_DumpGlow = ParseBool(GetEnv("RUBINITE_LOW_DUMP_GLOW", "RADICAL_GAME_LOW_DUMP_GLOW"), false);
+            s_DumpParticles = ParseBool(GetEnv("RUBINITE_LOW_DUMP_PARTICLES", "RADICAL_GAME_LOW_DUMP_PARTICLES"), false);
             s_CosmeticOff = ResolveDefaultCosmeticOff(s_IsVita, GetEnv("RUBINITE_COSMETIC_OFF", "RADICAL_GAME_COSMETIC_OFF"));
 
             string presetRaw = ResolveDefaultPreset(s_IsVita, GetEnv("RUBINITE_LOW_PRESET", "RADICAL_GAME_LOW_PRESET"));
@@ -455,7 +496,7 @@ namespace RubCompat
 
             SyncSwitchThrottleFlags(null);
 
-            if (NeedsHook(s_Config, s_AbMode, s_WarpScene))
+            if (NeedsHook(s_Config, s_AbMode, s_WarpScene, s_DumpParticles))
                 EnsureHooked();
 
             Debug.Log(
@@ -463,7 +504,8 @@ namespace RubCompat
                 " preset=" + s_Config.PartsText +
                 " cosmetic_off=" + (s_CosmeticOff ? "1" : "0") +
                 " flat=" + s_Flat.ToString("0.##", CultureInfo.InvariantCulture) +
-                " share=" + s_Share.ToString("0.##", CultureInfo.InvariantCulture));
+                " share=" + s_Share.ToString("0.##", CultureInfo.InvariantCulture) +
+                " burst_share=" + s_BurstShare.ToString("0.##", CultureInfo.InvariantCulture));
         }
 
         public static void Install()
@@ -525,6 +567,13 @@ namespace RubCompat
         {
             if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
                 return;
+            if (s_DumpParticles && s_PsStats != null && s_PsStats.Count > 0)
+            {
+                FlushParticleDump("scene_change");
+                s_PsStats.Clear();
+                s_DumpSampleCount = 0;
+            }
+
             if (string.Equals(scene.name, "TitleMenu", StringComparison.OrdinalIgnoreCase))
             {
                 if (s_Suspended)
@@ -553,6 +602,13 @@ namespace RubCompat
 
             for (int i = s_Parked.Count - 1; i >= 0; i--)
                 if (s_Parked[i] == null) s_Parked.RemoveAt(i);
+
+            if (s_DumpParticles && s_PsStats != null && s_PsStats.Count > 0)
+            {
+                FlushParticleDump("scene_change");
+                s_PsStats.Clear();
+                s_DumpSampleCount = 0;
+            }
 
             if (string.Equals(scene.name, "TitleMenu", StringComparison.OrdinalIgnoreCase))
             {
@@ -687,7 +743,7 @@ namespace RubCompat
             ClearScanState();
 
             bool needRend = s_Config.Grass || s_Config.Glow || s_MaskTargets.Count > 0;
-            bool needPs = s_Config.Ambient || s_Config.Particles;
+            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
             if (!needRend && !needPs)
             {
                 double camMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -935,24 +991,50 @@ namespace RubCompat
             return !IsExcludedRendererHierarchy(r);
         }
 
-        static bool HasExcludedParticleComponent(ParticleSystem ps)
+        static string BuildPathScratch(Transform t, out string rootName)
         {
-            for (Transform t = ps.transform; t != null; t = t.parent)
+            s_PathScratch.Clear();
+            Transform root = t;
+            for (Transform cur = t; cur != null; cur = cur.parent)
             {
-                if (t.GetComponent<Canvas>() != null ||
-                    t.GetComponent<PoisonSmoke>() != null ||
-                    t.GetComponent<DoThingMatchParticle>() != null ||
-                    t.GetComponent<Combustion_Debuff>() != null ||
-                    t.GetComponent<EllipseParticleCountControl>() != null ||
-                    t.GetComponent<ParticleLimiter>() != null ||
-                    t.GetComponent<PooledObject>() != null ||
-                    t.GetComponent<Collider2D>() != null ||
-                    t.GetComponent<EnemyCoreBase>() != null ||
-                    t.GetComponent<PlayerCore>() != null ||
-                    t.GetComponent<HurtFxGrabApplier>() != null)
-                    return true;
+                root = cur;
+                s_PathScratch.Add(cur.name);
             }
-            return ps.GetComponentInChildren<Collider2D>(true) != null;
+            rootName = root != null ? root.name : "";
+            s_PathSb.Length = 0;
+            for (int i = s_PathScratch.Count - 1; i >= 0; i--)
+            {
+                if (s_PathSb.Length > 0) s_PathSb.Append('/');
+                s_PathSb.Append(s_PathScratch[i]);
+            }
+            return s_PathSb.ToString();
+        }
+
+        static ParticleSystem.Burst ScaleBurst(ParticleSystem.Burst orig, float share)
+        {
+            ParticleSystem.Burst b = orig;
+            ParticleSystem.MinMaxCurve c = b.count;
+            switch (c.mode)
+            {
+                case ParticleSystemCurveMode.Constant:
+                    if (c.constant > 0f)
+                        c.constant = Mathf.Max(1f, Mathf.Ceil(c.constant * share));
+                    break;
+                case ParticleSystemCurveMode.TwoConstants:
+                    if (c.constantMin > 0f)
+                        c.constantMin = Mathf.Max(1f, Mathf.Ceil(c.constantMin * share));
+                    if (c.constantMax > 0f)
+                        c.constantMax = Mathf.Max(1f, Mathf.Ceil(c.constantMax * share));
+                    if (c.constantMin > c.constantMax)
+                        c.constantMin = c.constantMax;
+                    break;
+                default:
+                    if (c.curveMultiplier > 0f)
+                        c.curveMultiplier = Mathf.Max(1f, c.curveMultiplier * share);
+                    break;
+            }
+            b.count = c;
+            return b;
         }
 
         static void ProcessParticleSystem(ParticleSystem ps)
@@ -962,51 +1044,137 @@ namespace RubCompat
             if (s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id)) return;
 
             string psName = ps.name;
-            if (CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles))
+            if (CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles, s_Config.Bursts))
+                return;
+
+            if (ps.gameObject.layer == 5) return;
+
+            Transform self = ps.transform;
+            string parentName = self.parent != null ? self.parent.name : "";
+            string rootName;
+            string ancestorPath = BuildPathScratch(self, out rootName);
+
+            if (IsTelegraphParticlePath(psName, parentName, ancestorPath))
                 return;
 
             bool hasExcludedName = false;
             bool hasFireAncestor = false;
-            Transform root = ps.transform;
-            for (Transform t = root; t != null; t = t.parent)
+            bool isUiOrCanvas = false;
+            bool hasGameplayScript = false;
+            bool hasPoisonSmoke = false;
+            bool hasActorOrCollider = false;
+
+            for (Transform t = self; t != null; t = t.parent)
             {
-                root = t;
                 string tn = t.name;
-                if (IsExcludedHierarchyName(tn)) { hasExcludedName = true; break; }
+                if (IsExcludedHierarchyName(tn)) hasExcludedName = true;
                 if (ContainsCI(tn, "Fire")) hasFireAncestor = true;
+                if (t.GetComponent<Canvas>() != null) { isUiOrCanvas = true; break; }
+                if (t.GetComponent<DoThingMatchParticle>() != null ||
+                    t.GetComponent<SoundMatchParticle>() != null ||
+                    t.GetComponent<Combustion_Debuff>() != null ||
+                    t.GetComponent<EllipseParticleCountControl>() != null ||
+                    t.GetComponent<ParticleLimiter>() != null)
+                {
+                    hasGameplayScript = true;
+                    break;
+                }
+                if (t.GetComponent<PoisonSmoke>() != null) hasPoisonSmoke = true;
+                if (!hasActorOrCollider &&
+                    (t.GetComponent<Collider2D>() != null ||
+                     t.GetComponent<PooledObject>() != null ||
+                     t.GetComponent<EnemyCoreBase>() != null ||
+                     t.GetComponent<PlayerCore>() != null ||
+                     t.GetComponent<HurtFxGrabApplier>() != null))
+                {
+                    hasActorOrCollider = true;
+                }
             }
-            if (hasExcludedName) return;
 
-            bool isAmbient;
-            if (!ShouldCutParticle(psName, root != null ? root.name : "", false, false,
-                    hasFireAncestor, false, false, s_Config.Ambient, s_Config.Particles, out isAmbient))
-                return;
+            if (isUiOrCanvas || hasGameplayScript) return;
 
-            if (ps.gameObject.layer == 5) return;
+            ParticleSystemRenderer psr = ps.GetComponent<ParticleSystemRenderer>();
+            string shaderName = psr != null ? GetShaderName(psr.sharedMaterial) : "";
             ParticleSystem.MainModule main = ps.main;
-            if (main.stopAction != ParticleSystemStopAction.None) return;
-            if (HasExcludedParticleComponent(ps)) return;
+            bool hasNonNoneStopAction = main.stopAction != ParticleSystemStopAction.None;
+            bool hasSubEmitters = ps.subEmitters.enabled;
 
-            if (isAmbient)
+            // Check child Collider2D only when a candidate could be classified as StopAmbient or CutDecorative.
+            if (!hasActorOrCollider && !hasExcludedName && !hasPoisonSmoke &&
+                ((s_Config.Ambient && !hasFireAncestor && IsAmbientParticlePath(psName, parentName, rootName, ancestorPath)) ||
+                 (s_Config.Particles && !hasNonNoneStopAction && IsAllowedDecorativeParticleName(psName, rootName))))
             {
-                ParticleSystemRenderer psr = ps.GetComponent<ParticleSystemRenderer>();
+                if (ps.GetComponentInChildren<Collider2D>(true) != null)
+                    hasActorOrCollider = true;
+            }
+
+            ParticleCutKind kind = ClassifyParticle(
+                psName,
+                parentName,
+                rootName,
+                ancestorPath,
+                shaderName,
+                s_IsVita,
+                hasGameplayScript,
+                hasActorOrCollider,
+                hasPoisonSmoke,
+                hasExcludedName,
+                hasFireAncestor,
+                isUiOrCanvas,
+                hasNonNoneStopAction,
+                hasSubEmitters,
+                s_Config.Ambient,
+                s_Config.Particles,
+                s_Config.Bursts,
+                s_Config.AimUi || s_Config.Aim);
+
+            if (kind == ParticleCutKind.None) return;
+
+            ParticleSystem.EmissionModule emission = ps.emission;
+            if (kind == ParticleCutKind.StopAmbient || kind == ParticleCutKind.StopUndrawable)
+            {
                 var st = new StoppedPs
                 {
                     Ps = ps,
                     Id = id,
                     WasPlaying = ps.isPlaying,
+                    OrigEmissionEnabled = emission.enabled,
+                    OrigPlayOnAwake = main.playOnAwake,
+                    OrigStopAction = main.stopAction,
+                    ModifiedStopState = false,
                     Renderer = (psr != null && psr.enabled) ? psr : null,
                 };
-                // Safe: nonNoneStop is guaranteed false above, so Stop() cannot trigger Disable/Destroy.
-                ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+                emission.enabled = false;
+                if (kind == ParticleCutKind.StopAmbient || !hasNonNoneStopAction)
+                {
+                    // Clear stopAction before Stop() so Disable/Destroy never fires while stopping ambient emitters.
+                    st.ModifiedStopState = true;
+                    if (hasNonNoneStopAction) main.stopAction = ParticleSystemStopAction.None;
+                    main.playOnAwake = false;
+                    ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+                }
+                else
+                {
+                    // Undrawable pooled system with non-None stopAction: keep playback/stopAction intact with 0 emitted particles.
+                    ps.Clear(false);
+                }
                 if (st.Renderer != null) st.Renderer.enabled = false;
                 s_StoppedPs.Add(st);
                 s_StoppedPsIds.Add(id);
                 return;
             }
 
-            ParticleSystem.EmissionModule emission = ps.emission;
+            float share = (kind == ParticleCutKind.CutBurst) ? s_BurstShare : s_Share;
             ParticleSystem.NoiseModule noise = ps.noise;
+            int burstCount = emission.burstCount;
+            ParticleSystem.Burst[] origBursts = null;
+            if (burstCount > 0)
+            {
+                origBursts = new ParticleSystem.Burst[burstCount];
+                for (int j = 0; j < burstCount; j++)
+                    origBursts[j] = emission.GetBurst(j);
+            }
+
             var cut = new CutPs
             {
                 Ps = ps,
@@ -1015,10 +1183,16 @@ namespace RubCompat
                 Rate = emission.rateOverTimeMultiplier,
                 Distance = emission.rateOverDistanceMultiplier,
                 Noise = noise.enabled,
+                OrigBursts = origBursts,
             };
-            main.maxParticles = Mathf.Max(1, Mathf.CeilToInt(cut.Max * s_Share));
-            emission.rateOverTimeMultiplier = cut.Rate * s_Share;
-            emission.rateOverDistanceMultiplier = cut.Distance * s_Share;
+            main.maxParticles = Mathf.Max(1, Mathf.CeilToInt(cut.Max * share));
+            emission.rateOverTimeMultiplier = cut.Rate * share;
+            emission.rateOverDistanceMultiplier = cut.Distance * share;
+            if (origBursts != null)
+            {
+                for (int j = 0; j < origBursts.Length; j++)
+                    emission.SetBurst(j, ScaleBurst(origBursts[j], share));
+            }
             if (cut.Noise) noise.enabled = false;
             s_CutPs.Add(cut);
             s_CutPsIds.Add(id);
@@ -1432,6 +1606,12 @@ namespace RubCompat
                 main.maxParticles = c.Max;
                 emission.rateOverTimeMultiplier = c.Rate;
                 emission.rateOverDistanceMultiplier = c.Distance;
+                if (c.OrigBursts != null)
+                {
+                    int n = Mathf.Min(c.OrigBursts.Length, emission.burstCount);
+                    for (int j = 0; j < n; j++)
+                        emission.SetBurst(j, c.OrigBursts[j]);
+                }
                 noise.enabled = c.Noise;
             }
             s_CutPs.Clear();
@@ -1442,7 +1622,19 @@ namespace RubCompat
                 StoppedPs s = s_StoppedPs[i];
                 if (s.Renderer != null && ShouldRestoreOnRevert(true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy))
                     s.Renderer.enabled = true;
-                if (s.Ps != null && s.WasPlaying && s.Ps.gameObject.activeInHierarchy) s.Ps.Play(false);
+                if (s.Ps != null)
+                {
+                    ParticleSystem.EmissionModule emission = s.Ps.emission;
+                    emission.enabled = s.OrigEmissionEnabled;
+                    if (s.ModifiedStopState)
+                    {
+                        ParticleSystem.MainModule main = s.Ps.main;
+                        main.playOnAwake = s.OrigPlayOnAwake;
+                        main.stopAction = s.OrigStopAction;
+                    }
+                    if (s.WasPlaying && s.Ps.gameObject.activeInHierarchy)
+                        s.Ps.Play(false);
+                }
             }
             s_StoppedPs.Clear();
             s_StoppedPsIds.Clear();
@@ -1496,6 +1688,130 @@ namespace RubCompat
         {
             void Update() { TickUpdate(); }
             void LateUpdate() { if (!s_PostLateHooked && s_HasCameraKeepWork) KeepCameras(); }
+            void OnApplicationQuit() { if (s_DumpParticles) FlushParticleDump("quit"); }
+        }
+
+        static int SumBurstCount(ParticleSystem.EmissionModule emission)
+        {
+            int bc = emission.burstCount;
+            int total = 0;
+            for (int i = 0; i < bc; i++)
+            {
+                ParticleSystem.Burst b = emission.GetBurst(i);
+                ParticleSystem.MinMaxCurve c = b.count;
+                if (c.mode == ParticleSystemCurveMode.Constant) total += Mathf.RoundToInt(c.constant);
+                else if (c.mode == ParticleSystemCurveMode.TwoConstants) total += Mathf.RoundToInt(c.constantMax);
+                else total += Mathf.RoundToInt(c.curveMultiplier);
+            }
+            return total;
+        }
+
+        static void TickParticleDump(int frame)
+        {
+            if (s_DumpLastSampleFrame >= 0 && frame - s_DumpLastSampleFrame < DumpSampleEvery)
+                return;
+            s_DumpLastSampleFrame = frame;
+
+            string sc = CurrentSceneName();
+            if (string.IsNullOrEmpty(sc) ||
+                string.Equals(sc, "GameStartup", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sc, "SceneTransition", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sc, "TitleMenu", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (s_PsStats == null) s_PsStats = new Dictionary<string, PsStat>(128);
+            s_DumpScene = sc;
+            s_DumpSampleCount++;
+
+            ParticleSystem[] active = UnityEngine.Object.FindObjectsByType<ParticleSystem>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            for (int i = 0; i < active.Length; i++)
+            {
+                ParticleSystem ps = active[i];
+                if (ps == null) continue;
+                int cnt = ps.particleCount;
+                if (cnt <= 0 && !ps.isPlaying) continue;
+                int id = ps.GetInstanceID();
+                string path = FullPath(ps.transform);
+                string cutSt = s_StoppedPsIds.Contains(id) ? "STOP" : (s_CutPsIds.Contains(id) ? "CUT" : "NONE");
+                PsStat st;
+                if (!s_PsStats.TryGetValue(path, out st))
+                {
+                    ParticleSystem.MainModule m = ps.main;
+                    ParticleSystem.EmissionModule em = ps.emission;
+                    ParticleSystem.NoiseModule nm = ps.noise;
+                    ParticleSystemRenderer psr = ps.GetComponent<ParticleSystemRenderer>();
+                    string sh = psr != null ? GetShaderName(psr.sharedMaterial) : "";
+                    st = new PsStat
+                    {
+                        Path = path,
+                        Shader = sh,
+                        CutStatus = cutSt,
+                        MaxCap = m.maxParticles,
+                        RateT = em.rateOverTimeMultiplier,
+                        RateD = em.rateOverDistanceMultiplier,
+                        BurstTotal = SumBurstCount(em),
+                        Noise = nm.enabled,
+                        StopAction = (int)m.stopAction,
+                        PsrEnabled = psr != null && psr.enabled,
+                    };
+                    s_PsStats[path] = st;
+                }
+                else
+                {
+                    st.CutStatus = cutSt;
+                }
+                st.Samples++;
+                st.SumParticles += cnt;
+                if (cnt > st.MaxParticlesSeen) st.MaxParticlesSeen = cnt;
+            }
+
+            if (s_DumpLastFlushFrame < 0) s_DumpLastFlushFrame = frame;
+            if (frame - s_DumpLastFlushFrame >= DumpFlushEvery)
+            {
+                s_DumpLastFlushFrame = frame;
+                FlushParticleDump("periodic");
+            }
+        }
+
+        static void FlushParticleDump(string reason)
+        {
+            if (s_PsStats == null || s_PsStats.Count == 0) return;
+            var list = new List<PsStat>(s_PsStats.Values);
+            list.Sort(delegate(PsStat a, PsStat b)
+            {
+                int cmp = b.SumParticles.CompareTo(a.SumParticles);
+                return cmp != 0 ? cmp : b.Samples.CompareTo(a.Samples);
+            });
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            int totalSum = 0;
+            for (int i = 0; i < list.Count; i++) totalSum += list[i].SumParticles;
+            float totalAvg = s_DumpSampleCount > 0 ? (float)totalSum / (float)s_DumpSampleCount : 0f;
+            Debug.Log("RUB_LOW_PS_SUMMARY reason=" + reason +
+                " scene=" + s_DumpScene +
+                " samples=" + s_DumpSampleCount +
+                " unique=" + list.Count +
+                " avg_total_p=" + totalAvg.ToString("0.0", inv) +
+                " frame=" + Time.frameCount);
+            int limit = list.Count < 50 ? list.Count : 50;
+            for (int i = 0; i < limit; i++)
+            {
+                PsStat st = list[i];
+                float avgP = s_DumpSampleCount > 0 ? (float)st.SumParticles / (float)s_DumpSampleCount : 0f;
+                Debug.Log("RUB_LOW_PS rank=" + (i + 1) +
+                    " avgP=" + avgP.ToString("0.0", inv) +
+                    " maxP=" + st.MaxParticlesSeen +
+                    " seen=" + st.Samples +
+                    " cap=" + st.MaxCap +
+                    " rT=" + st.RateT.ToString("0.#", inv) +
+                    " rD=" + st.RateD.ToString("0.#", inv) +
+                    " burst=" + st.BurstTotal +
+                    " noise=" + (st.Noise ? "1" : "0") +
+                    " stop=" + st.StopAction +
+                    " psr=" + (st.PsrEnabled ? "1" : "0") +
+                    " cut=" + st.CutStatus +
+                    " sh=" + st.Shader +
+                    " path=" + st.Path);
+            }
         }
 
         static void ApplyAbState(bool on)
@@ -1555,6 +1871,9 @@ namespace RubCompat
                     UpdateRunnerEnabled(effLight);
                 }
             }
+
+            if (s_DumpParticles)
+                TickParticleDump(frame);
 
             if (!HasAbOrWarp()) return;
 
