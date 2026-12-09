@@ -7,9 +7,9 @@
 // Applied to Assembly-CSharp.dll:
 //   - ApplicationCore.Awake:               prepends RubCompat.VitaQuality.Install()
 //   - GraphicData.SetDefault:              routes default GraphicQuality to VitaQuality.DefaultGraphicQuality() (Low on Vita, High on PC)
-//   - DataSaver.GetGraphicQuality:         honors optional RUBINITE_GRAPHIC_QUALITY / A/B override without mutating saves
+//   - DataSaver.GetGraphicQuality:         forces Low on Vita (regardless of saved value) while honoring RUBINITE_GRAPHIC_QUALITY / A/B overrides; PC reads save unchanged
 //   - DataSaver.GetFrameRateMode:          returns FrameRateMode.VSync (60 fps) on Vita when PC settings are hidden
-//   - GraphSettingPaper.Enter:             hides Full Screen / Resolution / Frame Rate rows on Vita and re-lays out Quality + Talismans
+//   - GraphSettingPaper.Enter:             hides Full Screen / Resolution / Frame Rate / Graphic Quality rows on Vita and re-lays out Talismans
 //   - SettingMenu.Init:                    hides Keyboard/Mouse tab on Vita
 //   - RenderTextureResizeWithScreen.ApplySize: routes GetExtraScale through VitaQuality.MaskScale(scale, rt)
 //
@@ -105,8 +105,9 @@ static class VitaQuality
     }
 
     // Prepends `int ov = VitaQuality.OverrideGraphicQuality(); if (ov >= 0) return (GraphicQuality)ov;`
-    // to DataSaver.GetGraphicQuality(). Returns -1 when no env/A-B override is active so the player's
-    // saved GraphicQuality (and in-menu changes) stay in full effect.
+    // to DataSaver.GetGraphicQuality(). On Vita this forces Low (2) regardless of SettingData.json unless
+    // RUBINITE_GRAPHIC_QUALITY / A-B overrides it; on PC it returns -1 so the player's saved GraphicQuality
+    // stays in full effect.
     static int RouteGetGraphicQuality(ModuleDefinition module, List<string> log, List<string> errors)
     {
         TypeDefinition saver = module.GetType("DataSaver");

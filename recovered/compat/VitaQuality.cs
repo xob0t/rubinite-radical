@@ -7,7 +7,9 @@
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_GRAPHIC_QUALITY = low|medium|high|save  Override DataSaver.GetGraphicQuality without editing SettingData.json
-//   RUBINITE_PC_SETTINGS     = 0|1                   0: hide PC-only menu rows & force VSync (Vita default); 1: show all (PC default)
+//                                                    (Vita defaults to forced low; PC defaults to save)
+//   RUBINITE_PC_SETTINGS     = 0|1                   0: hide PC-only menu rows & Graphic Quality, force VSync (Vita default);
+//                                                    1: show all (PC default)
 //   RUBINITE_RT_CAP          = 1|0                   1: scale >screen RenderTexture assets on load (Vita default); 0: off (PC default)
 //   RUBINITE_RT_HALF         = 1|0                   1: cap mask RenderTextures at <= 0.5x screen (Vita default); 0: off (PC default)
 //   RUBINITE_RT_DUMP         = 1|0                   1: log RenderTexture inventory on scene load (default 0)
@@ -101,14 +103,30 @@ namespace RubCompat
             return fallback;
         }
 
-        static int ParseQuality(string raw)
+        public static int ResolveDefaultGraphicQuality(bool isVita)
         {
-            if (string.IsNullOrEmpty(raw)) return -1;
-            string s = raw.ToLowerInvariant();
-            if (s == "high" || s == "0") return 0;
-            if (s == "medium" || s == "med" || s == "1") return 1;
-            if (s == "low" || s == "2") return 2;
-            return -1;
+            return isVita ? 2 : 0;
+        }
+
+        // Vita forces Low (2) regardless of SettingData.json unless explicitly overridden via
+        // RUBINITE_GRAPHIC_QUALITY / RADICAL_GAME_GRAPHIC_QUALITY (for A/B testing).
+        // PC defaults to -1 (read the player's saved GraphicQuality unchanged).
+        public static int ResolveQualityOverride(bool isVita, string raw)
+        {
+            if (!string.IsNullOrEmpty(raw))
+            {
+                string s = raw.Trim().ToLowerInvariant();
+                if (s == "high" || s == "0") return 0;
+                if (s == "medium" || s == "med" || s == "1") return 1;
+                if (s == "low" || s == "2") return 2;
+                if (s == "save") return -1;
+            }
+            return isVita ? 2 : -1;
+        }
+
+        public static bool ResolveHidePcSettings(bool isVita, string raw)
+        {
+            return !ParseBool(raw, !isVita);
         }
 
         static void EnsureInit()
@@ -121,9 +139,8 @@ namespace RubCompat
             catch { target = "pc"; }
             s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
 
-            s_QualityOverride = ParseQuality(GetEnv("RUBINITE_GRAPHIC_QUALITY", "RADICAL_GAME_GRAPHIC_QUALITY"));
-            bool showPcSettings = ParseBool(GetEnv("RUBINITE_PC_SETTINGS", "RADICAL_GAME_PC_SETTINGS"), !s_IsVita);
-            s_HidePcSettings = !showPcSettings;
+            s_QualityOverride = ResolveQualityOverride(s_IsVita, GetEnv("RUBINITE_GRAPHIC_QUALITY", "RADICAL_GAME_GRAPHIC_QUALITY"));
+            s_HidePcSettings = ResolveHidePcSettings(s_IsVita, GetEnv("RUBINITE_PC_SETTINGS", "RADICAL_GAME_PC_SETTINGS"));
             s_RtCap = ParseBool(GetEnv("RUBINITE_RT_CAP", "RADICAL_GAME_RT_CAP"), s_IsVita);
             s_HalfMasks = ParseBool(GetEnv("RUBINITE_RT_HALF", "RADICAL_GAME_RT_HALF"), s_IsVita);
             s_RtDump = ParseBool(GetEnv("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP"), false);
@@ -194,11 +211,12 @@ namespace RubCompat
         public static int DefaultGraphicQuality()
         {
             EnsureInit();
-            return s_IsVita ? 2 : 0;
+            return ResolveDefaultGraphicQuality(s_IsVita);
         }
 
-        // Called by DataSaver.GetGraphicQuality(): returns >= 0 to override without modifying SettingData.json,
-        // or -1 to fall through to the player's saved GraphicQuality.
+        // Called by DataSaver.GetGraphicQuality(): returns >= 0 to override without modifying SettingData.json
+        // (Vita defaults to 2 = Low regardless of save; explicit RUBINITE_GRAPHIC_QUALITY overrides for A/B),
+        // or -1 on PC to fall through to the player's saved GraphicQuality.
         public static int OverrideGraphicQuality()
         {
             EnsureInit();
@@ -629,36 +647,35 @@ namespace RubCompat
             try
             {
                 var first = fullScreen.transform as RectTransform;
-                var second = resolution.transform as RectTransform;
-                var qualityRow = quality.transform as RectTransform;
                 var talismanRow = talismans.transform as RectTransform;
-                if (first == null || second == null || qualityRow == null || talismanRow == null) return;
+                if (first == null || talismanRow == null) return;
 
                 Vector2 firstPlace = GetOriginalPlace(first);
-                Vector2 secondPlace = GetOriginalPlace(second);
-                GetOriginalPlace(qualityRow);
                 GetOriginalPlace(talismanRow);
 
                 fullScreen.gameObject.SetActive(false);
                 resolution.gameObject.SetActive(false);
                 frameRate.gameObject.SetActive(false);
+                quality.gameObject.SetActive(false);
 
-                bool hasLayout = qualityRow.parent != null && qualityRow.parent.GetComponent<LayoutGroup>() != null;
-                if (!hasLayout && qualityRow.parent == first.parent && talismanRow.parent == second.parent)
+                bool hasLayout = talismanRow.parent != null && talismanRow.parent.GetComponent<LayoutGroup>() != null;
+                if (!hasLayout && talismanRow.parent == first.parent)
                 {
-                    qualityRow.anchoredPosition = firstPlace;
-                    talismanRow.anchoredPosition = secondPlace;
+                    talismanRow.anchoredPosition = firstPlace;
                 }
 
-                LinkVertical(quality, null, talismans);
-                LinkVertical(talismans, quality, talismans.navigation.selectOnDown);
+                Selectable down = talismans.navigation.selectOnDown;
+                if (down == fullScreen || down == resolution || down == frameRate || down == quality)
+                    down = null;
+                LinkVertical(talismans, null, down);
 
                 if (fullScreen.image != null) fullScreen.image.material = null;
-                if (selectMat != null && quality.image != null) quality.image.material = selectMat;
+                if (quality.image != null) quality.image.material = null;
+                if (selectMat != null && talismans.image != null) talismans.image.material = selectMat;
 
                 MenuCore core = MenuCore.Instance;
-                if (core != null) core.SetSelect(quality);
-                else quality.Select();
+                if (core != null) core.SetSelect(talismans);
+                else talismans.Select();
             }
             catch (Exception e)
             {
