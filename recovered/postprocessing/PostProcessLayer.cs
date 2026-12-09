@@ -543,6 +543,9 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadSr.enabled = false;
         }
 
+        byte[] m_QuadAlpha;
+        float[] m_QuadCols, m_QuadRows;
+
         void BakeQuadVignette(QuadVignetteParams p, float aspect)
         {
             const int W = 64;
@@ -550,44 +553,15 @@ namespace UnityEngine.Rendering.PostProcessing
             byte cr = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.r * 255f), 0, 255);
             byte cg = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.g * 255f), 0, 255);
             byte cb = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.b * 255f), 0, 255);
-            float roundedAspect = 1f + (aspect - 1f) * p.D;
-            for (int y = 0; y < H; y++)
+            if (m_QuadAlpha == null)
             {
-                float v = ((float)y + 0.5f) / (float)H;
-                int row = y * W;
-                for (int x = 0; x < W; x++)
-                {
-                    float u = ((float)x + 0.5f) / (float)W;
-                    float alpha;
-                    if (p.Kind == 1)
-                    {
-                        float dx = Mathf.Abs(u - p.Center.x) * p.A * roundedAspect;
-                        float dy = Mathf.Abs(v - p.Center.y) * p.A;
-                        if (dx > 1f) dx = 1f;
-                        if (dy > 1f) dy = 1f;
-                        dx = Mathf.Pow(dx < 1e-6f ? 1e-6f : dx, p.C);
-                        dy = Mathf.Pow(dy < 1e-6f ? 1e-6f : dy, p.C);
-                        float d2 = 1f - (dx * dx + dy * dy);
-                        if (d2 < 1e-6f) d2 = 1e-6f;
-                        float vf = Mathf.Pow(d2, p.B);
-                        // Matches built-in Uber gamma-space vignette curve (pow(vfactor, 1/2.2)).
-                        float keep = Mathf.Pow(vf < 1e-6f ? 1e-6f : vf, 0.45454545f);
-                        alpha = 1f - keep;
-                    }
-                    else
-                    {
-                        float dx = u - p.Center.x;
-                        float dy = v - p.Center.y;
-                        float len = Mathf.Sqrt(dx * dx + dy * dy);
-                        float denom = p.B * 0.799f - 0.8f;
-                        float t = Mathf.Clamp01((len * (p.A + p.B) - 0.8f) / (Mathf.Abs(denom) < 1e-5f ? -1e-5f : denom));
-                        float vf = t * t * (3f - 2f * t);
-                        alpha = 1f - vf;
-                    }
-                    byte ca = (byte)Mathf.Clamp(Mathf.RoundToInt(alpha * 255f), 0, 255);
-                    m_QuadPixels[row + x] = new Color32(cr, cg, cb, ca);
-                }
+                m_QuadAlpha = new byte[W * H];
+                m_QuadCols = new float[W];
+                m_QuadRows = new float[H];
             }
+            QuadVignetteBake.Fill(m_QuadAlpha, W, H, p.Kind == 1 ? 1 : 2, p.Center.x, p.Center.y, p.A, p.B, p.C, p.D,
+                                  aspect, m_QuadCols, m_QuadRows);
+            for (int i = 0; i < W * H; i++) m_QuadPixels[i] = new Color32(cr, cg, cb, m_QuadAlpha[i]);
             m_QuadTex.SetPixels32(m_QuadPixels);
             m_QuadTex.Apply(false, false);
             m_QuadLast = p;
