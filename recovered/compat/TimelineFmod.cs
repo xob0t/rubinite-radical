@@ -22,22 +22,6 @@ namespace RubCompat
             RubFmod.FmodRuntime.OnTick = Update;
         }
 
-        // Ruby's Attack1/Attack2 clips pulse Sounds/Ruby_AttackSwing.m_IsActive for 16.7 ms (1 frame at 60 Hz) at t=0.
-        // Whenever dt >= 16.7 ms (Vita < 60 fps or RADICAL_FIXED_DT=50), the animator's first sample lands past 16.7 ms
-        // and skips OnEnable. Trigger the emitter directly from AttackAction.Enter and clear its ObjectEnable trigger
-        // so 60+ fps frames never double-play.
-        public static void EnsureAttackSwingSound(PlayerCore player, int attackCount)
-        {
-            if (player == null || attackCount < 1 || attackCount > 2) return;
-            BloodBladeAction bba = player.bloodBladeAction;
-            if (bba == null) return;
-            StudioEventEmitter emitter = bba.Sound_slashEmitter;
-            if (emitter == null) return;
-            emitter.EventPlayTrigger = EmitterGameEvent.None;
-            emitter.Play();
-            emitter.SetParameter("AttackType", bba.isBloodBlade ? 1f : 0f);
-        }
-
         sealed class ActiveClip
         {
             public PlayableDirector Director;
