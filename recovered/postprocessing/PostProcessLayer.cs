@@ -22,6 +22,36 @@ using UnityEngine;
 
 namespace UnityEngine.Rendering.PostProcessing
 {
+    // Analytic screen-space vignette parameters rendered as a single alpha-blended quad on Vita
+    // (avoiding a full-screen OnRenderImage temp RT + extra GXM scene pass).
+    public struct QuadVignetteParams
+    {
+        // Kind: 1 = PPv2 Vignette (Classic), 2 = X-PostProcessing RapidVignetteV2.
+        public int Kind;
+        public Color Color;
+        public Vector2 Center;
+        // PPv2: A=intensity*3, B=smoothness*5, C=roundness, D=rounded(0/1).
+        // RapidVignetteV2: A=intensity, B=sharpness.
+        public float A;
+        public float B;
+        public float C;
+        public float D;
+
+        public bool SameAs(QuadVignetteParams o)
+        {
+            return Kind == o.Kind &&
+                   Mathf.Abs(Color.r - o.Color.r) <= 1e-3f &&
+                   Mathf.Abs(Color.g - o.Color.g) <= 1e-3f &&
+                   Mathf.Abs(Color.b - o.Color.b) <= 1e-3f &&
+                   Mathf.Abs(Center.x - o.Center.x) <= 1e-3f &&
+                   Mathf.Abs(Center.y - o.Center.y) <= 1e-3f &&
+                   Mathf.Abs(A - o.A) <= 1e-3f &&
+                   Mathf.Abs(B - o.B) <= 1e-3f &&
+                   Mathf.Abs(C - o.C) <= 1e-3f &&
+                   Mathf.Abs(D - o.D) <= 1e-3f;
+        }
+    }
+
     // One effect the layer draws: its settings class, its parameters in a fixed order (for blending and copies), and
     // its pass.
     public abstract class PostFxEffect
@@ -37,6 +67,13 @@ namespace UnityEngine.Rendering.PostProcessing
         public abstract void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst);
         // Whether Render() handles direct-to-backbuffer (dst == null) Y-orientation itself on Vita.
         public virtual bool CanDrawDirectToBackbuffer { get { return false; } }
+        // Vita quad-overlay fast path: populates analytic vignette parameters so PostProcessLayer can draw
+        // a single alpha-blended quad inside the camera's own scene instead of running OnRenderImage.
+        public virtual bool TryGetQuadVignette(PostProcessEffectSettings blended, out QuadVignetteParams p)
+        {
+            p = default(QuadVignetteParams);
+            return false;
+        }
         // An effect of the Uber pass sets the shared Uber material up for the frame (keywords, parameters, the textures
         // it drew from src) instead of drawing.
         public virtual bool InUber { get { return false; } }
@@ -69,6 +106,9 @@ namespace UnityEngine.Rendering.PostProcessing
         public static bool enabled;
         // True when EdgeDetectionRoberts is active (PC full stack; false on Vita vignette-only so PugPostProcessingEdgeValueChange stays guarded).
         public static bool edgeEnabled;
+        // Vita-only fast path: render analytic vignettes (Vignette Classic, RapidVignetteV2) as a single alpha-blended
+        // SpriteRenderer quad on the camera instead of running OnRenderImage (eliminates own_src temp RT + extra GXM scenes).
+        public static bool quadVignette;
 
         // Turns post-processing on and runs the enable path of every layer and volume already enabled: those whose
         // OnEnable ran while it was off (before the port's start-up hook) would otherwise never draw or register.
@@ -406,6 +446,15 @@ namespace UnityEngine.Rendering.PostProcessing
         static PostProcessLayer s_LastBlendedLayer;
 
         PostProcessRender m_Render;
+        Camera m_Cam;
+        GameObject m_QuadGo;
+        SpriteRenderer m_QuadSr;
+        Texture2D m_QuadTex;
+        Sprite m_QuadSprite;
+        Color32[] m_QuadPixels;
+        QuadVignetteParams m_QuadLast;
+        float m_QuadLastAspect = -1f;
+        bool m_QuadHasBaked;
         string m_LastDrawn = "";
         int m_LastDrawnMask;
         int m_EvalFrame = -1;
@@ -430,7 +479,147 @@ namespace UnityEngine.Rendering.PostProcessing
         {
             if (m_Render != null) Destroy(m_Render);
             m_Render = null;
+            DestroyQuadVignette();
             if (s_LastBlendedLayer == this) s_LastBlendedLayer = null;
+        }
+
+        void DestroyQuadVignette()
+        {
+            if (m_QuadGo != null) Destroy(m_QuadGo);
+            if (m_QuadSprite != null) Destroy(m_QuadSprite);
+            if (m_QuadTex != null) Destroy(m_QuadTex);
+            m_QuadGo = null;
+            m_QuadSr = null;
+            m_QuadSprite = null;
+            m_QuadTex = null;
+            m_QuadPixels = null;
+            m_QuadHasBaked = false;
+            m_QuadLastAspect = -1f;
+        }
+
+        void HideQuadVignette()
+        {
+            if (m_QuadSr != null && m_QuadSr.enabled) m_QuadSr.enabled = false;
+        }
+
+        static int FirstSetLayer(int mask)
+        {
+            for (int i = 0; i < 32; i++)
+                if ((mask & (1 << i)) != 0) return i;
+            return 0;
+        }
+
+        static int TopSortingLayerId()
+        {
+            SortingLayer[] layers = SortingLayer.layers;
+            if (layers != null && layers.Length > 0)
+                return layers[layers.Length - 1].id;
+            return 0;
+        }
+
+        void EnsureQuadVignette(Camera cam)
+        {
+            if (m_QuadSr != null) return;
+            const int W = 64;
+            const int H = 36;
+            m_QuadTex = new Texture2D(W, H, TextureFormat.RGBA32, false);
+            m_QuadTex.wrapMode = TextureWrapMode.Clamp;
+            m_QuadTex.filterMode = FilterMode.Bilinear;
+            m_QuadTex.name = "RubVitaVignetteTex";
+            m_QuadPixels = new Color32[W * H];
+            // Unscaled sprite height = 1.0 world unit, width = W / H = 16 / 9.
+            m_QuadSprite = Sprite.Create(m_QuadTex, new Rect(0f, 0f, W, H), new Vector2(0.5f, 0.5f), (float)H);
+            m_QuadSprite.name = "RubVitaVignetteSprite";
+            m_QuadGo = new GameObject("RubVitaVignetteQuad");
+            m_QuadGo.layer = FirstSetLayer(cam.cullingMask);
+            m_QuadGo.transform.SetParent(transform, false);
+            m_QuadSr = m_QuadGo.AddComponent<SpriteRenderer>();
+            m_QuadSr.sprite = m_QuadSprite;
+            m_QuadSr.sortingLayerID = TopSortingLayerId();
+            m_QuadSr.sortingOrder = 32700;
+            m_QuadSr.color = Color.white;
+            m_QuadSr.enabled = false;
+        }
+
+        void BakeQuadVignette(QuadVignetteParams p, float aspect)
+        {
+            const int W = 64;
+            const int H = 36;
+            byte cr = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.r * 255f), 0, 255);
+            byte cg = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.g * 255f), 0, 255);
+            byte cb = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.b * 255f), 0, 255);
+            float roundedAspect = 1f + (aspect - 1f) * p.D;
+            for (int y = 0; y < H; y++)
+            {
+                float v = ((float)y + 0.5f) / (float)H;
+                int row = y * W;
+                for (int x = 0; x < W; x++)
+                {
+                    float u = ((float)x + 0.5f) / (float)W;
+                    float alpha;
+                    if (p.Kind == 1)
+                    {
+                        float dx = Mathf.Abs(u - p.Center.x) * p.A * roundedAspect;
+                        float dy = Mathf.Abs(v - p.Center.y) * p.A;
+                        if (dx > 1f) dx = 1f;
+                        if (dy > 1f) dy = 1f;
+                        dx = Mathf.Pow(dx < 1e-6f ? 1e-6f : dx, p.C);
+                        dy = Mathf.Pow(dy < 1e-6f ? 1e-6f : dy, p.C);
+                        float d2 = 1f - (dx * dx + dy * dy);
+                        if (d2 < 1e-6f) d2 = 1e-6f;
+                        float vf = Mathf.Pow(d2, p.B);
+                        // Matches built-in Uber gamma-space vignette curve (pow(vfactor, 1/2.2)).
+                        float keep = Mathf.Pow(vf < 1e-6f ? 1e-6f : vf, 0.45454545f);
+                        alpha = 1f - keep;
+                    }
+                    else
+                    {
+                        float dx = u - p.Center.x;
+                        float dy = v - p.Center.y;
+                        float len = Mathf.Sqrt(dx * dx + dy * dy);
+                        float denom = p.B * 0.799f - 0.8f;
+                        float t = Mathf.Clamp01((len * (p.A + p.B) - 0.8f) / (Mathf.Abs(denom) < 1e-5f ? -1e-5f : denom));
+                        float vf = t * t * (3f - 2f * t);
+                        alpha = 1f - vf;
+                    }
+                    byte ca = (byte)Mathf.Clamp(Mathf.RoundToInt(alpha * 255f), 0, 255);
+                    m_QuadPixels[row + x] = new Color32(cr, cg, cb, ca);
+                }
+            }
+            m_QuadTex.SetPixels32(m_QuadPixels);
+            m_QuadTex.Apply(false, false);
+            m_QuadLast = p;
+            m_QuadLastAspect = aspect;
+            m_QuadHasBaked = true;
+        }
+
+        bool TryUpdateQuadVignette()
+        {
+            if (!PostFxEffects.quadVignette) return false;
+            int total = m_ActiveUber.Count + m_ActiveAfter.Count;
+            if (total != 1) return false;
+            PostFxEffect eff = m_ActiveUber.Count == 1 ? m_ActiveUber[0] : m_ActiveAfter[0];
+            PostProcessEffectSettings set = m_ActiveUber.Count == 1 ? m_ActiveUberSettings[0] : m_ActiveAfterSettings[0];
+            QuadVignetteParams qp;
+            if (!eff.TryGetQuadVignette(set, out qp)) return false;
+            if (m_Cam == null) m_Cam = GetComponent<Camera>();
+            if (m_Cam == null || !m_Cam.orthographic || m_Cam.cullingMask == 0) return false;
+            EnsureQuadVignette(m_Cam);
+            float aspect = m_Cam.aspect;
+            if (aspect <= 0.01f) aspect = 16f / 9f;
+            if (!m_QuadHasBaked || !qp.SameAs(m_QuadLast) || Mathf.Abs(aspect - m_QuadLastAspect) > 1e-3f)
+                BakeQuadVignette(qp, aspect);
+            float h = m_Cam.orthographicSize * 2.02f;
+            float sx = (h * aspect) / (64f / 36f);
+            Vector3 ps = transform.lossyScale;
+            if (Mathf.Abs(ps.x) > 1e-4f) sx /= ps.x;
+            float sy = h;
+            if (Mathf.Abs(ps.y) > 1e-4f) sy /= ps.y;
+            m_QuadGo.transform.localPosition = new Vector3(0f, 0f, m_Cam.nearClipPlane + 0.5f);
+            m_QuadGo.transform.localRotation = Quaternion.identity;
+            m_QuadGo.transform.localScale = new Vector3(sx, sy, 1f);
+            if (!m_QuadSr.enabled) m_QuadSr.enabled = true;
+            return true;
         }
 
         // Vita lightweight evaluation: gathers only volumes with a relevant effect and blends active effects ONCE per
@@ -475,6 +664,12 @@ namespace UnityEngine.Rendering.PostProcessing
         {
             if (!PostFxEffects.skipEmpty || m_Render == null) return;
             bool any = EvaluateLightweight();
+            if (any && TryUpdateQuadVignette())
+            {
+                if (m_Render.enabled) m_Render.enabled = false;
+                return;
+            }
+            HideQuadVignette();
             if (m_Render.enabled != any) m_Render.enabled = any;
         }
 
@@ -819,6 +1014,28 @@ namespace UnityEngine.Rendering.PostProcessing
         }
 
         public override void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst) { }
+
+        public override bool TryGetQuadVignette(PostProcessEffectSettings blended, out QuadVignetteParams p)
+        {
+            Vignette v = (Vignette)blended;
+            if (v.mode.value != VignetteMode.Classic)
+            {
+                p = default(QuadVignetteParams);
+                return false;
+            }
+            float roundness = (1f - v.roundness.value) * 6f + v.roundness.value;
+            p = new QuadVignetteParams
+            {
+                Kind = 1,
+                Color = v.color.value,
+                Center = v.center.value,
+                A = v.intensity.value * 3f,
+                B = v.smoothness.value * 5f,
+                C = roundness,
+                D = v.rounded.value ? 1f : 0f,
+            };
+            return true;
+        }
 
         internal override void SetupUber(PostProcessEffectSettings blended, Material uber, RenderTexture src)
         {

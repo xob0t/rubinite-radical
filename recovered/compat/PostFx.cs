@@ -60,6 +60,7 @@ namespace RubCompat
                     PostFxEffects.edgeEnabled = true;
                     PostFxEffects.dither = true;
                     PostFxEffects.skipEmpty = false;
+                    PostFxEffects.quadVignette = false;
                     PostFxEffects.Register(new EdgeDetectionRobertsEffect());
                     PostFxX.Register();  // X-PostProcessing: RapidVignetteV2, ColorReplace, the glitches
                     label = string.IsNullOrEmpty(envOnly) ? "on" : "on (" + envOnly + ")";
@@ -72,6 +73,8 @@ namespace RubCompat
                     PostFxEffects.edgeEnabled = false;
                     PostFxEffects.dither = false;
                     PostFxEffects.skipEmpty = true;
+                    string envQuad = VitaPerf.ReadEnv("RUBINITE_QUAD_VIGNETTE", "RADICAL_GAME_QUAD_VIGNETTE");
+                    PostFxEffects.quadVignette = (envQuad != "0");
                     PostFxEffects.RegisterVitaBuiltins();
                     PostFxX.RegisterVignetteOnly();
                     if (string.IsNullOrEmpty(envOnly))
