@@ -213,6 +213,11 @@ namespace RefCapture
                 UnityEngine.Object.DontDestroyOnLoad(go);
                 go.hideFlags = HideFlags.HideAndDontSave;
                 go.AddComponent<Driver>();
+                if (Plan.Pulses != null)
+                {
+                    try { PulseWatch.Load(Plan.Pulses, Plan.Out); PulseWatch.Patch(new Harmony("rubinite.refcap.pulses")); }
+                    catch (Exception e) { Log("pulses failed: " + e); }
+                }
                 Resolve("start", 0);
                 PendingBases.Add(new KeyValuePair<string, int>("start", 0));
             }
@@ -223,6 +228,7 @@ namespace RefCapture
             try { File.AppendAllText(System.IO.Path.Combine(Plan.Out, "scenes.tsv"), frame + "\t" + scene.name + "\t" + count + "\t" + mode + "\n"); }
             catch { }
             Resolve(scene.name + "#" + count, frame);
+            if (PulseWatch.On) PulseWatch.Scan();
             PendingBases.Add(new KeyValuePair<string, int>(scene.name + "#" + count, frame));
         }
 
@@ -389,7 +395,9 @@ namespace RefCapture
         void Update()
         {
             int f = Capture.CurrentFrame();
+            PulseWatch.Phase = "update";
             Hold();
+            if (PulseWatch.On && f != lastFrame && f % 10 == 0) PulseWatch.Scan();
             Capture.UpdateKeys(f);
             Capture.TakeBases(f);
             DrainWriteErrors();
@@ -417,6 +425,17 @@ namespace RefCapture
             if (!quitting && f >= Capture.Plan.MaxFrames) Quit("max_frames " + Capture.Plan.MaxFrames);
             foreach (Anchored q in Capture.Plan.Quits)
                 if (!quitting && q.Frame >= 0 && f >= q.Frame) Quit("quit at " + q.Anchor + "+" + q.Offset);
+        }
+
+        void FixedUpdate() => PulseWatch.Phase = "fixed";
+
+        // After the Animators (Normal and AnimatePhysics update modes alike) have written this frame's values.
+        void LateUpdate()
+        {
+            if (!PulseWatch.On) return;
+            PulseWatch.Phase = "late";
+            PulseWatch.LateTick();
+            PulseWatch.Flush();
         }
 
         // Diagnostics (`disable` in the plan): every enabled Behaviour of those types is switched off before the frame
@@ -691,6 +710,7 @@ namespace RefCapture
             while (true)
             {
                 yield return wait;
+                PulseWatch.Phase = "endframe";
                 int f = Capture.CurrentFrame();
                 foreach (Anchored s in Capture.Plan.Shots)
                 {
@@ -830,6 +850,7 @@ namespace RefCapture
             foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > Capture.CurrentFrame()) missed.Add(s.Verb + "@" + s.Anchor + "+" + s.Offset);
             if (missed.Count > 0) Capture.Log("not taken: " + string.Join(", ", missed.ToArray()));
             Capture.Log("done");
+            PulseWatch.Flush();
             Application.Quit();
         }
     }

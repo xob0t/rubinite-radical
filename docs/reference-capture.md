@@ -145,6 +145,34 @@ Radical with the same stage off. Write these captures to their own `--out`, neve
   for the game's process (private bytes, working set, GPU memory) come from `tools/perf-vs-unity/sample.py`, run
   beside the capture: inside the player, `Process` reads 0 under Unity's Mono. See `docs/perf-memory-vs-unity.md`.
 
+### Diagnostics: what the Animator does with short activation pulses
+
+`--pulses <tsv>` watches AnimationClip `m_IsActive` / `m_Enabled` runs ("pulses") in the real game, to compare
+Radical's pulse handling (`RADICAL_ANIM_PRESERVE_PULSES`) with Unity's at a given `--fps`. The TSV has one pulse a
+line: clip name, binding path (relative to the Animator), `m_IsActive` or `m_Enabled`, start and end in seconds, the
+value (1 or 0), and optionally the clip's length (Timeline clips share names like `Recorded`; the length tells them
+apart). `RefCapture/PulseWatch.cs` writes `runs/<timestamp>/pulses.log`, one `<frame>\t<event>` line each:
+
+- `watch`: an Animator whose controller plays one of the clips, with its targets and their state (every 10 frames and
+  at each scene load, so pooled and spawned Animators are found too).
+- `anim`: after the Animators ran (`LateUpdate`), a layer playing a pulse clip, on the frame it enters a state
+  (`ENTER`; a transition's target is `NEW`), on the frame after, and whenever the step since the last frame touches a
+  pulse window: clip, normalized time, clip time, length and speed.
+- `state`: a target's `activeSelf`, `activeInHierarchy` and the `enabled` flags of its components, when they change.
+- `probe OnEnable|OnDisable`: from a probe component added to each `m_IsActive` target, with the managed caller
+  (`native` when the Animator or the engine switched it).
+- `fmod Play` (a target's `StudioEventEmitter.Play`, with the event path), `fmod OneShot` (`OneShotEmitter`), `hit`
+  (`AttackTrigger.Hit`, a hitbox that landed).
+- `timeline`: every Timeline AnimationTrack clip (and infinite clip) holding a listed pulse, with its start, duration,
+  clip-in, time scale, extrapolation and the director's wrap mode; `BEYOND-TRIMMED-END` marks a pulse the clip never
+  plays.
+
+`tools/reference-capture/pulse_report.py <run>/pulses.log <fps> --tsv <tsv>` sums it up per pulse: for entry pulses
+(start 0), each state entry with the target's state before it and what happened on the entry frame and the two after;
+for mid-clip pulses, each step that jumped the window or sampled inside it. `--quit-after <scene>#<n>+<frames>` ends a
+run without shots (use `--landmarks ""`). At `--fps` other than 50, rescale a route's frames after the level load by
+fps / 50 so its inputs land at the same game time.
+
 The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
 load+700), so a difference that survives one of these comparisons is Radical's.
 

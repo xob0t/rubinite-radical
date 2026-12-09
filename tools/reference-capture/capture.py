@@ -312,6 +312,7 @@ def make_plan(args, run_dir, sandbox):
         *[f"hide {h}" for h in getattr(args, "hide", None) or []],
         *[f"probe {h}" for h in getattr(args, "probe", None) or []],
         *([f"perf {args.perf}"] if getattr(args, "perf", None) else []),
+        *([f"pulses {Path(args.pulses).resolve()}"] if getattr(args, "pulses", None) else []),
         f"max_frames {args.max_frames}",
     ]
     for f, verb, key in events:
@@ -338,6 +339,11 @@ def make_plan(args, run_dir, sandbox):
         lines.append(f"shot {anchor} {f - lf} {name}")
         meta.append({"file": name, "scene": scene, "radical_frame": f, "anchor": anchor, "offset": f - lf,
                      "reached": f"Radical frame {f}: {scene} loaded at Radical frame {lf} (+{f - lf})"})
+    if getattr(args, "quit_after", None):
+        m = re.fullmatch(r"([^#+]+#\d+)\+(\d+)", args.quit_after)
+        if not m:
+            sys.exit(f"--quit-after {args.quit_after!r}: want <scene>#<n>+<frames>")
+        lines.append(f"quit {m.group(1)} {m.group(2)}")
     landmarks = [int(n) for n in args.landmarks.split(",") if n.strip()] if args.landmarks else []
     for lf, anchor, scene, occ in anchors.points:
         for n in landmarks:
@@ -520,6 +526,12 @@ def main():
                     "on a layer that camera draws; repeatable")
     ap.add_argument("--perf", type=int, help="diagnostics: at every shot, log the process's memory and the last N "
                     "frames' wall times to refcap.log (with --pace above --fps, the game runs as fast as it can)")
+    ap.add_argument("--pulses", help="diagnostics: a TSV of AnimationClip activation pulses (clip, binding path, "
+                    "m_IsActive|m_Enabled, start s, end s, value[, clip length]) to watch: <run>/pulses.log logs, after the Animators ran, "
+                    "each watched layer's state and its targets' active/enabled flags every frame a pulse clip plays, the "
+                    "targets' OnEnable/OnDisable with their caller, and FMOD emitter plays and AttackTrigger hits on them")
+    ap.add_argument("--quit-after", help="end the run at <scene>#<n>+<frames> (e.g. BeastLevel#1+2500) instead of after "
+                    "the last shot")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--max-frames", type=int, default=30000)
@@ -733,7 +745,7 @@ def main():
         return 2
     if foreign_relaunch:
         return 3
-    return 0 if copied else 1
+    return 0 if copied or not meta else 1
 
 
 if __name__ == "__main__":
