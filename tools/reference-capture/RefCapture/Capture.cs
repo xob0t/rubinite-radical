@@ -421,6 +421,7 @@ namespace RefCapture
             if (god || nearBoss) KeepAlive();
             if (toExit) ToExit();
             if (f != lastFrame && f % 250 == 0) LogExit();
+            if (f != lastFrame && Capture.Plan.BossTrace > 0 && f % Capture.Plan.BossTrace == 0) BossTrace();
             lastFrame = f;
             if (!quitting && f >= Capture.Plan.MaxFrames) Quit("max_frames " + Capture.Plan.MaxFrames);
             foreach (Anchored q in Capture.Plan.Quits)
@@ -645,6 +646,42 @@ namespace RefCapture
                 toExitPlaced = true;
                 player.transform.position = p;
             }
+        }
+
+        // Diagnostics (`bosstrace <n>`): Ruby and the level boss, the fields of RubTrace's RUB_TRACE, so a real-game run
+        // lines up with a Radical run's traces (compare_traces.py).
+        static void BossTrace()
+        {
+            try
+            {
+                LevelManager level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null;
+                PlayerCore player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null;
+                if (level == null || level.boss == null) return;
+                var inv = CultureInfo.InvariantCulture;
+                var sb = new System.Text.StringBuilder("bosstrace");
+                if (player != null)
+                    sb.Append(" player=(").Append(player.transform.position.x.ToString("F2", inv)).Append(',')
+                      .Append(player.transform.position.y.ToString("F2", inv)).Append(") php=").Append(player.HP.ToString("0.#", inv))
+                      .Append(" st=").Append(player.state);
+                EnemyCoreBase b = level.boss;
+                sb.Append(" boss=").Append(b.name).Append(" (").Append(b.transform.position.x.ToString("F2", inv)).Append(',')
+                  .Append(b.transform.position.y.ToString("F2", inv)).Append(") hp=").Append(b.HP.ToString("0.#", inv))
+                  .Append(" dead=").Append(b.isDead);
+                var bbt = b.GetComponent<BehaviourTreeComponent>();
+                if (bbt != null && bbt.tree != null && bbt.tree.CurrentNodes != null)
+                {
+                    sb.Append(" bossnodes=");
+                    foreach (var n in bbt.tree.CurrentNodes) sb.Append(n != null ? n.GetType().Name : "null").Append(';');
+                }
+                if (b is PlagueRootCore)
+                {
+                    sb.Append(" worms=");
+                    foreach (var w in FindObjectsByType<PlagueRootBodyManager>(FindObjectsSortMode.None))
+                        sb.Append(w.name).Append(':').Append(w.HP.ToString("0.#", inv)).Append(w.isDead ? "(d)" : "").Append(',');
+                }
+                Capture.Log(sb.ToString());
+            }
+            catch (Exception e) { Capture.Log("bosstrace failed: " + e.Message); }
         }
 
         static void KeepAlive()
