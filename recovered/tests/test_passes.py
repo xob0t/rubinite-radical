@@ -88,7 +88,7 @@ static class PassTestDriver
             int pSites = RunPass("Platform", mod, Platform.Run);
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
-            if (fSites != 5) throw new Exception("Expected 5 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
+            if (fSites != 8) throw new Exception("Expected 8 RubiniteFixes sites on Assembly-CSharp (5 + #115: TimelineFmod install, AttackSwingSound, SkipWarmSaveMenu), got " + fSites);
             // VideoRedirect: the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
@@ -572,56 +572,15 @@ class CecilPassesTest(unittest.TestCase):
                 "/unsafe+",
                 "/optimize+",
                 "/warnaserror+",
-                f"/r:{managed / 'mscorlib.dll'}",
-                f"/r:{managed / 'netstandard.dll'}",
-                f"/r:{managed / 'System.dll'}",
-                f"/r:{managed / 'System.Core.dll'}",
-                f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
-                f"/r:{managed / 'UnityEngine.AudioModule.dll'}",
-                f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
-                f"/r:{managed / 'UnityEngine.VideoModule.dll'}",
-                f"/r:{managed / 'UnityEngine.ImageConversionModule.dll'}",
-                f"/r:{managed / 'UnityEngine.InputLegacyModule.dll'}",
-                f"/r:{managed / 'UnityEngine.AnimationModule.dll'}",
-                f"/r:{managed / 'UnityEngine.ParticleSystemModule.dll'}",
-                f"/r:{managed / 'UnityEngine.UIModule.dll'}",
-                f"/r:{managed / 'UnityEngine.UI.dll'}",
-                f"/r:{managed / 'Unity.TextMeshPro.dll'}",
-                f"/r:{managed / 'InControl.dll'}",
-                f"/r:{managed / 'Cinemachine.dll'}",
-                f"/r:{managed / 'Unity.Timeline.dll'}",
-                f"/r:{managed / 'UnityEngine.DirectorModule.dll'}",
-                f"/r:{managed / 'PugTool.dll'}",
-                f"/r:{managed / 'Assembly-CSharp.dll'}",
-                f"/r:{managed / 'Assembly-CSharp-firstpass.dll'}",
-                f"/r:{pp_dll}",
                 f"/out:{compat_dll}",
-                str(compat_dir / "RubJson.cs"),
-                str(compat_dir / "RubSaveCrypto.cs"),
-                str(compat_dir / "RubFixes.cs"),
-                str(compat_dir / "RubBench.cs"),
-                str(compat_dir / "FmodJson.cs"),
-                str(compat_dir / "FmodNative.cs"),
-                str(compat_dir / "FmodRuntime.cs"),
-                str(compat_dir / "FmodInstance.cs"),
-                str(compat_dir / "PostFx.cs"),
-                str(compat_dir / "PostFxX.cs"),
-                str(compat_dir / "RubVideo.cs"),
-                str(compat_dir / "Pad.cs"),
-                str(compat_dir / "VitaPerf.cs"),
-                str(compat_dir / "RubFightBench.cs"),
-                str(compat_dir / "VitaSwitchCuts.cs"),
-                str(compat_dir / "VitaScriptCuts.cs"),
-                str(compat_dir / "VitaRenderCuts.cs"),
-                str(compat_dir / "VitaLowRules.cs"),
-                str(compat_dir / "VitaLowCuts.cs"),
-                str(compat_dir / "VitaQuality.cs"),
-                str(compat_dir / "VitaStaticCosmetics.cs"),
-                str(compat_dir / "TimelineCameras.cs"),
-                str(compat_dir / "VitaHotScriptCuts.cs"),
-                str(compat_dir / "VitaBossScriptCuts.cs"),
-                str(compat_dir / "VitaArenaScriptCuts.cs"),
             ]
+            # Same references as the game pack's RubCompat assembly; the post-processing runtime is the one built above.
+            pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
+            rub_compat = next(a for a in pack["assemblies"] if a.get("name") == "RubCompat")
+            for ref in rub_compat["replacement"]["references"]:
+                compat_cmd.append(f"/r:{pp_dll}" if ref == "Unity.Postprocessing.Runtime.dll" else f"/r:{managed / ref}")
+            # Same sources as the game pack's RubCompat assembly ("compat/*.cs"), so a new compat file can't be left out.
+            compat_cmd += [str(f) for f in sorted(compat_dir.glob("*.cs"))]
             cres = subprocess.run(compat_cmd, capture_output=True, text=True)
             self.assertEqual(cres.returncode, 0, f"RubCompat.dll csc failed:\n{cres.stdout}\n{cres.stderr}")
 
