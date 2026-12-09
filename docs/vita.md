@@ -473,6 +473,55 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
 
+### Batched bench #3: all 13 scenes (`radical` `0a0cfb6` + `rubinite-radical` `8dcad78`, 2026-12-09)
+
+Covers the merged batch since bench #2 (PR #108): `radical` `#390`–`#397`, `#400`–`#405` (static sprite batch caching & 20B verts, `dn2cpp` metadata indexing, trail/line strip batching, DontDestroyOnLoad prewarm, incremental `trigger_pairs`, `Animator` hot/cold slots & bind cache/same-pose fast path, solid-contact/far-origin physics fixes, tilemap secondary-texture batching, GXM direct uniform packing & state fast paths, `cull_and_sort` optimization, F16 subnormal rounding, particle bounds invalidation) and `rubinite-radical` `#106` (`VitaArenaScriptCuts`), `#107` (`aim-ui` Focus corridor on `UICamera`), `#109` (`LightMask` throttle during smooth panning), `#110` (analytic in-camera PostProcess vignette quad). Full commits: `radical` `0a0cfb61f59ea30ef00b06e9ae71ab20284fd643`, `rubinite-radical` `8dcad78cdd9dc8ee8c7f29be4e9335348250af3e`.
+
+Build & runtime config: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, `1,116/1,116` precompiled GXPs in `app0:shader-cache.bin`, `0` runtime shader compiles across all 29 runs, `libshacccg.suprx` never loaded, LiveArea injected), port#94 slim texture substitution pack (`2c857bd6`, ~545 MiB; `TutorialLevel` on PR #86 packed `.rvid` stills; pre-run build/shader/data integrity checks passed before every run), **shipped Vita defaults** (`VitaQuality` `Low` + `960x544` RT caps, `VitaSwitchCuts` `lightmask_every=2`, `VitaScriptCuts` all ON, `VitaRenderCuts` `ShareGrass=static`, `VitaLowCuts` `glow,ambient,light-nestling,aim-ui`, `VitaHotScriptCuts` ON, `VitaBossScriptCuts` ON, `VitaArenaScriptCuts` ON, `PostFx` analytic vignette quad, `RUB_PERF` `fixed_step=auto(max=0.0333)` `unitask_idle=skip` `elide_locks=1`, `RADICAL_VITA_GXM_PREWARM_LPDDR_MIB=16`), `RADICAL_FIXED_DT=50`, **no** `RADICAL_LOG_SYNC`, **no** profiling for scoreboard runs, saves sandboxed via `RADICAL_TEST_CALLS`. Every scene was measured over **2 unprofiled runs** in separate processes (`26` unprofiled + `3` profiled = `29` runs total; `0` gameplay managed exceptions; `1` benign `ObjectPooler.Start` NRE at `f11` during `RubFightBench` warp), using the exact same protocol, scripts, and windows as bench #2 (PR #108).
+
+#### All 13 scenes (ranked slowest → fastest by distance from 60 fps)
+
+| Scene | Active window (2 runs) | Wall fps (r1 / r2) | Δ vs bench #2 (fps / p50 / p99) | `work_ms` p50 / p90 / p99 | `>16.7 ms` | `>33 ms` | Stalls `>50 ms` (r1 / r2, max) | Peak C / CDRAM / LPDDR (MiB) | Draws p50 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `PlagueRootLevel` | `f501–1089` (`n=589`), `f501–1090` (`n=590`) | **39.19** (39.14 / 39.24) | **+5.86** / **-5.1** / **-2.5 ms** | **24.1** / 29.3 / 44.8 | 100.0% | 5.4% | 6 / 5 (130 ms) | 84.8 / 33.1 / 10.9 | 70 |
+| `EyesTreeLevel` | `f233–982` (`n=750`), `f229–939` (`n=711`) | **48.60** (49.91 / 47.30) | **+3.05** / **-1.4** / +0.5 ms | **19.2** / 25.4 / 40.5 | 80.7% | 2.3% | 5 / 4 (125 ms) | 64.8 / 46.1 / 10.5 | 106 |
+| `TutorialLevel` *(traversal)* | `f1600–2199` (`n=600` ×2) | **51.28** (51.28 / 51.27) | **+0.34** / 0.0 / -0.1 ms | **16.5** / 33.2 / 33.2 | 18.6% | 17.0% | 1 / 1 (64 ms) | 50.4 / 37.3 / 12.3 | 91 |
+| `NestlingLevel` | `f308–1173` (`n=866`), `f307–1132` (`n=826`) | **56.29** (57.61 / 54.97) | **+2.75** / **-0.7** / **-1.6 ms** | **16.7** / 20.7 / 26.8 | 45.2% | 0.1% | 0 / 0 (39 ms) | 57.4 / 35.1 / 10.5 | 62 |
+| `BeastLevel` | `f233–1111` (`n=879`), `f232–1108` (`n=877`) | **58.41** (58.47 / 58.36) | **+1.05** / -0.1 / **-7.4 ms** | **16.4** / 17.8 / 25.6 | 22.0% | 0.2% | 2 / 2 (72 ms) | 58.1 / 40.8 / 10.5 | 65 |
+| `MasterLevel` | `f1355–2237` (`n=883`), `f1356–2234` (`n=879`) | **58.61** (58.72 / 58.51) | **+2.53** / -0.1 / **-4.2 ms** | **16.4** / 17.1 / 29.4 | 16.6% | 0.8% | 1 / 2 (64 ms) | 59.0 / **64.5** / **16.4** | 66 |
+| `WitchLevel` | `f308–1191` (`n=884`), `f302–1178` (`n=877`) | **58.61** (58.83 / 58.40) | **+3.02** / -0.2 / **-8.3 ms** | **16.4** / 19.0 / 24.9 | 31.3% | 0.1% | 1 / 0 (60 ms) | 65.1 / 59.4 / 10.5 | 87 |
+| `Map` | `f1600–2199` (`n=600` ×2) | **58.77** (58.87 / 58.68) | **+0.10** / 0.0 / 0.0 ms | **16.5** / 16.5 / 16.7 | 1.0% | 0.2% | 1 / 1 (363 ms) | 47.3 / 30.2 / 10.5 | 26 |
+| `GuardianLevel` | `f221–1106` (`n=886`), `f223–1103` (`n=881`) | **58.79** (58.94 / 58.64) | **+3.81** / -0.1 / **-8.8 ms** | **16.4** / 19.3 / 24.4 | 32.0% | 0.1% | 0 / 0 (35 ms) | 66.9 / 43.4 / 10.8 | 67 |
+| `GhostLevel` | `f1255–2140` (`n=886`), `f1257–2143` (`n=887`) | **58.97** (58.94 / 59.01) | **+1.86** / 0.0 / **-9.8 ms** | **16.4** / 18.3 / 23.7 | 31.3% | 0.2% | 2 / 2 (61 ms) | 70.4 / 55.1 / 10.5 | 57 |
+| `QueenLevel` | `f919–1813` (`n=895`), `f920–1808` (`n=889`) | **59.34** (59.54 / 59.14) | **+1.13** / 0.0 / **-8.8 ms** | **16.4** / 17.2 / 24.4 | 17.9% | 0.3% | 0 / 1 (58 ms) | 54.4 / 54.0 / 10.5 | 47 |
+| `NamelessChurch` | `f302–1201` (`n=900`), `f305–1205` (`n=901`) | **59.94** (59.93 / 59.94) | 0.00 / 0.0 / -0.1 ms | **16.4** / 16.5 / 17.0 | 5.3% | 0.0% | 0 / 0 (20 ms) | 61.3 / 34.2 / 10.5 | 89 |
+| `TitleMenu` | `f750–1199` (`n=450` ×2) | **60.61** (60.61 / 60.61) | +0.06 / 0.0 / 0.0 ms *(60 Hz VSync)* | **16.5** / 16.5 / 16.6 | 0.7% | 0.0% | 0 / 0 (17 ms) | 48.3 / 33.7 / 10.3 | 44 |
+
+*Notes:*
+- **Zero regressions** (no scene regressed by `>1 fps` or `>2 ms` p99 vs bench #2): every scene improved or held steady at 60 Hz VSync. **Nine of 13 scenes now run at `>= 58.4 fps`** with positive `gpu_wait` p50 (`1.90–12.91 ms`), and **10 of 13 are `>= 56.3 fps`**. Tail latency (`work_ms` p99) dropped **`4.2–9.8 ms`** across `Beast`, `Master`, `Witch`, `Guardian`, `Ghost`, and `Queen`, bringing `>33 ms` frames down to `<= 0.8%` on all 10 fast scenes.
+- **Memory & zero LPDDR spill:** `peak LPDDR tex spill` was **`0.0 MiB`** across all 29/29 runs, and steady-state `gc_stop_max_ms` was `0.00 ms` across all 26 active windows. Eliminating PostProcess vignette temp RTs (`#110`) and compacting sprite verts (`#390`) cut peak CDRAM by `~2.0–3.9 MiB` and LPDDR by `~1.7–2.0 MiB` (`12.5 → 10.5 MiB`) across most arenas; peak C heap rose modestly (`+0.6` to `+8.0 MiB`, max `84.8 MiB` in `PlagueRootLevel` of the `128 MiB` heap) from the new static-batch and animator caches.
+- **Stalls:** `MasterLevel` max stall fell `255 → 64 ms` (`3/2 → 1/2`), `PlagueRootLevel` `217 → 130 ms` (`5/5 → 6/5`), `NestlingLevel` `80 → 39 ms` (`1/0 → 0/0`), `WitchLevel` `88 → 60 ms` (`2/2 → 1/0`), and `GuardianLevel` `40 → 35 ms` (`0/0`).
+
+#### Top 8 self-time zones on the 3 slowest scenes (`RADICAL_PROFILE=1`, `SLOW_MS=22`, 1 run each, steady frames `≤100 ms`)
+
+| Rank | `PlagueRootLevel` (`f501–947`, `n=185`, avg `32.8 ms`, `29.7 fps` prof) | `EyesTreeLevel` (`f200–831`, `n=118`, avg `25.9 ms`, `42.1 fps` prof) | `TutorialLevel` (`f1600–2199`, `n=109`, avg `33.5 ms`, `51.4 fps` prof) |
+|---:|---|---|---|
+| 1 | `render: scene_particles` — **1.65 ms/f** (`4.7` c/f) | `render: scene_sprites` — **3.00 ms/f** (`5.2` c/f) | `render: present` — **20.74 ms/f** *(GPU/VSync wait)* |
+| 2 | `render: scene_sprites` — **1.55 ms/f** (`7.6` c/f) | `render: cull_and_sort` — **2.28 ms/f** (`2.5` c/f) | `render: overlay_canvases` — **1.24 ms/f** (`1.53` tot) |
+| 3 | `player: Update dispatch` — **1.37 ms/f** (`9.14` tot) | `render: overlay_canvases` — **1.09 ms/f** | `render: scene_sprites` — **0.94 ms/f** (`4.4` c/f) |
+| 4 | `render: overlay_canvases` — **1.35 ms/f** (`1.41` tot) | `anim: animators` — **0.91 ms/f** (`1.00` tot) | `render: cull_and_sort` — **0.73 ms/f** (`2.4` c/f) |
+| 5 | `anim: animators` — **1.17 ms/f** (`1.24` tot) | `player: Update dispatch` — **0.89 ms/f** (`8.03` tot) | `render: scene_particles` — **0.66 ms/f** (`2.0` c/f) |
+| 6 | `render: prepare_canvases` — **1.07 ms/f** (`1.82` tot) | `player: render` — **0.80 ms/f** (`8.81` tot) | `render: scene_tilemaps` — **0.63 ms/f** (`1.0` c/f) |
+| 7 | `physics2d: fixed_update` — **0.99 ms/f** (`8.43` tot) | `script: InControlManager.Update` — **0.56 ms/f** (`0.65` tot) | `player: render` — **0.52 ms/f** (`26.49` tot) |
+| 8 | `physics2d: sync (pose)` — **0.96 ms/f** (`0.96` tot) | `render: scene_particles` — **0.52 ms/f** (`1.7` c/f) | `particles: update` — **0.50 ms/f** (`1.0` c/f) |
+
+#### Biggest remaining costs per slow scene (`<58 fps`)
+
+- **`PlagueRootLevel` (39.19 fps, `24.1 ms` p50, CPU-bound, `gpu_wait` `0.03 ms`):** After `#394` dropped `physics2d: trigger_pairs` and `#403` dropped `cull_and_sort` out of the top 8 (and `#395`/`#400` cut `anim: animators` `1.94 → 1.17 ms/f`), the remaining `~7.4 ms` above 60 fps is spread evenly across CPU rendering (`scene_particles` `1.65`, `scene_sprites` `1.55`, `overlay_canvases` + `prepare_canvases` `2.42 ms/f` combined), managed script ticks (`Update dispatch` `9.14 ms/f` total, led by `FrameCallbackHub/Runner.LateUpdate` `1.28` tot, `PlagueRootBodyManager.Update` `0.69` tot, `PostProcessLayer.LateUpdate` `0.44` tot), `physics2d: fixed_update` + `sync (pose)` (`8.43` tot / `1.95` self), and `anim: animators` (`1.17 ms/f`).
+- **`EyesTreeLevel` (48.60 fps, `19.2 ms` p50, CPU-bound, `gpu_wait` `0.03 ms`):** Only `2.5 ms` p50 above 60 fps (`io: read` vanished from top 8 after `#393`; `cull_and_sort` dropped `2.73 → 2.28 ms/f` and `animators` `1.33 → 0.91 ms/f`). Remaining costs are `render: scene_sprites` (`3.00 ms/f`), `render: cull_and_sort` (`2.28 ms/f`), managed scripts (`Update dispatch` `8.03 ms/f` total, led by `FocusItem.Update` `0.97` tot and `InControlManager.Update` `0.65` tot), `overlay_canvases` (`1.09 ms/f`), and `anim: animators` (`0.91 ms/f`).
+- **`TutorialLevel` (51.28 fps, `16.5 ms` p50 / `33.2 ms` p90, GPU-bound on misses):** `#401` cut `render: scene_tilemaps` by **77%** (`2.79 → 0.63 ms/f`) and draws by **47%** (`172 → 91`), leaving `cpu_act` p50 at just **`8.96 ms`** even on the `17.0%` `>33 ms` frames while `gpu_wait` p50 on those slow frames is **`24.22 ms`** (`render: present` `20.74 ms/f` in profile). Reaching 60 fps in `TutorialLevel` now requires cutting SGX543 fragment/fillrate cost (e.g. water/full-screen passes) rather than CPU work.
+- **`NestlingLevel` (56.29 fps, `16.7 ms` p50, `gpu_wait` `0.04 ms`):** Only `0.03 ms` p50 above 60 fps after `#106` (`VitaArenaScriptCuts`) and `#390`/`#402` (`62` draws/f, `0` stalls `>50 ms`); closing the last `~3.7 fps` is pure marginal CPU trim on active-phase bursts (`p90` `20.7 ms`).
+
 ### Batched bench #2: all 13 scenes (`radical` `9b0cc96` + `rubinite-radical` `8b43016`, 2026-12-09)
 
 Covers the merged batch since bench #1's main 13-scene sweep (`radical` `#376`, `#378`, `#381`, `#383`–`#389` on top of `#366`/`#369`/`#372`/`#377`/`#379`/`#382`; `rubinite-radical` `#103` `VitaBossScriptCuts` + `#105` event-driven `VitaLowCuts` runner). Full commits: `radical` `9b0cc9613ee6a2eb8e67237ed6e57d724f322e97`, `rubinite-radical` `8b430166ddeb9414b9e9e3d41bd269161b87721d`.
