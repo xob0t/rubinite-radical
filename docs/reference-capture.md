@@ -148,7 +148,7 @@ Radical with the same stage off. Write these captures to their own `--out`, neve
 ### Diagnostics: what the Animator does with short activation pulses
 
 `--pulses <tsv>` watches AnimationClip `m_IsActive` / `m_Enabled` runs ("pulses") in the real game, to compare
-Radical's pulse handling (`RADICAL_ANIM_PRESERVE_PULSES`) with Unity's at a given `--fps`. The TSV has one pulse a
+Radical's Animator sampling with Unity's at a given `--fps`. The TSV has one pulse a
 line: clip name, binding path (relative to the Animator), `m_IsActive` or `m_Enabled`, start and end in seconds, the
 value (1 or 0), and optionally the clip's length (Timeline clips share names like `Recorded`; the length tells them
 apart). `RefCapture/PulseWatch.cs` writes `runs/<timestamp>/pulses.log`, one `<frame>\t<event>` line each:
@@ -172,6 +172,11 @@ apart). `RefCapture/PulseWatch.cs` writes `runs/<timestamp>/pulses.log`, one `<f
 for mid-clip pulses, each step that jumped the window or sampled inside it. `--quit-after <scene>#<n>+<frames>` ends a
 run without shots (use `--landmarks ""`). At `--fps` other than 50, rescale a route's frames after the level load by
 fps / 50 so its inputs land at the same game time.
+
+To log every state entry and transition rather than pulses, list every clip with an empty path and a window no
+sample reaches (`<clip>\t\tm_Enabled\t1000\t1000.001\t1`): each Animator playing those clips is then watched, and
+its `ENTER` / `NEW` lines show the time Unity samples on a state's first frame (radical's
+`anim/entry-time-sampling` measured `Play()`, `CrossFadeInFixedTime` and controller transitions this way).
 
 The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
 load+700), so a difference that survives one of these comparisons is Radical's.
