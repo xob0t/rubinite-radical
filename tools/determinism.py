@@ -1,9 +1,12 @@
 """Runs one Radical route twice with the same inputs and says whether the runs are identical, frame for frame.
 
     python -I tools/determinism.py --radical <radical.exe> --schemas <typetrees> --route <input script> \
-        --calls <RADICAL_TEST_CALLS file> --frames <n> [--runs 2] [--game <install>] [--work <dir>]
+        --calls <RADICAL_TEST_CALLS file> --frames <n> [--runs 2] [--game <install>] [--work <dir>] \
+        [--system-language English | --no-system-language]
 
-Each run is hidden and silent at RADICAL_FIXED_DT=50 with RUBINITE_TRACE_EXACT=1, so RubTrace (installed by the calls
+Each run is hidden and silent at RADICAL_FIXED_DT=50 with RADICAL_SYSTEM_LANGUAGE=English (by default;
+override with --system-language or disable with --no-system-language) and RUBINITE_TRACE_EXACT=1, so RubTrace
+(installed by the calls
 file) logs a RUB_DET line every FixedUpdate and frame: full-precision times, the player's and level boss's positions
 and velocities, and a probe of UnityEngine.Random's state. The script compares those lines and prints the first one
 that differs, with the lines before it. Exit 0 when every run matches the first, 1 otherwise.
@@ -41,14 +44,31 @@ def allowlist(calls):
     return m.group(1)
 
 
+def build_env(route, calls, system_language="English", no_system_language=False, base_env=None):
+    env = dict(os.environ if base_env is None else base_env)
+    env.update(
+        RADICAL_WINDOW="hidden",
+        RADICAL_AUDIO="null",
+        RADICAL_FIXED_DT="50",
+        RUBINITE_TRACE_EXACT="1",
+        RADICAL_INPUT_SCRIPT=str(Path(route).resolve()),
+        RADICAL_TEST_CALLS=str(Path(calls).resolve()),
+        RADICAL_TEST_CALLS_ALLOW=allowlist(calls),
+    )
+    lang = (system_language or "").strip()
+    if no_system_language or lang.lower() in ("", "none", "system", "off"):
+        env.pop("RADICAL_SYSTEM_LANGUAGE", None)
+    else:
+        env["RADICAL_SYSTEM_LANGUAGE"] = lang
+    return env
+
+
 def run(a, i):
     work = (a.work / f"run{i}").resolve()
     # Radical saves into <work>/sandbox: a run in a folder an earlier run used starts from that run's saves and settings.
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
-    env = dict(os.environ, RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="50",
-               RUBINITE_TRACE_EXACT="1", RADICAL_INPUT_SCRIPT=str(Path(a.route).resolve()),
-               RADICAL_TEST_CALLS=str(Path(a.calls).resolve()), RADICAL_TEST_CALLS_ALLOW=allowlist(a.calls))
+    env = build_env(a.route, a.calls, a.system_language, a.no_system_language)
     cmd = [str(a.radical), "--game", str(game_install(a.game)), "--game-assembly", str(a.game_assembly),
            "--schemas", str(a.schemas), "--work", str(work), "--frames", str(a.frames)]
     with open(work / "stdout.txt", "w", encoding="utf-8") as out:
@@ -75,6 +95,11 @@ def main():
     ap.add_argument("--game-assembly", type=Path,
                     default=REPO / "work" / "recovered-build" / "x64-dn2cpp" / "GameAssembly.dll")
     ap.add_argument("--work", type=Path, default=REPO / "work" / "determinism")
+    ap.add_argument("--system-language", default="English",
+                    help="pin Application.systemLanguage via RADICAL_SYSTEM_LANGUAGE (default: English; "
+                         "pass 'none' or 'system' to leave unset)")
+    ap.add_argument("--no-system-language", action="store_true",
+                    help="do not set RADICAL_SYSTEM_LANGUAGE; use the host's own language")
     a = ap.parse_args()
     # Radical runs in its run folder, so relative paths are taken against the directory the script started in.
     a.radical, a.schemas, a.game_assembly = a.radical.resolve(), a.schemas.resolve(), a.game_assembly.resolve()
