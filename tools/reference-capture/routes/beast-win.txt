@@ -1,5 +1,7 @@
 # TEST-ONLY BeastLevel win route (RADICAL_INPUT_SCRIPT), with beast-win-calls.txt (God on at 2480, the boss's HP set to
-# 3 at 2600). beast-fight.txt's aimed attacks until the boss goes down (~2690), then Execute (E, the game's prompt
+# 3 at 2600). beast-fight.txt's aimed attacks, then from 2705 attacks aimed down at the boss every 10 frames until it
+# goes down (~2765; the real game, which samples a Play()-entered state at t = 0, doesn't kill it with the aimed attacks
+# alone, and since radical's entry-time sampling neither does Radical), then Execute (E, the game's prompt
 # over the downed boss), and the execution's prompts (Space, Shift, the left mouse button) and E in turn every 12
 # frames, to answer each prompt and page what follows. Run with RADICAL_FIXED_DT=50.
 frame 2470 mouse 960 840
@@ -61,6 +63,36 @@ frame 2690 mouse 960 840
 frame 2690 mousedown 0
 frame 2693 mouseup 0
 frame 2700 mouse 960 840
+frame 2705 mouse 960 240
+frame 2705 mousedown 0
+frame 2708 mouseup 0
+frame 2715 mouse 960 240
+frame 2715 mousedown 0
+frame 2718 mouseup 0
+frame 2725 mouse 960 240
+frame 2725 mousedown 0
+frame 2728 mouseup 0
+frame 2725 tap Space 3
+frame 2735 mouse 960 240
+frame 2735 mousedown 0
+frame 2738 mouseup 0
+frame 2745 mouse 960 240
+frame 2745 mousedown 0
+frame 2748 mouseup 0
+frame 2755 mouse 960 240
+frame 2755 mousedown 0
+frame 2758 mouseup 0
+frame 2755 tap Space 3
+frame 2765 mouse 960 240
+frame 2765 mousedown 0
+frame 2768 mouseup 0
+frame 2775 mouse 960 240
+frame 2775 mousedown 0
+frame 2778 mouseup 0
+frame 2785 mouse 960 240
+frame 2785 mousedown 0
+frame 2788 mouseup 0
+frame 2785 tap Space 3
 frame 2800 tap E 3
 frame 2812 tap Space 3
 frame 2824 tap LeftShift 3
