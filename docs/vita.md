@@ -22,7 +22,12 @@ RADICAL_ROOT=<radical> python -I scripts/vita/run.py --frames 1000 --seconds 420
 ```
 
 `run.py` runs Radical's `tools/recovered/vita_emu.sh` on `work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk`
-(`--vpk` for another) into `work/vita/emu`; every other option goes to `vita_emu.sh`.
+(`--vpk` for another) into `work/vita/emu`; every other option goes to `vita_emu.sh`. Automated runs through
+`vita_emu.sh` and `tools/vita-console/run.py` pin `RADICAL_SYSTEM_LANGUAGE=English` in `run.txt` by default
+(`--system-language <name|none>` / `--no-system-language` overrides or disables it) so before/after screenshots stay
+in one language across hosts and consoles; manual LiveArea playtest launches have no `run.txt` and keep the console's
+own language (and any language saved in `PlayerPrefs["I2 Language"]` by I2 Localization always wins over
+`Application.systemLanguage`).
 
 GameStartup (build index 0) plays its intro for about 640 frames under `RADICAL_FIXED_DT=1`, then its LevelLoader
 loads TitleMenu; frames 700 on show the title.
