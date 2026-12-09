@@ -99,7 +99,7 @@ namespace RubFmod
         internal float Db;
         internal float Pitch;
         internal float Attack;
-        internal float Volume, Pan, Ratio;
+        internal float Volume, AudibleVolume, Pan, Ratio;
         internal int Clip;
     }
 
@@ -146,6 +146,7 @@ namespace RubFmod
         static AudioListener ownListener;
         static int lastUpdateFrame = -1;
         internal static bool BusesDirty = true;
+        internal static Action OnTick;
         static bool isVita;
         static bool busDspAvailable;
         static bool dynamicBusPoolExhaustedLogged;
@@ -625,9 +626,9 @@ namespace RubFmod
                 {
                     FmodVoice candidate = usedVoices[i];
                     if (stream && streams >= MaxStreams && !candidate.Stream) continue;
-                    if (quietest == null || candidate.Volume < quietest.Volume) quietest = candidate;
+                    if (quietest == null || candidate.AudibleVolume < quietest.AudibleVolume) quietest = candidate;
                 }
-                if (quietest == null || quietest.Volume >= gain) return null;
+                if (quietest == null || quietest.AudibleVolume >= gain) return null;
                 quietest.Owner.Lose(quietest);
                 Free(quietest);
                 freeVoices.Remove(quietest);
@@ -770,6 +771,7 @@ namespace RubFmod
             lastUpdateFrame = Time.frameCount;
             if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || Snapshots.Count > 0)
                 UpdateBuses();
+            if (OnTick != null) OnTick();
             double now = AudioSettings.dspTime;
             for (int i = updating.Count - 1; i >= 0; i--)
             {
@@ -780,11 +782,35 @@ namespace RubFmod
                 if (instance.Released) FmodNative.Recycle(instance);
             }
         }
+
+        internal static void LateTick()
+        {
+            if (Data == null || Quitting) return;
+            if (lastUpdateFrame != Time.frameCount)
+            {
+                Update();
+                return;
+            }
+            if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || Snapshots.Count > 0)
+                UpdateBuses();
+            if (OnTick != null) OnTick();
+            double now = AudioSettings.dspTime;
+            for (int i = updating.Count - 1; i >= 0; i--)
+            {
+                if (i >= updating.Count) continue;
+                FmodInstance instance = updating[i];
+                if (!instance.PendingStart) continue;
+                if (instance.Update(now)) continue;
+                updating.Remove(instance);
+                if (instance.Released) FmodNative.Recycle(instance);
+            }
+        }
     }
 
+    [DefaultExecutionOrder(30000)]
     sealed class FmodHost : MonoBehaviour
     {
-        void LateUpdate() { FmodRuntime.Update(); }
+        void LateUpdate() { FmodRuntime.LateTick(); }
 
         void OnDestroy() { FmodRuntime.PoolLost(); }
     }
