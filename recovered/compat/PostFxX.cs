@@ -86,6 +86,23 @@ namespace RubCompat
             if (s.vignetteType.value == VignetteType.ColorMode) m.SetColor("_VignetteColor", s.vignetteColor.value);
             return (int)s.vignetteType.value;
         }
+
+        public override bool TryGetQuadVignette(PostProcessEffectSettings blended, out QuadVignetteParams p)
+        {
+            RapidVignetteV2 s = (RapidVignetteV2)blended;
+            Color col = s.vignetteType.value == VignetteType.ColorMode ? s.vignetteColor.value : Color.black;
+            p = new QuadVignetteParams
+            {
+                Kind = 2,
+                Color = col,
+                Center = s.vignetteCenter.value,
+                A = s.vignetteIndensity.value,
+                B = s.vignetteSharpness.value,
+                C = 0f,
+                D = 0f,
+            };
+            return true;
+        }
     }
 
     sealed class ColorReplaceEffect : XEffect<ColorReplace>
