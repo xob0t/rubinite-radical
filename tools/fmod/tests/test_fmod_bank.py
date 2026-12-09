@@ -223,6 +223,8 @@ class FmodBankExporterTest(unittest.TestCase):
         compat = REPO / "recovered" / "compat"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
+            stub_cs = tmp_path / "HotCutsStub.cs"
+            stub_cs.write_text("namespace RubCompat { public static class VitaHotScriptCuts { public static bool s_Fmod; } }\n", encoding="utf-8")
             out_dll = tmp_path / "RubFmodTest.dll"
             cmd = [
                 str(csc),
@@ -240,13 +242,21 @@ class FmodBankExporterTest(unittest.TestCase):
                 f"/r:{managed / 'System.Core.dll'}",
                 f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
                 f"/r:{managed / 'UnityEngine.AudioModule.dll'}",
+                f"/r:{managed / 'UnityEngine.PhysicsModule.dll'}",
                 f"/r:{managed / 'UnityEngine.Physics2DModule.dll'}",
+                f"/r:{managed / 'UnityEngine.DirectorModule.dll'}",
+                f"/r:{managed / 'UnityEngine.UI.dll'}",
+                f"/r:{managed / 'Unity.Timeline.dll'}",
+                f"/r:{managed / 'FMODUnity.dll'}",
+                f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/out:{out_dll}",
                 str(compat / "FmodJson.cs"),
                 str(compat / "FmodNative.cs"),
                 str(compat / "FmodRuntime.cs"),
                 str(compat / "FmodInstance.cs"),
+                str(compat / "TimelineFmod.cs"),
                 str(compat / "RubFixes.cs"),
+                str(stub_cs),
             ]
             res = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"csc failed:\n{res.stdout}\n{res.stderr}")

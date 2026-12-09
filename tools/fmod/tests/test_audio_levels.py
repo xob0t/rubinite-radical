@@ -613,7 +613,8 @@ def verify_levels(radical_exe: Path, game_dir: Path, ga: Path, events: Path, sch
                 (5.66, "event:/2D/SoundEvents/Enemy/Beast/BeastCore/BeastCore_Charge_3"),
                 (5.74, "event:/2D/SoundEvents/Ruby/Attack/DetonatingStrike_Explode"),
             ]
-            base_frame = 200  # 4.0 s at RADICAL_FIXED_DT=50, well past TitleMenu startup click
+            # 3. GameStartup logo intro SFX (FMODEventTrack in Timeline): compare against real FMOD.
+            base_frame = 350  # 7.0 s at RADICAL_FIXED_DT=50, past GameStartup's LogoAnimation_GameStartUp (2.4-6.4 s)
             sfx_calls = "\n".join(
                 f"frame {base_frame + int(round(t_s * 50))} call RubCompat.RubTrace PlayFmodEvent {idx_by_path[ep]}"
                 for t_s, ep in combat_schedule
@@ -621,8 +622,28 @@ def verify_levels(radical_exe: Path, game_dir: Path, ga: Path, events: Path, sch
             sfx_allow = "RubCompat.RubTrace.PlayFmodEvent(i)"
             rad_sfx, _ = run_radical_wav(
                 radical_exe, game_dir, ga, events, schemas, tmp_path / "combat-sfx", "combat-sfx.wav",
-                frames=660, settings=(1.0, 0.0, 1.0), gain_override=None,
+                frames=810, settings=(1.0, 0.0, 1.0), gain_override=None,
                 test_calls=sfx_calls, test_calls_allow=sfx_allow,
+            )
+            ref_logo = render_fmod_event_nrt(
+                game_dir,
+                "event:/2D/SoundEvents/Intro/LogoAnimation_GameStartUp",
+                tmp_path / "fmod-logo.wav",
+                duration_s=4.5,
+                vca_volumes={"vca:/Master": 1.0, "vca:/Music": 0.0, "vca:/Sfx": 1.0},
+            )
+            logo_cmp = align_and_compare_wavs(
+                ref_logo, rad_sfx, rad_search_after_s=1.0, compare_dur_s=3.5,
+                max_lag_s=0.5, skip_after_onset_s=0.0,
+            )
+            results["fmod_parity_logo_intro"] = logo_cmp
+            assert abs(logo_cmp["rms_delta_db"]) <= 0.5, (
+                f"LogoAnimation_GameStartUp RMS delta vs real FMOD {logo_cmp['rms_delta_db']:+.2f} dB exceeds +/-0.5 dB "
+                f"(ref={logo_cmp['ref_rms_db']:+.2f}, rad={logo_cmp['rad_rms_db']:+.2f})"
+            )
+            assert abs(logo_cmp["peak_delta_db"]) <= 0.5, (
+                f"LogoAnimation_GameStartUp peak delta vs real FMOD {logo_cmp['peak_delta_db']:+.2f} dB exceeds +/-0.5 dB "
+                f"(ref={logo_cmp['ref_peak_db']:+.2f}, rad={logo_cmp['rad_peak_db']:+.2f})"
             )
             ref_sfx = render_fmod_schedule_nrt(
                 game_dir,
@@ -632,7 +653,7 @@ def verify_levels(radical_exe: Path, game_dir: Path, ga: Path, events: Path, sch
                 vca_volumes={"vca:/Master": 1.0, "vca:/Music": 0.0, "vca:/Sfx": 1.0},
             )
             sfx_cmp = align_and_compare_wavs(
-                ref_sfx, rad_sfx, rad_search_after_s=3.5, compare_dur_s=7.0,
+                ref_sfx, rad_sfx, rad_search_after_s=6.5, compare_dur_s=7.0,
                 max_lag_s=0.5, skip_after_onset_s=0.0,
             )
             results["fmod_parity_combat_sfx"] = sfx_cmp

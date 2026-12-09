@@ -6,6 +6,7 @@
 // Stripped of all rubinite-vita diagnostics/flags dependencies.
 
 using System;
+using System.Collections;
 using System.Reflection;
 using System.Threading;
 using UnityEngine;
@@ -96,6 +97,19 @@ namespace RubCompat
                 Debug.Log("RUB_PLOTWALK failed: " + e.GetType().Name + " " + e.Message);
                 playerField = null;
             }
+        }
+
+        // TitleMenu.WarmSaveMenuUI activates SaveMenu for 2 frames right as TransitionsMask begins FadeOut, causing a
+        // ~2 s stutter on PS Vita that destroys both the fade-out and the TitleMenu music opening. On Vita, SaveMenu
+        // initializes inside CrossFadeMenu when Start Game is pressed instead (PC / deterministic routes unchanged).
+        public static bool SkipWarmSaveMenuOnVita()
+        {
+            return RubFmod.FmodRuntime.IsVita;
+        }
+
+        public static IEnumerator EmptyCoroutine()
+        {
+            yield break;
         }
     }
 }

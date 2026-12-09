@@ -51,6 +51,9 @@ static class RubiniteFixes
         sites += CinemachineTimelineShots(module, log, errors);
         sites += InstallPostFx(module, log, errors);
         sites += InstallCompat(module, "RubVideo", log, errors);
+        sites += InstallCompat(module, "TimelineFmod", log, errors);
+        sites += AttackSwingSound(module, log, errors);
+        sites += SkipWarmSaveMenu(module, log, errors);
         return sites;
     }
 
@@ -580,6 +583,99 @@ static class RubiniteFixes
             il.Append(il.Create(OpCodes.Ldloc, v));
             il.Append(il.Create(OpCodes.Ret));
         }
+    }
+
+    // Appends RubCompat.RubFixes.EnsureAttackSwingSound(this.player, this.attackCount) to AttackAction.Enter:
+    // Girl_Attack_* / Girl_Attack2_* pulse Sounds/Ruby_AttackSwing.m_IsActive for 16.7 ms at t=0, which drops
+    // whenever dt >= 16.7 ms (<60 fps on Vita or RADICAL_FIXED_DT=50).
+    public static int AttackSwingSound(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition attack = module.GetType("AttackAction");
+        if (attack == null) return 0;
+        TypeDefinition playerAction = module.GetType("PlayerAction");
+        TypeDefinition playerCore = module.GetType("PlayerCore");
+        MethodDefinition enter = attack.Methods.SingleOrDefault(m => m.Name == "Enter" && !m.HasParameters && m.HasBody);
+        FieldDefinition playerField = playerAction != null ? playerAction.Fields.SingleOrDefault(f => f.Name == "player") : null;
+        FieldDefinition countField = attack.Fields.SingleOrDefault(f => f.Name == "attackCount");
+        if (enter == null || playerCore == null || playerField == null || countField == null)
+        {
+            errors.Add("AttackSwingSound: missing AttackAction.Enter / player / attackCount");
+            return 0;
+        }
+        foreach (Instruction i in enter.Body.Instructions)
+        {
+            var mr = i.Operand as MethodReference;
+            if (i.OpCode == OpCodes.Call && mr != null && mr.Name == "EnsureAttackSwingSound")
+            {
+                log.Add("FIXES AttackSwingSound: AttackAction.Enter already calls EnsureAttackSwingSound");
+                return 0;
+            }
+        }
+        var helper = new MethodReference("EnsureAttackSwingSound", module.TypeSystem.Void, FindOrMakeCompatType(module, "TimelineFmod"))
+        {
+            HasThis = false
+        };
+        helper.Parameters.Add(new ParameterDefinition(playerCore));
+        helper.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        ExpandShortBranches(enter.Body);
+        ILProcessor il = enter.Body.GetILProcessor();
+        List<Instruction> rets = enter.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+        foreach (Instruction ret in rets)
+        {
+            Instruction first = il.Create(OpCodes.Ldarg_0);
+            il.InsertBefore(ret, first);
+            il.InsertBefore(ret, il.Create(OpCodes.Ldfld, playerField));
+            il.InsertBefore(ret, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(ret, il.Create(OpCodes.Ldfld, countField));
+            il.InsertBefore(ret, il.Create(OpCodes.Call, helper));
+            foreach (Instruction ins in enter.Body.Instructions)
+            {
+                if (ins.Operand == ret) ins.Operand = first;
+                else if (ins.Operand is Instruction[])
+                {
+                    var targets = (Instruction[])ins.Operand;
+                    for (int t = 0; t < targets.Length; t++)
+                        if (targets[t] == ret) targets[t] = first;
+                }
+            }
+        }
+        log.Add("FIXES AttackSwingSound: hooked EnsureAttackSwingSound in AttackAction.Enter (" + rets.Count + " return(s))");
+        return rets.Count;
+    }
+
+    // Short-circuits TitleMenu.WarmSaveMenuUI on PS Vita so it doesn't freeze TitleMenu for ~2 s right as
+    // TransitionsMask begins FadeOut and TitleMenu BGM begins.
+    public static int SkipWarmSaveMenu(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition titleMenu = module.GetType("TitleMenu");
+        if (titleMenu == null) return 0;
+        MethodDefinition warm = titleMenu.Methods.SingleOrDefault(m => m.Name == "WarmSaveMenuUI" && !m.HasParameters && m.HasBody);
+        if (warm == null)
+        {
+            errors.Add("SkipWarmSaveMenu: TitleMenu.WarmSaveMenuUI not found");
+            return 0;
+        }
+        foreach (Instruction i in warm.Body.Instructions)
+        {
+            var mr = i.Operand as MethodReference;
+            if (i.OpCode == OpCodes.Call && mr != null && mr.Name == "SkipWarmSaveMenuOnVita")
+            {
+                log.Add("FIXES SkipWarmSaveMenu: TitleMenu.WarmSaveMenuUI already hooked");
+                return 0;
+            }
+        }
+        TypeReference rubFixes = FindOrMakeCompatType(module, "RubFixes");
+        var check = new MethodReference("SkipWarmSaveMenuOnVita", module.TypeSystem.Boolean, rubFixes) { HasThis = false };
+        var empty = new MethodReference("EmptyCoroutine", warm.ReturnType, rubFixes) { HasThis = false };
+        ExpandShortBranches(warm.Body);
+        ILProcessor il = warm.Body.GetILProcessor();
+        Instruction first = warm.Body.Instructions[0];
+        il.InsertBefore(first, il.Create(OpCodes.Call, check));
+        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+        il.InsertBefore(first, il.Create(OpCodes.Call, empty));
+        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        log.Add("FIXES SkipWarmSaveMenu: guarded TitleMenu.WarmSaveMenuUI with SkipWarmSaveMenuOnVita");
+        return 1;
     }
 
     static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
