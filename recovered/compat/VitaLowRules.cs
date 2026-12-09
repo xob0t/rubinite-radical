@@ -10,7 +10,7 @@ namespace RubCompat
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
         public const string FlatLightDefaultScene = "NestlingLevel";
-        public const string LowDefault = "glow,ambient,light-nestling";
+        public const string LowDefault = "glow,ambient,light-nestling,aim-ui";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -22,6 +22,7 @@ namespace RubCompat
             public bool Particles;
             public bool Ui;
             public bool Aim;
+            public bool AimUi;
             public bool MaskCams;
             public string Light; // game | flat | flat-nestling | off
             public string PartsText;
@@ -61,19 +62,22 @@ namespace RubCompat
         public static bool NeedsCameraMaintenance(PresetConfig cfg, string effectiveLight)
         {
             return (!string.IsNullOrEmpty(effectiveLight) && effectiveLight != "game") ||
-                   cfg.Ui || cfg.Aim || cfg.MaskCams;
+                   cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams;
         }
 
         public static bool NeedsPeriodicCameraRecheck(
             PresetConfig cfg,
             string effectiveLight,
             bool hasFlatMask,
-            bool hasOffLightCam)
+            bool hasOffLightCam,
+            bool hasAimGate = false)
         {
             if (!NeedsCameraMaintenance(cfg, effectiveLight)) return false;
             if (cfg.Ui || cfg.Aim || cfg.MaskCams) return true;
-            if (effectiveLight == "flat" && hasFlatMask && hasOffLightCam) return false;
-            return true;
+            bool needLight = (!string.IsNullOrEmpty(effectiveLight) && effectiveLight != "game") &&
+                             !(effectiveLight == "flat" && hasFlatMask && hasOffLightCam);
+            bool needAimUi = cfg.AimUi && !hasAimGate;
+            return needLight || needAimUi;
         }
 
         public static bool ShouldKeepRunnerEnabled(
@@ -134,13 +138,14 @@ namespace RubCompat
                         case "ui":
                         case "ui-fold": cfg.Ui = true; break;
                         case "aim": cfg.Aim = true; break;
+                        case "aim-ui": cfg.AimUi = true; break;
                         case "masks":
                         case "shadows": cfg.MaskCams = true; break;
                         default: return false;
                     }
                 }
             }
-            bool any = cfg.Grass || cfg.Glow || cfg.Ambient || cfg.Particles || cfg.Ui || cfg.Aim || cfg.MaskCams || cfg.Light != "game";
+            bool any = cfg.Grass || cfg.Glow || cfg.Ambient || cfg.Particles || cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Light != "game";
             cfg.PartsText = (!any || text == "game" || text == "off") ? "off" : raw;
             return true;
         }
