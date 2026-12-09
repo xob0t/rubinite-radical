@@ -251,6 +251,7 @@
         "VitaRenderCuts",
         "VitaLowCuts",
         "VitaQuality",
+        "VitaFontAtlases",
         "VitaStaticCosmetics",
         "VitaHotScriptCuts",
         "VitaBossScriptCuts",
