@@ -141,5 +141,11 @@ namespace RubCompat
         {
             return isLoading && !warmingInLoad;
         }
+
+        // Whether WarmSaveMenuUI is running in the TitleMenu's load (its restore then keeps a cutscene Start began).
+        public static bool WarmSaveMenuInLoad()
+        {
+            return warmingInLoad;
+        }
     }
 }
