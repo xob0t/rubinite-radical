@@ -622,7 +622,7 @@ A/Bs on the console (one VPK, one process per run, A B B A):
   - The first-draw spikes after the load drop: f825 from 111 / 92 to 47 / 45 ms, f1066 from 169 / 182 to 155 / 156 ms, and f1090's 43 ms goes away.
   - The C heap peak rises from 77.3 / 75.8 to 78.8 / 80.8 MiB. Kernel free memory is the same (108 MiB user, 26 MiB CDRAM).
   - The fight window has 1 dropped frame in all four runs.
-- **The hit-stop step debt** (`EyesTreeLevel`; A = `RADICAL_GAME_STEP_DEBT=game`, B = `absorb`, the Vita's default in `vita/hitstop-step-debt`):
+- **The hit-stop step debt** (`EyesTreeLevel`; A = `RADICAL_GAME_STEP_DEBT=game`, B = `absorb`, the Vita's default in #140):
   - A's hit-stop frame runs 15 FixedUpdate steps in 42.2 / 41.7 ms.
   - In B no frame has more than one step, and that frame takes 18–22 ms.
   - The display repeats around it drop from 4 to 2.
