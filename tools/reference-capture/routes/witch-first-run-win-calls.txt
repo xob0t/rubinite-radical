@@ -1,0 +1,10 @@
+# TEST-ONLY: the witch-first-run-win.txt route to a win. RubTrace every 3 frames, the warp to Witch_FirstRunLevel
+# (build index 29), the player kept at full HP (God 2) from 1000. The Witch's HP is set to 250 at 4550 and to 1 at 6800
+# with NearBoss on: once she dies the player is kept at her ExecutionInteractItem until ExecutionCutScene plays.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 29
+frame 1000 call RubCompat.RubTrace God 2
+frame 4550 call RubCompat.RubTrace BossHp 250
+frame 6800 call RubCompat.RubTrace BossHp 1
+frame 6800 call RubCompat.RubTrace NearBoss 1

@@ -214,9 +214,11 @@ fight difference after that point is not necessarily Radical's.
   `level.boss` is the 5-worm `PlagueRootCore` counter, it sets the HP of every active `PlagueRootBodyManager` worm),
   `RubTrace.God(<1|2|0>)` (2: back to full below full HP, not under half; also clears `Poison_Debuff` so poison doesn't
   instant-kill at full HP), `RubTrace.NearBoss(1)` and `RubTrace.ToExit(1)` (`recovered/compat/RubTrace.cs`) are
-  applied in the real game too, through the same fields, so all nine boss win routes (`routes/beast-win.txt`,
+  applied in the real game too, through the same fields, so all fourteen boss win routes (`routes/beast-win.txt`,
   `ghost-win.txt`, `guardian-win.txt`, `queen-win.txt`, `witch-win.txt`, `master-win.txt`, `nestling-win.txt`,
-  `eyes-tree-win.txt`, `plague-root-win.txt` with their `-calls.txt`) can be compared. `refcap.log` logs them (`hook`).
+  `eyes-tree-win.txt`, `plague-root-win.txt`, `plague-win.txt`, `cult-win.txt`, `guardian2-win.txt`,
+  `witch-first-run-win.txt`, `dark-ruby-win.txt` with their `-calls.txt`; [fights.md](fights.md) maps every fight)
+  can be compared. `refcap.log` logs them (`hook`).
   A long fight doesn't replay to the frame (float noise grows), so the Ghost, Guardian, Witch, Master and Nestling
   routes don't count on where or when the boss dies: NearBoss keeps the player at the body's ExecutionInteractItem
   until the execution plays, and each round of attacks pauses for Execute. `refcap.log` logs the level's exit after a
@@ -299,6 +301,16 @@ Current as of radical `cab4f2a` + this repo `8faba7d` (2026-12-10), and re-measu
 | `master-win` | 8600 | 6512 | `ExecutionCutScene_First` (~6719) → `MasterMemoryAndExecution` (~7895) |
 | `ghost-win` | 13100 | 7520 | `ExecutionCutScene` (~9002) → `Corridor3` (~11365) |
 | `guardian-win` | 13100 | 7529 | `ExecutionCutScene1` (~7718) |
+| `plague-win` | 7000 | 5015 | `ExecutionCutScene` (~5219) |
+| `cult-win` | 8000 | 5954 | `ExecutionCutScene` (~6149) |
+| `guardian2-win` | 8500 | 6335 | `ExecutionCutScene2` (~6518) |
+| `witch-first-run-win` | 10300 | 7337 | `ExecutionCutScene` (~7547) → `FirstRunEnding` (~9034) |
+| `dark-ruby-win` | 7600 | 5159 | `DarkRubyFinishCutscene` (~5450) → `MasterSceneCamp` (~7030) |
+
+The last five (added 2026-12-10, radical `fbdbcf3` + this repo's routes) cover the fights the first nine didn't:
+[fights.md](fights.md) lists every fight scene and how the story, the bench and these routes reach it. Each reached
+its death frame twice in a row (the gate's base and candidate sides, identical runs). They have no real-game
+reference captures yet.
 
 ### The Radical side: one fresh folder per run, and checking that a route replays
 

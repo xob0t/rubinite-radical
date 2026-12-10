@@ -5,7 +5,8 @@
 // Completely dormant unless RUBINITE_BENCH_SCENE is set in the environment.
 //
 // Env vars (all TEST-ONLY):
-//   RUBINITE_BENCH_SCENE=<name>              Scene to warp to (e.g. BeastLevel, EyesTreeLevel, NestlingLevel, PlagueRootLevel)
+//   RUBINITE_BENCH_SCENE=<name>              Scene to warp to (e.g. BeastLevel, EyesTreeLevel, CultLevel, DarkRubyLevel;
+//                                            every fight and its walk-in pad script: tools/reference-capture/routes/bench/)
 //   RUBINITE_BENCH_AB=<cut>:<sec>:<cycles>   In-session A-B-B-A segments inside one fight (default: none:30:1)
 //       cuts: none, fixed-step, fps, unitask, locks, all-pr1
 //       cycles=2 -> 4 segments (off, on, on, off); cycles=1 -> 2 segments (off, on) or 1 for "none"
@@ -76,6 +77,7 @@ namespace RubCompat
     public sealed class RubFightBench : MonoBehaviour
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        const float BenchDuelHP = 300f;
         static RubFightBench s_Instance;
 
         string targetScene;
@@ -95,6 +97,23 @@ namespace RubCompat
         float sceneLoadedAt;
         string lastScene = "";
         bool sensorWarped;
+
+        // Arenas whose fight starts at a trigger the player walks into: a left-stick path, each step (stick x, stick y,
+        // game seconds), played from the first frame the player can move and paused while a cutscene plays, until the
+        // level boss is active. It counts game time, not frames or the wall clock, so it walks the same on PC and the
+        // Vita however fast the bench's Cross presses page the opening dialogue. (PlagueRootLevel, MasterLevel,
+        // QueenLevel and GhostLevel walk in from their pad scripts instead, as benches #1-#4 did.)
+        static readonly Dictionary<string, Vector3[]> WalkIns = new Dictionary<string, Vector3[]>
+        {
+            // North-east from the camp's west edge into PritestAppearOpeningCutScene.
+            { "CultLevel", new[] { new Vector3(0.71f, 0.71f, 12f), new Vector3(1f, 0f, 8f) } },
+            // West off the first platform, north up the path, then east and south-east into DarkRubyFirstAppearCutscene.
+            { "DarkRubyLevel", new[] { new Vector3(-1f, 0f, 2f), new Vector3(0f, 1f, 12f), new Vector3(1f, 0f, 2f),
+                                       new Vector3(0.71f, -0.71f, 6f) } },
+        };
+        int walkStep;
+        float walkStepTime;
+        bool walkLogged;
 
         // Fight state
         readonly System.Random rng = new System.Random(1);
@@ -421,6 +440,14 @@ namespace RubCompat
             if (boss != null && boss.gameObject.activeInHierarchy && !boss.isDead)
             {
                 float hp = boss.HP;
+                // A one-hit duel (DarkRubyLevel: Dark Ruby has 1 HP) would end on the bot's first hit, before the
+                // segment is measured: give such a boss bench HP once, so the floor below keeps the fight going.
+                if (bossStartHP <= 0f && hp > 0f && hp <= 1f)
+                {
+                    boss.HP = BenchDuelHP;
+                    hp = boss.HP;
+                    Debug.Log("RUB_BENCH_FIGHT one-hit boss " + boss.name + ": bench HP " + BenchDuelHP.ToString("F0", Inv));
+                }
                 if (bossStartHP <= 0f && hp > 1f) bossStartHP = hp;
                 if (lastBossHP > 0f && hp < lastBossHP) totalBossDmg += (lastBossHP - hp);
                 if (bossStartHP > 0f && hp < bossStartHP * 0.25f)
@@ -443,6 +470,29 @@ namespace RubCompat
                         nextSkip = (float)nowSec + 0.5f;
                         pad.Cross = true;
                     }
+                }
+                lastTimeScale = Time.timeScale;
+                return;
+            }
+
+            // Walk into the arena's trigger first, where the scene has a walk-in path.
+            Vector3[] walk;
+            if (player != null && pad != null && (boss == null || !boss.gameObject.activeInHierarchy) &&
+                WalkIns.TryGetValue(targetScene, out walk) && walkStep < walk.Length)
+            {
+                if (!walkLogged)
+                {
+                    walkLogged = true;
+                    Debug.Log("RUB_BENCH_FIGHT walk-in starts at f=" + Time.frameCount + " from " + player.transform.position.ToString("F2"));
+                }
+                pad.StickL = new Vector2(walk[walkStep].x, walk[walkStep].y);
+                walkStepTime += Time.deltaTime;
+                if (walkStepTime >= walk[walkStep].z)
+                {
+                    walkStep++;
+                    walkStepTime = 0f;
+                    Debug.Log("RUB_BENCH_FIGHT walk-in step " + walkStep + "/" + walk.Length + " done at f=" + Time.frameCount +
+                              " at " + player.transform.position.ToString("F2"));
                 }
                 lastTimeScale = Time.timeScale;
                 return;
