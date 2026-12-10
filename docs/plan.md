@@ -1,6 +1,6 @@
 # Rubinite on Radical — Technical Plan
 
-Architecture and milestone plan for bringing **Rubinite** (Steam build `26734516`, Unity `6000.3.23f1`, Mono, Built-in Render Pipeline) to PC and PS Vita on [Radical](https://github.com/xob0t/radical), reusing game knowledge and MIT-licensed components from `xob0t/rubinite-vita`.
+Architecture and milestone plan for bringing **Rubinite** (Steam build `27284952`, game version `8e49ae2`, Unity `6000.3.23f1`, Mono, Built-in Render Pipeline) to PC and PS Vita on [Radical](https://github.com/xob0t/radical), reusing game knowledge and MIT-licensed components from `xob0t/rubinite-vita`.
 
 Synthesized from three independent read-only audits of the Steam install, `rubinite-vita`, and `radical` (`main`).
 
@@ -8,7 +8,7 @@ Synthesized from three independent read-only audits of the Steam install, `rubin
 
 ---
 
-## 1. Verified Game Profile (Steam Build `26734516`)
+## 1. Verified Game Profile (Steam Build `26734516`; pins below are `27284952`)
 
 ### Engine, Scripting & Render Pipeline
 - **Unity version:** `6000.3.23f1` (stripped serialized format `v22`, `m_EnableTypeTree = False`, target `StandaloneWindows64`, D3D11/D3D12).
@@ -20,13 +20,16 @@ Synthesized from three independent read-only audits of the Steam install, `rubin
   - Lighting uses BiRP multi-camera composition: `LightMaskCamera` renders light-mask sprites into an `R8` `LightingMap` `RenderTexture`, composited by `AmplifyColorEffect` (`Assembly-CSharp-firstpass`), plus PPv2 (`Unity.Postprocessing.Runtime`, off on Vita), `BlendModes` (`GrabPass`), `2DxFX`, `AllIn1SpriteShader`, and 22 BiRP `Shader Graphs/*`.
 - **Steam install note:** The local Steam folder contains a Doorstop mod (`winhttp.dll`, `doorstop_config.ini`, `RubiniteUltrawideHook.dll`). Pinned game hashes still match, but any reference capture via `Rubinite.exe` will run that mod unless disabled.
 
-### Build Identity Pins (Steam Build `26734516`)
+### Build Identity Pins (Steam Build `27284952`, 2026-12-10)
+
+The census figures in this section were taken on build `26734516`. Build `27284952` changed `Assembly-CSharp.dll` (Spanish (Latin America) `es-US` in the language switches, localized frame-rate labels in `GraphSettingPaper`), `resources.assets`, `globalgamemanagers`, every `level*` and `sharedassets*` file, `lib_burst_generated.dll` and `boot.config`; nothing else in `Managed/` changed.
+
 | File | Size (bytes) | SHA-256 |
 |---|---:|---|
 | `Rubinite.exe` | 667,136 | `de38d30eed704ee54da12a52d8c59cee2b056bceedade1c1f51d4bcce357fe2f` |
 | `UnityPlayer.dll` | 36,730,288 | `6aaaa964ebb34fb3d72f14288729e64002e3b917062e313a3452f73a2a9c4cba` |
-| `Rubinite_Data/globalgamemanagers` | 3,808,004 | `1179ba1a49c69141fe07011e89cc8656001de7e020443e77aaf2f98143ce2596` |
-| `Rubinite_Data/Managed/Assembly-CSharp.dll` | 1,359,360 | `5eae3b4bd0ea703c8978a1e63d9f65fdefb7fd4c1036b92e847f526813893f23` |
+| `Rubinite_Data/globalgamemanagers` | 3,808,420 | `e0573fed9a99dbddf158931ed4c24b3ed297ef3ec70039e49698784cc211af4c` |
+| `Rubinite_Data/Managed/Assembly-CSharp.dll` | 1,359,872 | `c81154ff35bb3ed11a1a7a52085a5a871f349054597f562edda00e2bea2b19d6` |
 | `Rubinite_Data/Managed/Assembly-CSharp-firstpass.dll` | 652,800 | `0d4fb0ec38cd265b259c5b6b950efc78d9cb7b466d3e83c5912e0589dcb86a0a` |
 
 ### True Active Assembly Closure (From Scene `MonoScript`s + References)

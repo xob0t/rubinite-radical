@@ -1,7 +1,7 @@
 """End-to-end Cecil pass tests for recovered/passes/{Platform,RubiniteFixes,FmodRedirect,TextAnimatorEffects,VideoRedirect}.cs.
 
 Compiles all three passes with C# 5 (-langversion:5 -warnaserror+) against Mono.Cecil 0.10.0-beta6 and, when the
-Steam install and Mono.Cecil are present, executes them on copies of the real Rubinite build 26734516 assemblies:
+Steam install and Mono.Cecil are present, executes them on copies of the real Rubinite build 27284952 assemblies:
   - Platform + RubiniteFixes on Assembly-CSharp.dll
   - RubiniteFixes on UniTask.dll and PugTool.dll
   - FmodRedirect on FMODUnity.dll
