@@ -39,14 +39,14 @@ import re
 
 import numpy as np
 
-# rubinite-vita asset_rules.py (POINT sprite cap is 2048 by default, promoted to GXM's 4096 max only for
-# very wide/tall pixel-art sprite sheets >= 3200 px where 2048 would crush frames below 0.65x, while never
-# emitting 4096x4096 = 8-16 MiB single textures; execution cap dropped so boss execution sheets stay sharp;
-# water-splash stays at 1024 since its 80 translucent VFX frames don't need >1024).
+# rubinite-vita asset_rules.py (POINT sprite cap is 2048 by default, promoted to GXM's 4096 max for
+# wide/tall pixel-art sprite sheets >= 2560 px where 2048 would crush frames below 0.80x, while never
+# emitting 4096x4096 = 8-16 MiB single textures; water-splash stays at 1024 since its 80 translucent VFX
+# frames don't need >1024).
 VITA_MAX_TEXTURE = 1024
 VITA_MAX_POINT_TEXTURE = 2048
 VITA_MAX_POINT_HUGE_TEXTURE = 4096
-VITA_POINT_4096_MIN_SIDE = 3200
+VITA_POINT_4096_MIN_SIDE = 2560
 VITA_MAX_ALPHA8 = 2048
 VITA_TEXTURE_CAPS = [
     ('water-splash', re.compile(r'^T_Water_Splash_', re.IGNORECASE), 1024),
@@ -57,13 +57,13 @@ VITA_TEXTURE_CAPS = [
 # lossless at their exact native size (GXM samples non-POT linear RGBA8 directly).
 LOSSLESS_ICON_PATTERNS = re.compile(r'(?:Icon|Controller|Keyboard|Mouse|Glyph)', re.IGNORECASE)
 LOSSLESS_ICON_MAX_PIXELS = 512 * 512
-# Tiny point-filtered pixel-art sprites (small HUD/UI elements, <= 64x64 px / <= 16 KiB each): keep lossless
-# native RGBA8 instead of distorting non-POT aspect ratios and compressing with DXT1A.
-LOSSLESS_SMALL_POINT_PIXELS = 64 * 64
-# Medium point-filtered pixel-art sheets (<= 512 px): round an axis up to the next power of two when
+# Small point-filtered pixel-art sprites (small HUD/UI/character elements, <= 96x96 px / <= 36 KiB each):
+# keep lossless native RGBA8 instead of distorting non-POT aspect ratios and compressing with DXT1A.
+LOSSLESS_SMALL_POINT_PIXELS = 96 * 96
+# Medium point-filtered pixel-art sheets (<= 1024 px): round an axis up to the next power of two when
 # rounding down would discard > 20% of pixel rows/columns (side > 1.25 * lower_pot, e.g. Beast_Idle
-# 507x338 -> 512x512 instead of 512x256, while 260x260 stays 256x256 instead of quadrupling to 512x512).
-POINT_CEIL_POT_MAX_SIDE = 512
+# 507x338 -> 512x512, King 856x684 -> 1024x1024, while 260x260 stays 256x256 instead of quadrupling).
+POINT_CEIL_POT_MAX_SIDE = 1024
 POINT_CEIL_POT_RATIO = 1.25
 # rubinite-vita perf_rules.font_atlas_caps, raised to at least 1024 so serif/pixel SDF atlases
 # (NotJamOldStyle11, Butler_Black) avoid thin-stroke chipping.
