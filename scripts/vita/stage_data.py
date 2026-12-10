@@ -632,6 +632,33 @@ def first_use_list(given):
     return [(table.resolve(strict=True), FIRST_USE_NAME)]
 
 
+def port_files(a, events, game_files):
+    """(file, name in the data) for what the port adds to the game's data: the FMOD events table, the SpriteSkin
+    stand-in's skins, Radical's first-use list and the VideoPlayer stand-in's stills. Stops if the game's own data
+    already has one of their names."""
+    names = {n for _, n in game_files}
+    extras = [(events.resolve(strict=True), FMOD_EVENTS_NAME)]
+    print(f"FMOD events table: {events}")
+    skins = sprite_skins(a.sprite_skins)
+    extras.extend(skins)
+    if skins:
+        print(f"sprite skins: {skins[0][0]} ({skins[0][0].stat().st_size / 1024:.0f} KiB)")
+    first_use = first_use_list(a.first_use)
+    extras.extend(first_use)
+    if first_use:
+        print(f"first-use list: {first_use[0][0]} ({first_use[0][0].stat().st_size / 1024:.0f} KiB)")
+    stills = video_stills(a.video_stills)
+    extras.extend(stills)
+    if stills:
+        print(f"video stills: {len(stills) - 1} stills, {sum(f.stat().st_size for f, _ in stills) / 2**20:.1f} MiB")
+    for name in (FMOD_EVENTS_NAME, SPRITE_SKINS_NAME, FIRST_USE_NAME):
+        if name in names:
+            sys.exit(f"the game's data already has {name}")
+    if any(n.startswith(VIDEO_STILLS_NAME + "/") for n in names):
+        sys.exit(f"the game's data already has {VIDEO_STILLS_NAME}")
+    return extras
+
+
 def video_stills(given):
     """(file, name in the data) for the VideoPlayer stand-in's table and stills: `given`, else work/video (made by
     recovered/build.py's package stage); empty, with a note, when there is no table (the players then have no clip
@@ -1072,36 +1099,18 @@ def main(argv=None):
     events = fmod_events(a.fmod_events, game)
     # The data isn't read for the console's schemas part (the run inside the lock that stages only them).
     files = None if a.only == "schemas" else data_files(game, game / "Rubinite_Data")
-    if files is not None:
-        if any(n == FMOD_EVENTS_NAME for _, n in files):
-            sys.exit(f"the game's data already has {FMOD_EVENTS_NAME}")
-        files.append((events.resolve(strict=True), FMOD_EVENTS_NAME))
-        print(f"FMOD events table: {events}")
-        skins = sprite_skins(a.sprite_skins)
-        if any(n == SPRITE_SKINS_NAME for _, n in files):
-            sys.exit(f"the game's data already has {SPRITE_SKINS_NAME}")
-        files.extend(skins)
-        if skins:
-            print(f"sprite skins: {skins[0][0]} ({skins[0][0].stat().st_size / 1024:.0f} KiB)")
-        first_use = first_use_list(a.first_use)
-        if any(n == FIRST_USE_NAME for _, n in files):
-            sys.exit(f"the game's data already has {FIRST_USE_NAME}")
-        files.extend(first_use)
-        if first_use:
-            print(f"first-use list: {first_use[0][0]} ({first_use[0][0].stat().st_size / 1024:.0f} KiB)")
-        stills = video_stills(a.video_stills)
-        if any(n.startswith(VIDEO_STILLS_NAME + "/") for _, n in files):
-            sys.exit(f"the game's data already has {VIDEO_STILLS_NAME}")
-        files.extend(stills)
-        if stills:
-            print(f"video stills: {len(stills) - 1} stills, {sum(f.stat().st_size for f, _ in stills) / 2**20:.1f} MiB")
+    # The port's own files go in after the slimming: the texture pack recorded the game's files only, and checks the
+    # data folder against that record.
+    extras = [] if files is None else port_files(a, events, files)
     mib = lambda n: f"{n / 2**20:.1f} MiB"  # noqa: E731
     if files is None:
         pass
     elif a.full:
+        files += extras
         print(f"full data, no texture pack: {mib(sum(f.stat().st_size for f, _ in files))}")
     else:
         files, sizes = slim(files, a.texture_pack, build_name)
+        files += extras
         print(f"slim data: {mib(sizes['after'])}, from {mib(sizes['before'])}: {mib(sizes['left_out'])} of stream "
               f"files left out, {mib(sizes['stripped'])} cut (inline image data, video at a stream file's end), the texture pack's "
               f"{mib(sizes['pack'])} ({sizes['textures']} textures) in")
