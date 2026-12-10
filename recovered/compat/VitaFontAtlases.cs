@@ -24,7 +24,8 @@
 // When: at sceneLoaded (but the boot scene's), again at that frame's Canvas.willRenderCanvases (Radical's scene
 // prewarm uploads an asynchronously loaded scene's textures after its Start, which is after sceneLoaded), and on each
 // language change (I2's OnLocalizeEvent). Fonts, character tables and fallback chains stay as they are. A dynamic font
-// (one that adds glyphs at run time), and a font in no loaded text's chain, are never unloaded.
+// (one that adds glyphs at run time), a font in no loaded text's chain, and one that serves nothing in them (all its
+// characters come from earlier fonts: NotJamOldStyle11 behind SILVER's Latin) are never unloaded.
 //
 // Vita default on, PC default off (PC output stays byte-identical). Override: RUBINITE_FONT_ATLAS_UNLOAD=0|1 (or
 // RADICAL_GAME_FONT_ATLAS_UNLOAD).
@@ -136,7 +137,10 @@ namespace RubCompat
                     int scripts;
                     // A font in no loaded text's chain stays: a text made later (a prefab) may use it.
                     if (!served.TryGetValue(font.GetInstanceID(), out scripts)) continue;
-                    if (!CanDraw(scripts, foreign)) Unload(font, code, where);
+                    // A font that serves nothing in the loaded chains (every character it has comes from an earlier
+                    // font) stays too: it may be a later text's primary font. Only a font whose served characters are
+                    // all in scripts the language doesn't use goes.
+                    if (scripts != 0 && !CanDraw(scripts, foreign)) Unload(font, code, where);
                 }
             }
             catch (Exception e)

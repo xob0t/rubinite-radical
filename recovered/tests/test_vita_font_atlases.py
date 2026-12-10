@@ -96,10 +96,10 @@ static class Driver
         UnityEngine.SceneManagement.SceneManager.Fire("GameStartup");
         Check(UnityEngine.Resources.Unloaded.Count == 0, "boot scene: nothing unloaded");
         UnityEngine.SceneManagement.SceneManager.Fire("TitleMenu");
-        Check(UnityEngine.Resources.Unloaded.Contains(korean.atlasTextures[0]) && UnityEngine.Resources.Unloaded.Contains(shadowed.atlasTextures[0]) &&
+        Check(UnityEngine.Resources.Unloaded.Contains(korean.atlasTextures[0]) && !UnityEngine.Resources.Unloaded.Contains(shadowed.atlasTextures[0]) &&
               !UnityEngine.Resources.Unloaded.Contains(cubic.atlasTextures[0]) &&
               !UnityEngine.Resources.Unloaded.Contains(latin.atlasTextures[0]) && !UnityEngine.Resources.Unloaded.Contains(dyn.atlasTextures[0]),
-              "English: the Korean atlas and the fully shadowed one");
+              "English: the Korean atlas only (the fully shadowed font may be a later text's primary)");
         int n = UnityEngine.Resources.Unloaded.Count;
         UnityEngine.Canvas.Fire();
         Check(UnityEngine.Resources.Unloaded.Count > n, "the load frame's end unloads again");
@@ -108,8 +108,7 @@ static class Driver
         Check(UnityEngine.Resources.Unloaded.Count == n, "other frames do nothing");
         I2.Loc.LocalizationManager.CurrentLanguageCode = "ko";
         I2.Loc.LocalizationManager.Fire();
-        Check(UnityEngine.Resources.Unloaded.Count == n + 1 && UnityEngine.Resources.Unloaded[n] == shadowed.atlasTextures[0],
-              "Korean: only the font that serves nothing goes, the Korean one stays");
+        Check(UnityEngine.Resources.Unloaded.Count == n, "Korean: nothing more goes, the Korean font stays");
         Console.WriteLine("VITA_FONT_ATLASES_OK");
         return 0;
     }
