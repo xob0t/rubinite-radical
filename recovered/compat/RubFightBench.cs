@@ -372,7 +372,8 @@ namespace RubCompat
             }
             sb.Append(" calls(fixed=").Append(VitaPerf.FixedStepCalls)
               .Append(" ticks=").Append(VitaPerf.StepTickCalls)
-              .Append(" unitask=").Append(VitaPerf.UniTaskChecks).Append(')');
+              .Append(" unitask=").Append(VitaPerf.UniTaskChecks)
+              .Append(" step_debt=").Append(VitaPerf.StepDebtAbsorbed).Append(')');
             Debug.Log(sb.ToString());
         }
 

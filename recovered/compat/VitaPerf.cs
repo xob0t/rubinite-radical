@@ -9,8 +9,11 @@
 //       RUBINITE_FPS=game             (honor game's FrameRateMode VSync = 60 fps; set 30 for opt-in half-vsync)
 //       RUBINITE_UNITASK_IDLE=skip    (idle PlayerLoopRunners skip their 3 Monitor locks/frame)
 //       RUBINITE_ELIDE_LOCKS=1        (Locks.MarkMainThread(true) for PugTool/InControl singletons)
+//       RUBINITE_STEP_DEBT=absorb     (a hit-stop's first frame takes the fixed time already owed in one step, not
+//                                     in up to 1/timeScale steps of 0.016 * timeScale: see FixedStep)
 //   - PC (or unknown target): all cuts OFF (game defaults, byte-identical to unpatched PC)
-//       RUBINITE_FIXED_STEP=game, RUBINITE_FPS=game, RUBINITE_UNITASK_IDLE=run, RUBINITE_ELIDE_LOCKS=0
+//       RUBINITE_FIXED_STEP=game, RUBINITE_FPS=game, RUBINITE_UNITASK_IDLE=run, RUBINITE_ELIDE_LOCKS=0,
+//       RUBINITE_STEP_DEBT=game
 //
 // Any cut can be overridden on any platform with its RUBINITE_* env var for A/B measurement.
 // VitaPerf.Install() is prepended to ApplicationCore.Awake by recovered/passes/VitaPerf.cs.
@@ -44,6 +47,9 @@ namespace RubCompat
 
         // UniTask idle runner skip (SkipIdleUniTaskRunners)
         static bool s_SkipIdleUniTask;
+
+        // Hit-stop step debt (FixedStep): absorb the fixed time owed when the step shrinks with timeScale
+        static bool s_AbsorbStepDebt;
 
         // Main-thread singleton lock elision (RubCompat.Locks)
         static bool s_ElideLocks;
@@ -96,6 +102,7 @@ namespace RubCompat
 
         // Engagement counters (logged in diagnostics/summaries to prove cuts actually ran)
         internal static int FixedStepCalls;
+        internal static int StepDebtAbsorbed;
         internal static int StepTickCalls;
         internal static int UniTaskChecks;
         internal static int PerfectDodgeChecks;
@@ -158,6 +165,9 @@ namespace RubCompat
             SetElideLocks(locksVal == "1" || string.Equals(locksVal, "on", StringComparison.OrdinalIgnoreCase) ||
                           string.Equals(locksVal, "true", StringComparison.OrdinalIgnoreCase));
 
+            string debtVal = EnvOrDefault("RUBINITE_STEP_DEBT", "RADICAL_GAME_STEP_DEBT", "absorb", "game");
+            s_AbsorbStepDebt = string.Equals(debtVal, "absorb", StringComparison.OrdinalIgnoreCase) || debtVal == "1";
+
             string pdVal = ReadEnv("RUBINITE_PERFECT_DODGE_RT", "RADICAL_GAME_PERFECT_DODGE_RT");
             if (!string.IsNullOrEmpty(pdVal))
             {
@@ -174,6 +184,7 @@ namespace RubCompat
                       " fps=" + DescribeFps() +
                       " unitask_idle=" + (s_SkipIdleUniTask ? "skip" : "run") +
                       " elide_locks=" + (s_ElideLocks ? "1" : "0") +
+                      " step_debt=" + (s_AbsorbStepDebt ? "absorb" : "game") +
                       " pd_rt=" + (s_RealTimePerfectDodge ? "1" : "0"));
 
             // TEST-ONLY: activate fight benchmark only when RUBINITE_BENCH_SCENE / RADICAL_GAME_BENCH_SCENE is set.
@@ -395,15 +406,37 @@ namespace RubCompat
             FixedStepCalls++;
             if (s_RealTimePerfectDodge)
                 AdvancePerfectDodgeClock();
-            if (!s_AutoStep) return s_FixedStep;
-            int frame = FrameClock.Count;
-            if (frame != s_StepFrame)
+            float step = s_FixedStep;
+            if (s_AutoStep)
             {
-                s_StepFrame = frame;
-                float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
-                s_FrameAverage += (dt - s_FrameAverage) * 0.125f;
+                int frame = FrameClock.Count;
+                if (frame != s_StepFrame)
+                {
+                    s_StepFrame = frame;
+                    float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+                    s_FrameAverage += (dt - s_FrameAverage) * 0.125f;
+                }
+                step = Mathf.Clamp(s_FrameAverage, 0.016f, s_AutoMax);
             }
-            return Mathf.Clamp(s_FrameAverage, 0.016f, s_AutoMax);
+            return s_AbsorbStepDebt ? AbsorbStepDebt(step) : step;
+        }
+
+        // TimeScaleManager.Update sets timeScale, then fixedDeltaTime = FixedStep() * timeScale. When a hit-stop starts
+        // (timeScale 1 -> 0.02), the fixed time already owed (Time.time - Time.fixedTime, up to one 0.016 s step) is
+        // then paid in steps of 0.016 * 0.02 s: up to 50 FixedUpdates and Physics2D steps in the next frame, as Unity
+        // does. On the PS Vita a step costs about 2-3 ms, so that frame takes 40-130 ms. With the debt over two of the
+        // new steps, this returns the step that makes fixedDeltaTime the debt itself: the next frame pays it in one
+        // step (the same game time, as a normal-speed frame would have stepped it), then the slow motion's own
+        // steps follow (TimeScaleManager writes fixedDeltaTime again every frame). Nothing changes outside that frame,
+        // and at timeScale 1 or 0 nothing changes at all.
+        static float AbsorbStepDebt(float step)
+        {
+            float ts = Time.timeScale;
+            if (!(ts > 0f && ts < 1f)) return step;
+            double debt = Time.timeAsDouble - Time.fixedTimeAsDouble;
+            if (debt <= 2.0 * step * ts) return step;
+            StepDebtAbsorbed++;
+            return (float)(debt / ts);
         }
 
         // Called by the step-counted fields/coroutines in place of +1 (ScaleStepCounters pass).
