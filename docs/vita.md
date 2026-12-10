@@ -549,6 +549,11 @@ Profiled window on game build 26734516 (`RADICAL_PROFILE_WINDOW=400-1000`, `RADI
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
 
+Benches #1–#4 covered 9 of the game's 14 fights. From the next bench on, the scoreboard adds `PlagueLevel`,
+`CultLevel`, `GuardianLevel2`, `Witch_FirstRunLevel` and `DarkRubyLevel`, with the same `RubFightBench` protocol (18
+scenes). [fights.md](fights.md) lists every fight and how the bench starts it; the walk-in pad scripts are in
+`tools/reference-capture/routes/bench/`, and `CultLevel` and `DarkRubyLevel` need none (the bench walks in itself).
+
 ### Batched bench #4: all 13 scenes (`radical` `66c7d37` + `rubinite-radical` `d8cef8f`, 2026-12-10)
 
 Covers what merged since bench #3 (PR #111): `radical` `#404`–`#422` (GXM F16 cutoff, particle bounds cache, Tutorial spikes, per-callback tick dispatch, `PlayableDirector`/`Animator` binding, GXM stencil/discard/cull, particles, scene sprites, UI canvases, post-load dt cap, console save sandbox, `RADICAL_SYSTEM_LANGUAGE`, animation entry pulses, TitleMenu/SaveMenu first-open costs) and `rubinite-radical` `#112`–`#122` (`WaterShader` triangle wave, sprite-quality restore with the larger texture pack, cosmetic particle cuts, audio fixes, Vita forced `Low` quality, SaveMenu warm-up in the TitleMenu load frame). Full commits: `radical` `66c7d37c0064a1ebaf941617fae54fa9013e119e`, `rubinite-radical` `d8cef8ff8b0211da95fbb2bcbf3de5c60fad3e68`. Later merges (`radical#423` entry-time sampling, port `#123`/`#124`) are not in this build.

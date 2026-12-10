@@ -1,0 +1,10 @@
+# TEST-ONLY RubFightBench walk-in for MasterLevel (RADICAL_INPUT_SCRIPT): stick up (and left 0.4 at first)
+# north into MasterAppear_FirstRun, as benches #1-#4 ran it (docs/vita.md).
+# Vita pad layout: axis 0 = left stick x (+1 right), axis 1 = left stick y (-1 up). On PC add
+# frame -1 connect joystick1 "PS Vita" first (docs/vita.md, "Input"). Run with RubFightBench
+# (RADICAL_GAME_BENCH_SCENE=<scene>), RADICAL_FIXED_DT=50; docs/fights.md lists every bench scene.
+frame 110 axis joystick1 1 -1
+frame 110 axis joystick1 0 -0.4
+frame 180 axis joystick1 0 0
+frame 1100 axis joystick1 1 0
+frame 99999 end

@@ -1,0 +1,14 @@
+# TEST-ONLY RubFightBench walk-in for GhostLevel (RADICAL_INPUT_SCRIPT): stick right along the arena, with
+# 0.6 down and up in turn every 500 frames (down first, as ghost-win.txt walks), into the sensor that starts
+# KnightAppearCutscene, as benches #1-#4 ran it (docs/vita.md).
+# Vita pad layout: axis 0 = left stick x (+1 right), axis 1 = left stick y (-1 up). On PC add
+# frame -1 connect joystick1 "PS Vita" first (docs/vita.md, "Input"). Run with RubFightBench
+# (RADICAL_GAME_BENCH_SCENE=<scene>), RADICAL_FIXED_DT=50; docs/fights.md lists every bench scene.
+frame 110 axis joystick1 0 1
+frame 110 axis joystick1 1 0.6
+frame 610 axis joystick1 1 -0.6
+frame 1110 axis joystick1 1 0.6
+frame 1610 axis joystick1 1 -0.6
+frame 2010 axis joystick1 0 0
+frame 2010 axis joystick1 1 0
+frame 99999 end
