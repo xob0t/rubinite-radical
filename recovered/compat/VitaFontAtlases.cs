@@ -6,9 +6,11 @@
 // and the scene prewarm uploads the Korean fallback's atlas (4 MiB) with the scenes that hold its material. Neither is
 // drawn again in a Latin or Cyrillic language, and Unity would keep both resident.
 //
-// After every scene load but the first (after the engine's scene prewarm, before Start), when the selected language is not Chinese,
-// Japanese or Korean, this unloads the atlas textures of every loaded CJK-dominant TMP_FontAsset with
-// Resources.UnloadAsset. The font assets, their character tables and their fallback chains stay as they are, so text
+// After every scene load but the first, when the selected language is not Chinese, Japanese or Korean, this unloads the
+// atlas textures of every loaded CJK-dominant TMP_FontAsset with Resources.UnloadAsset: at sceneLoaded, and again at the
+// end of that frame's script work (Canvas.willRenderCanvases, before anything is drawn), since an engine may upload a
+// new scene's textures ahead of their first draw after its Start (Radical's scene prewarm does for scenes loaded
+// asynchronously). The font assets, their character tables and their fallback chains stay as they are, so text
 // layout and glyph lookup don't change: a CJK glyph drawn later (the splash again, a language switch) reads its atlas
 // back on that draw, with no missing glyph, and the next scene load lets it go again. In a CJK language nothing is
 // unloaded.
@@ -36,6 +38,7 @@ namespace RubCompat
         static bool s_Installed;
         static bool s_On;
         static int s_Loads;
+        static bool s_PendingFrameEnd;
         static readonly Dictionary<int, bool> s_CjkFont = new Dictionary<int, bool>();
         static readonly HashSet<int> s_Logged = new HashSet<int>();
 
@@ -69,6 +72,7 @@ namespace RubCompat
             s_On = Resolve(isVita, GetEnv("RUBINITE_FONT_ATLAS_UNLOAD", "RADICAL_GAME_FONT_ATLAS_UNLOAD"));
             if (!s_On) return;
             SceneManager.sceneLoaded += OnSceneLoaded;
+            Canvas.willRenderCanvases += OnWillRenderCanvases;
             Debug.Log("RUB_FONT_ATLASES on: CJK font atlases leave video memory at each scene load in a non-CJK language");
         }
 
@@ -84,6 +88,23 @@ namespace RubCompat
                 catch { code = null; }
                 if (string.IsNullOrEmpty(code) || IsCjkLanguage(code)) return;
                 UnloadCjkAtlases(code, scene.name);
+                s_PendingFrameEnd = true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("RUB_FONT_ATLASES failed: " + e.Message);
+            }
+        }
+
+        // Every frame; does something only in the frame of a scene load.
+        static void OnWillRenderCanvases()
+        {
+            if (!s_PendingFrameEnd) return;
+            s_PendingFrameEnd = false;
+            try
+            {
+                string code = LocalizationManager.CurrentLanguageCode;
+                if (!string.IsNullOrEmpty(code) && !IsCjkLanguage(code)) UnloadCjkAtlases(code, "(frame end)");
             }
             catch (Exception e)
             {
