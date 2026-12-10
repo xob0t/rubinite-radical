@@ -557,6 +557,12 @@ namespace RubCompat
             s_ExcludedRendAncestors.Clear();
         }
 
+        // A scene scan is due or under way (VitaStaticSprites merges only after it, so the sprites it hides stay hidden).
+        public static bool ScanBusy
+        {
+            get { return s_ScanPendingFrame >= 0 || s_ScanActive; }
+        }
+
         static bool IsTitleSceneLoaded()
         {
             Scene s = SceneManager.GetSceneByName("TitleMenu");

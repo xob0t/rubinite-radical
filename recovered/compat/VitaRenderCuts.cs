@@ -156,6 +156,7 @@ namespace RubCompat
         public static void Install()
         {
             EnsureInit();
+            VitaStaticSprites.Install();
         }
 
         public static bool ConsumeGrassRebuild()

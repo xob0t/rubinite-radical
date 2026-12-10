@@ -489,6 +489,24 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 | `EyesTreeLevel` (`f200–600`, `n=400`) | `35.33` / `42.71` (`219.0`) | `35.56` / `42.25` (`225.0`) | `+0.23 ms` (`-0.46 ms` p90) | `28.3 / 12.5 / 59.5 / 39.3 → 28.4 / 12.5 / 61.1 / 39.3` |
 | `NestlingLevel` (`f220–600`, `n=381`) | `35.11` / `38.61` (`530.5`) | `36.03` / `38.43` (`558.5`) | `+0.92 ms` (0 grass; fight variance) | `21.7 / 12.5 / 48.9 / 39.3 → 21.4 / 12.5 / 48.3 / 39.8` |
 
+### Static sprite meshes (`VitaStaticSprites`)
+
+`recovered/compat/VitaStaticSprites.cs` brings back `Render.cs`'s static sprites, which the line above skipped: Radical's static batch cache cuts the draws, but every active `SpriteRenderer` is still culled, sorted and checked each frame. `NestlingLevel` has 633 active sprites; its 211 candle flames and their 211 `LightMask` sprites never change. On the console those cost `render: scene_sprites` + `render: cull_and_sort` ~2.3 ms of a 17 ms fight frame.
+
+- **`RUBINITE_STATIC_SPRITES=1|0` (Vita default `1`, PC `0`):** once a scene has settled (`SceneTransition` gone, `VitaLowCuts.ScanBusy` false), sprites with nothing on or above them but Transforms, `SpriteRenderer`s and 2D colliders become one `MeshRenderer` per (root, layer, sorting layer and order, material, texture), parented to the group's deepest common ancestor; their `SpriteRenderer`s are turned off. Only a (sorting layer, order) with at least `RUBINITE_STATIC_SPRITES_WORTH` (48) static sprites is looked at.
+- **Draw order:** Radical draws one sorting layer and order in creation order, and a new mesh is the newest renderer, so a group is merged only if nothing that could move draws after its members, a static sprite left out after them doesn't overlap them, and interleaved groups don't overlap where their order flips; only layers some camera draws together count. Renderers of the bucket that don't draw now and are newer than a member are watched.
+- **Changes:** 3 members (`RUBINITE_STATIC_SPRITES_CHECK`) and 1 watched renderer are checked a frame; a member turned on, off, moved, recoloured, re-sorted or given another sprite or material, or a watched renderer drawing, puts its group back as sprites for the scene.
+- `NestlingLevel` gets 2 groups (422 sprites); skeletons stay sprites (a few candle bases after them overlap). The merge runs once, at `f+8` after the load: 146 ms on the console in the measured build.
+
+Real PS Vita (.151), `RubFightBench` `NestlingLevel`, game build 26734516 on both sides, one VPK, separate processes, `RADICAL_FIXED_DT=50`, window = `RUB_PERF_SEG`:
+
+| State | fps (runs) | `work_ms` mean / p50 / p90 / p99 | `gpu_wait` p50 | draws p50 |
+|---|---:|---:|---:|---:|
+| `RADICAL_GAME_STATIC_SPRITES=0` | **57.87** (57.79, 57.94) | 17.04 / 16.45 / 19.95 / 25.6 | 0.09–0.68 | 74–75 |
+| default (on) | **59.04** (58.97, 59.20, 58.94) | 16.68 / 16.41 / 18.24 / 24.7 | 3.1–3.7 | 51 |
+
+Profiled window (`RADICAL_PROFILE_WINDOW=400-1000`, `RADICAL_PROFILE_ICALLS=0`): `render: scene_sprites` 2.50 → 1.31 ms/f, `render: cull_and_sort` 2.11 → 1.00 ms/f.
+
 ## Vita Low-preset cosmetic pruning & `ParkCosmeticScripts`
 
 `recovered/passes/VitaLowCuts.cs`, `recovered/compat/VitaLowCuts.cs`, and `recovered/compat/VitaLowRules.cs` port the `Low.cs` cosmetic preset (split into independently switchable parts) and `Perf8.cs`'s `ParkCosmeticScripts` (`EyeMoveController`, `MoveOnWaterFX`) from `xob0t/rubinite-vita` (MIT, attributed in `THIRD_PARTY_NOTICES`; PC unchanged by default):
