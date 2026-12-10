@@ -34,6 +34,7 @@ _VALUE_OPTS = frozenset({
     "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
     "--recovered", "--vita-host", "--vita-jobs", "--vita-heap-mb", "--vita-opt",
     "--vita-gc-time-slice-ms", "--vita-livearea", "--vita-trophy", "--vita-shader-cache",
+    "--dn2cpp-float-semantics",
 })
 
 
