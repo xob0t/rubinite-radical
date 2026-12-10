@@ -1,0 +1,5 @@
+# TEST-ONLY route (RADICAL_INPUT_SCRIPT), with savemenu-open-calls.txt: the SaveMenu's first open from the TitleMenu
+# (~683 at RADICAL_FIXED_DT=50; Return at 1000 is Start Game). Run with a saved game in the sandbox (tools/first_use_list.py
+# copies the one story-tutorial.txt wrote) and RUBINITE_FMOD_EVENTS set.
+frame 1000 down Return
+frame 1003 up Return

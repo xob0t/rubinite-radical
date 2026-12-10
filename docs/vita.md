@@ -281,6 +281,29 @@ Stand-ins and deliberately skipped shaders:
   - `Game/Distortion`, `Game/Distortion_NamedGrab`, `Custom/VignetteBlur`, `Particles/Standard Surface` (`EFFECT_BUMP`): screen-space GrabPass effects (`_GrabTexture`/`_GrabTex`). Radical has no GrabPass, and `Game/Distortion` uses `Blend One Zero`, so compiling it with an unbound `_GrabTexture` would draw solid black quads over effects.
   - Shader Graph `ShadowCaster` passes (pass 1) and unused `Hidden/Amplify Color/*` linear/dither/tonemapping passes: never rendered during 2D Gamma gameplay (only logged during warmup if queried).
 
+## First-use list
+
+Rubinite loads much of its data the first time it needs it: `Resources.Load` of the data overviews
+(`LevelDataOverview` at the intro's end, the SaveMenu's `TalismanDataOverview` and friends), a boss's attack sprites
+and effects the first time they play, each fight's object pool. On the console each is a run of cold reads on a visible
+frame. Radical loads them during the scene's own load instead (its docs/first-use.md), from `recovered/first-use.txt`,
+which the stager ships as `Data/radical-first-use.txt`.
+
+The list is generated, never edited by hand. `tools/first_use_list.py` runs the nine boss win routes, `story-tutorial`
+and `savemenu-open` (the SaveMenu's first open with the save the story route wrote) on PC, hidden and silent at
+`RADICAL_FIXED_DT=50` with `RADICAL_FIRST_USE_TRACE`, and merges the traces with Radical's `tools/first_use.py`:
+
+```
+RADICAL_ROOT=<radical> RUBINITE_FMOD_EVENTS=<events.json> python -I tools/first_use_list.py \
+    --radical <radical.exe> --schemas <radical main checkout>/work/typetrees
+```
+
+Run it again when the routes, the game's data or what this port changes in the game (passes, compat) change. The same
+routes give the same list. The stager stages it with the data (`--first-use` for another file). It replaces the
+hand-written `RADICAL_PRELOAD_RESOURCES` the pack's `vita.env` had. That one loaded the SaveMenu's overviews (ScriptableObjects)
+at TitleMenu's load, which changed the warp routes: an overview's `OnEnable` saw the game's state at another moment.
+The list only reads such objects' bytes ahead.
+
 ## Memory
 
 *(Historical early Vita3K baseline before the memory cuts and texture substitution pack — see [vita-memory-budget.md](vita-memory-budget.md) for current budgets; `recovered/build.py` now defaults to a 128 MiB C heap.)* dn2cpp's metadata and the asset database (104 files, 728,172 objects) took 58 MiB of the C heap before the first

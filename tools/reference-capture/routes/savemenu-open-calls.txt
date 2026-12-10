@@ -1,0 +1,3 @@
+# TEST-ONLY: savemenu-open.txt's calls. RubTrace every 15 frames; no warp.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i)"
+frame 2 call RubCompat.RubTrace Install 15

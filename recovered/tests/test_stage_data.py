@@ -68,6 +68,19 @@ class FmodEvents(unittest.TestCase):
                 export.assert_not_called()
 
 
+class FirstUseList(unittest.TestCase):
+    def test_the_repos_list_goes_in_as_radical_first_use(self):
+        got = stage.first_use_list(None)
+        self.assertEqual(got, [((stage.REPO / "recovered" / "first-use.txt").resolve(), "radical-first-use.txt")])
+
+    def test_a_given_list_and_a_missing_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            given = Path(d) / "list.txt"
+            given.write_text("# radical first-use v1\n", encoding="utf-8")
+            self.assertEqual(stage.first_use_list(str(given)), [(given.resolve(), stage.FIRST_USE_NAME)])
+            self.assertEqual(stage.first_use_list(str(Path(d) / "missing.txt")), [])
+
+
 class Publish(unittest.TestCase):
     def entries(self):
         d = f"{stage.PORT_DEST}/Data"
