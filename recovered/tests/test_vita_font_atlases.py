@@ -75,6 +75,10 @@ static class Driver
         int en = RubCompat.VitaFontAtlases.ForeignScripts("en-US"), ja = RubCompat.VitaFontAtlases.ForeignScripts("ja"),
             zh = RubCompat.VitaFontAtlases.ForeignScripts("zh-TW"), ko = RubCompat.VitaFontAtlases.ForeignScripts("ko"),
             ru = RubCompat.VitaFontAtlases.ForeignScripts("ru");
+        // Every language code of the game (build 27284952 added es-US, Spanish - Latin America): the CJK ones use
+        // their scripts, every other one is a Latin/Cyrillic-script language.
+        foreach (string code in new[] { "en-US", "ru", "uk", "pt-BR", "es-ES", "es-US", "de-DE", "fr-FR", "it" })
+            Check(RubCompat.VitaFontAtlases.ForeignScripts(code) == en, "a Latin/Cyrillic-script language: " + code);
         Func<TMPro.TMP_FontAsset, int, bool> can = (f, foreign) => { int b; served.TryGetValue(f.GetInstanceID(), out b); return RubCompat.VitaFontAtlases.CanDraw(b, foreign); };
         Check(can(cubic, en) && can(cubic, ru) && can(cubic, ja) && can(cubic, ko), "the primary serves common characters (+): every language");
         Check(!can(korean, en) && !can(korean, ru) && !can(korean, ja) && !can(korean, zh), "the Korean fallback serves only Hangul (_ is the primary's)");
