@@ -5,10 +5,12 @@
 // Radical culls, sorts and batches every active SpriteRenderer each frame, whether or not it ever changes. Levels hold
 // hundreds of sprites that never do: NestlingLevel's 211 candle flames and ~100 skeleton/candle sprites are 520 of its
 // 633 active sprites, and on the console they cost ~2.6 ms of its 17 ms fight frame (render: scene_sprites and
-// cull_and_sort). Once a scene has loaded and settled (its Starts have run, SceneTransition is gone and VitaLowCuts'
-// scan has hidden what it hides), sprites that nothing can move or change are drawn as one mesh per group instead (a
-// MeshRenderer with the same material, texture, layer, sorting layer and order), and their SpriteRenderers are turned
-// off.
+// cull_and_sort). In each scene's load frame (sceneLoaded: after its Awake and OnEnable, before Start and before
+// its first visible frame, so the work hides behind the load), sprites that nothing can move or change are drawn as
+// one mesh per group instead (a MeshRenderer with the same material, texture, layer, sorting layer and order), and
+// their SpriteRenderers are turned off. Sprites VitaLowCuts' scan will turn off a few frames later
+// (VitaLowCuts.WillHide) stay sprites and don't count as drawing. Whatever only becomes static after the load stays a
+// sprite until the next load.
 //
 // Which sprites: enabled, active, Simple draw mode, no mask interaction, no property block, one transparent material,
 // no alpha-split texture, in a loaded scene (not DontDestroyOnLoad), and nothing on them or above them but Transforms,
@@ -28,9 +30,10 @@
 // a child of their deepest common ancestor, so turning that ancestor (or one above it) off or moving it carries the mesh
 // along.
 //
-// Changes are still seen: every frame a few members and watched renderers are checked (renderer turned back on, object
-// turned off, moved, another sprite, colour, flip, sorting or material; a watched one drawing); any change puts the
-// group back as sprites for the rest of the scene.
+// Changes are still seen: once the scene has settled (its Starts have run, SceneTransition is gone, VitaLowCuts'
+// scan is done), every member and watched renderer is checked once, at most 1.5 ms a frame; after that a few a frame
+// (renderer turned back on, object turned off, moved, another sprite, colour, flip, sorting or material; a watched one
+// drawing). Any change puts the group back as sprites for the rest of the scene.
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_STATIC_SPRITES = 1|0       on by default on the PS Vita, off on PC
@@ -56,8 +59,13 @@ namespace RubCompat
         static int s_MinGroup = 8;
         static int s_MinWorth = 48;
         static int s_CheckPerFrame = 3;
-        static int s_PendingFrame = -1;
-        const int SettleFrames = 8;
+        // After a load: every member and watched renderer is checked once, in slices, when the scene has settled.
+        static bool s_SweepPending;
+        static int s_SweepGroup, s_SweepIndex;
+        const double SweepSliceMs = 1.5;
+        // Renderers VitaLowCuts' coming scan turns off (VitaLowCuts.WillHide): watched, but allowed to draw until then.
+        static readonly HashSet<int> s_PendingHide = new HashSet<int>();
+        static bool s_SettledNow = true;
 
         sealed class Member
         {
@@ -169,10 +177,21 @@ namespace RubCompat
             host.AddComponent<StaticSpritesRunner>();
         }
 
+        // In the scene's load frame (after its Awake and OnEnable), so the merge's cost hides behind the load.
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase)) return;
-            s_PendingFrame = Time.frameCount + SettleFrames;
+            try { MergeScenes(); }
+            catch (Exception e) { Debug.Log("RUB_STATIC_SPRITES merge failed: " + e); }
+            s_SweepPending = s_Groups.Count > 0;
+            s_SettledNow = !s_SweepPending;
+            s_SweepGroup = s_SweepIndex = 0;
+        }
+
+        static bool Settled()
+        {
+            Scene trans = SceneManager.GetSceneByName("SceneTransition");
+            return !(trans.IsValid() && trans.isLoaded) && !VitaLowCuts.ScanBusy;
         }
 
         sealed class StaticSpritesRunner : MonoBehaviour
@@ -182,22 +201,44 @@ namespace RubCompat
 
         static void Tick()
         {
-            int frame = Time.frameCount;
-            if (s_PendingFrame >= 0 && frame >= s_PendingFrame)
+            if (s_Groups.Count == 0) return;
+            s_SettledNow = !s_SweepPending || Settled();
+            if (s_SweepPending && s_SettledNow) Sweep();
+            Check();
+        }
+
+        // Once the scene has settled (its Starts have run, SceneTransition is gone, VitaLowCuts' scan is done), every
+        // member and watched renderer is checked once, at most SweepSliceMs a frame, to catch what changed after the
+        // load-frame merge.
+        static void Sweep()
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            long budget = (long)(SweepSliceMs * Stopwatch.Frequency / 1000.0);
+            while (s_SweepGroup < s_Groups.Count)
             {
-                Scene trans = SceneManager.GetSceneByName("SceneTransition");
-                if ((trans.IsValid() && trans.isLoaded) || VitaLowCuts.ScanBusy)
+                Group g = s_Groups[s_SweepGroup];
+                if (g.Dead || g.Host == null) { s_SweepGroup++; s_SweepIndex = 0; continue; }
+                int total = g.Members.Count + (g.Watched != null ? g.Watched.Count : 0);
+                string why = null;
+                while (s_SweepIndex < total && why == null)
                 {
-                    s_PendingFrame = frame + 2;
+                    int i = s_SweepIndex++;
+                    why = i < g.Members.Count ? Changed(g.Members[i]) : WatchedDraws(g.Watched[i - g.Members.Count]);
+                    if ((s_SweepIndex & 7) == 0 && Stopwatch.GetTimestamp() - t0 > budget) break;
                 }
-                else
-                {
-                    s_PendingFrame = -1;
-                    try { MergeScenes(); }
-                    catch (Exception e) { Debug.Log("RUB_STATIC_SPRITES merge failed: " + e); }
-                }
+                if (why != null) Revert(g, why + " (settle sweep)");
+                if (why != null || s_SweepIndex >= total) { s_SweepGroup++; s_SweepIndex = 0; }
+                if (Stopwatch.GetTimestamp() - t0 > budget) return;
             }
-            if (s_Groups.Count > 0) Check();
+            s_SweepPending = false;
+            s_PendingHide.Clear();
+        }
+
+        static string WatchedDraws(Renderer w)
+        {
+            if (w == null || !w.enabled || !w.gameObject.activeInHierarchy) return null;
+            if (!s_SettledNow && s_PendingHide.Contains(w.GetInstanceID())) return null;  // VitaLowCuts hides it soon
+            return "watched " + w.name + " draws";
         }
 
         // ------------------------------------------------------------------ eligibility
@@ -311,6 +352,7 @@ namespace RubCompat
             s_StaticNode.Clear();
             s_SceneOk.Clear();
             s_Rejects.Clear();
+            s_PendingHide.Clear();
 
             // Cheap first: only (sorting layer, order) buckets with at least s_MinWorth static sprites are worth a mesh;
             // the full scan below (every renderer, inactive ones too) runs only when there are some.
@@ -332,7 +374,7 @@ namespace RubCompat
                 SpriteRenderer sr = active[i];
                 if (sr == null || !sr.enabled) continue;
                 long bk = BucketOf(sr);
-                if (counts[bk] < s_MinWorth || !IsCandidate(sr)) continue;
+                if (counts[bk] < s_MinWorth || VitaLowCuts.WillHide(sr) || !IsCandidate(sr)) continue;
                 candidateIds[sr.GetInstanceID()] = sr;
                 int n;
                 worth.TryGetValue(bk, out n);
@@ -372,6 +414,11 @@ namespace RubCompat
                     if (!r.enabled || !r.gameObject.activeInHierarchy)
                     {
                         e.Idle = r;
+                    }
+                    else if (VitaLowCuts.WillHide(r))
+                    {
+                        e.Idle = r;  // drawing for a few more frames, then off: watched, not in the way
+                        s_PendingHide.Add(r.GetInstanceID());
                     }
                     else if (sr != null && candidateIds.TryGetValue(r.GetInstanceID(), out cand))
                     {
@@ -740,8 +787,7 @@ namespace RubCompat
                 if (why == null && g.Watched != null && g.Watched.Count > 0)
                 {
                     if (g.NextWatched >= g.Watched.Count) g.NextWatched = 0;
-                    Renderer w = g.Watched[g.NextWatched++];
-                    if (w != null && w.enabled && w.gameObject.activeInHierarchy) why = "watched " + w.name + " draws";
+                    why = WatchedDraws(g.Watched[g.NextWatched++]);
                 }
                 if (why != null) Revert(g, why);
                 s_CheckGroup++;

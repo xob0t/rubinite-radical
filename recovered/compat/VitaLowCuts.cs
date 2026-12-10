@@ -557,10 +557,26 @@ namespace RubCompat
             s_ExcludedRendAncestors.Clear();
         }
 
-        // A scene scan is due or under way (VitaStaticSprites merges only after it, so the sprites it hides stay hidden).
+        // A scene scan is due or under way.
         public static bool ScanBusy
         {
             get { return s_ScanPendingFrame >= 0 || s_ScanActive; }
+        }
+
+        // Whether the coming scene scan (ProcessRenderer) will turn this renderer off: a glow, grass, or (with MaskCams)
+        // anything sampling a _MaskTex. VitaStaticSprites merges in the load frame, before the scan, and leaves these
+        // as sprites. Conservative on masks: the scan only hides those whose mask camera it turns off.
+        public static bool WillHide(Renderer r)
+        {
+            if (r == null || !r.enabled || s_Config.PartsText == "off" || IsTitleSceneLoaded()) return false;
+            if (r is ParticleSystemRenderer) return false;
+            Material m = r.sharedMaterial;
+            string shader = GetShaderName(m);
+            if (s_Config.Grass && shader == "2DxFX/Standard/GrassFX") return true;
+            if (s_Config.MaskCams && m != null && m.HasProperty("_MaskTex")) return true;
+            if (!s_Config.Glow) return false;
+            BlendModeEffect bm;
+            return IsGlow(r, shader, out bm);
         }
 
         static bool IsTitleSceneLoaded()
