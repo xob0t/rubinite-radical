@@ -313,6 +313,10 @@ def make_plan(args, run_dir, sandbox):
         *[f"probe {h}" for h in getattr(args, "probe", None) or []],
         *([f"perf {args.perf}"] if getattr(args, "perf", None) else []),
         *([f"bosstrace {args.boss_trace}"] if getattr(args, "boss_trace", None) else []),
+        *(["exact 1"] if getattr(args, "exact", False) else []),
+        *([f"fixeddt {args.fixed_dt_at_start}"] if getattr(args, "fixed_dt_at_start", None) else []),
+        *([f"overlaplog {args.overlap_log.replace('-', ' ')}"] if getattr(args, "overlap_log", None) else []),
+        *([f"seed {' '.join(args.seed_on_load.rsplit(':', 1))}"] if getattr(args, "seed_on_load", None) else []),
         *([f"pulses {Path(args.pulses).resolve()}"] if getattr(args, "pulses", None) else []),
         f"max_frames {args.max_frames}",
     ]
@@ -530,6 +534,16 @@ def main():
     ap.add_argument("--boss-trace", type=int, metavar="N", help="diagnostics: every N frames, log Ruby's and the level "
                     "boss's position, HP, state and behaviour-tree node to refcap.log (`bosstrace` lines, RUB_TRACE's "
                     "fields): compare_traces.py lines them up with a Radical run's RUB_TRACE lines")
+    ap.add_argument("--exact", action="store_true", help="diagnostics: every FixedUpdate and frame, a full-precision "
+                    "RUB_DET line (times, Random probe, Ruby and the boss), RubTrace's RUBINITE_TRACE_EXACT format, to "
+                    "<run>/det.log: det_compare.py lines it up with a Radical run's radical.log")
+    ap.add_argument("--fixed-dt-at-start", type=float, metavar="SECONDS", help="diagnostics: set Time.fixedDeltaTime in "
+                    "frame 2's Update, so the fixed steps keep one phase against the frames (the game's own switch lands "
+                    "wherever its level warp does); Radical's side is RUBINITE_FIXED_DT_AT_START=SECONDS")
+    ap.add_argument("--overlap-log", metavar="FROM-TO", help="diagnostics: log every Collider2D.Overlap(ContactFilter2D, "
+                    "List) call in frames FROM-TO and its results, in order, to <run>/det.log (RUB_OVL lines)")
+    ap.add_argument("--seed-on-load", metavar="SCENE:N", help="diagnostics: UnityEngine.Random.InitState(N) when SCENE "
+                    "first loads (Unity seeds Random from the clock); Radical's side is RUBINITE_SEED_ON_LOAD=SCENE:N")
     ap.add_argument("--pulses", help="diagnostics: a TSV of AnimationClip activation pulses (clip, binding path, "
                     "m_IsActive|m_Enabled, start s, end s, value[, clip length]) to watch: <run>/pulses.log logs, after the Animators ran, "
                     "each watched layer's state and its targets' active/enabled flags every frame a pulse clip plays, the "

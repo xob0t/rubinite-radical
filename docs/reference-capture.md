@@ -198,8 +198,9 @@ position, and the frame each of her attacks enters `Attack` and the first frame 
 checked this way: Ruby's lunge starts 5 frames after she enters an attack in the real game and on #423, 4 on the
 build before it).
 
-The real game is deterministic at a fixed `--fps`: two runs of the same plan differ by 0.01 on average (Hall at
-load+700), so a difference that survives one of these comparisons is Radical's.
+The real game is deterministic at a fixed `--fps` until a fight's first boundary case: two runs of the same plan
+differ by 0.01 on average (Hall at load+700), but fights part between runs ("Exact traces" below says why), so a
+fight difference after that point is not necessarily Radical's.
 
 - Determinism: `tools/determinism.py` runs a route twice under `RADICAL_FIXED_DT=50` with `RUBINITE_TRACE_EXACT=1`
   (RubTrace logs full-precision positions, velocities, times and a probe of `UnityEngine.Random` every FixedUpdate and
@@ -220,6 +221,58 @@ load+700), so a difference that survives one of these comparisons is Radical's.
   routes don't count on where or when the boss dies: NearBoss keeps the player at the body's ExecutionInteractItem
   until the execution plays, and each round of attacks pauses for Execute. `refcap.log` logs the level's exit after a
   boss fight every 250 frames (`exit BackPoint on|off`), as Radical's trace does (`exit=`).
+
+### Diagnostics: exact traces, the real game's run against one Radical run
+
+`--boss-trace` lines up fights at 2-decimal precision. To find the first frame two runs really part, trace both
+sides in full precision, every FixedUpdate and frame, and set them up so they can match:
+
+- `--exact` writes `<run>/det.log`: a `RUB_DET` line every FixedUpdate and frame (after the Driver's LateUpdate),
+  with RubTrace's `RUBINITE_TRACE_EXACT=1` fields and format: the float and double times (`t`, `td`, `ftd`, `dt`,
+  `fdt`, `ts`), a probe of `UnityEngine.Random` (the next value, drawn and put back), Ruby's position, velocity, HP and
+  state, the boss's position, velocity, HP and behaviour-tree node, and on frame lines each playing
+  PlayableDirector's time (`dir:<name>=<time>`). A `RUB_DET load` line marks each scene load.
+- `--seed-on-load <scene>:<n>` calls `UnityEngine.Random.InitState(n)` when the scene first loads (Unity seeds Random
+  from the clock at start-up). Radical's side: `RUBINITE_SEED_ON_LOAD=<scene>:<n>`.
+- `--fixed-dt-at-start 0.016` sets `Time.fixedDeltaTime` in frame 2's Update. The game sets it to 0.016 itself
+  (TimeScaleManager, the frame after the level warp), and the fixed steps keep the phase against the frames that
+  switch gives them, so it moves with the warp. Pinned at frame 2, it is the same on both sides whatever the warp
+  frame. Radical's side: `RUBINITE_FIXED_DT_AT_START=0.016`.
+- `--overlap-log FROM-TO` adds a `RUB_OVL` line to det.log for every `Collider2D.Overlap(ContactFilter2D, List)` call
+  in those frames, with the collider, its bounds and Rigidbody2D, and the results in order (the game's
+  `ColliderTrigger` hits each result).
+
+The real game's level loads 30–70 frames after its warp, depending on the wall clock. Radical's loads 28 frames after
+its own. To make a Radical run match one real run, shift the Radical route's warp and every later frame by
+`<real load frame> - 928`: the level then loads on the same frame, at the same `Time.time`. Then compare:
+
+```
+python -I tools/reference-capture/det_compare.py <run>/det.log <radical run>/run/radical.log --level <scene>
+python -I tools/reference-capture/random_draws.py <det.log or radical.log> <scene> <seed> [from] [to]
+```
+
+`det_compare.py` prints the first frame each field differs. Floats compare as float32 (Mono prints 9 digits, .NET the
+shortest round trip) and double times to 1e-12. `random_draws.py` replays Unity's Xorshift128 from the seed and
+prints how many values were drawn on each frame. Two runs that draw a different number of values on a frame part
+there, and the frame's draws show whose script drew them.
+
+**The real game doesn't replay its own fights.** Two runs of the same plan agree to the frame until a fight's first
+boundary case, then part (EyesTree: load+899 to 902; Guardian: +2316; Queen: +3792). Three things move between runs:
+
+- Random's seed: the clock.
+- The level's load frame: wall-clock load time. Inputs are anchored on the load, so `Time.time` at a given input
+  differs between runs, and a deadline that lands on a frame boundary (`Time.time > start + duration`) can fall
+  either side of it.
+- The fixed steps' phase against the load: it is set where `fixedDeltaTime` switches to 0.016, at the warp.
+
+Fixed seed and phase leave the load frame. Two such runs (loads at 953 and 956) still part, at load+912 and load+899.
+A Radical run lined up on one of them follows it to the frame, up to the next boundary case.
+
+**Mono's float precision.** The shipped game runs on Mono, which keeps `float` intermediates on the evaluation stack
+in double precision (ECMA-335 allows that). `WaitNode`'s `Time.time > startTime + duration` with `duration` 0.4 is
+true on one frame in Mono and false in float32 arithmetic (dn2cpp's, and IL2CPP's), so the node ends a frame later
+in Radical. Every script deadline that lands within a float32 rounding of a frame boundary can do that. It is the first
+divergence left on EyesTree's lined-up run at load 956.
 
 ### Boss-route death-frame baselines (`RADICAL_FIXED_DT=50`, PC defaults)
 

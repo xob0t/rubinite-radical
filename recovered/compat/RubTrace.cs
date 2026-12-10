@@ -36,7 +36,13 @@
 // The trace line says whether that exit is on (exit=on|off) when the level has one.
 //
 // RUBINITE_TRACE_EXACT=1 adds a RUB_DET line every FixedUpdate and frame: full-precision times, positions, velocities
-// and a probe of UnityEngine.Random's state, for tools/determinism.py.
+// and a probe of UnityEngine.Random's state, for tools/determinism.py, and the same lines the real game writes with
+// capture.py --exact (tools/reference-capture/det_compare.py lines them up).
+// RUBINITE_SEED_ON_LOAD=<scene>:<seed> (with Install) calls UnityEngine.Random.InitState(<seed>) when <scene> first
+// loads, as capture.py --seed-on-load does in the real game, whose Random Unity seeds from the clock.
+// RUBINITE_FIXED_DT_AT_START=<seconds> (with Install by frame 2) sets Time.fixedDeltaTime in frame 2's Update, as
+// capture.py --fixed-dt-at-start does: the fixed steps then keep one phase against the frames from the start, where the
+// game's own switch (TimeScaleManager, 0.02 -> 0.016 on the level warp) sets it wherever the warp lands.
 using System;
 using System.Text;
 using UnityEngine;
@@ -62,6 +68,7 @@ namespace RubCompat
             DontDestroyOnLoad(go);
             instance = go.AddComponent<RubTrace>();
             instance.interval = Math.Max(1, interval);
+            SceneManager.sceneLoaded += OnSceneLoaded;
             Debug.Log("RUB_TRACE installed, every " + instance.interval + " frames; layer InteractItem = "
                       + LayerMask.NameToLayer("InteractItem") + ", queriesHitTriggers " + Physics2D.queriesHitTriggers);
         }
@@ -168,8 +175,21 @@ namespace RubCompat
             Debug.Log("RUB_TRACE TEST-ONLY god " + (god ? (on == 2 ? "on, below full" : "on") : "off"));
         }
 
+        static bool fixedDtSet;
+
         void Update()
         {
+            if (!fixedDtSet && Time.frameCount >= 2)
+            {
+                fixedDtSet = true;
+                float fdt;
+                string v = Environment.GetEnvironmentVariable("RUBINITE_FIXED_DT_AT_START");
+                if (v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out fdt) && fdt > 0)
+                {
+                    Time.fixedDeltaTime = fdt;
+                    Debug.Log("RUB_TRACE TEST-ONLY Time.fixedDeltaTime = " + fdt.ToString("R") + " at f=" + Time.frameCount);
+                }
+            }
             if (toExit)
             {
                 PlayerCore pl = null;
@@ -260,6 +280,23 @@ namespace RubCompat
             DetLine("fixed");
         }
 
+        static bool seeded;
+
+        // RUBINITE_SEED_ON_LOAD (see the top of the file), and the load's frame for the exact trace.
+        static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_EXACT") != null)
+                Debug.Log("RUB_DET load scene=" + scene.name + " f=" + Time.frameCount + " t=" + Time.time.ToString("R"));
+            string spec = Environment.GetEnvironmentVariable("RUBINITE_SEED_ON_LOAD");
+            int colon = spec != null ? spec.LastIndexOf(':') : -1;
+            if (seeded || colon <= 0 || spec.Substring(0, colon) != scene.name) return;
+            int seed;
+            if (!int.TryParse(spec.Substring(colon + 1), out seed)) return;
+            seeded = true;
+            UnityEngine.Random.InitState(seed);
+            Debug.Log("RUB_TRACE TEST-ONLY Random.InitState(" + seed + ") at the load of " + scene.name + ", f=" + Time.frameCount);
+        }
+
         static void DetLine(string phase)
         {
             var rs = UnityEngine.Random.state;
@@ -268,7 +305,9 @@ namespace RubCompat
             var sb = new StringBuilder(256);
             sb.Append("RUB_DET ").Append(phase).Append(" f=").Append(Time.frameCount).Append(" t=").Append(Time.time.ToString("R"))
               .Append(" dt=").Append(Time.deltaTime.ToString("R")).Append(" ut=").Append(Time.unscaledTime.ToString("R"))
-              .Append(" rnd=").Append(probe.ToString("R"));
+              .Append(" td=").Append(Time.timeAsDouble.ToString("R")).Append(" ftd=").Append(Time.fixedTimeAsDouble.ToString("R"))
+              .Append(" ft=").Append(Time.fixedTime.ToString("R")).Append(" fdt=").Append(Time.fixedDeltaTime.ToString("R"))
+              .Append(" ts=").Append(Time.timeScale.ToString("R")).Append(" rnd=").Append(probe.ToString("R"));
             PlayerCore player = null;
             try { player = GamePlayCore.Instance != null ? GamePlayCore.Instance.player : null; } catch (Exception) { }
             if (player != null)
@@ -277,6 +316,7 @@ namespace RubCompat
                 sb.Append(" pl=").Append(p.x.ToString("R")).Append(',').Append(p.y.ToString("R"));
                 var rb = player.GetComponent<Rigidbody2D>();
                 if (rb != null) sb.Append(" plv=").Append(rb.linearVelocity.x.ToString("R")).Append(',').Append(rb.linearVelocity.y.ToString("R"));
+                sb.Append(" php=").Append(player.HP.ToString("R")).Append(" st=").Append(player.state);
             }
             LevelManager level = null;
             try { level = GamePlayCore.Instance != null ? GamePlayCore.Instance.levelManager : null; } catch (Exception) { }
@@ -286,6 +326,19 @@ namespace RubCompat
                 sb.Append(" boss=").Append(b.x.ToString("R")).Append(',').Append(b.y.ToString("R")).Append(" bhp=").Append(level.boss.HP.ToString("R"));
                 var brb = level.boss.GetComponent<Rigidbody2D>();
                 if (brb != null) sb.Append(" bv=").Append(brb.linearVelocity.x.ToString("R")).Append(',').Append(brb.linearVelocity.y.ToString("R"));
+                var bbt = level.boss.GetComponent<BehaviourTreeComponent>();
+                if (bbt != null && bbt.tree != null && bbt.tree.CurrentNodes != null)
+                {
+                    sb.Append(" node=");
+                    foreach (var n in bbt.tree.CurrentNodes) sb.Append(n != null ? n.GetType().Name : "null").Append(';');
+                }
+            }
+            if (phase == "late")
+            {
+                // Every playing PlayableDirector's time: when a Timeline starts advancing and stops.
+                foreach (var d in UnityEngine.Object.FindObjectsByType<UnityEngine.Playables.PlayableDirector>(FindObjectsSortMode.InstanceID))
+                    if (d.state == UnityEngine.Playables.PlayState.Playing)
+                        sb.Append(" dir:").Append(d.name.Replace(' ', '_')).Append('=').Append(d.time.ToString("R"));
             }
             Debug.Log(sb.ToString());
         }
