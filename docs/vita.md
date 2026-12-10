@@ -555,6 +555,18 @@ Benches #1–#4 covered 9 of the game's 14 fights. From the next bench on, the s
 scenes). [fights.md](fights.md) lists every fight and how the bench starts it; the walk-in pad scripts are in
 `tools/reference-capture/routes/bench/`, and `CultLevel` and `DarkRubyLevel` need none (the bench walks in itself).
 
+### Stutter: what every bench reports (from bench #5 on)
+
+Average fps is no longer what the player notices; long frames and dropped frames are. `work_ms` alone misreads them both ways: it includes the main thread's wait for a full display queue (`gpu_wait_ms`: the GPU or the display behind, not CPU work), and the display queue hides part of a slow frame. Every bench row adds what the screen showed, from Radical's `frames.tsv` (`radical` `docs/vita-game.md`, "Per-frame telemetry"):
+
+- **Dropped frames a minute**: the vblanks that repeated a picture (`disp_missed`, counted by the display queue's callback from the vblank each buffer latched at), per minute of the window.
+- **1% low** (fps over the slowest 1% of frames, by `frame_ms`: wall time between frame ends) and the **longest frame** (`frame_ms` max, and `disp_max_ms`: the longest a picture stayed on screen).
+- Frames over 33 and 50 ms (`frame_ms`).
+
+`tools/vita-console/run.py` prints them for every `game` run (`stutter ...` in `console-run.txt`) and each A/B state (`dropped=…/min 1%low=…fps`). `tools/frames.py <frames.tsv> <window>` gives the same line for any run. A bench table gets three more columns: `dropped/min`, `1% low`, `max frame` (`frame_ms` / on screen).
+
+To say why a fight stutters, run each fight once more with `RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0 RADICAL_PROFILE_SLOW_MS=25` and classify its slow frames with Radical's `tools/spikes.py <run folders> --ms 33 [--frames]`: each frame over 33 ms (and the frame behind each missed vblank) is split among GPU/display wait, first-use I/O, GC, Instantiate and scene activation, FixedUpdate catch-up, Physics2D, UI canvas rebuilds, device memory, audio, a named script, rendering and destroys, and the classes are ranked by their time over the median frame.
+
 ### Batched bench #4: all 13 scenes (`radical` `66c7d37` + `rubinite-radical` `d8cef8f`, 2026-12-10)
 
 Covers what merged since bench #3 (PR #111): `radical` `#404`–`#422` (GXM F16 cutoff, particle bounds cache, Tutorial spikes, per-callback tick dispatch, `PlayableDirector`/`Animator` binding, GXM stencil/discard/cull, particles, scene sprites, UI canvases, post-load dt cap, console save sandbox, `RADICAL_SYSTEM_LANGUAGE`, animation entry pulses, TitleMenu/SaveMenu first-open costs) and `rubinite-radical` `#112`–`#122` (`WaterShader` triangle wave, sprite-quality restore with the larger texture pack, cosmetic particle cuts, audio fixes, Vita forced `Low` quality, SaveMenu warm-up in the TitleMenu load frame). Full commits: `radical` `66c7d37c0064a1ebaf941617fae54fa9013e119e`, `rubinite-radical` `d8cef8ff8b0211da95fbb2bcbf3de5c60fad3e68`. Later merges (`radical#423` entry-time sampling, port `#123`/`#124`) are not in this build.
