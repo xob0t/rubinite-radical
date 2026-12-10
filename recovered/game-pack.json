@@ -8,13 +8,13 @@
     "managed_dir": "Rubinite_Data/Managed",
     "builds": [
       {
-        "name": "Steam build 26734516",
+        "name": "Steam build 27284952",
         "binary": "de38d30eed704ee54da12a52d8c59cee2b056bceedade1c1f51d4bcce357fe2f",
         "files": {
           "UnityPlayer.dll": "6aaaa964ebb34fb3d72f14288729e64002e3b917062e313a3452f73a2a9c4cba",
-          "Rubinite_Data/globalgamemanagers": "1179ba1a49c69141fe07011e89cc8656001de7e020443e77aaf2f98143ce2596",
+          "Rubinite_Data/globalgamemanagers": "e0573fed9a99dbddf158931ed4c24b3ed297ef3ec70039e49698784cc211af4c",
           "Rubinite_Data/Managed/AllIn1SpriteShaderAssembly.dll": "bc3600cf8569e3d8ee82c1843e812608c1be595296b7c53de9795576c3d860c6",
-          "Rubinite_Data/Managed/Assembly-CSharp.dll": "5eae3b4bd0ea703c8978a1e63d9f65fdefb7fd4c1036b92e847f526813893f23",
+          "Rubinite_Data/Managed/Assembly-CSharp.dll": "c81154ff35bb3ed11a1a7a52085a5a871f349054597f562edda00e2bea2b19d6",
           "Rubinite_Data/Managed/Assembly-CSharp-firstpass.dll": "0d4fb0ec38cd265b259c5b6b950efc78d9cb7b466d3e83c5912e0589dcb86a0a",
           "Rubinite_Data/Managed/Cinemachine.dll": "9a1b9f3c45b660e838ec0c53f78be097a950d073e80f592a2bf6ebb33b35ea93",
           "Rubinite_Data/Managed/Coffee.UIParticle.dll": "9dc01236126a1b7c64a3141e7eba5efedfc85d804c1228839090b6e9d2556f8e",

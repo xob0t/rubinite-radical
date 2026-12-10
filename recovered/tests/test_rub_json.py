@@ -38,7 +38,7 @@ using System.Security.Cryptography;
 using System.Text;
 using RubCompat;
 
-// Exact DTO shapes from Rubinite Steam build 26734516 (Assembly-CSharp.dll).
+// Exact DTO shapes from Rubinite Steam build 27284952 (Assembly-CSharp.dll).
 public enum FrameRateMode { VSync, Fps60, Fps120, Unlimited, HalfVSync }
 public enum GraphicQuality { High, Medium, Low }
 

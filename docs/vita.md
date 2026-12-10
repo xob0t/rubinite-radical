@@ -304,6 +304,8 @@ hand-written `RADICAL_PRELOAD_RESOURCES` the pack's `vita.env` had. That one loa
 at TitleMenu's load, which changed the warp routes: an overview's `OnEnable` saw the game's state at another moment.
 The list only reads such objects' bytes ahead.
 
+The list in the repo is from Steam build `27284952`, recorded on Linux (the null renderer, the same routes and frames as on Windows: beast-win's boss dies at 2765 on both). The engine checks every line against the data: on that build `story-tutorial` and `beast-win` leave 0 lines to the game (`left to the game` in radical.log), where the list made from build `26734516` leaves 8.
+
 ## Memory
 
 *(Historical early Vita3K baseline before the memory cuts and texture substitution pack — see [vita-memory-budget.md](vita-memory-budget.md) for current budgets; `recovered/build.py` now defaults to a 128 MiB C heap.)* dn2cpp's metadata and the asset database (104 files, 728,172 objects) took 58 MiB of the C heap before the first

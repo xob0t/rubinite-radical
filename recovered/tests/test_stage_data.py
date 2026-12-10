@@ -81,6 +81,38 @@ class FirstUseList(unittest.TestCase):
             self.assertEqual(stage.first_use_list(str(Path(d) / "missing.txt")), [])
 
 
+class PortFilesAfterSlimming(unittest.TestCase):
+    def test_the_pack_checks_the_games_files_only_and_the_ports_files_still_go_in(self):
+        # The texture pack records the game's own files; a port file right in the data folder (the first-use list)
+        # given to slim() made every staging with a pack stop ("the data's files aren't the ones ...").
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            game_file, events, first_use = d / "globalgamemanagers", d / "events.json", d / "first-use.txt"
+            for f in (game_file, events, first_use):
+                f.write_text("x", encoding="utf-8")
+            seen = {}
+
+            def slim(files, pack, build):
+                seen["slim"] = [n for _, n in files]
+                return list(files), {"after": 0, "before": 0, "left_out": 0, "stripped": 0, "pack": 0, "textures": 0}
+
+            def write_local(files, folder):
+                seen["staged"] = [n for _, n in files]
+
+            with mock.patch.object(stage.port_build, "verify_build_pins", return_value=("Steam build test", None)), \
+                    mock.patch.object(stage, "fmod_events", return_value=events), \
+                    mock.patch.object(stage, "data_files", return_value=[(game_file, "globalgamemanagers")]), \
+                    mock.patch.object(stage, "sprite_skins", return_value=[]), \
+                    mock.patch.object(stage, "video_stills", return_value=[]), \
+                    mock.patch.object(stage, "slim", side_effect=slim), \
+                    mock.patch.object(stage, "unplayed_banks", side_effect=lambda files, ev: (files, 0)), \
+                    mock.patch.object(stage, "write_local", side_effect=write_local):
+                stage.main(["--game", str(d), "--first-use", str(first_use), "--local", str(d / "out")])
+            self.assertEqual(seen["slim"], ["globalgamemanagers"])
+            self.assertEqual(sorted(seen["staged"]),
+                             sorted(["globalgamemanagers", stage.FMOD_EVENTS_NAME, stage.FIRST_USE_NAME]))
+
+
 class Publish(unittest.TestCase):
     def entries(self):
         d = f"{stage.PORT_DEST}/Data"

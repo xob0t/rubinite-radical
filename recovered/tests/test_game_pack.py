@@ -18,8 +18,8 @@ TITLE_ID = re.compile(r"^[A-Z]{4}[0-9]{5}$")
 EXPECTED_CORE_PINS = {
     "Rubinite.exe": "de38d30eed704ee54da12a52d8c59cee2b056bceedade1c1f51d4bcce357fe2f",
     "UnityPlayer.dll": "6aaaa964ebb34fb3d72f14288729e64002e3b917062e313a3452f73a2a9c4cba",
-    "Rubinite_Data/globalgamemanagers": "1179ba1a49c69141fe07011e89cc8656001de7e020443e77aaf2f98143ce2596",
-    "Rubinite_Data/Managed/Assembly-CSharp.dll": "5eae3b4bd0ea703c8978a1e63d9f65fdefb7fd4c1036b92e847f526813893f23",
+    "Rubinite_Data/globalgamemanagers": "e0573fed9a99dbddf158931ed4c24b3ed297ef3ec70039e49698784cc211af4c",
+    "Rubinite_Data/Managed/Assembly-CSharp.dll": "c81154ff35bb3ed11a1a7a52085a5a871f349054597f562edda00e2bea2b19d6",
     "Rubinite_Data/Managed/Assembly-CSharp-firstpass.dll": "0d4fb0ec38cd265b259c5b6b950efc78d9cb7b466d3e83c5912e0589dcb86a0a",
 }
 
@@ -112,7 +112,7 @@ class GamePackTest(unittest.TestCase):
         builds = game["builds"]
         self.assertGreaterEqual(len(builds), 1)
         b0 = builds[0]
-        self.assertEqual(b0["name"], "Steam build 26734516")
+        self.assertEqual(b0["name"], "Steam build 27284952")
         self.assertEqual(b0["binary"], EXPECTED_CORE_PINS["Rubinite.exe"])
         self.assertRegex(b0["binary"], HEX64)
         files = b0["files"]
@@ -222,7 +222,7 @@ class GamePackTest(unittest.TestCase):
         if not (install / "Rubinite.exe").is_file():
             self.skipTest(f"Steam install not present at {install}")
         name, hashes = build.verify_build_pins(install, self.manifest)
-        self.assertEqual(name, "Steam build 26734516")
+        self.assertEqual(name, "Steam build 27284952")
         expected_count = 1 + len(self.manifest["game"]["builds"][0]["files"])
         self.assertEqual(len(hashes), expected_count)
 
