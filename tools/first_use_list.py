@@ -6,8 +6,8 @@ load, instead of on a visible frame.
     RADICAL_ROOT=<radical> python -I tools/first_use_list.py --radical <radical.exe> --schemas <typetrees>
         [--game-assembly <GameAssembly.dll>] [--game <install>] [--work work/first-use] [--out recovered/first-use.txt]
 
-The routes (tools/reference-capture/routes): the nine boss win routes, story-tutorial (TitleMenu, a new game, Intro,
-Prologue, TutorialLevel), and savemenu-open with the save the story route wrote (the SaveMenu's first open with a
+The routes (tools/reference-capture/routes): the fourteen fights' win routes (docs/fights.md), story-tutorial
+(TitleMenu, a new game, Intro, Prologue, TutorialLevel), and savemenu-open with the save the story route wrote (the SaveMenu's first open with a
 saved game). Each runs hidden and silent at RADICAL_FIXED_DT=50 with RADICAL_SYSTEM_LANGUAGE=English (as
 tools/determinism.py runs them) and RADICAL_FIRST_USE_TRACE; RUBINITE_FMOD_EVENTS must be set (docs/vita.md). Radical's
 tools/first_use.py merges the traces. The same routes on the same data give the same list: run this again when the
@@ -30,7 +30,8 @@ ROUTES = REPO / "tools" / "reference-capture" / "routes"
 # (route, frames): past each boss's death and the exit, as the PC gates run them.
 BOSSES = [("beast-win", 16100), ("guardian-win", 13100), ("ghost-win", 13100), ("eyes-tree-win", 5700),
           ("master-win", 8700), ("nestling-win", 9300), ("plague-root-win", 8100), ("queen-win", 10300),
-          ("witch-win", 10000)]
+          ("witch-win", 10000), ("plague-win", 7100), ("cult-win", 8100), ("guardian2-win", 8600),
+          ("witch-first-run-win", 10400), ("dark-ruby-win", 7700)]
 STORY = ("story-tutorial", 20200)
 SAVEMENU = ("savemenu-open", 1300)
 SAVE_FOLDER = Path("Cup Dog Games") / "Rubinite"
