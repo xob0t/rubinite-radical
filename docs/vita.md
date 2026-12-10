@@ -555,6 +555,79 @@ Benches #1–#4 covered 9 of the game's 14 fights. From the next bench on, the s
 scenes). [fights.md](fights.md) lists every fight and how the bench starts it; the walk-in pad scripts are in
 `tools/reference-capture/routes/bench/`, and `CultLevel` and `DarkRubyLevel` need none (the bench walks in itself).
 
+### Stutter: what every bench reports (from bench #5 on)
+
+Average fps is no longer what the player notices; long frames and dropped frames are. `work_ms` alone misreads them both ways: it includes the main thread's wait for a full display queue (`gpu_wait_ms`: the GPU or the display behind, not CPU work), and the display queue hides part of a slow frame. Every bench row adds what the screen showed, from Radical's `frames.tsv` (`radical` `docs/vita-game.md`, "Per-frame telemetry"):
+
+- **Dropped frames a minute**: the vblanks that repeated a picture (`disp_missed`, counted by the display queue's callback from the vblank each buffer latched at), per minute of the window.
+- **1% low** (fps over the slowest 1% of frames, by `frame_ms`: wall time between frame ends) and the **longest frame** (`frame_ms` max, and `disp_max_ms`: the longest a picture stayed on screen).
+- Frames over 33 and 50 ms (`frame_ms`).
+
+`tools/vita-console/run.py` prints them for every `game` run (`stutter ...` in `console-run.txt`) and each A/B state (`dropped=…/min 1%low=…fps`). `tools/frames.py <frames.tsv> <window>` gives the same line for any run. A bench table gets three more columns: `dropped/min`, `1% low`, `max frame` (`frame_ms` / on screen).
+
+To say why a fight stutters, run each fight once more with `RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0 RADICAL_PROFILE_SLOW_MS=25` and classify its slow frames with Radical's `tools/spikes.py <run folders> --ms 33 [--frames]`: each frame over 33 ms (and the frame behind each missed vblank) is split among GPU/display wait, first-use I/O, GC, Instantiate and scene activation, FixedUpdate catch-up, Physics2D, UI canvas rebuilds, device memory, audio, a named script, rendering and destroys, and the classes are ranked by their time over the median frame. A screenshot (`RADICAL_RENDER_SHOT`) holds the display for about a second; its frame and the three after are left out of the dropped-frame figures (`excluded_ms`, or the run's `run.txt`).
+
+#### Stutter on build 27284952 (`radical` `vita/stutter-metrics` `2c9cfb9` on `a1508a0`, port `abb619e`, 2026-12-11)
+
+One profiled run per fight on one console (`RubFightBench` warp, `RADICAL_FIXED_DT=50`, `RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0 RADICAL_PROFILE_SLOW_MS=25`, sandboxed saves cleared, VPK with `--precompile-shaders`: 0 shaders compiled at run time in every run, full-arena screenshots correct, only the known `ObjectPooler.Start` warp exception). Window = `RUB_PERF_SEG`. Profiling adds a little to every frame, so `work_ms` reads slightly high; dropped frames are what the display counted.
+
+| Fight | Window | Dropped frames | Dropped / min | 1% low (fps, `frame_ms`) | `frame_ms` p99 | Longest frame (`frame_ms` / on screen, ms) | Frames > 33 ms | `work_ms` p50 / p99 |
+|---|---|---:|---:|---:|---:|---|---:|---|
+| `PlagueRootLevel` | f501-1197 | 124 | 545.8 | 18.4 | 33.5 | 79.1 / 150.2 | 11 | 18.1 / 33.2 |
+| `EyesTreeLevel` | f262-1013 | 47 | 212.9 | 21.7 | 28.0 | 65.3 / 66.7 | 6 | 16.5 / 27.8 |
+| `MasterLevel` | f1656-2481 | 13 | 56.0 | 23.2 | 23.2 | 67.0 / 66.7 | 4 | 16.4 / 23.0 |
+| `GhostLevel` | f1647-2539 | 8 | 31.9 | 27.3 | 23.1 | 59.7 / 50.0 | 3 | 16.4 / 22.8 |
+| `NestlingLevel` | f325-1145 | 7 | 30.5 | 40.4 | 21.9 | 30.7 / 33.4 | 0 | 16.4 / 21.6 |
+| `GuardianLevel` | f250-1084 | 1 | 4.3 | 45.5 | 20.9 | 25.0 / 33.4 | 0 | 16.4 / 20.7 |
+| `BeastLevel` | f250-1078 | 0 | 0.0 | 44.7 | 20.1 | 31.0 / 16.7 | 0 | 16.4 / 19.8 |
+| `WitchLevel` | f329-1164 | 0 | 0.0 | 43.9 | 20.7 | 24.9 / 16.7 | 0 | 16.4 / 20.4 |
+| `QueenLevel` | f916-1750 | 0 | 0.0 | 41.0 | 18.4 | 30.2 / 16.7 | 0 | 16.4 / 18.1 |
+
+The five arenas #137 added, the same way (VPK on port `9d98913`, one run each, 0 shaders compiled at run time; the 1% low column gives `frame_ms` / on screen):
+
+| Fight | Window | Dropped frames | Dropped / min | 1% low (fps) | `frame_ms` p99 | Longest frame (`frame_ms` / on screen, ms) | Frames > 33 ms | `work_ms` p50 / p99 |
+|---|---|---:|---:|---:|---:|---|---:|---|
+| `DarkRubyLevel` | f2739-3563 | 75 | 299.7 | 22.4 / 26.6 | 33.6 | 85.1 / 50.0 | 48 | 16.4 / 33.3 |
+| `GuardianLevel2` | f231-1042 | 27 | 116.2 | 20.7 / 20.8 | 28.2 | 150.1 / 133.5 | 4 | 16.4 / 26.4 |
+| `PlagueLevel` | f239-1062 | 6 | 26.1 | 30.7 / 34.2 | 21.0 | 93.5 / 83.4 | 1 | 16.4 / 20.8 |
+| `Witch_FirstRunLevel` | f257-1087 | 3 | 13.0 | 35.4 / 43.6 | 20.5 | 48.2 / 50.0 | 2 | 16.4 / 20.1 |
+| `CultLevel` | f805-1704 | 1 | 4.0 | 36.5 / 53.9 | 18.4 | 47.6 / 33.4 | 3 | 16.4 / 18.0 |
+
+DarkRuby is GPU-bound: 65 of its 72 spikes are present waits. The other four arenas' worst frames are first draws: `render: scene_sprites` 124 ms self with 3 ms of reads (GuardianLevel2 f383), 40 ms plus `scene_particles` 18 ms and 18 ms of reads (PlagueLevel f1003), and 34 ms plus 14 ms of reads (DarkRuby f2860). Each is a texture's texels decoded and uploaded on its first draw. Smaller ones: `SwitchLightMaskCameraThrottle.LateUpdate` 34 ms once (Witch_FirstRunLevel f416).
+
+Beast, Witch and Queen showed no dropped frame in their windows and Guardian one: their slowest frames (up to 31 ms of `frame_ms`) were absorbed by the display queue's two frames. Their 1% low of 41–45 fps comes from that `frame_ms` jitter, and the screen didn't show it. The stutter is in PlagueRoot (GPU-bound: most of its 124 repeats follow frames that waited for the display queue), EyesTree, Master and Ghost.
+
+Spike classes over all nine runs (`tools/spikes.py --ms 33`: frames over 33 ms of work, plus the frame behind each missed vblank; time over each run's median frame):
+
+| Class | Spikes | Total ms | Worst | What |
+|---|---:|---:|---|---|
+| over-budget | 91 | 339 | 8.2 (EyesTree f450) | Steady frames a few ms over the vblank whose repeat the queue couldn't absorb: PlagueRoot and EyesTree's frame rate, not bursts. |
+| gpu-wait | 41 | 333 | 15.1 (PlagueRoot f615) | The present waited for the display queue (`gpu_wait_ms`): PlagueRoot's GPU (19.8 ms a frame, round 4). |
+| render | 14 | 303 | 49.7 (Master f2205) | `render: scene_sprites` / `scene_canvases` 17–30 ms in one frame (Master f2205, f2246; EyesTree f449 26.7 ms), with no object loaded: most likely a texture's first draw reading its texels (below). |
+| ui + catch-up (the hit-stop pair) | 4 + 4 | 132 + 117 | 43.8 (Master f2376), 60.0 (PlagueRoot f582) | A hit's first frame: `render: overlay_canvases` 18–22 ms self plus `io: read` 7–23 ms inside it (the `BreakFrame_Distortion` overlay's texels read on first draw). The next frame then runs 15–30 FixedUpdate steps: `TimeScaleManager` shrank `fixedDeltaTime` to 0.016 × 0.02 s, and the fixed time already owed is caught up in those tiny steps. Seen in EyesTree (f365/366), Ghost (f1796/1797), Master (f2376/2377), PlagueRoot (f581/582). |
+| other | 5 | 79 | 29.4 (PlagueRoot f507) | `PlagueRootBodyManager` / body spawn frames (round 4's area). |
+| script | 4 | 67 | 38.4 (EyesTree f489) | `RubCompat.RubVideoDriver.Update` 38 ms (a video's first frame), `RubFmod.FmodHost.LateUpdate` 4–6 ms. |
+| physics | 2 | 60 | 51.1 (PlagueRoot f501) | `physics2d: sync (structural)` 16 ms: the worm's bodies created at the fight's start. |
+| io | 1 | 43 | 43.0 (Ghost f1796) | The same overlay's read. |
+| audio | 4 | 30 | 17.1 (EyesTree f732) | `player: audio frame end` 2–8 ms. |
+
+One mid-fight GXM CDRAM block (16 MiB, 26.5 ms to allocate and map) landed in Master f2370; the other fights' blocks came during their loads.
+
+**The first-use list has no textures.** `recovered/first-use.txt` for build 27284952 was traced on a Linux VM with the null renderer, which draws nothing and so never reads texels: all 13840 lines are objects, and every texture a fight first draws in play is read and decoded on a visible frame. That covers the hit-stop overlay (`BreakFrame_Distortion_ 1`, read at Ghost f4219 on PC), the effects behind the `render` spikes and the video stills. Retracing on Windows lists them again (#139).
+
+A/Bs on the console (one VPK, one process per run, A B B A):
+- **The retraced list** (`GhostLevel`; A = the staged list, B = `RADICAL_FIRST_USE=` #139's):
+  - The load reads 141 textures' texels ahead (37 in the scene's list).
+  - The load's stall frame drops from 7018 / 6807 ms to 6337 / 6356 ms.
+  - The first-draw spikes after the load drop: f825 from 111 / 92 to 47 / 45 ms, f1066 from 169 / 182 to 155 / 156 ms, and f1090's 43 ms goes away.
+  - The C heap peak rises from 77.3 / 75.8 to 78.8 / 80.8 MiB. Kernel free memory is the same (108 MiB user, 26 MiB CDRAM).
+  - The fight window has 1 dropped frame in all four runs.
+- **The hit-stop step debt** (`EyesTreeLevel`; A = `RADICAL_GAME_STEP_DEBT=game`, B = `absorb`, the Vita's default in #140):
+  - A's hit-stop frame runs 15 FixedUpdate steps in 42.2 / 41.7 ms.
+  - In B no frame has more than one step, and that frame takes 18–22 ms.
+  - The display repeats around it drop from 4 to 2.
+  - The window's dropped frames (44, 47 vs 48, 46) are the fight's frame rate, not this.
+
 ### Batched bench #4: all 13 scenes (`radical` `66c7d37` + `rubinite-radical` `d8cef8f`, 2026-12-10)
 
 Covers what merged since bench #3 (PR #111): `radical` `#404`–`#422` (GXM F16 cutoff, particle bounds cache, Tutorial spikes, per-callback tick dispatch, `PlayableDirector`/`Animator` binding, GXM stencil/discard/cull, particles, scene sprites, UI canvases, post-load dt cap, console save sandbox, `RADICAL_SYSTEM_LANGUAGE`, animation entry pulses, TitleMenu/SaveMenu first-open costs) and `rubinite-radical` `#112`–`#122` (`WaterShader` triangle wave, sprite-quality restore with the larger texture pack, cosmetic particle cuts, audio fixes, Vita forced `Low` quality, SaveMenu warm-up in the TitleMenu load frame). Full commits: `radical` `66c7d37c0064a1ebaf941617fae54fa9013e119e`, `rubinite-radical` `d8cef8ff8b0211da95fbb2bcbf3de5c60fad3e68`. Later merges (`radical#423` entry-time sampling, port `#123`/`#124`) are not in this build.
