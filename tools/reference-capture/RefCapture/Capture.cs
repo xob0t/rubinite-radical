@@ -213,6 +213,11 @@ namespace RefCapture
                 UnityEngine.Object.DontDestroyOnLoad(go);
                 go.hideFlags = HideFlags.HideAndDontSave;
                 go.AddComponent<Driver>();
+                if (Plan.OverlapFrom >= 0)
+                {
+                    try { ExactTrace.PatchOverlap(new Harmony("rubinite.refcap.overlap")); }
+                    catch (Exception e) { Log("overlaplog failed: " + e); }
+                }
                 if (Plan.Pulses != null)
                 {
                     try { PulseWatch.Load(Plan.Pulses, Plan.Out); PulseWatch.Patch(new Harmony("rubinite.refcap.pulses")); }
@@ -225,6 +230,7 @@ namespace RefCapture
             loads.TryGetValue(scene.name, out int count);
             loads[scene.name] = ++count;
             Log("scene loaded '" + scene.name + "' #" + count + " (" + mode + ")");
+            if (Plan.Exact || Plan.SeedScene != null) ExactTrace.SceneLoaded(scene.name, count);
             try { File.AppendAllText(System.IO.Path.Combine(Plan.Out, "scenes.tsv"), frame + "\t" + scene.name + "\t" + count + "\t" + mode + "\n"); }
             catch { }
             Resolve(scene.name + "#" + count, frame);
@@ -418,6 +424,12 @@ namespace RefCapture
                 if (l.Frame >= 0 && f >= l.Frame && l.Key == null) LoadLevel(l);
             foreach (Anchored h in Capture.Plan.Hooks)
                 if (h.Frame >= 0 && f >= h.Frame && h.Line > 0) { Hook(h); h.Line = 0; }
+            if (Capture.Plan.FixedDtAtStart > 0 && !fixedDtSet && Time.frameCount >= 2)
+            {
+                fixedDtSet = true;
+                Time.fixedDeltaTime = Capture.Plan.FixedDtAtStart;
+                Capture.Log("fixeddt: Time.fixedDeltaTime = " + Capture.Plan.FixedDtAtStart.ToString("R", CultureInfo.InvariantCulture) + " at frame " + Time.frameCount);
+            }
             if (god || nearBoss) KeepAlive();
             if (toExit) ToExit();
             if (f != lastFrame && f % 250 == 0) LogExit();
@@ -428,11 +440,16 @@ namespace RefCapture
                 if (!quitting && q.Frame >= 0 && f >= q.Frame) Quit("quit at " + q.Anchor + "+" + q.Offset);
         }
 
-        void FixedUpdate() => PulseWatch.Phase = "fixed";
+        void FixedUpdate()
+        {
+            PulseWatch.Phase = "fixed";
+            if (Capture.Plan.Exact) ExactTrace.Line("fixed");
+        }
 
         // After the Animators (Normal and AnimatePhysics update modes alike) have written this frame's values.
         void LateUpdate()
         {
+            if (Capture.Plan.Exact) ExactTrace.Line("late");
             if (!PulseWatch.On) return;
             PulseWatch.Phase = "late";
             PulseWatch.LateTick();
@@ -555,7 +572,7 @@ namespace RefCapture
 
         // TEST-ONLY fight hooks, the same as RubTrace.BossHp/God in Radical's runs: the level boss's HP set once, and the
         // player's HP back to full under half (god 1) or below full (god 2) while god is on.
-        static bool god, nearBoss, toExit, toExitPlaced;
+        static bool god, nearBoss, toExit, toExitPlaced, fixedDtSet;
         static float godBelow = 0.5f;
 
         static void Hook(Anchored h)
@@ -882,6 +899,7 @@ namespace RefCapture
             for (int i = 0; i < 600 && Volatile.Read(ref writing) > 0; i++) Thread.Sleep(50);  // up to 30 s
             DrainWriteErrors();
             FlushFrameTimes();
+            ExactTrace.Flush();
             Capture.Log("quit: " + why + "; " + taken + " shots");
             var missed = new List<string>();
             foreach (Anchored s in Capture.Plan.Shots) if (s.Frame < 0 || s.Frame > Capture.CurrentFrame()) missed.Add(s.Verb + "@" + s.Anchor + "+" + s.Offset);

@@ -17,6 +17,12 @@
 //                                      wall times (refcap.log `perf` lines)
 //   bosstrace <n>                      diagnostics: every n frames, Ruby and the level boss (refcap.log `bosstrace`
 //                                      lines, the fields of RubTrace's RUB_TRACE)
+//   exact <0|1>                        diagnostics: every FixedUpdate and frame, RubTrace's full-precision RUB_DET line
+//                                      (times, Random probe, Ruby and the boss) to <out>/det.log (ExactTrace.cs)
+//   fixeddt <seconds>                  diagnostics: Time.fixedDeltaTime set in frame 2's Update (Radical:
+//                                      RUBINITE_FIXED_DT_AT_START=<seconds>), so the fixed steps keep one phase
+//   seed <scene> <n>                   diagnostics: UnityEngine.Random.InitState(n) when <scene> first loads (Radical:
+//                                      RUBINITE_SEED_ON_LOAD=<scene>:<n>)
 //   key <anchor> <offset> down|up <KeyCode name>
 //   shot <anchor> <offset> <png path relative to out, no spaces>
 //   quit <anchor> <offset>
@@ -69,6 +75,15 @@ namespace RefCapture
         public int Perf;
         // Diagnostics: every this many frames a `bosstrace` line (0: off).
         public int BossTrace;
+        // Diagnostics: RUB_DET lines every FixedUpdate and frame, to det.log.
+        public bool Exact;
+        // Diagnostics: UnityEngine.Random.InitState(SeedValue) at the first load of SeedScene (null: off).
+        public string SeedScene;
+        public int SeedValue;
+        // Diagnostics: Time.fixedDeltaTime set in frame 2's Update (0: off).
+        public float FixedDtAtStart;
+        // Diagnostics: Collider2D.Overlap(ContactFilter2D, List) calls and results logged to det.log in [from, to].
+        public int OverlapFrom = -1, OverlapTo = -1;
         // Diagnostics: the pulse list PulseWatch watches (clip, path, attribute, start, end, value per line), or null.
         public string Pulses;
 
@@ -98,6 +113,10 @@ namespace RefCapture
                     case "probe": c.Probe.Add(Rest(line)); break;
                     case "perf": c.Perf = Int(t, 1, n); break;
                     case "bosstrace": c.BossTrace = Int(t, 1, n); break;
+                    case "exact": c.Exact = Int(t, 1, n) != 0; break;
+                    case "overlaplog": c.OverlapFrom = Int(t, 1, n); c.OverlapTo = Int(t, 2, n); break;
+                    case "fixeddt": Need(t, 2, n); c.FixedDtAtStart = float.Parse(t[1], CultureInfo.InvariantCulture); break;
+                    case "seed": Need(t, 3, n); c.SeedScene = t[1]; c.SeedValue = Int(t, 2, n); break;
                     case "pulses": c.Pulses = Rest(line); break;
                     case "key":
                         Need(t, 5, n);
