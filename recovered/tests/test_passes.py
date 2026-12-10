@@ -104,6 +104,10 @@ static class PassTestDriver
             if (vlSites != 3) throw new Exception("Expected 3 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
+            int vfaSites = RunPass("VitaFontAtlases(Assembly-CSharp)", mod, VitaFontAtlases.Run);
+            if (vfaSites != 1) throw new Exception("Expected 1 VitaFontAtlases site on Assembly-CSharp, got " + vfaSites);
+            if (RunPass("VitaFontAtlases(Assembly-CSharp, again)", mod, VitaFontAtlases.Run) != 0)
+                throw new Exception("VitaFontAtlases(Assembly-CSharp) not idempotent");
             int vscSites = RunPass("VitaStaticCosmetics(Assembly-CSharp)", mod, VitaStaticCosmetics.Run);
             if (vscSites != 3) throw new Exception("Expected 3 VitaStaticCosmetics sites on Assembly-CSharp, got " + vscSites);
             if (RunPass("VitaStaticCosmetics(Assembly-CSharp, again)", mod, VitaStaticCosmetics.Run) != 0)
@@ -522,6 +526,7 @@ class CecilPassesTest(unittest.TestCase):
                 str(PASSES / "VitaRenderCuts.cs"),
                 str(PASSES / "VitaLowCuts.cs"),
                 str(PASSES / "VitaQuality.cs"),
+                str(PASSES / "VitaFontAtlases.cs"),
                 str(PASSES / "VitaStaticCosmetics.cs"),
                 str(PASSES / "VitaHotScriptCuts.cs"),
                 str(PASSES / "VitaBossScriptCuts.cs"),
