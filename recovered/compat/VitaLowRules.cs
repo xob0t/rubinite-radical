@@ -10,7 +10,7 @@ namespace RubCompat
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
         public const string FlatLightDefaultScene = "NestlingLevel";
-        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts";
+        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -34,6 +34,7 @@ namespace RubCompat
             public bool Aim;
             public bool AimUi;
             public bool MaskCams;
+            public bool Distort;
             public string Light; // game | flat | flat-nestling | off
             public string PartsText;
         }
@@ -154,12 +155,14 @@ namespace RubCompat
                         case "aim-ui": cfg.AimUi = true; break;
                         case "masks":
                         case "shadows": cfg.MaskCams = true; break;
+                        case "distort":
+                        case "static-distort": cfg.Distort = true; break;
                         default: return false;
                     }
                 }
             }
             bool any = cfg.Grass || cfg.Glow || cfg.Ambient || cfg.Particles || cfg.Bursts ||
-                       cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Light != "game";
+                       cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Distort || cfg.Light != "game";
             cfg.PartsText = (!any || text == "game" || text == "off") ? "off" : raw;
             return true;
         }
@@ -482,6 +485,38 @@ namespace RubCompat
         public static bool ShouldRestoreOnRevert(bool trackedDisabledByUs, bool currentlyEnabled, bool activeInHierarchy)
         {
             return trackedDisabledByUs && !currentlyEnabled && activeInHierarchy;
+        }
+
+        // Share of the camera view a sprite must cover before its AllIn1 distortion is dropped ("distort" part).
+        public const float DistortMinViewShare = 0.10f;
+
+        // "distort": an AllIn1SpriteShader sprite with DISTORT_ON that covers at least DistortMinViewShare of the main
+        // camera's view draws without the distortion (one texture fetch instead of two dependent ones per pixel; the
+        // sprite stops wobbling). Large scene overlays only: water layers, dark under-platform blurs, mist and
+        // reflections. Actors, pooled effects, UI, telegraphs and anything a mask camera draws keep their material.
+        public static bool ShouldStaticDistort(
+            string shader,
+            bool distortOn,
+            float boundsArea,
+            float viewArea,
+            string name,
+            string ancestorPath,
+            int layer,
+            bool hasExcludedHierarchy,
+            bool drawnByMainCamera)
+        {
+            if (!distortOn || hasExcludedHierarchy || layer == 5 || !drawnByMainCamera) return false;
+            if (string.IsNullOrEmpty(shader) || !shader.StartsWith("AllIn1SpriteShader/", StringComparison.Ordinal))
+                return false;
+            if (viewArea <= 0f || boundsArea < DistortMinViewShare * viewArea) return false;
+            if (IsTelegraphParticlePath(name, null, ancestorPath)) return false;
+            if (ContainsCI(name, "mask") || ContainsCI(ancestorPath, "mask")) return false;
+            return true;
+        }
+
+        public static bool ShouldRestoreMaterialOnRevert(bool currentIsOurClone)
+        {
+            return currentIsOurClone;
         }
     }
 }

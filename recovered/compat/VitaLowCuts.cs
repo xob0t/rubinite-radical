@@ -8,13 +8,15 @@
 // PC defaults are all OFF (zero hooks, zero tracking, zero runner).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_LOW_PRESET         = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui,particles,bursts); PC: "off"
+//   RUBINITE_LOW_PRESET         = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui,particles,bursts,distort); PC: "off"
 //                                                 Independently switchable parts:
 //                                                   glow, ambient (cosmetic env emitters + undrawable Vita distortion shaders),
 //                                                   particles (decorative allowlist density + NoiseModule off),
 //                                                   bursts / particle-bursts (lighter pooled blood/hit/splash/wake bursts; telegraphs untouched),
 //                                                   light-nestling (flat LUT + LightMask off in NestlingLevel only),
 //                                                   aim-ui (replace AimingEffectCore MaskCamera + AmplifyColor with UICamera overlay),
+//                                                   distort / static-distort (large AllIn1 DISTORT_ON scene overlays draw
+//                                                   without the distortion; VitaLowDistort.cs),
 //                                                   light-flat / lighting-flat / lighting (opt-in global flat LUT + LightMask off),
 //                                                   light-off (opt-in global), ui / ui-fold (opt-in), aim (opt-in full-off),
 //                                                   masks / shadows (opt-in), grass (opt-in),
@@ -22,8 +24,9 @@
 //   RUBINITE_LOW_FLAT           = 0..1            Flat darkness LUT mask share for light-flat (default 0.5)
 //   RUBINITE_LOW_SHARE          = 0.05..1         Particle max/emission multiplier for decorative allowlist (default 0.5)
 //   RUBINITE_LOW_BURST_SHARE    = 0.1..1          Particle max/emission/burst multiplier for pooled burst/wake allowlist (default 0.4)
-//   RUBINITE_LOW_DUMP_GLOW      = 1|0             Log full hierarchy path of every hidden glow renderer (default 0)
+//   RUBINITE_LOW_DUMP_GLOW      = 1|0             Log full hierarchy path of every hidden glow renderer and static-distort swap (default 0)
 //   RUBINITE_LOW_DUMP_PARTICLES = 1|0             Diagnostic: sample active ParticleSystems and log per-system counts (default 0)
+//   RUBINITE_LOW_DUMP_DRAWS     = <frame>,...     Diagnostic: log what covers the main camera's view on those frames (default off)
 //   RUBINITE_COSMETIC_OFF       = 1|0             Park purely cosmetic EyeMoveController / MoveOnWaterFX (opt-in; default 0)
 //   RUBINITE_LOW_AB             = <mode>:<secs>   Optional in-session A-B-B-A toggler (all, low, cosmetic, or part list; default 10s/seg)
 //   RUBINITE_LOW_WARP           = <SceneName>     Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
@@ -348,7 +351,7 @@ namespace RubCompat
                 needPeriodic,
                 s_HasCameraKeepWork,
                 s_PostLateHooked,
-                s_DumpParticles);
+                s_DumpParticles || HasDrawDump);
 
             if (s_Runner != null && s_Runner.enabled != keep)
                 s_Runner.enabled = keep;
@@ -468,6 +471,7 @@ namespace RubCompat
             s_DumpGlow = ParseBool(GetEnv("RUBINITE_LOW_DUMP_GLOW", "RADICAL_GAME_LOW_DUMP_GLOW"), false);
             s_DumpParticles = ParseBool(GetEnv("RUBINITE_LOW_DUMP_PARTICLES", "RADICAL_GAME_LOW_DUMP_PARTICLES"), false);
             s_CosmeticOff = ResolveDefaultCosmeticOff(s_IsVita, GetEnv("RUBINITE_COSMETIC_OFF", "RADICAL_GAME_COSMETIC_OFF"));
+            InitDistortDump();
 
             string presetRaw = ResolveDefaultPreset(s_IsVita, GetEnv("RUBINITE_LOW_PRESET", "RADICAL_GAME_LOW_PRESET"));
             if (!ParsePreset(presetRaw))
@@ -496,7 +500,7 @@ namespace RubCompat
 
             SyncSwitchThrottleFlags(null);
 
-            if (NeedsHook(s_Config, s_AbMode, s_WarpScene, s_DumpParticles))
+            if (NeedsHook(s_Config, s_AbMode, s_WarpScene, s_DumpParticles || HasDrawDump))
                 EnsureHooked();
 
             Debug.Log(
@@ -710,6 +714,7 @@ namespace RubCompat
             }
             for (int i = s_MaskTargets.Count - 1; i >= 0; i--)
                 if (s_MaskTargets[i] == null) s_MaskTargets.RemoveAt(i);
+            PruneDistortSwaps();
             if (s_AimMaskAnim == null)
             {
                 s_AimSrcLeft = null;
@@ -764,7 +769,9 @@ namespace RubCompat
             RelinquishGameReenabled();
             ClearScanState();
 
-            bool needRend = s_Config.Grass || s_Config.Glow || s_MaskTargets.Count > 0;
+            bool needRend = s_Config.Grass || s_Config.Glow || s_Config.Distort || s_MaskTargets.Count > 0;
+            if (s_Config.Distort)
+                PrepareDistortScan();
             bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
             if (!needRend && !needPs)
             {
@@ -957,6 +964,9 @@ namespace RubCompat
                     return;
                 }
             }
+
+            if (s_Config.Distort)
+                TryStaticDistort(r, id, m, shader);
 
             if (s_Config.Glow)
             {
@@ -1662,6 +1672,7 @@ namespace RubCompat
             s_StoppedPsIds.Clear();
 
             s_MaskTargets.Clear();
+            RevertDistort();
             DestroyAimUiOverlay();
             ClearScanState();
             RefreshCameraKeepWork();
@@ -1897,6 +1908,8 @@ namespace RubCompat
 
             if (s_DumpParticles)
                 TickParticleDump(frame);
+            if (HasDrawDump)
+                TickDrawDump(frame);
 
             if (!HasAbOrWarp()) return;
 

@@ -463,6 +463,29 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 *(Fixed-size `1920x1080` `D32_SFloat_S8_UInt` assets not owned by `RenderTextureResizeWithScreen` — such as Fog/Poison scene masks — are scaled and converted by the same scene-load pass; any already-created RT recreated on Vita is immediately cleared via `GL.Clear`.)*
 
+### `distort` on the real PS Vita (PlagueRootLevel, 2026-12-11)
+
+`radical` `5a7b1a8` + `rubinite-radical` `vita/plagueroot-gpu-cuts` on `9d98913`, one VPK (`--precompile-shaders`, 1,116
+GXPs, 0 runtime compiles), `RubFightBench` warp with `routes/bench/PlagueRootLevel.txt`, `RADICAL_FIXED_DT=50`, saves
+sandboxed, separate processes, order A B B A. A is main's preset (`glow,ambient,light-nestling,aim-ui,particles,bursts`),
+B the default with `distort`. GPU ms from a `RADICAL_GPU_PROFILE=gpu` set (it makes the CPU wait for the GPU, so its fps
+are not comparable); fps and frame times from a second set without profiling.
+
+| | A | B | Δ |
+|---|---:|---:|---:|
+| GPU frame ms p50 | 19.47 / 19.48 | 14.59 / 14.57 | **−4.9** |
+| Main Camera scene ms p50 | 15.43 / 15.46 | 10.55 / 10.52 | −4.9 |
+| post-process ms p50 | 4.02 / 4.02 | 4.03 / 4.03 | 0 |
+| fps (`RUB_PERF_SEG`) | 53.35 / 53.57 | 57.34 / 57.21 | **+3.8** |
+| `work_ms` p50 / p90 / p99 | 16.78 / 22.7 / 33.3 | 16.50 / 19.6 / 26.0 | −0.3 / −3.1 / −7.3 |
+| longest frame (load stalls) | 71.6 / 70.1 | 72.7 / 72.7 | ≈ |
+
+With the GPU at 14.6 ms the fight is CPU-bound again (`work_ms` p50 16.5). What is left on the GPU's side: the
+`ShadowInWater`/`ShadowInPlatform` and `PoisonGround` composites (about 2.9 ms each in round 4's per-draw dump), the two
+water `SpriteMask` stencil writes (about 1.8 ms each), and Amplify Color's light mask pass (about 2.8 ms). They show the
+player's and the worm's shadows, the poison hazard, the water region the worm draws in and the level's lighting, so
+they stay; they are plain one- and two-texture full-screen passes, the engine's general full-screen cost.
+
 ## Vita Render cuts (`ShareGrass`)
 
 `recovered/passes/VitaRenderCuts.cs` and `recovered/compat/VitaRenderCuts.cs` port `ShareGrass` from `xob0t/rubinite-vita`'s `Render.cs` (MIT, attributed in `THIRD_PARTY_NOTICES`; `RUBINITE_GRASS_SHARE=static` on Vita, `0` on PC):
@@ -516,6 +539,7 @@ Profiled window on game build 26734516 (`RADICAL_PROFILE_WINDOW=400-1000`, `RADI
   - **`glow` (default on Vita):** hides static decorative `BlendModes/*` / glow sprites (`35`/`40`/`243`); measured a win in all three scenes (`-0.47 ms` Beast, `-1.03 ms` EyesTree, **`-8.12 ms` Nestling**).
   - **`ambient` (default on Vita):** stops decorative ambient dust/cloud/light `ParticleSystem`s (`stopAction == None`, non-fire); measured **`-4.46 ms`** in `EyesTreeLevel`.
   - **`light-nestling` (default on Vita):** applies flat darkness LUT (`0.5`) and disables `LightMaskCamera` **only in `NestlingLevel`** (where it saves **`-3.75 ms`** and `-114` draws), while every other scene keeps the game's real lighting (`LightMaskCamera` + `LightingMap` LUT). Leaving `NestlingLevel` (via `OnSceneUnloaded` / `OnSceneLoaded` / `TitleMenu` revert) immediately restores `AmplifyColor_Dark.MaskTexture`, re-enables `LightMaskCamera`, and clears `VitaSwitchCuts.LowForceLightMaskOff`. `RUBINITE_LOW_PRESET` overrides in both directions (`off` or `glow,ambient` disables Nestling flat lighting; `light-flat` / `glow,ambient,light-flat` enables flat lighting globally).
+  - **`distort` (default on Vita; `recovered/compat/VitaLowDistort.cs`):** an `AllIn1SpriteShader` sprite with `DISTORT_ON` that covers at least 10% of the main camera's view draws without the distortion: the renderer gets a copy of its material with `DISTORT_ON` off (one copy per material). On the Vita GPU the distortion is a second texture fetch plus a dependent read of the sprite texture for every pixel, and these sprites are full-screen water layers and large overlays. The sprites stop wobbling; nothing else changes. Actors, pooled effects, colliders, UI, telegraph/warning names, masks and sprites only a mask camera draws keep their material; leaving for `TitleMenu` puts the originals back. It touches `PlagueRootLevel` (27: the underwater floor, the submerged platform and its darkening, the 14 dark blurs under platforms, pillar bases and lights), `MasterLevel` and `MasterSceneCamp` (15 each: the blood-sea water and waves, the submerged pillars), `QueenLevel` (10 mist covers), `WitchLevel` (3 mist covers), `EndingSea` (6 sky reflections) and `DarkRubyLevel` (1 mist cover); no other fight scene has such a sprite. The stripped materials select the game's own variants without `DISTORT_ON` (`<none>`, `WAVEUV_ON`), so they run `allin1-base` from the pre-compiled cache. `RUBINITE_LOW_DUMP_DRAWS=<frame>,...` logs what covers the main camera's view on those frames (share of the view, renderer, material, shader, keywords, sorting), to find the next full-screen costs.
   - **Opt-in parts (off by default on Vita and PC; code and switches kept):** `particles` (decorative allowlist only; measured `+1.39 ms` in `BeastLevel`), `shadows`/`masks` (water/platform shadow mask cameras & `PoisonGroundMaskCamera` interval 6; within noise), `light-flat`/`lighting-flat`/`lighting` (global flat LUT; breaks `DarkRuby`/`Witch` lighting), `light-off`, `ui`/`ui-fold` (no win; grades HUD), `aim` (no win; removes FocusAiming spotlight), and `grass` (renderer-only; `#91` `ShareGrass` owns grass on Vita).
   - Actors, attacks, hazards/telegraphs, hit FX, HUD, and `TitleMenu` stay untouched; renderers re-enabled by the game are relinquished rather than re-hidden; zero runner or hooks when off.
 - **`RUBINITE_COSMETIC_OFF=0` (opt-in on Vita and PC):** parks purely cosmetic `EyeMoveController` (11 instances in `EyesTreeLevel`) and `MoveOnWaterFX` (14 instances) scripts on first `Update()` after verifying zero `Collider2D`s under the moved transforms. Kept opt-in because real-console measurements showed no gain over noise (`+0.12 / +0.95 / +0.07 ms`).
