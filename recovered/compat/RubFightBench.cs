@@ -5,7 +5,8 @@
 // Completely dormant unless RUBINITE_BENCH_SCENE is set in the environment.
 //
 // Env vars (all TEST-ONLY):
-//   RUBINITE_BENCH_SCENE=<name>              Scene to warp to (e.g. BeastLevel, EyesTreeLevel, NestlingLevel, PlagueRootLevel)
+//   RUBINITE_BENCH_SCENE=<name>              Scene to warp to (e.g. BeastLevel, EyesTreeLevel, CultLevel, DarkRubyLevel;
+//                                            every fight and its walk-in pad script: tools/reference-capture/routes/bench/)
 //   RUBINITE_BENCH_AB=<cut>:<sec>:<cycles>   In-session A-B-B-A segments inside one fight (default: none:30:1)
 //       cuts: none, fixed-step, fps, unitask, locks, all-pr1
 //       cycles=2 -> 4 segments (off, on, on, off); cycles=1 -> 2 segments (off, on) or 1 for "none"
@@ -76,6 +77,7 @@ namespace RubCompat
     public sealed class RubFightBench : MonoBehaviour
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        const float BenchDuelHP = 300f;
         static RubFightBench s_Instance;
 
         string targetScene;
@@ -421,6 +423,14 @@ namespace RubCompat
             if (boss != null && boss.gameObject.activeInHierarchy && !boss.isDead)
             {
                 float hp = boss.HP;
+                // A one-hit duel (DarkRubyLevel: Dark Ruby has 1 HP) would end on the bot's first hit, before the
+                // segment is measured: give such a boss bench HP once, so the floor below keeps the fight going.
+                if (bossStartHP <= 0f && hp > 0f && hp <= 1f)
+                {
+                    boss.HP = BenchDuelHP;
+                    hp = boss.HP;
+                    Debug.Log("RUB_BENCH_FIGHT one-hit boss " + boss.name + ": bench HP " + BenchDuelHP.ToString("F0", Inv));
+                }
                 if (bossStartHP <= 0f && hp > 1f) bossStartHP = hp;
                 if (lastBossHP > 0f && hp < lastBossHP) totalBossDmg += (lastBossHP - hp);
                 if (bossStartHP > 0f && hp < bossStartHP * 0.25f)
