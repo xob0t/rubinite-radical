@@ -506,6 +506,77 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
 
+### Batched bench #4: all 13 scenes (`radical` `66c7d37` + `rubinite-radical` `d8cef8f`, 2026-12-10)
+
+Covers what merged since bench #3 (PR #111): `radical` `#404`–`#422` (GXM F16 cutoff, particle bounds cache, Tutorial spikes, per-callback tick dispatch, `PlayableDirector`/`Animator` binding, GXM stencil/discard/cull, particles, scene sprites, UI canvases, post-load dt cap, console save sandbox, `RADICAL_SYSTEM_LANGUAGE`, animation entry pulses, TitleMenu/SaveMenu first-open costs) and `rubinite-radical` `#112`–`#122` (`WaterShader` triangle wave, sprite-quality restore with the larger texture pack, cosmetic particle cuts, audio fixes, Vita forced `Low` quality, SaveMenu warm-up in the TitleMenu load frame). Full commits: `radical` `66c7d37c0064a1ebaf941617fae54fa9013e119e`, `rubinite-radical` `d8cef8ff8b0211da95fbb2bcbf3de5c60fad3e68`. Later merges (`radical#423` entry-time sampling, port `#123`/`#124`) are not in this build.
+
+Build & runtime config: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, `1,116/1,116` precompiled GXPs in `app0:shader-cache.bin`, `0` runtime shader compiles in every run, `libshacccg.suprx` never loaded, LiveArea injected), slim texture substitution pack from `#113`'s rules (manifest `b4cd7aed`, `1,883` textures, `85.7 MiB` stored; staged data `432507c1`, `556.0 MiB`), shipped Vita defaults, `RADICAL_FIXED_DT=50`, no `RADICAL_LOG_SYNC`, no profiling for scoreboard runs, saves in `run.py`'s sandbox (`RADICAL_TEST_CALLS`), `RADICAL_SYSTEM_LANGUAGE=English` (`run.py`'s default since `radical#419`). Every scene ran twice, one process per run, on the same console; `26` scoreboard runs plus `4` profiled runs and `2` TitleMenu→SaveMenu runs on the second console.
+
+Protocol, as benches #1–#3 ran it:
+- **Bosses and `NamelessChurch`:** `RubFightBench` warp (`RADICAL_GAME_BENCH_SCENE`, `RADICAL_GAME_BENCH_AB=none:15:1`, `RADICAL_GAME_BENCH_WARMUP=3`, `RADICAL_GAME_BENCH_QUIT=1`), `RubTrace.Install(15)` at frame 2 through the test calls, and a walk-in pad script for the four arenas whose fight starts at a trigger: `PlagueRootLevel` (stick right f110–450), `MasterLevel` (up from f110 to f1100, left `0.4` f110–180), `QueenLevel` (up f110–650), `GhostLevel` (right f110–2010, up/down `0.6` every 500 frames). The window is the `RUB_PERF_SEG` segment (`frames=LO-HI`) and wall fps is its `Stopwatch` fps.
+- **`TutorialLevel` and `Map`:** `VitaQuality` warp (`RADICAL_GAME_QUALITY_BENCH=1`, `RADICAL_GAME_WARP_SCENE`), 2,200 frames, window `f1600–2199`, a 26-event traversal pad script (Cross every 60 frames f1000–1485, then right f1560–1670, R1 f1700–1765, left f1820–1920, right f1960–2100). **`TitleMenu`:** 1,200 frames, window `f750–1199`, no input. Wall fps for these three is `1000 / mean(work_ms + host_ms)`.
+- `work_ms` p50/p90/p99 are over both runs' window frames without the stall frames (`> 50 ms`); `>16.7 ms` and `>33 ms` count every window frame; the stall column's maximum is the longest window frame.
+
+#### All 13 scenes (ranked slowest → fastest)
+
+| Scene | Active window (2 runs) | Wall fps (r1 / r2) | Δ vs bench #3 (fps / p50 / p99) | `work_ms` p50 / p90 / p99 | `>16.7 ms` | `>33 ms` | Stalls `>50 ms` (r1 / r2, max) | Peak C / CDRAM / LPDDR (MiB) | Draws p50 | `gpu_wait` p50 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `PlagueRootLevel` | `f501–1222` (`n=722`), `f501–1212` (`n=712`) | **47.69** (48.04 / 47.33) | +8.50 / -4.5 / -9.1 ms | **19.6** / 24.9 / 35.7 | 88.9% | 2.4% | 2 / 5 (99 ms) | 83.6 / 34.7 / 11.6 | 58 | 0.03 |
+| `EyesTreeLevel` | `f236–1032` (`n=797`), `f235–1025` (`n=791`) | **52.83** (53.06 / 52.60) | +4.23 / -1.8 / -8.6 ms | **17.4** / 22.8 / 31.9 | 60.8% | 1.3% | 5 / 5 (113 ms) | 61.9 / 48.9 / 11.5 | 90 | 0.03 |
+| `NestlingLevel` | `f311–1161` (`n=851`), `f310–1167` (`n=858`) | **56.85** (56.57 / 57.13) | +0.56 / -0.2 / -0.4 ms | **16.5** / 21.1 / 26.4 | 43.2% | 0.1% | 0 / 0 (35 ms) | 56.6 / 44.1 / 10.5 | 51 | 0.04 |
+| `MasterLevel` | `f1356–2230` (`n=875`), `f1356–2239` (`n=884`) | **58.53** (58.21 / 58.86) | -0.08 / +0.1 / +1.1 ms | **16.5** / 17.0 / 30.5 | 16.4% | 0.9% | 4 / 1 (91 ms) | 59.9 / 65.7 / 16.4 | 45 | 7.24 |
+| `BeastLevel` | `f235–1125` (`n=891`), `f236–1122` (`n=887`) | **59.14** (59.28 / 59.01) | +0.73 / +0.0 / -2.0 ms | **16.4** / 17.6 / 23.6 | 27.2% | 0.3% | 2 / 3 (67 ms) | 56.0 / 53.6 / 10.5 | 63.5 | 4.12 |
+| `GhostLevel` | `f1237–2131` (`n=895`), `f1237–2131` (`n=895`) | **59.57** (59.60 / 59.54) | +0.60 / +0.0 / -2.9 ms | **16.4** / 17.3 / 20.8 | 25.3% | 0.3% | 1 / 3 (65 ms) | 69.8 / 54.2 / 10.5 | 49 | 5.79 |
+| `GuardianLevel` | `f235–1130` (`n=896`), `f233–1127` (`n=895`) | **59.61** (59.62 / 59.59) | +0.82 / +0.0 / -0.5 ms | **16.4** / 18.5 / 23.9 | 27.8% | 0.0% | 0 / 0 (31 ms) | 63.0 / 46.8 / 10.5 | 54.5 | 5.04 |
+| `WitchLevel` | `f314–1211` (`n=898`), `f316–1210` (`n=895`) | **59.64** (59.74 / 59.55) | +1.03 / +0.0 / -1.9 ms | **16.4** / 18.5 / 23.0 | 31.8% | 0.0% | 0 / 0 (31 ms) | 61.9 / 61.5 / 10.5 | 73.5 | 2.72 |
+| `QueenLevel` | `f920–1820` (`n=901`), `f920–1819` (`n=900`) | **59.91** (59.94 / 59.88) | +0.57 / +0.1 / -6.0 ms | **16.5** / 17.0 / 18.4 | 15.7% | 0.1% | 0 / 0 (36 ms) | 53.7 / 53.8 / 10.5 | 41.75 | 7.56 |
+| `NamelessChurch` | `f301–1201` (`n=901`), `f305–1205` (`n=901`) | **59.94** (59.94 / 59.94) | +0.00 / +0.1 / +0.1 ms | **16.5** / 16.6 / 17.1 | 4.9% | 0.0% | 0 / 0 (19 ms) | 60.0 / 36.8 / 10.5 | 71 | 6.18 |
+| `TutorialLevel` | `f1600–2199` (`n=600`), `f1600–2199` (`n=600`) | **60.47** (60.47 / 60.48) | +9.19 / +0.0 / -15.9 ms | **16.5** / 16.5 / 17.3 | 2.0% | 0.2% | 0 / 0 (35 ms) | 49.0 / 42.2 / 12.4 | 67 | 10.52 |
+| `TitleMenu` | `f750–1199` (`n=450`), `f750–1199` (`n=450`) | **60.52** (60.52 / 60.52) | -0.09 / +0.0 / +0.0 ms | **16.5** / 16.5 / 16.6 | 0.0% | 0.0% | 0 / 0 (17 ms) | 46.8 / 38.7 / 10.3 | 35 | 13.28 |
+| `Map` | `f1600–2199` (`n=600`), `f1600–2199` (`n=600`) | **60.54** (60.54 / 60.54) | +1.77 / +0.0 / -0.1 ms | **16.5** / 16.6 / 16.6 | 0.4% | 0.0% | 0 / 0 (17 ms) | 49.0 / 39.4 / 10.5 | 28 | 12.80 |
+
+*Notes:*
+- **No regressions:** no scene lost more than `0.1 fps` or gained more than `1.1 ms` of p99 against bench #3 (`MasterLevel` `58.61 → 58.53 fps`, p99 `29.4 → 30.5 ms`, within run-to-run spread: `58.21` / `58.86`). **11 of 13 scenes now run at `>= 56.8 fps`, 10 at `>= 58.5 fps`.**
+- **Biggest gains:** `PlagueRootLevel` **`39.19 → 47.69 fps`** (p50 `24.1 → 19.6 ms`, `>33 ms` frames `5.4% → 2.4%`), `TutorialLevel` **`51.28 → 60.47 fps`** (`>33 ms` frames `17.0% → 0.2%`, `gpu_wait` p50 now `10.5 ms`: the `WaterShader` rewrite (`#112`) took it off the GPU limit), `EyesTreeLevel` **`48.60 → 52.83 fps`** (p99 `40.5 → 31.9 ms`). `Map` reaches 60 fps with no stall in the window (bench #3's single `363 ms` `f1924` frame is gone).
+- **Texture memory after `#113` (sprite-quality restore):** `0.0 MiB` LPDDR texture spill in all 32 runs, peak LPDDR unchanged (`10.5 MiB`; `16.4` in `MasterLevel`, `12.4` in `TutorialLevel`). Peak CDRAM rose where the preserved sheets live: `BeastLevel` `40.8 → 53.6 MiB`, `NestlingLevel` `35.1 → 44.1`, `Map` `30.2 → 39.4`, `TitleMenu` `33.7 → 38.7`, `TutorialLevel` `37.3 → 42.2`, `GuardianLevel` `43.4 → 46.8`; `MasterLevel` stays the highest at `65.7 MiB` (`64.5` before) with `10 MiB` of kernel CDRAM still free at its lowest; every other arena keeps `>= 26 MiB` free. Kernel user memory free stays `>= 108 MiB`.
+- **Caveat for `TutorialLevel`, `Map` and `TitleMenu`:** bench #3's runs left no record of their pad script. The 26-event traversal script above is the one a later `TutorialLevel` run with the same 2,200 frames and window used (port `#117`'s A/B), so these three rows compare closely but not exactly with bench #3's. The boss and church rows use the exact settings recovered from bench-era console logs.
+- **GC:** `gc_stop_max` `0.00 ms` in every window except `PlagueRootLevel` (`2.7 ms`, both runs). Exceptions: the known benign `ObjectPooler.Start` NRE at `f11` of the warp (plus the `DataSaver` missing-first-save message on a fresh sandbox); none in the fights.
+
+#### TitleMenu load and the first SaveMenu open (`radical#421` + port `#122`)
+
+Two runs on the second console, empty sandbox, Cross on the title at f1000 (opens the save menu), unprofiled:
+
+| | run 1 | run 2 | before `#421`/`#122` (same console type, 12-09) |
+|---|---:|---:|---:|
+| SceneTransition frame before the TitleMenu (`f682`) | `1,841 ms` | `1,848 ms` | `2,009–2,017 ms` |
+| TitleMenu load frame (`f683`, scene + texture prewarm `3.54 s` + Resources preload `1.42–1.48 s` + SaveMenu warm-up) | `10,817 ms` | `10,814 ms` | `7,801–8,922 ms` |
+| First frame after the load (`f684`) | `51.5 ms` | `52.3 ms` | `300–2,109 ms` |
+| Whole load (`f682–684`) | `12.71 s` | `12.71 s` | `10.1–13.0 s` |
+| First SaveMenu open (Cross at f1000) | one `82.9 ms` frame (`f1016`) | one `83.6 ms` frame | `175 + 78 ms` (`#421`'s before) |
+
+The first SaveMenu open is now one frame of `83 ms` with empty slots (`#421` measured `52 ms` on its console), and nothing after the TitleMenu appears takes longer than `52 ms`. The load frame is `~2–3 s` longer, as `#421` expected: the hitch moved behind the transition.
+
+#### Top self-time zones on the 3 slowest scenes (`RADICAL_PROFILE=1`, `RADICAL_PROFILE_SLOW_MS=22`, 1 run each on the second console, slow frames `≤100 ms` in the window, summed from each slow frame's breakdown)
+
+| Rank | `PlagueRootLevel` (`f501–1011`, `n=174`, avg `30.5 ms`, `34.0 fps` prof) | `EyesTreeLevel` (`f201–816`, `n=119`, avg `29.6 ms`, `41.0 fps` prof) | `NestlingLevel` (`f288–1028`, `n=127`, avg `26.1 ms`, `49.3 fps` prof) |
+|---:|---|---|---|
+| 1 | `render: scene_sprites` — **1.56 ms/f** (`4.7` c/f) | `physics2d: b2World::Step` — **3.21 ms/f** (`0.7` c/f) | `render: scene_sprites` — **2.44 ms/f** (`3.3` c/f) |
+| 2 | `anim: animators` — **1.53 ms/f** (`2.07` tot) | `render: scene_sprites` — **2.92 ms/f** (`5.6` c/f) | `render: cull_and_sort` — **2.30 ms/f** (`2.0` c/f) |
+| 3 | `render: prepare_canvases` — **1.16 ms/f** (`1.95` tot) | `render: cull_and_sort` — **2.26 ms/f** (`2.6` c/f) | `anim: animators` — **2.10 ms/f** (`2.18` tot) |
+| 4 | `render: overlay_canvases` — **1.13 ms/f** | `render: overlay_canvases` — **1.16 ms/f** (`1.37` tot) | `render: prepare_canvases` — **1.54 ms/f** (`2.63` tot) |
+| 5 | `physics2d: fixed_update` — **1.02 ms/f** (`8.89` tot) | `anim: animators` — **1.04 ms/f** (`1.70` tot) | `render: overlay_canvases` — **1.24 ms/f** |
+| 6 | `physics2d: sync (pose)` — **1.02 ms/f** | `player: render` — **0.88 ms/f** (`9.47` tot) | `player: render` — **0.56 ms/f** (`10.14` tot) |
+| 7 | `physics2d: b2World::Step` — **0.93 ms/f** | `io: read` — **0.84 ms/f** (`0.1` c/f) | `player: audio frame end` — **0.49 ms/f** |
+| 8 | `script: PostProcessLayer.LateUpdate` — **0.91 ms/f** | `script: PostProcessLayer.LateUpdate` — **0.68 ms/f** | `script: InControlManager.Update` — **0.47 ms/f** (`0.55` tot) |
+| 9 | `script: FrameCallbackHub/Runner.LateUpdate` — **0.86 ms/f** (`1.45` tot) | `render: scene_particles` — **0.57 ms/f** (`1.9` c/f) | `script: TextAutoSetRectSize.LateUpdate` — **0.38 ms/f** |
+| 10 | `io: read` — **0.79 ms/f** (`0.1` c/f) | `script: FocusItem.Update` — **0.56 ms/f** (`1.16` tot, `4.8` c/f) | `physics2d: b2World::Step` — **0.34 ms/f** |
+
+#### Biggest remaining costs per slow scene (`<58 fps`)
+
+- **`PlagueRootLevel` (47.69 fps, `19.6 ms` p50, CPU-bound, `gpu_wait` `0.03 ms`):** `~3 ms` p50 above 60 fps, spread over CPU rendering (`scene_sprites` + `prepare_canvases` + `overlay_canvases` + `cull_and_sort` `~4.6 ms/f`), physics (`fixed_update` `8.89 ms/f` total: `sync (pose)` `1.02`, `b2World::Step` `0.93`, `trigger_pairs` `0.56`), `anim: animators` (`1.53`), and the game's `PostProcessLayer.LateUpdate` (`0.91`) and `FrameCallbackHub/Runner.LateUpdate` (`1.45` tot). `render: scene_particles` (bench #3's #1, `1.65 ms/f`) is out of the top 10 after `#114`'s cuts.
+- **`EyesTreeLevel` (52.83 fps, `17.4 ms` p50, CPU-bound):** `physics2d: b2World::Step` is now the top zone (**`3.21 ms/f`**, `0.7` calls per slow frame: the Box2D step itself, on the frames that run a fixed step), ahead of `scene_sprites` (`2.92`) and `cull_and_sort` (`2.26`). `io: read` (`0.84 ms/f`, lazy reads mid-fight) is back in the top 10.
+- **`NestlingLevel` (56.85 fps, `16.5 ms` p50, p90 `21.1 ms`):** CPU rendering (`scene_sprites` `2.44`, `cull_and_sort` `2.30`, canvases `2.78 ms/f`) and `anim: animators` (`2.10 ms/f`).
+
 ### Batched bench #3: all 13 scenes (`radical` `0a0cfb6` + `rubinite-radical` `8dcad78`, 2026-12-09)
 
 Covers the merged batch since bench #2 (PR #108): `radical` `#390`–`#397`, `#400`–`#405` (static sprite batch caching & 20B verts, `dn2cpp` metadata indexing, trail/line strip batching, DontDestroyOnLoad prewarm, incremental `trigger_pairs`, `Animator` hot/cold slots & bind cache/same-pose fast path, solid-contact/far-origin physics fixes, tilemap secondary-texture batching, GXM direct uniform packing & state fast paths, `cull_and_sort` optimization, F16 subnormal rounding, particle bounds invalidation) and `rubinite-radical` `#106` (`VitaArenaScriptCuts`), `#107` (`aim-ui` Focus corridor on `UICamera`), `#109` (`LightMask` throttle during smooth panning), `#110` (analytic in-camera PostProcess vignette quad). Full commits: `radical` `0a0cfb61f59ea30ef00b06e9ae71ab20284fd643`, `rubinite-radical` `8dcad78cdd9dc8ee8c7f29be4e9335348250af3e`.
