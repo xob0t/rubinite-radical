@@ -198,6 +198,7 @@ SCHEMAS = ("6000.3.23f1",)
 LEFT_OUT = ("Managed", "Plugins")
 FMOD_EVENTS_NAME = "StreamingAssets/FmodData/events.json"
 SPRITE_SKINS_NAME = "StreamingAssets/RubSpriteSkin/skins.tsv"  # the SpriteSkin stand-in's skins (compat/spriteskin)
+FIRST_USE_NAME = "radical-first-use.txt"  # Radical's first-use list (its docs/first-use.md; tools/first_use_list.py)
 VIDEO_STILLS_NAME = "StreamingAssets/RubVideo"  # the VideoPlayer stand-in's table and stills (compat/RubVideo.cs)
 KEEP = 2
 LOCK_NAME = "stage-rubinite"  # the port's staging lock, <root>/radical/locks/<LOCK_NAME>.lock (vita_emu.sh --stage-lock)
@@ -620,6 +621,17 @@ def sprite_skins(given):
     return [(table.resolve(strict=True), SPRITE_SKINS_NAME)]
 
 
+def first_use_list(given):
+    """(file, name in the data) for Radical's first-use list: `given`, else recovered/first-use.txt (tools/first_use_list.py
+    makes it from the routes); empty, with a note, when there is none (each scene's first uses then load when the game
+    asks, on a visible frame)."""
+    table = Path(given) if given else REPO / "recovered" / "first-use.txt"
+    if not table.is_file():
+        print(f"no first-use list at {table} (tools/first_use_list.py makes it): first uses load on visible frames")
+        return []
+    return [(table.resolve(strict=True), FIRST_USE_NAME)]
+
+
 def video_stills(given):
     """(file, name in the data) for the VideoPlayer stand-in's table and stills: `given`, else work/video (made by
     recovered/build.py's package stage); empty, with a note, when there is no table (the players then have no clip
@@ -1023,6 +1035,8 @@ def main(argv=None):
                     help="an FMOD events table to send (default: made now from the install's banks, into "
                          "work/fmod/events.json)")
     ap.add_argument("--sprite-skins", help="the SpriteSkin stand-in's skins.tsv (default: work/spriteskin, from the build)")
+    ap.add_argument("--first-use", help="Radical's first-use list (default: recovered/first-use.txt, from "
+                                        "tools/first_use_list.py)")
     ap.add_argument("--video-stills", help="the VideoPlayer stand-in's table and stills folder (default: work/video, from the "
                                            "build)")
     ap.add_argument("--texture-pack", type=Path, default=TEXTURE_PACK,
@@ -1069,6 +1083,12 @@ def main(argv=None):
         files.extend(skins)
         if skins:
             print(f"sprite skins: {skins[0][0]} ({skins[0][0].stat().st_size / 1024:.0f} KiB)")
+        first_use = first_use_list(a.first_use)
+        if any(n == FIRST_USE_NAME for _, n in files):
+            sys.exit(f"the game's data already has {FIRST_USE_NAME}")
+        files.extend(first_use)
+        if first_use:
+            print(f"first-use list: {first_use[0][0]} ({first_use[0][0].stat().st_size / 1024:.0f} KiB)")
         stills = video_stills(a.video_stills)
         if any(n.startswith(VIDEO_STILLS_NAME + "/") for _, n in files):
             sys.exit(f"the game's data already has {VIDEO_STILLS_NAME}")
