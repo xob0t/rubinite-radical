@@ -583,6 +583,18 @@ One profiled run per fight on one console (`RubFightBench` warp, `RADICAL_FIXED_
 | `WitchLevel` | f329-1164 | 0 | 0.0 | 43.9 | 20.7 | 24.9 / 16.7 | 0 | 16.4 / 20.4 |
 | `QueenLevel` | f916-1750 | 0 | 0.0 | 41.0 | 18.4 | 30.2 / 16.7 | 0 | 16.4 / 18.1 |
 
+The five arenas #137 added, the same way (VPK on port `9d98913`, one run each, 0 shaders compiled at run time; the 1% low column gives `frame_ms` / on screen):
+
+| Fight | Window | Dropped frames | Dropped / min | 1% low (fps) | `frame_ms` p99 | Longest frame (`frame_ms` / on screen, ms) | Frames > 33 ms | `work_ms` p50 / p99 |
+|---|---|---:|---:|---:|---:|---|---:|---|
+| `DarkRubyLevel` | f2739-3563 | 75 | 299.7 | 22.4 / 26.6 | 33.6 | 85.1 / 50.0 | 48 | 16.4 / 33.3 |
+| `GuardianLevel2` | f231-1042 | 27 | 116.2 | 20.7 / 20.8 | 28.2 | 150.1 / 133.5 | 4 | 16.4 / 26.4 |
+| `PlagueLevel` | f239-1062 | 6 | 26.1 | 30.7 / 34.2 | 21.0 | 93.5 / 83.4 | 1 | 16.4 / 20.8 |
+| `Witch_FirstRunLevel` | f257-1087 | 3 | 13.0 | 35.4 / 43.6 | 20.5 | 48.2 / 50.0 | 2 | 16.4 / 20.1 |
+| `CultLevel` | f805-1704 | 1 | 4.0 | 36.5 / 53.9 | 18.4 | 47.6 / 33.4 | 3 | 16.4 / 18.0 |
+
+DarkRuby is GPU-bound: 65 of its 72 spikes are present waits. The other four arenas' worst frames are first draws: `render: scene_sprites` 124 ms self with 3 ms of reads (GuardianLevel2 f383), 40 ms plus `scene_particles` 18 ms and 18 ms of reads (PlagueLevel f1003), and 34 ms plus 14 ms of reads (DarkRuby f2860). Each is a texture's texels decoded and uploaded on its first draw. Smaller ones: `SwitchLightMaskCameraThrottle.LateUpdate` 34 ms once (Witch_FirstRunLevel f416).
+
 Beast, Witch and Queen showed no dropped frame in their windows and Guardian one: their slowest frames (up to 31 ms of `frame_ms`) were absorbed by the display queue's two frames. Their 1% low of 41–45 fps comes from that `frame_ms` jitter, and the screen didn't show it. The stutter is in PlagueRoot (GPU-bound: most of its 124 repeats follow frames that waited for the display queue), EyesTree, Master and Ghost.
 
 Spike classes over all nine runs (`tools/spikes.py --ms 33`: frames over 33 ms of work, plus the frame behind each missed vblank; time over each run's median frame):
@@ -601,7 +613,20 @@ Spike classes over all nine runs (`tools/spikes.py --ms 33`: frames over 33 ms o
 
 One mid-fight GXM CDRAM block (16 MiB, 26.5 ms to allocate and map) landed in Master f2370; the other fights' blocks came during their loads.
 
-**The first-use list has no textures.** `recovered/first-use.txt` for build 27284952 was traced on a Linux VM with the null renderer, which draws nothing and so never reads texels: all 13840 lines are objects, and every texture a fight first draws in play is read and decoded on a visible frame. That covers the hit-stop overlay (`BreakFrame_Distortion_ 1`, read at Ghost f4219 on PC), the effects behind the `render` spikes and the video stills. Retracing on Windows lists them again.
+**The first-use list has no textures.** `recovered/first-use.txt` for build 27284952 was traced on a Linux VM with the null renderer, which draws nothing and so never reads texels: all 13840 lines are objects, and every texture a fight first draws in play is read and decoded on a visible frame. That covers the hit-stop overlay (`BreakFrame_Distortion_ 1`, read at Ghost f4219 on PC), the effects behind the `render` spikes and the video stills. Retracing on Windows lists them again (#139).
+
+A/Bs on the console (one VPK, one process per run, A B B A):
+- **The retraced list** (`GhostLevel`; A = the staged list, B = `RADICAL_FIRST_USE=` #139's):
+  - The load reads 141 textures' texels ahead (37 in the scene's list).
+  - The load's stall frame drops from 7018 / 6807 ms to 6337 / 6356 ms.
+  - The first-draw spikes after the load drop: f825 from 111 / 92 to 47 / 45 ms, f1066 from 169 / 182 to 155 / 156 ms, and f1090's 43 ms goes away.
+  - The C heap peak rises from 77.3 / 75.8 to 78.8 / 80.8 MiB. Kernel free memory is the same (108 MiB user, 26 MiB CDRAM).
+  - The fight window has 1 dropped frame in all four runs.
+- **The hit-stop step debt** (`EyesTreeLevel`; A = `RADICAL_GAME_STEP_DEBT=game`, B = `absorb`, the Vita's default in `vita/hitstop-step-debt`):
+  - A's hit-stop frame runs 15 FixedUpdate steps in 42.2 / 41.7 ms.
+  - In B no frame has more than one step, and that frame takes 18–22 ms.
+  - The display repeats around it drop from 4 to 2.
+  - The window's dropped frames (44, 47 vs 48, 46) are the fight's frame rate, not this.
 
 ### Batched bench #4: all 13 scenes (`radical` `66c7d37` + `rubinite-radical` `d8cef8f`, 2026-12-10)
 
