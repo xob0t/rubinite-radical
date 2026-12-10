@@ -344,9 +344,11 @@ namespace UnityEngine.Rendering.PostProcessing
         // PPv2 cycles through the 64 blue-noise textures of its resources. Those aren't loaded here (the layer's
         // m_Resources isn't read), so the noise is the replacement's own: one 64x64 Alpha8 texture of uniform values
         // from a fixed hash, which the game's shader shapes into the same triangular +-1/255 spread. Each render
-        // takes two Random.value for the offset, as PPv2's does, so the game's random sequence advances as in the
-        // real game.
+        // takes two values for the offset from the dithering's own System.Random(1234), as the game's PPv2 does
+        // (Dithering.m_Random): UnityEngine.Random is the game's, and drawing from it every frame would change every
+        // random choice the game makes (a boss's attacks).
         static Texture2D s_Noise;
+        static readonly System.Random s_DitherRandom = new System.Random(1234);
 
         static Texture2D Noise()
         {
@@ -373,8 +375,8 @@ namespace UnityEngine.Rendering.PostProcessing
         internal static void SetupDithering(Material m, int width, int height)
         {
             Texture2D noise = Noise();
-            float x = UnityEngine.Random.value;
-            float y = UnityEngine.Random.value;
+            float x = (float)s_DitherRandom.NextDouble();
+            float y = (float)s_DitherRandom.NextDouble();
             m.EnableKeyword("FINALPASS");
             m.SetTexture("_DitheringTex", noise);
             m.SetVector("_Dithering_Coords", new Vector4((float)width / noise.width, (float)height / noise.height, x, y));
