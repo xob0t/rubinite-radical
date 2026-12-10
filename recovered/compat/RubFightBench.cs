@@ -98,6 +98,23 @@ namespace RubCompat
         string lastScene = "";
         bool sensorWarped;
 
+        // Arenas whose fight starts at a trigger the player walks into: a left-stick path, each step (stick x, stick y,
+        // game seconds), played from the first frame the player can move and paused while a cutscene plays, until the
+        // level boss is active. It counts game time, not frames or the wall clock, so it walks the same on PC and the
+        // Vita however fast the bench's Cross presses page the opening dialogue. (PlagueRootLevel, MasterLevel,
+        // QueenLevel and GhostLevel walk in from their pad scripts instead, as benches #1-#4 did.)
+        static readonly Dictionary<string, Vector3[]> WalkIns = new Dictionary<string, Vector3[]>
+        {
+            // North-east from the camp's west edge into PritestAppearOpeningCutScene.
+            { "CultLevel", new[] { new Vector3(0.71f, 0.71f, 12f), new Vector3(1f, 0f, 8f) } },
+            // West off the first platform, north up the path, then east and south-east into DarkRubyFirstAppearCutscene.
+            { "DarkRubyLevel", new[] { new Vector3(-1f, 0f, 2f), new Vector3(0f, 1f, 12f), new Vector3(1f, 0f, 2f),
+                                       new Vector3(0.71f, -0.71f, 6f) } },
+        };
+        int walkStep;
+        float walkStepTime;
+        bool walkLogged;
+
         // Fight state
         readonly System.Random rng = new System.Random(1);
         float bossStartHP;
@@ -453,6 +470,29 @@ namespace RubCompat
                         nextSkip = (float)nowSec + 0.5f;
                         pad.Cross = true;
                     }
+                }
+                lastTimeScale = Time.timeScale;
+                return;
+            }
+
+            // Walk into the arena's trigger first, where the scene has a walk-in path.
+            Vector3[] walk;
+            if (player != null && pad != null && (boss == null || !boss.gameObject.activeInHierarchy) &&
+                WalkIns.TryGetValue(targetScene, out walk) && walkStep < walk.Length)
+            {
+                if (!walkLogged)
+                {
+                    walkLogged = true;
+                    Debug.Log("RUB_BENCH_FIGHT walk-in starts at f=" + Time.frameCount + " from " + player.transform.position.ToString("F2"));
+                }
+                pad.StickL = new Vector2(walk[walkStep].x, walk[walkStep].y);
+                walkStepTime += Time.deltaTime;
+                if (walkStepTime >= walk[walkStep].z)
+                {
+                    walkStep++;
+                    walkStepTime = 0f;
+                    Debug.Log("RUB_BENCH_FIGHT walk-in step " + walkStep + "/" + walk.Length + " done at f=" + Time.frameCount +
+                              " at " + player.transform.position.ToString("F2"));
                 }
                 lastTimeScale = Time.timeScale;
                 return;
