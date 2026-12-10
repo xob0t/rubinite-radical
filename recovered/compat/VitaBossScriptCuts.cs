@@ -149,7 +149,7 @@ namespace RubCompat
 
         static bool TryGetMainCam(out Camera cam, out Transform tr)
         {
-            int f = Time.frameCount;
+            int f = FrameClock.Count;
             if (s_MainCamFrame != f)
             {
                 s_MainCamFrame = f;
@@ -172,7 +172,7 @@ namespace RubCompat
 
         static Vector3 GetPlayerPosCached(PlayerCore player)
         {
-            int f = Time.frameCount;
+            int f = FrameClock.Count;
             if (s_PlayerPosFrame != f || !ReferenceEquals(player, s_CachedPlayer) || ReferenceEquals(s_CachedPlayerTr, null))
             {
                 s_PlayerPosFrame = f;
@@ -693,7 +693,7 @@ namespace RubCompat
 
         static void GetEyeTargetAndDt(Transform target, out Vector3 pos, out float dt)
         {
-            int f = Time.frameCount;
+            int f = FrameClock.Count;
             if (s_EyeTargetFrame != f)
             {
                 s_EyeTargetFrame = f;
@@ -1038,7 +1038,7 @@ namespace RubCompat
             ref bool hasCachedRenderScale,
             ref object cacheObj)
         {
-            int f = Time.frameCount;
+            int f = FrameClock.Count;
             if (s_RtFrame != f)
             {
                 s_RtFrame = f;

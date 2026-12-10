@@ -317,7 +317,7 @@ namespace RubCompat
         static void RefreshCameraKeepWork()
         {
             s_HasCameraKeepWork = s_OffCameras.Count > 0 || s_UiFolds.Count > 0 || s_PoisonCameras.Count > 0;
-            if (s_HasCameraKeepWork && !s_PostLateTried && Time.frameCount >= 5)
+            if (s_HasCameraKeepWork && !s_PostLateTried && FrameClock.Count >= 5)
                 EnsurePostLateHook();
         }
 
@@ -333,7 +333,7 @@ namespace RubCompat
             if (needPeriodic)
             {
                 if (s_NextCameraCheckFrame == int.MaxValue)
-                    s_NextCameraCheckFrame = Time.frameCount + CameraRecheckEvery;
+                    s_NextCameraCheckFrame = FrameClock.Count + CameraRecheckEvery;
             }
             else
             {
@@ -435,7 +435,7 @@ namespace RubCompat
                 " maskTex=" + lutName +
                 " flatLut=" + flatLut +
                 " switchOff=" + (VitaSwitchCuts.LowForceLightMaskOff ? "1" : "0") +
-                " frame=" + Time.frameCount);
+                " frame=" + FrameClock.Count);
         }
 
         static void EnsureHooked()
@@ -542,7 +542,7 @@ namespace RubCompat
 
         static void ScheduleLoadScan()
         {
-            s_ScanPendingFrame = Time.frameCount + 5;
+            s_ScanPendingFrame = FrameClock.Count + 5;
             s_NextCameraCheckFrame = int.MaxValue;
         }
 
@@ -799,7 +799,7 @@ namespace RubCompat
                 " stopPs=" + s_StoppedPs.Count +
                 " ms=" + ms.ToString("0.00", inv) +
                 " frames=" + frames +
-                " frame=" + Time.frameCount);
+                " frame=" + FrameClock.Count);
             LogLightState(s_ScanScene);
         }
 
@@ -1549,7 +1549,7 @@ namespace RubCompat
             }
             if (s_PoisonCameras.Count > 0)
             {
-                bool drawPoison = (Time.frameCount % PoisonEvery) == 0;
+                bool drawPoison = (FrameClock.Count % PoisonEvery) == 0;
                 for (int i = s_PoisonCameras.Count - 1; i >= 0; i--)
                 {
                     TrackedCamera tc = s_PoisonCameras[i];
@@ -1813,7 +1813,7 @@ namespace RubCompat
                 " samples=" + s_DumpSampleCount +
                 " unique=" + list.Count +
                 " avg_total_p=" + totalAvg.ToString("0.0", inv) +
-                " frame=" + Time.frameCount);
+                " frame=" + FrameClock.Count);
             int limit = list.Count < 50 ? list.Count : 50;
             for (int i = 0; i < limit; i++)
             {
@@ -1858,7 +1858,8 @@ namespace RubCompat
 
         static void TickUpdate()
         {
-            int frame = Time.frameCount;
+            FrameClock.Check();
+            int frame = FrameClock.Count;
             if (s_HasCameraKeepWork && !s_PostLateTried && frame >= 5)
             {
                 EnsurePostLateHook();

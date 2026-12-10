@@ -45,7 +45,7 @@ namespace RubCompat
         static bool s_IsVita;
         static bool s_AppPlaying;
 
-        // Shared per-frame Time cache (sampled at most once per Time.frameCount).
+        // Shared per-frame Time cache (sampled at most once per FrameClock.Count).
         static int s_TimeFrame = -1;
         static float s_TimeNow;
         static float s_DeltaTime;
@@ -170,7 +170,7 @@ namespace RubCompat
 
         static void RefreshTime()
         {
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             if (frame == s_TimeFrame) return;
             s_TimeFrame = frame;
             s_TimeNow = Time.time;
@@ -180,7 +180,7 @@ namespace RubCompat
 
         static Camera GetMainCamera(out Transform camTr)
         {
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             if (frame != s_MainCamFrame || s_MainCam == null)
             {
                 s_MainCamFrame = frame;
@@ -193,7 +193,7 @@ namespace RubCompat
 
         static GamePlayCore GetGamePlayCore()
         {
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             if (frame != s_GpFrame || s_Gp == null)
             {
                 s_GpFrame = frame;
@@ -557,7 +557,7 @@ namespace RubCompat
                 return true;
             }
 
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             if ((mask & TargetPlayer) != 0 && !RefreshPlayerBox(frame)) return false;
             if ((mask & TargetNestling) != 0 && !RefreshNestlingBox(frame)) return false;
             if ((mask & TargetBurnableEnemy) != 0 && !RefreshBurnEnemyBox(frame)) return false;
@@ -740,7 +740,7 @@ namespace RubCompat
             }
 
             int n = points.Length;
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             Matrix4x4 mat = c.CurveTr.localToWorldMatrix;
             if (c.Frame != frame || c.Count != n || (dirty && !c.LastDirty) || !Mat4Exact(ref mat, ref c.Matrix))
             {

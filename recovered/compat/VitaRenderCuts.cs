@@ -223,7 +223,7 @@ namespace RubCompat
 
             PruneDeadTracked();
             if (s_GrassMode != ModeOff)
-                s_PendingShareFrame = Time.frameCount + 5;
+                s_PendingShareFrame = FrameClock.Count + 5;
         }
 
         static void ShareGrassInActiveScenes()
@@ -341,7 +341,7 @@ namespace RubCompat
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 Debug.Log("RUB_RENDER_CUTS grass_share: mode=" + ModeName(s_GrassMode) + " " + seen + " sprites share " + shared.Count +
                     " materials (" + changed + " swapped, " + regged + " managed, " + parked + " parked, " +
-                    ms.ToString("0.00", inv) + " ms, frame=" + Time.frameCount + ")");
+                    ms.ToString("0.00", inv) + " ms, frame=" + FrameClock.Count + ")");
             }
         }
 
@@ -423,7 +423,7 @@ namespace RubCompat
 
         static void Tick()
         {
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             if (s_PendingShareFrame >= 0 && frame >= s_PendingShareFrame)
             {
                 Scene trans = SceneManager.GetSceneByName("SceneTransition");

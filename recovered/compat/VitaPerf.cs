@@ -143,6 +143,8 @@ namespace RubCompat
             s_Installed = true;
             s_IsVita = DetectVita();
 
+            FrameClock.Install();
+
             string stepVal = EnvOrDefault("RUBINITE_FIXED_STEP", "RADICAL_GAME_FIXED_STEP", "auto", "game");
             SetFixedStepMode(stepVal);
 
@@ -216,7 +218,7 @@ namespace RubCompat
 
         static double AdvancePerfectDodgeClock()
         {
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             if (frame != s_PdClockFrame)
             {
                 bool paused = IsGameplayPaused();
@@ -268,7 +270,7 @@ namespace RubCompat
                 return false;
 
             double impactClock = st.HurtActive ? st.HurtImpactClock : AdvancePerfectDodgeClock();
-            int impactFrame = st.HurtActive ? st.HurtImpactFrame : Time.frameCount;
+            int impactFrame = st.HurtActive ? st.HurtImpactFrame : FrameClock.Count;
 
             // 1. Early dash: DashAction.Enter() ran on or before the impact frame.
             //    Measure dash age strictly from impact time against windowSteps * 0.016 s
@@ -394,7 +396,7 @@ namespace RubCompat
             if (s_RealTimePerfectDodge)
                 AdvancePerfectDodgeClock();
             if (!s_AutoStep) return s_FixedStep;
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             if (frame != s_StepFrame)
             {
                 s_StepFrame = frame;
@@ -459,7 +461,7 @@ namespace RubCompat
             if (!s_RealTimePerfectDodge) return;
             double now = AdvancePerfectDodgeClock();
             if (IsGameplayPaused() || s_PlayerStates.Count == 0) return;
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             double frameMid = now - 0.5 * s_PdFrameDt;
             List<int> dead = null;
             foreach (KeyValuePair<int, PlayerDodgeState> kv in s_PlayerStates)
@@ -516,7 +518,7 @@ namespace RubCompat
             if (!s_RealTimePerfectDodge || player == null) return;
             double now = AdvancePerfectDodgeClock();
             PlayerDodgeState st = GetDodgeState(player);
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             st.DashEnterClock = now;
             st.DashEnterFrame = frame;
             st.DashEnterSelectorPass = st.SelectorPassCount;
@@ -547,7 +549,7 @@ namespace RubCompat
                 PlayerDodgeState st = GetDodgeState(player);
                 st.HurtActive = true;
                 st.HurtImpactClock = now;
-                st.HurtImpactFrame = Time.frameCount;
+                st.HurtImpactFrame = FrameClock.Count;
             }
             return 0;
         }
@@ -597,7 +599,7 @@ namespace RubCompat
                 Debug.Log(string.Format(
                     CultureInfo.InvariantCulture,
                     "RUB_PD hold f={0} impact_f={1} press_f={2} mid_ms={3:F2} now_ms={4:F2} hurt_steps={5}",
-                    Time.frameCount, st.HurtImpactFrame, st.LastPressFrame,
+                    FrameClock.Count, st.HurtImpactFrame, st.LastPressFrame,
                     (st.LastPressMidClock - st.HurtImpactClock) * 1000.0,
                     (now - st.HurtImpactClock) * 1000.0, hurtSteps));
                 return hurtSteps - 1;

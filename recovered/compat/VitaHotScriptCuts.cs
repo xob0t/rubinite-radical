@@ -363,7 +363,7 @@ namespace RubCompat
 
         static void RefreshSortFrame()
         {
-            s_SortFrame = Time.frameCount;
+            s_SortFrame = FrameClock.Count;
             s_SortHasPlayerPos = false;
             s_SortCanRun = false;
             s_SortPlayerTransform = null;
@@ -388,7 +388,7 @@ namespace RubCompat
             ref object cacheObj)
         {
             if (self.OnlySetOnStart) return;
-            if (s_SortFrame != Time.frameCount) RefreshSortFrame();
+            if (s_SortFrame != FrameClock.Count) RefreshSortFrame();
             if (!s_SortCanRun) return;
 
             var c = cacheObj as SortSetterCache;
@@ -629,7 +629,7 @@ namespace RubCompat
 
         public static Vector2 GetCachedPlayerPos()
         {
-            int f = Time.frameCount;
+            int f = FrameClock.Count;
             if (s_FmodPlayerPosFrame != f)
             {
                 s_FmodPlayerPosFrame = f;
