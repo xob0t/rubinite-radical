@@ -59,6 +59,8 @@ static class VitaLowCutsUnitDriver
         Assert(!vitaCfg.Aim, "Vita default must NOT fully disable AimingEffectCore without overlay");
         Assert(vitaCfg.AimUi, "Vita default must enable aim-ui UICamera overlay");
         Assert(!vitaCfg.Grass, "Vita default must NOT hide grass (ShareGrass owns grass)");
+        Assert(vitaCfg.Distort, "Vita default must draw large AllIn1 distortion overlays static");
+        Assert(!pcCfg.Distort, "PC default must keep distortion");
         Assert(VitaLowCuts.NeedsHook(vitaCfg, null, null), "Vita default needs hook");
 
         // 1b. Nestling-only light scoping & bidirectional env overrides.
@@ -348,6 +350,37 @@ static class VitaLowCutsUnitDriver
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, true, true), "do not touch renderer game turned back on");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, false, false), "do not force on renderer whose GO was deactivated");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(false, false, true), "do not restore renderer we did not disable");
+
+        // 6b. "distort": large AllIn1 DISTORT_ON scene overlays only (view 143 u^2 ~ PlagueRoot's 4.48 ortho at 16:9).
+        VitaLowCuts.PresetConfig dcfg;
+        Assert(VitaLowCuts.TryParsePreset("distort", out dcfg) && dcfg.Distort && dcfg.PartsText == "distort", "Parse distort");
+        Assert(VitaLowCuts.TryParsePreset("static-distort", out dcfg) && dcfg.Distort, "Parse static-distort alias");
+        Assert(VitaLowCuts.TryParsePreset("glow,ambient", out dcfg) && !dcfg.Distort, "glow,ambient keeps distortion");
+        const float view = 143f;
+        Assert(VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "PlagueRootLevel_Underwater", "PlagueRootLevel_Art/PlagueRootLevel_Underwater", 0, false, true),
+            "full-screen underwater layer goes static");
+        Assert(VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 25f, view,
+            "Darken_UnderPlatform (2)", "PlagueRootLevel_Effect/Darken/Darken_UnderPlatform (2)", 0, false, true),
+            "17% dark under-platform blur goes static");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 10f, view,
+            "Water_Ripple", "Level_Effect/Water_Ripple", 0, false, true), "small sprite (<10% of the view) keeps distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", false, 792f, view,
+            "Back", "Level_Art/Back", 0, false, true), "no DISTORT_ON: nothing to do");
+        Assert(!VitaLowCuts.ShouldStaticDistort("2DxFX_Extra_Shaders/Distortion", true, 792f, view,
+            "Back", "Level_Art/Back", 0, false, true), "other shaders untouched");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "Barrier", "Boss/Barrier", 0, true, true), "actors, pools, colliders keep distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShaderUiMask", true, 792f, view,
+            "Frame", "Canvas/Frame", 5, false, true), "UI layer keeps distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "AttackWarning", "Level_Effect/AttackWarning", 0, false, true), "warnings keep distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "PoisonWater", "Level_Effect/PoisonWater", 4, false, false), "sprites only a mask camera draws keep distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "PoisonWater_Mask", "Level_Effect/PoisonWater_Mask", 0, false, true), "mask sprites keep distortion");
+        Assert(VitaLowCuts.ShouldRestoreMaterialOnRevert(true), "revert restores our copy");
+        Assert(!VitaLowCuts.ShouldRestoreMaterialOnRevert(false), "revert leaves a material the game set");
 
         // 7. Runner idle-parking, periodic camera gating, and fast particle/glow early-skip rules.
         Assert(VitaLowCuts.HasGlowName("Light_Glow_01"), "HasGlowName light/glow");

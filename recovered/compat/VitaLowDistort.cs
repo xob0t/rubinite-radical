@@ -1,0 +1,202 @@
+// "distort" part of the Vita Low preset, and a draw-coverage dump for finding what fills the screen.
+//
+// distort: an AllIn1SpriteShader sprite with DISTORT_ON that covers a large share of the main camera's view (water
+// layers, the dark blurs under platforms, mist, reflections) draws without the distortion. On the Vita GPU the
+// distortion is a second texture fetch plus a dependent read of the sprite texture for every pixel, and these sprites
+// cover most of the screen. The renderer gets a copy of its material with DISTORT_ON off (one copy per material, so
+// sprites that shared a material still share one); the sprite stops wobbling, nothing else changes. Revert puts the
+// original material back on any renderer still showing our copy.
+//
+// RUBINITE_LOW_DUMP_DRAWS=<frame>[,<frame>...] (or RADICAL_GAME_LOW_DUMP_DRAWS): on those frames, log every enabled
+// renderer the main camera can see whose bounds cover at least 2% of its view: share of the view, renderer type,
+// path, material, shader, keywords, sorting layer and order. Diagnostic only, off by default.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using UnityEngine;
+
+namespace RubCompat
+{
+    public static partial class VitaLowCuts
+    {
+        struct DistortSwap
+        {
+            public Renderer Renderer;
+            public int Id;
+            public Material Original;
+            public Material Clone;
+        }
+
+        static readonly List<DistortSwap> s_DistortSwaps = new List<DistortSwap>();
+        static readonly HashSet<int> s_DistortSwapIds = new HashSet<int>();
+        static readonly Dictionary<int, Material> s_DistortClones = new Dictionary<int, Material>();
+        static Camera s_DistortCam;
+        static float s_DistortViewArea;
+        static int s_DistortCamMask;
+
+        static int[] s_DumpDrawFrames;
+
+        static void InitDistortDump()
+        {
+            string raw = GetEnv("RUBINITE_LOW_DUMP_DRAWS", "RADICAL_GAME_LOW_DUMP_DRAWS");
+            if (string.IsNullOrEmpty(raw)) return;
+            var frames = new List<int>();
+            string[] parts = raw.Split(s_Comma);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                int f;
+                if (int.TryParse(parts[i].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out f) && f > 0)
+                    frames.Add(f);
+            }
+            if (frames.Count > 0) s_DumpDrawFrames = frames.ToArray();
+        }
+
+        static bool HasDrawDump
+        {
+            get { return s_DumpDrawFrames != null; }
+        }
+
+        // Main camera view for the "distort" size rule, taken once per scan.
+        static void PrepareDistortScan()
+        {
+            s_DistortCam = Camera.main;
+            s_DistortViewArea = 0f;
+            s_DistortCamMask = 0;
+            if (s_DistortCam == null || !s_DistortCam.orthographic) return;
+            float h = s_DistortCam.orthographicSize * 2f;
+            s_DistortViewArea = h * h * s_DistortCam.aspect;
+            s_DistortCamMask = s_DistortCam.cullingMask;
+        }
+
+        static void TryStaticDistort(Renderer r, int id, Material m, string shader)
+        {
+            if (m == null || s_DistortViewArea <= 0f) return;
+            if (s_DistortSwapIds.Contains(id)) return;
+            if (!(r is SpriteRenderer)) return;
+            if (!shader.StartsWith("AllIn1SpriteShader/", StringComparison.Ordinal)) return;
+            if (!m.IsKeywordEnabled("DISTORT_ON")) return;
+            Bounds b = r.bounds;
+            float area = b.size.x * b.size.y;
+            int layer = r.gameObject.layer;
+            bool mainDraws = (s_DistortCamMask & (1 << layer)) != 0;
+            if (area < DistortMinViewShare * s_DistortViewArea || !mainDraws) return;
+            string rootName;
+            string path = BuildPathScratch(r.transform, out rootName);
+            if (!ShouldStaticDistort(shader, true, area, s_DistortViewArea, r.name, path, layer,
+                                     IsExcludedRendererHierarchy(r), mainDraws))
+                return;
+
+            int mid = m.GetInstanceID();
+            Material clone;
+            if (!s_DistortClones.TryGetValue(mid, out clone) || clone == null)
+            {
+                clone = new Material(m);
+                clone.name = m.name + " (Vita static)";
+                clone.DisableKeyword("DISTORT_ON");
+                s_DistortClones[mid] = clone;
+            }
+            r.sharedMaterial = clone;
+            s_DistortSwapIds.Add(id);
+            s_DistortSwaps.Add(new DistortSwap { Renderer = r, Id = id, Original = m, Clone = clone });
+            if (s_DumpGlow)
+            {
+                Debug.Log("RUB_LOW_DISTORT " + r.gameObject.scene.name + " | " + path + " | " + m.name + " | share=" +
+                          (area / s_DistortViewArea).ToString("0.00", CultureInfo.InvariantCulture));
+            }
+        }
+
+        static void PruneDistortSwaps()
+        {
+            for (int i = s_DistortSwaps.Count - 1; i >= 0; i--)
+            {
+                if (s_DistortSwaps[i].Renderer == null)
+                {
+                    s_DistortSwapIds.Remove(s_DistortSwaps[i].Id);
+                    s_DistortSwaps.RemoveAt(i);
+                }
+            }
+        }
+
+        static void RevertDistort()
+        {
+            for (int i = 0; i < s_DistortSwaps.Count; i++)
+            {
+                DistortSwap s = s_DistortSwaps[i];
+                if (s.Renderer != null && ShouldRestoreMaterialOnRevert(s.Renderer.sharedMaterial == s.Clone))
+                    s.Renderer.sharedMaterial = s.Original;
+            }
+            s_DistortSwaps.Clear();
+            s_DistortSwapIds.Clear();
+            foreach (KeyValuePair<int, Material> kv in s_DistortClones)
+                if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);
+            s_DistortClones.Clear();
+        }
+
+        static void TickDrawDump(int frame)
+        {
+            int[] frames = s_DumpDrawFrames;
+            bool due = false;
+            for (int i = 0; i < frames.Length; i++)
+                if (frames[i] == frame) { due = true; break; }
+            if (!due) return;
+
+            Camera cam = Camera.main;
+            if (cam == null || !cam.orthographic)
+            {
+                Debug.Log("RUB_DRAWS f=" + frame + " no orthographic main camera");
+                return;
+            }
+            CultureInfo inv = CultureInfo.InvariantCulture;
+            float h = cam.orthographicSize * 2f;
+            float w = h * cam.aspect;
+            Vector3 c = cam.transform.position;
+            float vx0 = c.x - w * 0.5f, vx1 = c.x + w * 0.5f, vy0 = c.y - h * 0.5f, vy1 = c.y + h * 0.5f;
+            float view = w * h;
+            int mask = cam.cullingMask;
+            Renderer[] all = UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            double total = 0;
+            int listed = 0;
+            var sb = new StringBuilder(256);
+            for (int i = 0; i < all.Length; i++)
+            {
+                Renderer r = all[i];
+                if (r == null || !r.enabled || (mask & (1 << r.gameObject.layer)) == 0) continue;
+                Bounds b = r.bounds;
+                float x0 = Mathf.Max(vx0, b.min.x), x1 = Mathf.Min(vx1, b.max.x);
+                float y0 = Mathf.Max(vy0, b.min.y), y1 = Mathf.Min(vy1, b.max.y);
+                if (x1 <= x0 || y1 <= y0) continue;
+                float share = (x1 - x0) * (y1 - y0) / view;
+                total += share;
+                if (share < 0.02f) continue;
+                listed++;
+                Material m = r.sharedMaterial;
+                sb.Length = 0;
+                sb.Append("RUB_DRAWS f=").Append(frame)
+                  .Append(" share=").Append(share.ToString("0.00", inv))
+                  .Append(" type=").Append(r.GetType().Name)
+                  .Append(" path=").Append(FullPath(r.transform))
+                  .Append(" layer=").Append(r.gameObject.layer)
+                  .Append(" sort=").Append(r.sortingLayerName).Append('/').Append(r.sortingOrder)
+                  .Append(" mat=").Append(m != null ? m.name : "null")
+                  .Append(" shader=").Append(GetShaderName(m));
+                if (m != null)
+                {
+                    string[] kws = m.shaderKeywords;
+                    if (kws != null && kws.Length > 0) sb.Append(" kw=").Append(string.Join("+", kws));
+                }
+                SpriteRenderer sr = r as SpriteRenderer;
+                if (sr != null)
+                {
+                    sb.Append(" maskint=").Append((int)sr.maskInteraction);
+                    if (sr.sprite != null && sr.sprite.texture != null)
+                        sb.Append(" tex=").Append(sr.sprite.texture.width).Append('x').Append(sr.sprite.texture.height);
+                }
+                Debug.Log(sb.ToString());
+            }
+            Debug.Log("RUB_DRAWS f=" + frame + " scene=" + CurrentSceneName() + " listed=" + listed +
+                      " covered_views=" + total.ToString("0.00", inv) + " cam=" + cam.name);
+        }
+    }
+}
