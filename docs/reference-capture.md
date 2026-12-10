@@ -276,19 +276,21 @@ divergence left on EyesTree's lined-up run at load 956.
 
 ### Boss-route death-frame baselines (`RADICAL_FIXED_DT=50`, PC defaults)
 
-Requires `xob0t/radical#351` (current-`fixedDeltaTime` fixed-step evaluation, so hit-stop slow-motion steps run instead of being skipped) and `xob0t/radical#360` (polygon pieces Box2D rejects are dropped instead of attached with unset vertices; before it, Queen, Nestling and Ghost could vary from run to run). Measured headless on Linux `--no-dxvk` under `setarch x86_64 -R`:
+Requires `xob0t/radical#351` (current-`fixedDeltaTime` fixed-step evaluation, so hit-stop slow-motion steps run instead of being skipped) and `xob0t/radical#360` (polygon pieces Box2D rejects are dropped instead of attached with unset vertices; before it, Queen, Nestling and Ghost could vary from run to run). Measured headless on Linux `--no-dxvk` under `setarch x86_64 -R`, and reproduced on Windows with the null renderer.
+
+Current as of radical `cab4f2a` + this repo `8faba7d` (2026-12-10). Since the earlier table these moved every death frame: the Animator samples a script-entered state at its entry time (`xob0t/radical#423`), Unity's tick clock (`#430`), a Timeline holds its start time on the frame it is played (`#432`), no TOI between two Discrete bodies (`#433`), PPv2 dithering no longer draws from `UnityEngine.Random` (#129 here), and the re-timed `beast-win`, `nestling-win` and `plague-root-win` routes (#123, #130 here). Each change moved the run closer to the real game's own traces. The `~` exit and transition frames in the last column predate those changes; treat them as rough positions.
 
 | Route | Frames | Boss death frame | Exit / Ending Transition |
 |---|---:|---:|---|
-| `beast-win` | 16025 | 2690 | `ExecutionCutScene` (~2801) |
-| `witch-win` | 10000 | 6497 | `ExecutionCutScene_SecondRun` (~6662) → `EndingSeaCutscene` (~9938) |
+| `beast-win` | 16025 | 2765 | `ExecutionCutScene` (~2801) |
+| `witch-win` | 10000 | 6248 | `ExecutionCutScene_SecondRun` (~6662) → `EndingSeaCutscene` (~9938) |
 | `plague-root-win` | 8000 | 5591 | `IsPlagueRootDefeated` achievement unlock |
-| `queen-win` | 10200 | 6188 | `QueenDisapper` → `BloodSea` (~8569) |
-| `nestling-win` | 9200 | 7244 | `ExecutionCutScene` (~7439) |
-| `eyes-tree-win` | 5600 | 3548 | `exit=on` (~4406) → `BackFromEyesTreeLevel` (~4844) |
-| `master-win` | 8600 | 6500 | `ExecutionCutScene_First` (~6719) → `MasterMemoryAndExecution` (~7895) |
-| `ghost-win` | 13100 | 8702 | `ExecutionCutScene` (~9002) → `Corridor3` (~11365) |
-| `guardian-win` | 13100 | 7520 | `ExecutionCutScene1` (~7718) |
+| `queen-win` | 10200 | 6017 | `QueenDisapper` → `BloodSea` (~8569) |
+| `nestling-win` | 9200 | 6539 | `ExecutionCutScene` (~7439) |
+| `eyes-tree-win` | 5600 | 2969 | `exit=on` (~4406) → `BackFromEyesTreeLevel` (~4844) |
+| `master-win` | 8600 | 6512 | `ExecutionCutScene_First` (~6719) → `MasterMemoryAndExecution` (~7895) |
+| `ghost-win` | 13100 | 7520 | `ExecutionCutScene` (~9002) → `Corridor3` (~11365) |
+| `guardian-win` | 13100 | 7529 | `ExecutionCutScene1` (~7718) |
 
 ### The Radical side: one fresh folder per run, and checking that a route replays
 
