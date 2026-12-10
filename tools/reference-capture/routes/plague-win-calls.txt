@@ -1,0 +1,10 @@
+# TEST-ONLY: the plague-win.txt route to a win. RubTrace every 3 frames, the warp to PlagueLevel (build index 18),
+# the player kept at full HP (God 2) from 1000. The Gravekeeper's HP is set to 140 at 3050 and to 1 at 5000 with
+# NearBoss on: once it dies the player is kept at its ExecutionInteractItem until ExecutionCutScene plays.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 18
+frame 1000 call RubCompat.RubTrace God 2
+frame 3050 call RubCompat.RubTrace BossHp 140
+frame 5000 call RubCompat.RubTrace BossHp 1
+frame 5000 call RubCompat.RubTrace NearBoss 1

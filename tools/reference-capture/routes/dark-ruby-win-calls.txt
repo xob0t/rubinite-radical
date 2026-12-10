@@ -1,0 +1,6 @@
+# TEST-ONLY: the dark-ruby-win.txt route to a win. RubTrace every 3 frames, the warp to DarkRubyLevel (build index
+# 44), the player kept at full HP (God 2) from 1000. No HP hook: Dark Ruby has 1 HP and the route's attacks land the hit.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 44
+frame 1000 call RubCompat.RubTrace God 2

@@ -1,0 +1,10 @@
+# TEST-ONLY: the guardian2-win.txt route to a win. RubTrace every 3 frames, the warp to GuardianLevel2 (build index
+# 25), the player kept at full HP (God 2) from 1000. The Guardian's HP is set to 200 at 4050 and to 1 at 6300 with
+# NearBoss on: once it dies the player is kept at its ExecutionInteractItem until ExecutionCutScene2 plays.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 25
+frame 1000 call RubCompat.RubTrace God 2
+frame 4050 call RubCompat.RubTrace BossHp 200
+frame 6300 call RubCompat.RubTrace BossHp 1
+frame 6300 call RubCompat.RubTrace NearBoss 1

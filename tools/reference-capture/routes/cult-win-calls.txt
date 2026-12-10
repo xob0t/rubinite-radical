@@ -1,0 +1,10 @@
+# TEST-ONLY: the cult-win.txt route to a win. RubTrace every 3 frames, the warp to CultLevel (build index 24), the
+# player kept at full HP (God 2) from 1000. The Priest's HP is set to 140 at 3600 (it moves on to Inhalation) and to 1
+# at 5800 with NearBoss on: once it dies the player is kept at its ExecutionInteractItem until ExecutionCutScene plays.
+# RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i);RubCompat.RubTrace.LoadLevel(i);RubCompat.RubTrace.God(i);RubCompat.RubTrace.BossHp(i);RubCompat.RubTrace.NearBoss(i)"
+frame 2 call RubCompat.RubTrace Install 3
+frame 900 call RubCompat.RubTrace LoadLevel 24
+frame 1000 call RubCompat.RubTrace God 2
+frame 3600 call RubCompat.RubTrace BossHp 140
+frame 5800 call RubCompat.RubTrace BossHp 1
+frame 5800 call RubCompat.RubTrace NearBoss 1
