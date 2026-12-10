@@ -268,11 +268,19 @@ boundary case, then part (EyesTree: load+899 to 902; Guardian: +2316; Queen: +37
 Fixed seed and phase leave the load frame. Two such runs (loads at 953 and 956) still part, at load+912 and load+899.
 A Radical run lined up on one of them follows it to the frame, up to the next boundary case.
 
-**Mono's float precision.** The shipped game runs on Mono, which keeps `float` intermediates on the evaluation stack
-in double precision (ECMA-335 allows that). `WaitNode`'s `Time.time > startTime + duration` with `duration` 0.4 is
-true on one frame in Mono and false in float32 arithmetic (dn2cpp's, and IL2CPP's), so the node ends a frame later
-in Radical. Every script deadline that lands within a float32 rounding of a frame boundary can do that. It is the first
-divergence left on EyesTree's lined-up run at load 956.
+**Mono's float precision.** The shipped game runs on Mono, whose JIT Unity starts with `-O=-float32`: a `float` on the
+evaluation stack is a double, rounded to float32 only when it is stored, passed, returned or converted. `WaitNode`'s
+`Time.time > startTime + duration` with `duration` 0.4 is then true one frame earlier than in float32 arithmetic
+(dn2cpp's default, and IL2CPP's). For lined-up comparisons, build the PC GameAssembly with Mono's float semantics
+(Radical's `build.py --dn2cpp-float-semantics mono`, [radical's aot-runtime.md](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md)):
+
+```
+python -I recovered/build.py --arch x64 --backend dn2cpp --dn2cpp-float-semantics mono
+```
+
+It is for parity runs on PC only: Radical refuses it for `--arch armv7`, and normal builds leave it off. On EyesTree,
+lined up with seeded real runs (Steam builds 26734516 and 27284952 alike), the default build parts at load+899
+(`WaitNode`); with Mono's floats the first difference moves to load+908/909, Ruby's contact push-out against the tree.
 
 ### Boss-route death-frame baselines (`RADICAL_FIXED_DT=50`, PC defaults)
 
