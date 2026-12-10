@@ -565,7 +565,43 @@ Average fps is no longer what the player notices; long frames and dropped frames
 
 `tools/vita-console/run.py` prints them for every `game` run (`stutter ...` in `console-run.txt`) and each A/B state (`dropped=…/min 1%low=…fps`). `tools/frames.py <frames.tsv> <window>` gives the same line for any run. A bench table gets three more columns: `dropped/min`, `1% low`, `max frame` (`frame_ms` / on screen).
 
-To say why a fight stutters, run each fight once more with `RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0 RADICAL_PROFILE_SLOW_MS=25` and classify its slow frames with Radical's `tools/spikes.py <run folders> --ms 33 [--frames]`: each frame over 33 ms (and the frame behind each missed vblank) is split among GPU/display wait, first-use I/O, GC, Instantiate and scene activation, FixedUpdate catch-up, Physics2D, UI canvas rebuilds, device memory, audio, a named script, rendering and destroys, and the classes are ranked by their time over the median frame.
+To say why a fight stutters, run each fight once more with `RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0 RADICAL_PROFILE_SLOW_MS=25` and classify its slow frames with Radical's `tools/spikes.py <run folders> --ms 33 [--frames]`: each frame over 33 ms (and the frame behind each missed vblank) is split among GPU/display wait, first-use I/O, GC, Instantiate and scene activation, FixedUpdate catch-up, Physics2D, UI canvas rebuilds, device memory, audio, a named script, rendering and destroys, and the classes are ranked by their time over the median frame. A screenshot (`RADICAL_RENDER_SHOT`) holds the display for about a second; its frame and the three after are left out of the dropped-frame figures (`excluded_ms`, or the run's `run.txt`).
+
+#### Stutter on build 27284952 (`radical` `vita/stutter-metrics` `2c9cfb9` on `a1508a0`, port `abb619e`, 2026-12-11)
+
+One profiled run per fight on one console (`RubFightBench` warp, `RADICAL_FIXED_DT=50`, `RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0 RADICAL_PROFILE_SLOW_MS=25`, sandboxed saves cleared, VPK with `--precompile-shaders`: 0 shaders compiled at run time in every run, full-arena screenshots correct, only the known `ObjectPooler.Start` warp exception). Window = `RUB_PERF_SEG`. Profiling adds a little to every frame, so `work_ms` reads slightly high; dropped frames are what the display counted.
+
+| Fight | Window | Dropped frames | Dropped / min | 1% low (fps, `frame_ms`) | `frame_ms` p99 | Longest frame (`frame_ms` / on screen, ms) | Frames > 33 ms | `work_ms` p50 / p99 |
+|---|---|---:|---:|---:|---:|---|---:|---|
+| `PlagueRootLevel` | f501-1197 | 124 | 545.8 | 18.4 | 33.5 | 79.1 / 150.2 | 11 | 18.1 / 33.2 |
+| `EyesTreeLevel` | f262-1013 | 47 | 212.9 | 21.7 | 28.0 | 65.3 / 66.7 | 6 | 16.5 / 27.8 |
+| `MasterLevel` | f1656-2481 | 13 | 56.0 | 23.2 | 23.2 | 67.0 / 66.7 | 4 | 16.4 / 23.0 |
+| `GhostLevel` | f1647-2539 | 8 | 31.9 | 27.3 | 23.1 | 59.7 / 50.0 | 3 | 16.4 / 22.8 |
+| `NestlingLevel` | f325-1145 | 7 | 30.5 | 40.4 | 21.9 | 30.7 / 33.4 | 0 | 16.4 / 21.6 |
+| `GuardianLevel` | f250-1084 | 1 | 4.3 | 45.5 | 20.9 | 25.0 / 33.4 | 0 | 16.4 / 20.7 |
+| `BeastLevel` | f250-1078 | 0 | 0.0 | 44.7 | 20.1 | 31.0 / 16.7 | 0 | 16.4 / 19.8 |
+| `WitchLevel` | f329-1164 | 0 | 0.0 | 43.9 | 20.7 | 24.9 / 16.7 | 0 | 16.4 / 20.4 |
+| `QueenLevel` | f916-1750 | 0 | 0.0 | 41.0 | 18.4 | 30.2 / 16.7 | 0 | 16.4 / 18.1 |
+
+Beast, Witch and Queen showed no dropped frame in their windows and Guardian one: their slowest frames (up to 31 ms of `frame_ms`) were absorbed by the display queue's two frames. Their 1% low of 41–45 fps comes from that `frame_ms` jitter, and the screen didn't show it. The stutter is in PlagueRoot (GPU-bound: most of its 124 repeats follow frames that waited for the display queue), EyesTree, Master and Ghost.
+
+Spike classes over all nine runs (`tools/spikes.py --ms 33`: frames over 33 ms of work, plus the frame behind each missed vblank; time over each run's median frame):
+
+| Class | Spikes | Total ms | Worst | What |
+|---|---:|---:|---|---|
+| over-budget | 91 | 339 | 8.2 (EyesTree f450) | Steady frames a few ms over the vblank whose repeat the queue couldn't absorb: PlagueRoot and EyesTree's frame rate, not bursts. |
+| gpu-wait | 41 | 333 | 15.1 (PlagueRoot f615) | The present waited for the display queue (`gpu_wait_ms`): PlagueRoot's GPU (19.8 ms a frame, round 4). |
+| render | 14 | 303 | 49.7 (Master f2205) | `render: scene_sprites` / `scene_canvases` 17–30 ms in one frame (Master f2205, f2246; EyesTree f449 26.7 ms), with no object loaded: most likely a texture's first draw reading its texels (below). |
+| ui + catch-up (the hit-stop pair) | 4 + 4 | 132 + 117 | 43.8 (Master f2376), 60.0 (PlagueRoot f582) | A hit's first frame: `render: overlay_canvases` 18–22 ms self plus `io: read` 7–23 ms inside it (the `BreakFrame_Distortion` overlay's texels read on first draw). The next frame then runs 15–30 FixedUpdate steps: `TimeScaleManager` shrank `fixedDeltaTime` to 0.016 × 0.02 s, and the fixed time already owed is caught up in those tiny steps. Seen in EyesTree (f365/366), Ghost (f1796/1797), Master (f2376/2377), PlagueRoot (f581/582). |
+| other | 5 | 79 | 29.4 (PlagueRoot f507) | `PlagueRootBodyManager` / body spawn frames (round 4's area). |
+| script | 4 | 67 | 38.4 (EyesTree f489) | `RubCompat.RubVideoDriver.Update` 38 ms (a video's first frame), `RubFmod.FmodHost.LateUpdate` 4–6 ms. |
+| physics | 2 | 60 | 51.1 (PlagueRoot f501) | `physics2d: sync (structural)` 16 ms: the worm's bodies created at the fight's start. |
+| io | 1 | 43 | 43.0 (Ghost f1796) | The same overlay's read. |
+| audio | 4 | 30 | 17.1 (EyesTree f732) | `player: audio frame end` 2–8 ms. |
+
+One mid-fight GXM CDRAM block (16 MiB, 26.5 ms to allocate and map) landed in Master f2370; the other fights' blocks came during their loads.
+
+**The first-use list has no textures.** `recovered/first-use.txt` for build 27284952 was traced on a Linux VM with the null renderer, which draws nothing and so never reads texels: all 13840 lines are objects, and every texture a fight first draws in play is read and decoded on a visible frame. That covers the hit-stop overlay (`BreakFrame_Distortion_ 1`, read at Ghost f4219 on PC), the effects behind the `render` spikes and the video stills. Retracing on Windows lists them again.
 
 ### Batched bench #4: all 13 scenes (`radical` `66c7d37` + `rubinite-radical` `d8cef8f`, 2026-12-10)
 
