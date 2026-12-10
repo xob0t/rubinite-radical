@@ -209,7 +209,7 @@ namespace RubCompat
 
         static Camera MainCamera()
         {
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             if (frame != s_MainCamFrame || s_MainCam == null)
             {
                 s_MainCam = Camera.main;
@@ -295,7 +295,7 @@ namespace RubCompat
                 st.LastH = h;
             }
 
-            int frame = Time.frameCount;
+            int frame = FrameClock.Count;
             bool draw = noMain || ShouldRedrawLightMask(
                 frame, st.LastFrame, s_LightMaskEvery, targetChanged, dx, dy, dz, ds, s_LightMaskSnap);
             if (draw)
@@ -334,7 +334,7 @@ namespace RubCompat
         {
             EnsureInit();
             if (!s_IdleSleep || sleeping || holdAwake || !globalEnabled || a == null || !a.isActiveAndEnabled) return;
-            if (Time.frameCount - enabledFrame < 2 || a.IsInTransition(layer)) return;
+            if (FrameClock.Count - enabledFrame < 2 || a.IsInTransition(layer)) return;
             AnimatorStateInfo state = a.GetCurrentAnimatorStateInfo(layer);
             if (state.shortNameHash != idleHash && state.fullPathHash != idleHash) return;
             a.keepAnimatorStateOnDisable = true;
@@ -423,7 +423,7 @@ namespace RubCompat
             }
             else
             {
-                due = !hadContent || changed || ((Time.frameCount + index) % every == 0);
+                due = !hadContent || changed || ((FrameClock.Count + index) % every == 0);
                 hadContent = true;
             }
             if (cam.enabled != due) cam.enabled = due;
@@ -464,15 +464,15 @@ namespace RubCompat
             if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
             {
                 s_TitleReached = true;
-                s_TitleFrame = Time.frameCount;
+                s_TitleFrame = FrameClock.Count;
             }
 
-            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && Time.frameCount >= s_TitleFrame + 90)
+            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && FrameClock.Count >= s_TitleFrame + 90)
             {
                 s_Warped = true;
                 if (!string.Equals(s_WarpScene, "TitleMenu", StringComparison.OrdinalIgnoreCase))
                 {
-                    Debug.Log("RUB_SWITCH_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + Time.frameCount);
+                    Debug.Log("RUB_SWITCH_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + FrameClock.Count);
                     try
                     {
                         PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(s_WarpScene);
@@ -496,7 +496,7 @@ namespace RubCompat
                 if (matchTarget)
                 {
                     s_AbScene = active;
-                    s_AbSettleFrame = Time.frameCount + 30;
+                    s_AbSettleFrame = FrameClock.Count + 30;
                     s_AbStartTime = -1f;
                     s_AbSegment = -1;
                     s_AbSegFrames = 0;
@@ -506,7 +506,7 @@ namespace RubCompat
             if (string.IsNullOrEmpty(s_AbMode) || string.IsNullOrEmpty(s_AbScene)) return;
             if (s_AbStartTime < 0f)
             {
-                if (s_AbSettleFrame < 0 || Time.frameCount < s_AbSettleFrame) return;
+                if (s_AbSettleFrame < 0 || FrameClock.Count < s_AbSettleFrame) return;
                 s_AbStartTime = Time.realtimeSinceStartup;
             }
             float now = Time.realtimeSinceStartup;
@@ -519,7 +519,7 @@ namespace RubCompat
                     float dt = Mathf.Max(0.001f, now - s_AbSegStartReal);
                     float avgMs = (dt * 1000f) / (float)s_AbSegFrames;
                     Debug.Log("RUB_SWITCH_AB_END seg=" + s_AbSegment + " scene=" + s_AbScene +
-                        " end_frame=" + Time.frameCount + " frames=" + s_AbSegFrames +
+                        " end_frame=" + FrameClock.Count + " frames=" + s_AbSegFrames +
                         " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
                         " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
                         " fps=" + (s_AbSegFrames / dt).ToString("0.0", CultureInfo.InvariantCulture) +
@@ -527,7 +527,7 @@ namespace RubCompat
                 }
                 if (seg >= 4)
                 {
-                    Debug.Log("RUB_SWITCH_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + Time.frameCount);
+                    Debug.Log("RUB_SWITCH_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + FrameClock.Count);
                     s_AbScene = null;
                     Application.Quit();
                     return;
@@ -539,7 +539,7 @@ namespace RubCompat
                 bool isB = (phase == 1 || phase == 2);
                 ApplyAbState(isB);
                 Debug.Log("RUB_SWITCH_AB_START seg=" + seg + " side=" + (isB ? "B(ON)" : "A(OFF)") +
-                    " scene=" + s_AbScene + " frame=" + Time.frameCount +
+                    " scene=" + s_AbScene + " frame=" + FrameClock.Count +
                     " lm=" + s_LightMaskEvery + " focus=" + (SwitchFocusBarThrottle.Enabled ? "1" : "0") +
                     " sleep=" + (s_IdleSleep ? "1" : "0") + " half=" + (s_AnimHalfRate ? "1" : "0") +
                     " mask=" + s_MaskEvery);

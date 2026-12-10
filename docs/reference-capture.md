@@ -338,6 +338,24 @@ reference captures yet.
   `Random` probe moved first. Run it after an engine change to physics, timing or update order, and before writing a
   new hook route.
 
+### Routes on the PS Vita: the pad versions
+
+On the PS Vita the game is in `ControllerType.JoyStick` (`RubCompat.Pad`) and reads only InControl's pad actions, so a
+keyboard/mouse route moves nothing there. `pad_route.py` writes the same route for the pad, with the game's default
+joystick bindings on joystick 1 (Space and Return Cross, mouse 0 Square, F Circle, E Triangle, mouse 1 R, LeftShift L,
+R D-pad up, Escape Start, WASD the left stick):
+
+```sh
+python -I tools/reference-capture/pad_route.py tools/reference-capture/routes/nestling-win.txt -o work/nestling-win-pad.txt
+```
+
+A pad aims with the left stick (Rubinite's `IController.AimingStick` is the `Move` action), so while an attack or
+Focus button is held the stick points where the mouse pointed, from the screen centre. The route adds
+`frame -1 connect joystick1 "PS Vita"`, so a PC run takes the console's code path too. It plays the same fight
+(`nestling-win-pad` launches the egg into the lava ring and fights Phase 1 as the keyboard route does) but doesn't
+replay it to the frame; use it for load and perf runs on the console (`run.py game --input`, with the route's calls
+file), not for traces against references.
+
 ## Limits
 
 - Only keys and the mouse are replayed: an input script that uses pads, text, focus or close is refused.

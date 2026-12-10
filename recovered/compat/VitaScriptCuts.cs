@@ -283,14 +283,14 @@ namespace RubCompat
             if (!s_Installed) EnsureInit();
             if (s_BlendEvery <= 1 || effect == null) return false;
             int slot = effect.GetInstanceID() & 0x7fffffff;
-            return ((Time.frameCount + slot) % s_BlendEvery) != 0;
+            return ((FrameClock.Count + slot) % s_BlendEvery) != 0;
         }
 
         // 6. ToJ.Mask.UpdateMasking maskee collection every 30th frame
         public static bool MaskCached(bool gameValue)
         {
             if (!s_Installed) EnsureInit();
-            return gameValue || (s_MaskCache && (Time.frameCount % 30) != 0);
+            return gameValue || (s_MaskCache && (FrameClock.Count % 30) != 0);
         }
 
         // 10. Combustion_Debuff inactive ParticleSystem read skip
@@ -703,6 +703,7 @@ namespace RubCompat
 
         static void Tick()
         {
+            FrameClock.Check();
             float now = Time.realtimeSinceStartup;
             if (s_ScalerScans.Count > 0)
             {
@@ -735,15 +736,15 @@ namespace RubCompat
             if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
             {
                 s_TitleReached = true;
-                s_TitleFrame = Time.frameCount;
+                s_TitleFrame = FrameClock.Count;
             }
 
-            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && Time.frameCount >= s_TitleFrame + 90)
+            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && FrameClock.Count >= s_TitleFrame + 90)
             {
                 s_Warped = true;
                 if (!string.Equals(s_WarpScene, "TitleMenu", StringComparison.OrdinalIgnoreCase))
                 {
-                    Debug.Log("RUB_SCRIPT_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + Time.frameCount);
+                    Debug.Log("RUB_SCRIPT_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + FrameClock.Count);
                     try
                     {
                         PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(s_WarpScene);
@@ -766,7 +767,7 @@ namespace RubCompat
                 if (matchTarget)
                 {
                     s_AbScene = active;
-                    s_AbSettleFrame = Time.frameCount + 30;
+                    s_AbSettleFrame = FrameClock.Count + 30;
                     s_AbStartTime = -1f;
                     s_AbSegment = -1;
                     s_AbSegFrames = 0;
@@ -776,7 +777,7 @@ namespace RubCompat
             if (string.IsNullOrEmpty(s_AbMode) || string.IsNullOrEmpty(s_AbScene)) return;
             if (s_AbStartTime < 0f)
             {
-                if (s_AbSettleFrame < 0 || Time.frameCount < s_AbSettleFrame) return;
+                if (s_AbSettleFrame < 0 || FrameClock.Count < s_AbSettleFrame) return;
                 s_AbStartTime = now;
             }
             int seg = (int)((now - s_AbStartTime) / s_AbSegSeconds);
@@ -787,14 +788,14 @@ namespace RubCompat
                     float dt = Mathf.Max(0.001f, now - s_AbSegStartReal);
                     float avgMs = (dt * 1000f) / (float)s_AbSegFrames;
                     Debug.Log("RUB_SCRIPT_AB_END seg=" + s_AbSegment + " scene=" + s_AbScene +
-                        " end_frame=" + Time.frameCount + " frames=" + s_AbSegFrames +
+                        " end_frame=" + FrameClock.Count + " frames=" + s_AbSegFrames +
                         " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
                         " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
                         " fps=" + (s_AbSegFrames / dt).ToString("0.0", CultureInfo.InvariantCulture));
                 }
                 if (seg >= 4)
                 {
-                    Debug.Log("RUB_SCRIPT_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + Time.frameCount);
+                    Debug.Log("RUB_SCRIPT_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + FrameClock.Count);
                     s_AbScene = null;
                     Application.Quit();
                     return;
@@ -806,7 +807,7 @@ namespace RubCompat
                 bool isB = (phase == 1 || phase == 2);
                 ApplyAbState(isB);
                 Debug.Log("RUB_SCRIPT_AB_START seg=" + seg + " side=" + (isB ? "B(ON)" : "A(OFF)") +
-                    " scene=" + s_AbScene + " frame=" + Time.frameCount);
+                    " scene=" + s_AbScene + " frame=" + FrameClock.Count);
             }
             s_AbSegFrames++;
         }
