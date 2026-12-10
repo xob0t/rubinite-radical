@@ -229,7 +229,7 @@ Requires `xob0t/radical#351` (current-`fixedDeltaTime` fixed-step evaluation, so
 |---|---:|---:|---|
 | `beast-win` | 16025 | 2690 | `ExecutionCutScene` (~2801) |
 | `witch-win` | 10000 | 6497 | `ExecutionCutScene_SecondRun` (~6662) → `EndingSeaCutscene` (~9938) |
-| `plague-root-win` | 6000 | 5591 | `IsPlagueRootDefeated` achievement unlock |
+| `plague-root-win` | 8000 | 5591 | `IsPlagueRootDefeated` achievement unlock |
 | `queen-win` | 10200 | 6188 | `QueenDisapper` → `BloodSea` (~8569) |
 | `nestling-win` | 9200 | 7244 | `ExecutionCutScene` (~7439) |
 | `eyes-tree-win` | 5600 | 3548 | `exit=on` (~4406) → `BackFromEyesTreeLevel` (~4844) |

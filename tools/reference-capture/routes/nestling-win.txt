@@ -1,6 +1,7 @@
 # TEST-ONLY NestlingLevel win route (RADICAL_INPUT_SCRIPT), with nestling-win-calls.txt (warp at 900, God 2 from 1000,
 # BossHp 190 at 3800 for ToFinal, BossHp 1 + NearBoss 1 at 4600). After PlayerEnterCutscene (~1682), three
-# Focus + Critical Strike pushes launch the shelled Nestling north into the lava ring (~2522, ShieldModeHurt), then
+# Focus + Critical Strike pushes launch the shelled Nestling north into the lava ring (~2402, ShieldModeHurt; the third
+# approach stops at 2222, short of the egg, so the strike doesn't depend on how Ruby slides along it), then
 # eight-direction aimed attacks fight through Phase 1 and ToFinal. From 4600 each round pauses for E x4, Space,
 # LeftShift and Return to execute NestlingCore (ExecutionCutScene).
 # Run with RADICAL_FIXED_DT=50 and RUBINITE_FMOD_EVENTS set.
@@ -19,7 +20,7 @@ frame 1990 mousedown 1
 frame 2110 mouseup 1
 frame 2115 tap LeftShift 5
 frame 2170 down W
-frame 2235 up W
+frame 2222 up W
 frame 2240 mouse 960 750
 frame 2245 mousedown 1
 frame 2365 mouseup 1
