@@ -289,7 +289,7 @@ and effects the first time they play, each fight's object pool. On the console e
 frame. Radical loads them during the scene's own load instead (its docs/first-use.md), from `recovered/first-use.txt`,
 which the stager ships as `Data/radical-first-use.txt`.
 
-The list is generated, never edited by hand. `tools/first_use_list.py` runs the nine boss win routes, `story-tutorial`
+The list is generated, never edited by hand. `tools/first_use_list.py` runs the fourteen fights' win routes ([fights.md](fights.md)), `story-tutorial`
 and `savemenu-open` (the SaveMenu's first open with the save the story route wrote) on PC, hidden and silent at
 `RADICAL_FIXED_DT=50` with `RADICAL_FIRST_USE_TRACE`, and merges the traces with Radical's `tools/first_use.py`:
 
@@ -304,7 +304,7 @@ hand-written `RADICAL_PRELOAD_RESOURCES` the pack's `vita.env` had. That one loa
 at TitleMenu's load, which changed the warp routes: an overview's `OnEnable` saw the game's state at another moment.
 The list only reads such objects' bytes ahead.
 
-The list in the repo is from Steam build `27284952`, recorded on Linux (the null renderer, the same routes and frames as on Windows: beast-win's boss dies at 2765 on both). The engine checks every line against the data: on that build `story-tutorial` and `beast-win` leave 0 lines to the game (`left to the game` in radical.log), where the list made from build `26734516` leaves 8.
+The list in the repo is from Steam build `27284952`, recorded on Windows (D3D11, hidden window) from the fourteen fights' win routes, `story-tutorial` and `savemenu-open`: 16538 lines, 2823 of them textures (`tex`: 2247 read ahead during the scene's own load, `LP`, and 576 loaded ahead after it, `L`). Record it on a device that draws. The null renderer (a device-less Linux or Colab run) never reads texels, so its traces have no texture lines. The first list for this build was made that way: 13840 lines, all objects. Every texture a fight first drew in play, such as the hit-stop overlay `BreakFrame_Distortion` (20–45 ms on the console, the first frame of each fight's first hit-stop), was then read and decoded on a visible frame. It also listed objects the scene's own load reaches through its texture prewarm, which doesn't run without a device; a device run loads those during the load. Radical's `tools/first_use.py make` now refuses such traces. The engine checks every line against the data.
 
 ## Memory
 
