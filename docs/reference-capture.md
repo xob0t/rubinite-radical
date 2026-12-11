@@ -239,14 +239,18 @@ sides in full precision, every FixedUpdate and frame, and set them up so they ca
 - `--fixed-dt-at-start 0.016` sets `Time.fixedDeltaTime` in frame 2's Update. The game sets it to 0.016 itself
   (TimeScaleManager, the frame after the level warp), and the fixed steps keep the phase against the frames that
   switch gives them, so it moves with the warp. Pinned at frame 2, it is the same on both sides whatever the warp
-  frame. Radical's side: `RUBINITE_FIXED_DT_AT_START=0.016`.
+  frame. Radical's side: `RUBINITE_FIXED_DT_AT_START=0.016`. RubTrace pins it in its first Update at
+  `Time.frameCount` 2 or later. Since `xob0t/radical#486`, Radical's first frame has frameCount 1, as Unity's, so a
+  calls file's `frame 2 call RubCompat.RubTrace Install` runs at frameCount 3. For a lined-up run, install it at
+  `frame 1`.
 - `--overlap-log FROM-TO` adds a `RUB_OVL` line to det.log for every `Collider2D.Overlap(ContactFilter2D, List)` call
   in those frames, with the collider, its bounds and Rigidbody2D, and the results in order (the game's
   `ColliderTrigger` hits each result).
 
 The real game's level loads 30–70 frames after its warp, depending on the wall clock. Radical's loads 28 frames after
 its own. To make a Radical run match one real run, shift the Radical route's warp and every later frame by
-`<real load frame> - 928`: the level then loads on the same frame, at the same `Time.time`. Then compare:
+`<real load frame> - 929` (`- 928` before `xob0t/radical#486`, whose first frame is Unity's): the level then loads on
+the same frame, at the same `Time.time`. Then compare:
 
 ```
 python -I tools/reference-capture/det_compare.py <run>/det.log <radical run>/run/radical.log --level <scene>
@@ -288,24 +292,26 @@ lined up with seeded real runs (Steam builds 26734516 and 27284952 alike), the d
 
 Requires `xob0t/radical#351` (current-`fixedDeltaTime` fixed-step evaluation, so hit-stop slow-motion steps run instead of being skipped) and `xob0t/radical#360` (polygon pieces Box2D rejects are dropped instead of attached with unset vertices; before it, Queen, Nestling and Ghost could vary from run to run). Measured headless on Linux `--no-dxvk` under `setarch x86_64 -R`, and reproduced on Windows with the null renderer.
 
-Current as of radical `cab4f2a` + this repo `8faba7d` (2026-12-10), and re-measured on Steam build `27284952` (game version `8e49ae2`, installed 2026-12-10) with the same radical: all nine death frames are unchanged, and every `RUB_TRACE` line of every route is identical to the same radical's run on build `26734516`. The update (es-US, localized frame-rate labels, text fixes) changes nothing these routes reach. Runs on build `26734516` are no longer supported (the game pack pins `27284952`). Since the earlier table these moved every death frame: the Animator samples a script-entered state at its entry time (`xob0t/radical#423`), Unity's tick clock (`#430`), a Timeline holds its start time on the frame it is played (`#432`), no TOI between two Discrete bodies (`#433`), PPv2 dithering no longer draws from `UnityEngine.Random` (#129 here), and the re-timed `beast-win`, `nestling-win` and `plague-root-win` routes (#123, #130 here). Each change moved the run closer to the real game's own traces. The `~` exit and transition frames in the last column predate those changes; treat them as rough positions.
+Since `xob0t/radical#486` (Unity's first frame: `Time.frameCount` 1 and one step of time on the first frame, 2026-12-11) every death frame moved: by the frame number alone (+1) on eight routes, and on six the fight plays out differently (queen 6017 → 6192, ghost 7520 → 9339, guardian 7529 → 7643, plague 5015 → 5277, guardian2 6335 → 7146, witch-first-run 7337 → 6816). Main with its level warp one frame later reproduces those fights, so this is the clock alone: the real game's own runs part their fights over such one-frame load differences. With `xob0t/radical#485` (animated bools as Unity's) `plague-root-win` dies at 6375 instead.
+
+Before it: current as of radical `cab4f2a` + this repo `8faba7d` (2026-12-10), and re-measured on Steam build `27284952` (game version `8e49ae2`, installed 2026-12-10) with the same radical: all nine death frames are unchanged, and every `RUB_TRACE` line of every route is identical to the same radical's run on build `26734516`. The update (es-US, localized frame-rate labels, text fixes) changes nothing these routes reach. Runs on build `26734516` are no longer supported (the game pack pins `27284952`). Since the earlier table these moved every death frame: the Animator samples a script-entered state at its entry time (`xob0t/radical#423`), Unity's tick clock (`#430`), a Timeline holds its start time on the frame it is played (`#432`), no TOI between two Discrete bodies (`#433`), PPv2 dithering no longer draws from `UnityEngine.Random` (#129 here), and the re-timed `beast-win`, `nestling-win` and `plague-root-win` routes (#123, #130 here). Each change moved the run closer to the real game's own traces. The `~` exit and transition frames in the last column predate those changes; treat them as rough positions.
 
 | Route | Frames | Boss death frame | Exit / Ending Transition |
 |---|---:|---:|---|
-| `beast-win` | 16025 | 2765 | `ExecutionCutScene` (~2801) |
-| `witch-win` | 10000 | 6248 | `ExecutionCutScene_SecondRun` (~6662) → `EndingSeaCutscene` (~9938) |
-| `plague-root-win` | 8000 | 5591 | `IsPlagueRootDefeated` achievement unlock |
-| `queen-win` | 10200 | 6017 | `QueenDisapper` → `BloodSea` (~8569) |
-| `nestling-win` | 9200 | 6539 | `ExecutionCutScene` (~7439) |
-| `eyes-tree-win` | 5600 | 2969 | `exit=on` (~4406) → `BackFromEyesTreeLevel` (~4844) |
-| `master-win` | 8600 | 6512 | `ExecutionCutScene_First` (~6719) → `MasterMemoryAndExecution` (~7895) |
-| `ghost-win` | 13100 | 7520 | `ExecutionCutScene` (~9002) → `Corridor3` (~11365) |
-| `guardian-win` | 13100 | 7529 | `ExecutionCutScene1` (~7718) |
-| `plague-win` | 7000 | 5015 | `ExecutionCutScene` (~5219) |
-| `cult-win` | 8000 | 5954 | `ExecutionCutScene` (~6149) |
-| `guardian2-win` | 8500 | 6335 | `ExecutionCutScene2` (~6518) |
-| `witch-first-run-win` | 10300 | 7337 | `ExecutionCutScene` (~7547) → `FirstRunEnding` (~9034) |
-| `dark-ruby-win` | 7600 | 5159 | `DarkRubyFinishCutscene` (~5450) → `MasterSceneCamp` (~7030) |
+| `beast-win` | 16025 | 2766 | `ExecutionCutScene` (~2801) |
+| `witch-win` | 10000 | 6249 | `ExecutionCutScene_SecondRun` (~6662) → `EndingSeaCutscene` (~9938) |
+| `plague-root-win` | 8000 | 5592 | `IsPlagueRootDefeated` achievement unlock |
+| `queen-win` | 10200 | 6192 | `QueenDisapper` → `BloodSea` (~8569) |
+| `nestling-win` | 9200 | 6540 | `ExecutionCutScene` (~7439) |
+| `eyes-tree-win` | 5600 | 2970 | `exit=on` (~4406) → `BackFromEyesTreeLevel` (~4844) |
+| `master-win` | 8600 | 6513 | `ExecutionCutScene_First` (~6719) → `MasterMemoryAndExecution` (~7895) |
+| `ghost-win` | 13100 | 9339 | `ExecutionCutScene` (~9002) → `Corridor3` (~11365) |
+| `guardian-win` | 13100 | 7643 | `ExecutionCutScene1` (~7718) |
+| `plague-win` | 7000 | 5277 | `ExecutionCutScene` (~5219) |
+| `cult-win` | 8000 | 5955 | `ExecutionCutScene` (~6149) |
+| `guardian2-win` | 8500 | 7146 | `ExecutionCutScene2` (~6518) |
+| `witch-first-run-win` | 10300 | 6816 | `ExecutionCutScene` (~7547) → `FirstRunEnding` (~9034) |
+| `dark-ruby-win` | 7600 | 5160 | `DarkRubyFinishCutscene` (~5450) → `MasterSceneCamp` (~7030) |
 
 The last five (added 2026-12-10, radical `fbdbcf3` + this repo's routes) cover the fights the first nine didn't:
 [fights.md](fights.md) lists every fight scene and how the story, the bench and these routes reach it. Each reached

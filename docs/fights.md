@@ -17,20 +17,20 @@ in `tools/reference-capture/routes/` that ends the fight; its boss death frame i
 
 | Scene (build index) | Boss core(s) | Story | Bench | Win route (death frame) |
 |---|---|---|---|---|
-| `BeastLevel` (9) | `BeastCore` | Map point (and challenge mode's `ChallengeSetupBeast`) → `NamelessChurch` | on its own | `beast-win` (2765) |
-| `GuardianLevel` (10) | `GuardianCore` (+ `ShieldCore`, `GuardianWeaponCore`) | Map point | on its own | `guardian-win` (7529) |
-| `PlagueLevel` (18) | `PlagueBirdCore` (the Gravekeeper; 3 more are its spawned shadows) | Map point → `KingdomDoor` | on its own | `plague-win` (5015) |
-| `GhostLevel` (19) | `GhostCore`, `GhostPuppetCore` | Map point → `BedRoom` / `NamelessChurch` | pad: `bench/GhostLevel.txt` | `ghost-win` (7520) |
-| `EyesTreeLevel` (20) | `EyesTreeCore`, `EyesTreeKernalCore` | Map point, or from `WitchRoom` → `NamelessChurch` or `WitchRoom` | on its own | `eyes-tree-win` (2969) |
-| `MasterLevel` (21) | `MasterCore` | Map point → `MasterMemoryAndExecution` or `DarkRubyLevel` | pad: `bench/MasterLevel.txt` | `master-win` (6512) |
-| `NestlingLevel` (22) | `NestlingCore` (+ 12 `ShellCore`) | Map point → `KingdomDoor` | on its own | `nestling-win` (6539) |
-| `PlagueRootLevel` (23) | `PlagueRootCore` (5 worms) | Map point → `KingdomDoor` | pad: `bench/PlagueRootLevel.txt` | `plague-root-win` (5591) |
-| `CultLevel` (24) | `PriestCore` (the level boss; `ApostleCore` mirrors its HP) | Map point → `KingdomDoor` | bench walk-in | `cult-win` (5954) |
-| `GuardianLevel2` (25) | `GuardianCore` (+ `ShieldCore`, `GuardianWeaponCore`) | Map point → `NamelessChurch` | on its own | `guardian2-win` (6335) |
-| `QueenLevel` (26) | `QueenCore`, `KingCore` (+ 2 `KingArmCore`) | Map point → `BloodSea` | pad: `bench/QueenLevel.txt` | `queen-win` (6017) |
-| `WitchLevel` (27) | `WitchCore` | second run's last fight, from `QueenSceneCamp` → `EndingSea` | on its own | `witch-win` (6248) |
-| `Witch_FirstRunLevel` (29) | `WitchCore` | first run's last fight (Map point) → `FirstRunEnding` | on its own | `witch-first-run-win` (7337) |
-| `DarkRubyLevel` (44) | `DarkRubyCore` (1 HP: a one-hit duel) | second run, after `MasterLevel` is won and before `QueenLevel` → `MasterSceneCamp` | bench walk-in | `dark-ruby-win` (5159) |
+| `BeastLevel` (9) | `BeastCore` | Map point (and challenge mode's `ChallengeSetupBeast`) → `NamelessChurch` | on its own | `beast-win` (2766) |
+| `GuardianLevel` (10) | `GuardianCore` (+ `ShieldCore`, `GuardianWeaponCore`) | Map point | on its own | `guardian-win` (7643) |
+| `PlagueLevel` (18) | `PlagueBirdCore` (the Gravekeeper; 3 more are its spawned shadows) | Map point → `KingdomDoor` | on its own | `plague-win` (5277) |
+| `GhostLevel` (19) | `GhostCore`, `GhostPuppetCore` | Map point → `BedRoom` / `NamelessChurch` | pad: `bench/GhostLevel.txt` | `ghost-win` (9339) |
+| `EyesTreeLevel` (20) | `EyesTreeCore`, `EyesTreeKernalCore` | Map point, or from `WitchRoom` → `NamelessChurch` or `WitchRoom` | on its own | `eyes-tree-win` (2970) |
+| `MasterLevel` (21) | `MasterCore` | Map point → `MasterMemoryAndExecution` or `DarkRubyLevel` | pad: `bench/MasterLevel.txt` | `master-win` (6513) |
+| `NestlingLevel` (22) | `NestlingCore` (+ 12 `ShellCore`) | Map point → `KingdomDoor` | on its own | `nestling-win` (6540) |
+| `PlagueRootLevel` (23) | `PlagueRootCore` (5 worms) | Map point → `KingdomDoor` | pad: `bench/PlagueRootLevel.txt` | `plague-root-win` (5592) |
+| `CultLevel` (24) | `PriestCore` (the level boss; `ApostleCore` mirrors its HP) | Map point → `KingdomDoor` | bench walk-in | `cult-win` (5955) |
+| `GuardianLevel2` (25) | `GuardianCore` (+ `ShieldCore`, `GuardianWeaponCore`) | Map point → `NamelessChurch` | on its own | `guardian2-win` (7146) |
+| `QueenLevel` (26) | `QueenCore`, `KingCore` (+ 2 `KingArmCore`) | Map point → `BloodSea` | pad: `bench/QueenLevel.txt` | `queen-win` (6192) |
+| `WitchLevel` (27) | `WitchCore` | second run's last fight, from `QueenSceneCamp` → `EndingSea` | on its own | `witch-win` (6249) |
+| `Witch_FirstRunLevel` (29) | `WitchCore` | first run's last fight (Map point) → `FirstRunEnding` | on its own | `witch-first-run-win` (6816) |
+| `DarkRubyLevel` (44) | `DarkRubyCore` (1 HP: a one-hit duel) | second run, after `MasterLevel` is won and before `QueenLevel` → `MasterSceneCamp` | bench walk-in | `dark-ruby-win` (5160) |
 
 The scoreboard's other scenes (`NamelessChurch`, `TutorialLevel`, `Map`, `TitleMenu`) aren't fights; `docs/vita.md`
 gives their protocol.
