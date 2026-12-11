@@ -287,24 +287,30 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     c = lerp(c, gcol, (half)_GradBlend) * c.a;
 #endif
 #ifdef FADE_ON
-    float2 fuv = uv * _FadeTex_ST.xy + _FadeTex_ST.zw;
-    float2 buv = uv * _FadeBurnTex_ST.xy + _FadeBurnTex_ST.zw;
-#ifdef ATLAS_ON
-    float2 atlasMin = float2(_MinXUV, _MinYUV);
-    float2 atlasInvSize = 1.0 / float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV);
-    fuv = (fuv - atlasMin) * atlasInvSize;
-    buv = (buv - atlasMin) * atlasInvSize;
-#endif
-    float ft = tex2D(_FadeTex, fuv).r;
-    float bt0 = saturate((ft - (_FadeAmount - _FadeBurnWidth)) * 10.0);
-    half bm = (half)saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
-    half4 btex = (half4)tex2D(_FadeBurnTex, buv) * bm;
-    half4 bcol = half4(btex.rgb * (half3)(_FadeBurnColor.rgb * _FadeBurnGlow), btex.a * (half)_FadeBurnColor.a) * raw.a;
+    // At rest the fade changes nothing: with _FadeAmount <= -0.01 - ftr, ft1 is 1 for every fade texel (ft >= 0), so
+    // fa is 1; and _FadeAmount < 0 makes bm (and the burn colour) 0. Skip both texture reads then (a branch on a
+    // uniform, so every pixel of a draw takes the same side). Large sprites keep FADE_ON at rest for a dissolve a
+    // script may start later (Rubinite's DarkRubyLevel veins, SetDissolveFX).
     float ftr = max(_FadeBurnTransition - 0.01, 0.002);
-    float ft1 = saturate((ft - (_FadeAmount + 0.01)) / ftr);
-    half fa = (half)(ft1 * ft1 * (3.0 - 2.0 * ft1));
-    half outA = c.a * fa;
-    c = half4(c.rgb, outA) + bcol * (half(1.0) - outA);
+    if (_FadeAmount > -0.01 - ftr) {
+        float2 fuv = uv * _FadeTex_ST.xy + _FadeTex_ST.zw;
+        float2 buv = uv * _FadeBurnTex_ST.xy + _FadeBurnTex_ST.zw;
+#ifdef ATLAS_ON
+        float2 atlasMin = float2(_MinXUV, _MinYUV);
+        float2 atlasInvSize = 1.0 / float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV);
+        fuv = (fuv - atlasMin) * atlasInvSize;
+        buv = (buv - atlasMin) * atlasInvSize;
+#endif
+        float ft = tex2D(_FadeTex, fuv).r;
+        float bt0 = saturate((ft - (_FadeAmount - _FadeBurnWidth)) * 10.0);
+        half bm = (half)saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
+        half4 btex = (half4)tex2D(_FadeBurnTex, buv) * bm;
+        half4 bcol = half4(btex.rgb * (half3)(_FadeBurnColor.rgb * _FadeBurnGlow), btex.a * (half)_FadeBurnColor.a) * raw.a;
+        float ft1 = saturate((ft - (_FadeAmount + 0.01)) / ftr);
+        half fa = (half)(ft1 * ft1 * (3.0 - 2.0 * ft1));
+        half outA = c.a * fa;
+        c = half4(c.rgb, outA) + bcol * (half(1.0) - outA);
+    }
 #endif
 #ifdef GLOW_ON
     half3 emission = c.rgb * (c.a * c.a * (half3)(_Glow * _GlowColor.rgb));
