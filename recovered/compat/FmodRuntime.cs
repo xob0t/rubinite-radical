@@ -45,9 +45,10 @@ namespace Radical
             float diffusion, float density, float lowShelfHz, float lowShelfGainDb, float highCutHz, float earlyLateMix,
             float wetDb, float dryDb);
 
-        // The bus's signal after its effects, times gain, into the target bus too (0 removes the send).
+        // The bus's signal after its effects, times gain, into the target bus too (0 turns it off). False when a new
+        // send is refused (the bus has no send slot left, or it would close a cycle).
         [MethodImpl(MethodImplOptions.InternalCall)]
-        public static extern void SetBusSend(int busId, int targetBusId, float gain);
+        public static extern bool SetBusSend(int busId, int targetBusId, float gain);
     }
 
     public static class Runtime
@@ -354,10 +355,13 @@ namespace RubFmod
                     float gain = target != null && target.MixerBusId > 0 && target.OwnGain > 1e-4f ? Decibels(b.SendDb[k]) : 0f;
                     if (gain > 0f && !target.EffectsLive) ApplyBusEffects(target, false);
                     if (Math.Abs(gain - b.SendApplied[k]) <= 1e-5f) continue;
-                    b.SendApplied[k] = gain;
                     if (!reverbAvailable && gain > 0f) continue;
-                    try { Radical.Audio.SetBusSend(b.MixerBusId, target != null ? target.MixerBusId : 0, gain); }
-                    catch (Exception) { reverbAvailable = false; }
+                    bool taken;
+                    try { taken = Radical.Audio.SetBusSend(b.MixerBusId, target != null ? target.MixerBusId : 0, gain); }
+                    catch (Exception) { reverbAvailable = false; continue; }
+                    // A refused send isn't recorded as on: the next bus update asks again.
+                    if (taken) b.SendApplied[k] = gain;
+                    else BusesDirty = true;
                 }
             }
         }
