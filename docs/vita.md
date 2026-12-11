@@ -495,6 +495,58 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 
 *(Fixed-size `1920x1080` `D32_SFloat_S8_UInt` assets not owned by `RenderTextureResizeWithScreen` — such as Fog/Poison scene masks — are scaled and converted by the same scene-load pass; any already-created RT recreated on Vita is immediately cleared via `GL.Clear`.)*
 
+### The kill silhouette and the pixel grid (2026-12-11)
+
+Two things a playtest on the console showed: the red-and-white silhouette when a boss dies was blocky, and the saving
+icon had stray pixels at its edge. Both come from drawing at the Vita's 960x544 what the game made for 1920x1080.
+
+**The silhouette (`RUBINITE_RT_SHOWN`, on by default on the Vita).** `CharacterMaskCamera` draws the killed character
+into `CharacterMask`, and a `RawImage` (`RowImage`) puts that texture over the whole screen. Its
+`RenderTextureResizeWithScreen` is `switchOnly` with `ignoreGraphicQuality` and `extraScale = Half`: on the Switch the
+game keeps it at half the screen whatever the quality; elsewhere it follows the quality. The Vita forces `Low` (0.25),
+so it was 240x136, each texel 4x4 pixels on screen. The masks Amplify Color blends with stay soft at that size; a mask
+shown as an image doesn't. Now a resizer's render texture that some `RawImage` shows keeps at least half the screen on
+each side (480x272, the Switch's choice), whatever the quality: `VitaQuality.MaskScale` gets the resizer and finds the
+shown textures with one `FindObjectsOfTypeAll<RawImage>` per scene load.
+
+| `CharacterMask` | memory (RGBA8 + D24S8) | at 960x544 |
+|---|---:|---|
+| 240x136 (before) | 0.25 MiB | blocky: 4x4-pixel steps along every edge |
+| **480x272 (now)** | **1.0 MiB** | close to the full-size mask; 2-pixel steps, smoothed by the bilinear `RawImage` |
+| 960x544 | 4.0 MiB | the real game's look (1080p on PC) |
+
+Which render textures are shown as images (`RawImage.texture` in the data): `CharacterMask` (26 `RowImage`s: the win
+screen in `GamePlayCore`, the execution cutscenes in `PrisonCell` and `level42`, the witch's final strike, red and
+white, in `Witch_FirstRunLevel`) and `FoucsTutorial` (30 `VideoDisplay`s, a fixed 720x480 asset the RT cap already
+keeps at 360x240). `SliceScreenTexture` (full size) and `SliceScreenLightMaskTexture` (0.5) reach the screen through
+`Unlit/Texture` materials and were already at least half. `LightingMap`, `AimingMask`, `AimingMask_MissionFailed`,
+`CamMask_MemoryTransition` and the fog, poison and shadow masks are blended, and keep following the quality.
+
+**The saving icon (`RUBINITE_UI_PIXEL_SNAP`, on by default on the Vita).** The icon is a 30x35 frame of
+`UI_SavingIcon` (a 120x175 sheet of 18 frames with no gutter, point-filtered, kept lossless by the texture pack) drawn
+at 3x on a canvas scaled to 1920x1080. At 960x544 that is 45x52.5 pixels, and its left edge lands at x = 898.5,
+exactly on a pixel centre: that pixel samples u = the frame's left edge, which rounds to the texel before it. The last
+frame of the animation (`UI_SavingIcon_1`) then shows `UI_SavingIcon_0`'s feather tip as a one-pixel line left of the
+book. Radical on the console, Radical on PC and the real game at 960x544 (`tools/reference-capture/capture.py --width
+960 --height 544`) draw the very same pixels; at 1920x1080 every edge is on whole pixels and there is no line. It's
+the class, not the icon: the whole UI is laid out for 1920x1080 and drawn at half that, so every odd-sized or
+odd-placed element has edges half way across pixels, and its point-filtered texels come out one and two pixels wide.
+576 point-filtered sheets in the data have sprites whose neighbour has content on the shared edge, 22 of them drawn
+by uGUI `Image`s (the Intro's `IntroSheet_1`..`5` panels, the skill book, the skill and boss-destroyed screens,
+`BossIcon_LoadSaveButton`, `SkillsTreeIcon_2`, the map's level icons, ...).
+
+Unity's own fix is `Canvas.pixelPerfect`, which puts every `Graphic`'s rect on whole pixels
+(`Graphic.GetPixelAdjustedRect`); the game already ticks it on 68 of its 770 screen-space canvases. On the Vita,
+`VitaQuality` now ticks it on every root screen-space canvas (and their prefab assets, so later instances are too) at
+each scene load and rebuilds those canvases' graphics once. Radical's `RectTransformUtility.PixelAdjustRect` returned
+the rect unsnapped, so it did nothing before; radical#516 implements it as Unity does (corners rounded half up,
+conformance probe `pixeladjust`), which also fixes those 68 canvases on PC.
+
+Not done here: the texture pack resamples big point-filtered sheets to powers of two and compresses them
+(`IntroSheet_3` 1743x1304 to 2048x1024 DXT1A, `UI_SkillBook_v2` 1920x1080 to 2048x1024 DXT5), which mixes texels
+across neighbouring frames along their shared edges too. A builder that kept such sheets at their own size (or
+padded each frame) would cost memory; nothing on screen has shown it yet.
+
 ### `distort` on the real PS Vita (PlagueRootLevel, 2026-12-11)
 
 `radical` `5a7b1a8` + `rubinite-radical` `vita/plagueroot-gpu-cuts` on `9d98913`, one VPK (`--precompile-shaders`, 1,116

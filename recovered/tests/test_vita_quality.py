@@ -1,6 +1,8 @@
 """Unit tests for RubCompat.VitaQuality: Vita forces Low regardless of save and hides the
 graphicQuality row (leaving only Talismans laid out & navigable), RUBINITE_GRAPHIC_QUALITY
-overrides work for A/B, and PC stays completely unchanged.
+overrides work for A/B, a render texture a RawImage shows stays at >= 0.5x the screen on Vita
+(RUBINITE_RT_SHOWN), screen-space canvases become pixel-perfect on Vita (RUBINITE_UI_PIXEL_SNAP),
+and PC stays completely unchanged.
 """
 
 import os
@@ -91,10 +93,30 @@ namespace UnityEngine
     {
         public GameObject gameObject;
         public Transform transform;
+        public readonly List<Component> children = new List<Component>();
         public T GetComponent<T>() where T : Component
         {
             return gameObject != null ? gameObject.GetComponent<T>() : null;
         }
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : Component
+        {
+            var hits = new List<T>();
+            for (int i = 0; i < children.Count; i++)
+            {
+                T t = children[i] as T;
+                if (t != null) hits.Add(t);
+            }
+            return hits.ToArray();
+        }
+    }
+
+    public enum RenderMode { ScreenSpaceOverlay = 0, ScreenSpaceCamera = 1, WorldSpace = 2 }
+
+    public class Canvas : Component
+    {
+        public bool isRootCanvas = true;
+        public RenderMode renderMode;
+        public bool pixelPerfect;
     }
 
     public class Transform : Component
@@ -171,7 +193,17 @@ namespace UnityEngine
 
     public static class Resources
     {
-        public static T[] FindObjectsOfTypeAll<T>() where T : Object { return new T[0]; }
+        public static readonly List<Object> All = new List<Object>();
+        public static T[] FindObjectsOfTypeAll<T>() where T : Object
+        {
+            var hits = new List<T>();
+            for (int i = 0; i < All.Count; i++)
+            {
+                T t = All[i] as T;
+                if (t != null) hits.Add(t);
+            }
+            return hits.ToArray();
+        }
     }
 
     public static class GL { public static void Clear(bool d, bool c, Color bg) { } }
@@ -182,7 +214,9 @@ namespace UnityEngine
         public GraphicsFormat depthStencilFormat;
     }
 
-    public class RenderTexture : Object
+    public class Texture : Object { }
+
+    public class RenderTexture : Texture
     {
         public static RenderTexture active;
         public int width;
@@ -214,6 +248,14 @@ namespace UnityEngine.UI
     }
 
     public class Image : Component { public Material material; }
+
+    public class Graphic : Component
+    {
+        public int Dirtied;
+        public void SetVerticesDirty() { Dirtied++; }
+    }
+
+    public class RawImage : Graphic { public Texture texture; }
 
     public class Selectable : Component
     {
@@ -261,6 +303,8 @@ public static class DataSaver
 public class RenderTextureResizeWithScreen : MonoBehaviour
 {
     public RenderTexture rt;
+    public bool ignoreGraphicQuality;
+    public bool switchOnly;
     public void ApplySizeNow() { }
 }
 
@@ -296,9 +340,52 @@ static class VitaQualityUnitDriver
         return btn;
     }
 
+    static RenderTextureResizeWithScreen MakeResizer(RenderTexture rt, bool ignoreQuality, bool switchOnly)
+    {
+        var r = new GameObject("Resizer").AddComponent<RenderTextureResizeWithScreen>();
+        r.rt = rt;
+        r.ignoreGraphicQuality = ignoreQuality;
+        r.switchOnly = switchOnly;
+        return r;
+    }
+
     static int Main(string[] args)
     {
         string mode = args.Length > 0 ? args[0] : "vita-default";
+
+        // Render textures as in Rubinite's data: CharacterMask shown by a RawImage (the kill silhouette), AimingMask a
+        // mask nothing shows, both with switchOnly + ignoreGraphicQuality resizers (quality applies off the Switch), and
+        // a shown one whose resizer ignores the quality everywhere.
+        var characterMask = new RenderTexture { name = "CharacterMask" };
+        var aimingMask = new RenderTexture { name = "AimingMask" };
+        var shownNoQuality = new RenderTexture { name = "ShownNoQuality" };
+        var rowImage = new GameObject("RowImage").AddComponent<RawImage>();
+        rowImage.texture = characterMask;
+        var otherImage = new GameObject("Other").AddComponent<RawImage>();
+        otherImage.texture = shownNoQuality;
+        Resources.All.Add(rowImage);
+        Resources.All.Add(otherImage);
+        var characterResizer = MakeResizer(characterMask, true, true);
+        var aimingResizer = MakeResizer(aimingMask, true, true);
+        var noQualityResizer = MakeResizer(shownNoQuality, true, false);
+
+        // Canvases: a root overlay one holding a Graphic, a world-space one, a nested one, an already pixel-perfect one.
+        var overlay = new GameObject("SavingDisplay").AddComponent<Canvas>();
+        overlay.renderMode = RenderMode.ScreenSpaceOverlay;
+        var icon = new GameObject("Icon").AddComponent<Graphic>();
+        overlay.children.Add(icon);
+        var world = new GameObject("World").AddComponent<Canvas>();
+        world.renderMode = RenderMode.WorldSpace;
+        var nested = new GameObject("Nested").AddComponent<Canvas>();
+        nested.isRootCanvas = false;
+        var already = new GameObject("Already").AddComponent<Canvas>();
+        already.pixelPerfect = true;
+        var alreadyIcon = new GameObject("AlreadyIcon").AddComponent<Graphic>();
+        already.children.Add(alreadyIcon);
+        Resources.All.Add(overlay);
+        Resources.All.Add(world);
+        Resources.All.Add(nested);
+        Resources.All.Add(already);
 
         // Pure helper matrix checks (target-independent).
         Assert(VitaQuality.ResolveDefaultGraphicQuality(true) == 2, "Vita default quality must be Low (2)");
@@ -355,6 +442,24 @@ static class VitaQualityUnitDriver
             Assert(DataSaver.SavedQuality == GraphicQuality.High, "Vita read path must not mutate saved quality");
             Assert(VitaQuality.VSyncOnly(), "Vita forces VSync");
 
+            // Low (0.25): the shown CharacterMask keeps 0.5 of the screen (ApplySize multiplies 2 by 0.25), the mask
+            // nothing shows follows the quality, and a shown resizer that ignores the quality keeps >= 0.5 on its own.
+            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 2f, "shown CharacterMask -> 0.5x screen on Low");
+            Assert(VitaQuality.MaskScale(1f, aimingMask, aimingResizer) == 1f, "AimingMask follows Low (0.25x screen)");
+            Assert(VitaQuality.MaskScale(1f, shownNoQuality, noQualityResizer) == 1f, "shown, quality ignored: full scale kept");
+            Assert(VitaQuality.MaskScale(0.25f, shownNoQuality, noQualityResizer) == 0.5f, "shown, quality ignored: >= 0.5x");
+            Assert(VitaQuality.MaskScale(1f, characterMask, null) == 2f, "no resizer: the quality is taken to apply");
+
+            // A scene load makes the root screen-space canvases pixel-perfect and rebuilds their graphics once.
+            UnityEngine.SceneManagement.SceneManager.LoadScene("Prologue");
+            Assert(overlay.pixelPerfect, "Vita: overlay canvas pixel-perfect");
+            Assert(icon.Dirtied == 1, "Vita: the overlay canvas's graphics are rebuilt");
+            Assert(!world.pixelPerfect, "Vita: world-space canvas untouched");
+            Assert(!nested.pixelPerfect, "Vita: nested canvas untouched (it takes its root's)");
+            Assert(alreadyIcon.Dirtied == 0, "Vita: an already pixel-perfect canvas isn't rebuilt");
+            UnityEngine.SceneManagement.SceneManager.LoadScene("TutorialLevel");
+            Assert(icon.Dirtied == 1, "Vita: a canvas is snapped once");
+
             VitaQuality.GraphicsPage(fullScreen, resolution, frameRate, quality, talismans, selectMat);
             Assert(!fullScreen.gameObject.activeSelf, "Vita hides fullScreen row");
             Assert(!resolution.gameObject.activeSelf, "Vita hides resolution row");
@@ -386,6 +491,8 @@ static class VitaQualityUnitDriver
             Assert(VitaQuality.OverrideGraphicQuality() == 0, "RUBINITE_GRAPHIC_QUALITY=high overrides Vita to High");
             Assert(DataSaver.GetGraphicQuality() == GraphicQuality.High, "GetGraphicQuality == High under A/B override");
             Assert(DataSaver.GetRenderScale() == 1.0f, "GetRenderScale == 1.0f under High override");
+            // High: RT_HALF already puts the CharacterMask at 0.5x, which a shown texture keeps.
+            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 0.5f, "High: CharacterMask at 0.5x (RT_HALF)");
         }
         else if (mode == "vita-medium")
         {
@@ -393,8 +500,18 @@ static class VitaQualityUnitDriver
             Assert(DataSaver.GetGraphicQuality() == GraphicQuality.Medium, "GetGraphicQuality == Medium");
             Assert(DataSaver.GetRenderScale() == 0.5f, "GetRenderScale == 0.5f");
         }
+        else if (mode == "vita-shown-off")
+        {
+            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 1f, "RUBINITE_RT_SHOWN=0: CharacterMask follows Low");
+            UnityEngine.SceneManagement.SceneManager.LoadScene("Prologue");
+            Assert(!overlay.pixelPerfect, "RUBINITE_UI_PIXEL_SNAP=0 leaves canvases alone");
+        }
         else if (mode == "pc-default")
         {
+            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 1f, "PC leaves the shown mask's scale alone");
+            UnityEngine.SceneManagement.SceneManager.LoadScene("Prologue");
+            Assert(!overlay.pixelPerfect, "PC leaves canvases as the scene has them");
+            Assert(icon.Dirtied == 0, "PC rebuilds nothing");
             Assert(VitaQuality.DefaultGraphicQuality() == 0, "PC DefaultGraphicQuality == High");
             Assert(VitaQuality.OverrideGraphicQuality() == -1, "PC OverrideGraphicQuality == -1 (use save)");
             Assert(DataSaver.GetGraphicQuality() == GraphicQuality.High, "PC reads saved High");
@@ -466,6 +583,7 @@ class VitaQualityTest(unittest.TestCase):
                 ("vita-default", {"TEST_RADICAL_TARGET": "vita"}),
                 ("vita-high", {"TEST_RADICAL_TARGET": "vita", "RUBINITE_GRAPHIC_QUALITY": "high"}),
                 ("vita-medium", {"TEST_RADICAL_TARGET": "vita", "RADICAL_GAME_GRAPHIC_QUALITY": "medium"}),
+                ("vita-shown-off", {"TEST_RADICAL_TARGET": "vita", "RUBINITE_RT_SHOWN": "0", "RUBINITE_UI_PIXEL_SNAP": "0"}),
                 ("pc-default", {"TEST_RADICAL_TARGET": "pc"}),
             ]
             for mode, extra_env in cases:
