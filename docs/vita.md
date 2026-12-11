@@ -514,6 +514,41 @@ cleared, separate processes on one console. GPU ms from an A B B A set with `RAD
   at most 6/255 (the ColorGradient light shafts). Fight frames later on differ between any two runs, A or B, by
   timing; DarkRuby's dark gradients, stretched, band the same in both (the bands come from Amplify Color's LUT).
 
+### AllIn1's fade at rest (DarkRubyLevel, 2026-12-11)
+
+`DarkRubyLevel`'s arena was GPU-bound (bench #5: 55.43 fps, 269 dropped frames a minute). A per-draw split of one fight
+frame on the console (each draw in its own GXM scene, a temporary `RADICAL_GPU_PROFILE` mode, not merged) put about 70%
+of the arena's `Main Camera` scene in the 32 `GroundVain` vein sprites (`AllIn1SpriteShader` with `FADE_ON`,
+`GRADIENT2COL_ON`, `GREYSCALE_ON`). Turning their keywords off one at a time (the same VPK, `GPU_PROFILE=gpu`) showed it
+is the fade: without `FADE_ON` the scene went from 14.6 to 8.2 ms; without the gradient and greyscale it didn't move;
+with the veins hidden it was 5.0 ms.
+
+The veins ship with `_FadeAmount = -0.1`. At or below `-0.01 - max(_FadeBurnTransition - 0.01, 0.002)` the fade is an
+exact no-op: the alpha factor is 1 for every fade texel and the burn colour is 0. The programs still read `_FadeTex` and
+`_FadeBurnTex` for every pixel. `allin1-base.frag.cg` and `allin1-distort.frag.cg` now skip the fade (both reads and its
+math) behind a branch on the uniform, so the picture is the same and a later dissolve (`SetDissolveFX` animates
+`_FadeAmount` on some sprites) still draws. 27 of the game's 52 `FADE_ON` materials ship at rest.
+
+Real PS Vita (second console), `radical` `5b6e242` + this port on `90c981e` (#144's half precision in both), VPKs with
+`--precompile-shaders` (0 shaders compiled at run time in every run), `RubFightBench` warp, `RADICAL_FIXED_DT=50`,
+sandboxed saves, separate processes, A B B A, window = `RUB_PERF_SEG`:
+
+| | A (main) | B (fade at rest skipped) |
+|---|---:|---:|
+| GPU frame ms, average (`RADICAL_GPU_PROFILE=gpu`) | 19.59 | 14.98 |
+| `Main Camera` scene ms | 15.25 | 9.13 |
+| wall fps | 54.56 / 54.08 | **58.79 / 59.27** |
+| dropped frames a minute | 319.7 / 351.3 | **67.9 / 40.2** |
+| `work_ms` p50 / p90 / p99 | 16.43 / 20.99 / 33.31, 16.43 / 31.38 / 33.36 | 16.42 / 16.59 / 33.06, 16.43 / 16.58 / 22.59 |
+| frames over 33 ms | 59 / 70 | 12 / 7 |
+
+What's left: the slice effect (`SliceScreenCore`). For about a second after a slice, `EnemyRendererCamera` or
+`PlayerRendererCamera` renders the arena a second time into `SliceScreenTexture`, with a view twice as wide as the main
+camera's (on PC as on the Vita). That scene costs 11.6 ms. Most of it is the water around the island
+(`Shader Graphs/WaterShader`, 350x350 point-filtered caustic textures with no mip chain) and one large background sprite.
+GPU frames in those bursts are 18-20 ms, and they cause most of B's dropped frames (14 of 22 spikes over 33 ms
+are present waits, `tools/spikes.py`).
+
 ## Vita Render cuts (`ShareGrass`)
 
 `recovered/passes/VitaRenderCuts.cs` and `recovered/compat/VitaRenderCuts.cs` port `ShareGrass` from `xob0t/rubinite-vita`'s `Render.cs` (MIT, attributed in `THIRD_PARTY_NOTICES`; `RUBINITE_GRASS_SHARE=static` on Vita, `0` on PC):
