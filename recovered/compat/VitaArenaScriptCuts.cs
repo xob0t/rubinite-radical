@@ -1080,6 +1080,12 @@ namespace RubCompat
         // 4. CameraSync: GameOverEffect, GameWinEffect, SliceScreenCore, CameraSizeSetFromMain, CameraConfinerPostClamp
         // ============================================================
 
+        // These copy the main camera (or the player) to other objects in world space. A handler here may skip a write
+        // only when the target already holds the value: it compares with the target's CURRENT value, never with the
+        // source it last copied (the rule VitaHotScriptCuts gives, port#153). The game writes every LateUpdate, and a
+        // world position also moves when any ancestor moves, turns or scales: mask cameras that CameraSizeSetFromMain
+        // aligns sit under WitchCore's and MasterCore's Rigidbody2Ds (execution and memory cutscenes) and under the
+        // camera rig's animated LightingCore, so a static main camera no longer means a static target.
         sealed class GameOverCache
         {
             public Camera Cam;
@@ -1090,14 +1096,6 @@ namespace RubCompat
             public Transform FollowCamTr;
             public PlayerCore Player;
             public Transform PlayerTr;
-            public bool HasCamPos;
-            public Vector3 LastCamPos;
-            public bool HasFov;
-            public float LastFov;
-            public bool HasFollowPlayerPos;
-            public Vector3 LastFollowPlayerPos;
-            public bool HasFollowCamPos;
-            public Vector3 LastFollowCamPos;
         }
 
         public static void HandleGameOverLateUpdate(GameOverEffect self, ref object cacheObj)
@@ -1120,25 +1118,13 @@ namespace RubCompat
             {
                 c.Cam = cam;
                 c.CamTr = cam.transform;
-                c.HasCamPos = false;
-                c.HasFov = false;
             }
 
             Vector3 mainPos = mainTr.position;
-            if (!c.HasCamPos || !Vec3Exact(mainPos, c.LastCamPos))
-            {
-                c.CamTr.position = mainPos;
-                c.LastCamPos = mainPos;
-                c.HasCamPos = true;
-            }
+            if (!Vec3Exact(c.CamTr.position, mainPos)) c.CamTr.position = mainPos;
 
             float mainFov = main.fieldOfView;
-            if (!c.HasFov || mainFov != c.LastFov)
-            {
-                cam.fieldOfView = mainFov;
-                c.LastFov = mainFov;
-                c.HasFov = true;
-            }
+            if (cam.fieldOfView != mainFov) cam.fieldOfView = mainFov;
 
             GameObject fpGo = self.followPlayerObjects;
             if (fpGo != null)
@@ -1147,7 +1133,6 @@ namespace RubCompat
                 {
                     c.FollowPlayerGo = fpGo;
                     c.FollowPlayerTr = fpGo.transform;
-                    c.HasFollowPlayerPos = false;
                 }
                 PlayerCore p = gp.player;
                 if (p != c.Player || c.PlayerTr == null)
@@ -1156,12 +1141,7 @@ namespace RubCompat
                     c.PlayerTr = p.transform;
                 }
                 Vector3 pPos = c.PlayerTr.position;
-                if (!c.HasFollowPlayerPos || !Vec3Exact(pPos, c.LastFollowPlayerPos))
-                {
-                    c.FollowPlayerTr.position = pPos;
-                    c.LastFollowPlayerPos = pPos;
-                    c.HasFollowPlayerPos = true;
-                }
+                if (!Vec3Exact(c.FollowPlayerTr.position, pPos)) c.FollowPlayerTr.position = pPos;
             }
 
             GameObject fcGo = self.PlayerCam_followCamPos;
@@ -1171,14 +1151,9 @@ namespace RubCompat
                 {
                     c.FollowCamGo = fcGo;
                     c.FollowCamTr = fcGo.transform;
-                    c.HasFollowCamPos = false;
                 }
-                if (!c.HasFollowCamPos || !Vec3Exact(mainPos, c.LastFollowCamPos))
-                {
-                    c.FollowCamTr.position = mainPos;
-                    c.LastFollowCamPos = mainPos;
-                    c.HasFollowCamPos = true;
-                }
+                // The game copies the GameOver camera's position, which is the main camera's after the write above.
+                if (!Vec3Exact(c.FollowCamTr.position, mainPos)) c.FollowCamTr.position = mainPos;
             }
         }
 
@@ -1186,10 +1161,6 @@ namespace RubCompat
         {
             public Camera Cam;
             public Transform CamTr;
-            public bool HasPos;
-            public Vector3 LastPos;
-            public bool HasFov;
-            public float LastFov;
         }
 
         public static void HandleGameWinLateUpdate(GameWinEffect self, ref object cacheObj)
@@ -1210,25 +1181,13 @@ namespace RubCompat
             {
                 c.Cam = cam;
                 c.CamTr = cam.transform;
-                c.HasPos = false;
-                c.HasFov = false;
             }
 
             Vector3 mainPos = mainTr.position;
-            if (!c.HasPos || !Vec3Exact(mainPos, c.LastPos))
-            {
-                c.CamTr.position = mainPos;
-                c.LastPos = mainPos;
-                c.HasPos = true;
-            }
+            if (!Vec3Exact(c.CamTr.position, mainPos)) c.CamTr.position = mainPos;
 
             float mainFov = main.fieldOfView;
-            if (!c.HasFov || mainFov != c.LastFov)
-            {
-                cam.fieldOfView = mainFov;
-                c.LastFov = mainFov;
-                c.HasFov = true;
-            }
+            if (cam.fieldOfView != mainFov) cam.fieldOfView = mainFov;
         }
 
         sealed class SliceScreenCache
@@ -1237,11 +1196,6 @@ namespace RubCompat
             public Transform PlayerCamTr;
             public Camera EnemyCam;
             public Transform EnemyCamTr;
-            public Transform FollowPoint;
-            public bool HasFollowPos;
-            public Vector3 LastFollowPos;
-            public bool HasCamPos;
-            public Vector3 LastCamPos;
         }
 
         public static void HandleSliceScreenLateUpdate(SliceScreenCore self, ref object cacheObj)
@@ -1262,13 +1216,7 @@ namespace RubCompat
             {
                 Transform fp = self.followMainCameraPoint;
                 Vector3 fpPos = new Vector3(mainPos.x, mainPos.y, 0f);
-                if (fp != c.FollowPoint || !c.HasFollowPos || !Vec3Exact(fpPos, c.LastFollowPos))
-                {
-                    fp.position = fpPos;
-                    c.FollowPoint = fp;
-                    c.LastFollowPos = fpPos;
-                    c.HasFollowPos = true;
-                }
+                if (!Vec3Exact(fp.position, fpPos)) fp.position = fpPos;
             }
 
             Camera pCam = self.playerCamera;
@@ -1277,33 +1225,24 @@ namespace RubCompat
             {
                 c.PlayerCam = pCam;
                 c.PlayerCamTr = pCam.transform;
-                c.HasCamPos = false;
             }
             if (eCam != c.EnemyCam || c.EnemyCamTr == null)
             {
                 c.EnemyCam = eCam;
                 c.EnemyCamTr = eCam.transform;
-                c.HasCamPos = false;
             }
-            if (!c.HasCamPos || !Vec3Exact(mainPos, c.LastCamPos))
-            {
-                c.PlayerCamTr.position = mainPos;
-                c.EnemyCamTr.position = mainPos;
-                c.LastCamPos = mainPos;
-                c.HasCamPos = true;
-            }
+            if (!Vec3Exact(c.PlayerCamTr.position, mainPos)) c.PlayerCamTr.position = mainPos;
+            if (!Vec3Exact(c.EnemyCamTr.position, mainPos)) c.EnemyCamTr.position = mainPos;
         }
 
         sealed class CamSizeCache
         {
             public Camera Cam;
             public Transform CamTr;
-            public bool HasOrtho;
-            public float LastOrtho;
-            public bool HasPos;
-            public Vector3 LastPos;
         }
 
+        // The game's own rule (CameraSizeSetFromMain.LateUpdate compares both with the camera's current values); the cut
+        // keeps it and only shares one Camera.main lookup per frame.
         public static void HandleCameraSizeSetLateUpdate(
             CameraSizeSetFromMain self,
             ref Camera camField,
@@ -1328,29 +1267,17 @@ namespace RubCompat
             {
                 c.Cam = camField;
                 c.CamTr = camField.transform;
-                c.HasOrtho = false;
-                c.HasPos = false;
             }
 
             float mainOrtho = main.orthographicSize;
-            if (!c.HasOrtho || mainOrtho != c.LastOrtho)
-            {
-                if (camField.orthographicSize != mainOrtho)
-                    camField.orthographicSize = mainOrtho;
-                c.LastOrtho = mainOrtho;
-                c.HasOrtho = true;
-            }
+            if (camField.orthographicSize != mainOrtho)
+                camField.orthographicSize = mainOrtho;
 
             if (self.setPosition)
             {
                 Vector3 mainPos = mainTr.position;
-                if (!c.HasPos || !Vec3Exact(mainPos, c.LastPos))
-                {
-                    if (c.CamTr.position != mainPos)
-                        c.CamTr.position = mainPos;
-                    c.LastPos = mainPos;
-                    c.HasPos = true;
-                }
+                if (c.CamTr.position != mainPos)
+                    c.CamTr.position = mainPos;
             }
         }
 
@@ -1416,6 +1343,9 @@ namespace RubCompat
         // 5. PlayerHud: PlayerTransform, BossUI, Arrow, AimingAction
         // ============================================================
 
+        // Position (world) and scale compared with the transform's current values: the game writes both every
+        // LateUpdate, and a PlayerTransform under an animated parent (the witch cutscenes' SpawnStarProjectile_Follower
+        // under WitchiAnimator / Witch1_Animator, whose clips move it) is carried off by the parent between two calls.
         sealed class PlayerTransformCache
         {
             public Transform SelfTr;
@@ -1423,16 +1353,11 @@ namespace RubCompat
             public Transform PlayerTr;
             public Animator PlayerAnim;
             public Transform PlayerAnimTr;
-            public bool HasPos;
-            public Vector3 LastPos;
-            public bool HasScale;
-            public Vector3 LastScale;
         }
 
         public static void ResetPlayerTransformCache(object cacheObj)
         {
-            var c = cacheObj as PlayerTransformCache;
-            if (c != null) { c.HasPos = false; c.HasScale = false; }
+            // Nothing to reset: only lookups are cached, and they are checked against the live objects on every call.
         }
 
         public static void HandlePlayerTransformLateUpdate(
@@ -1487,12 +1412,7 @@ namespace RubCompat
                     }
                     float sign = c.PlayerAnimTr.localScale.x > 0f ? 1f : -1f;
                     Vector3 newScale = new Vector3(sign * Mathf.Abs(originScale.x), originScale.y, originScale.z);
-                    if (!c.HasScale || !Vec3Exact(newScale, c.LastScale))
-                    {
-                        selfTr.localScale = newScale;
-                        c.LastScale = newScale;
-                        c.HasScale = true;
-                    }
+                    if (!Vec3Exact(selfTr.localScale, newScale)) selfTr.localScale = newScale;
                 }
             }
             else
@@ -1510,12 +1430,7 @@ namespace RubCompat
                         {
                             float sign = animTr.localScale.x > 0f ? 1f : -1f;
                             Vector3 newScale = new Vector3(sign * Mathf.Abs(originScale.x), originScale.y, originScale.z);
-                            if (!c.HasScale || !Vec3Exact(newScale, c.LastScale))
-                            {
-                                selfTr.localScale = newScale;
-                                c.LastScale = newScale;
-                                c.HasScale = true;
-                            }
+                            if (!Vec3Exact(selfTr.localScale, newScale)) selfTr.localScale = newScale;
                         }
                     }
                 }
@@ -1525,12 +1440,7 @@ namespace RubCompat
             {
                 if (self.disableXFollow) targetPos.x = originPos.x;
                 if (self.disableYFollow) targetPos.y = originPos.y;
-                if (!c.HasPos || !Vec3Exact(targetPos, c.LastPos))
-                {
-                    selfTr.position = targetPos;
-                    c.LastPos = targetPos;
-                    c.HasPos = true;
-                }
+                if (!Vec3Exact(selfTr.position, targetPos)) selfTr.position = targetPos;
             }
             else if (self.disableXFollow || self.disableYFollow)
             {
@@ -1538,12 +1448,7 @@ namespace RubCompat
                 Vector3 next = cur;
                 if (self.disableXFollow) next.x = originPos.x;
                 if (self.disableYFollow) next.y = originPos.y;
-                if (!Vec3Exact(next, cur))
-                {
-                    selfTr.position = next;
-                    c.LastPos = next;
-                    c.HasPos = true;
-                }
+                if (!Vec3Exact(next, cur)) selfTr.position = next;
             }
 
             if (self.OnUpdate != null) self.OnUpdate.Invoke();
