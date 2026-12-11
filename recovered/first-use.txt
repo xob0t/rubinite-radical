@@ -903,11 +903,6 @@ BeastLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 BeastLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
 BeastLevel	tex	resources.assets	640	L	28	152	KeyboardIcon_3
 BeastLevel	tex	resources.assets	206	L	28	152	KeyboardIcon_4
-BeastLevel	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
-BeastLevel	var	resources.assets	711	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-BeastLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-BeastLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-BeastLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 BloodSea	tex	sharedassets1.assets	165	LP	28	152	light_fade1
 BloodSea	tex	resources.assets	191	LP	28	708	_ColorRampTexGradientTex{"mode":0,"colorKeys":[{"color":{"r":0.0,"g":0.0,"b":0.0
 BloodSea	tex	sharedassets1.assets	75	LP	28	160	Wichiwi_Common_Idle
@@ -1836,6 +1831,7 @@ CultLevel	obj	sharedassets0.assets	43	L	213	504	UI_SavingIcon_15
 CultLevel	obj	sharedassets0.assets	46	L	213	504	UI_SavingIcon_16
 CultLevel	obj	sharedassets0.assets	33	L	213	504	UI_SavingIcon_17
 CultLevel	tex	resources.assets	525	L	28	144	Circle
+CultLevel	bank	PlagueBird.bank	0	L	0	41	
 CultLevel	tex	sharedassets9.assets	5	L	28	164	Butler_Black SDF Atlas
 CultLevel	var	resources.assets	707	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 CultLevel	var	resources.assets	707	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
@@ -1872,11 +1868,6 @@ CultLevel	var	resources.assets	769	L	48	0	ps BLOOM VIGNETTE FINALPASS COLOR_GRAD
 CultLevel	var	resources.assets	895	L	48	1	vs BMOverlay
 CultLevel	var	resources.assets	895	L	48	1	ps BMOverlay
 CultLevel	tex	resources.assets	673	L	28	148	smashEffect
-CultLevel	tex	resources.assets	304	L	28	164	Particle_RetrieveFocus_start
-CultLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-CultLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-CultLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-CultLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 CultLevel	tex	resources.assets	249	L	28	152	KeyboardIcon_1
 CultLevel	tex	sharedassets24.assets	26	L	28	164	Nestcult_Opening_Shadow
 CultLevel	obj	sharedassets23.assets	115	L	213	1152	Nestcult_Opening_B_0
@@ -2961,27 +2952,15 @@ DarkRubyLevel	obj	globalgamemanagers.assets	4198	L	115	96	DOTweenSettings
 DarkRubyLevel	obj	globalgamemanagers.assets	969	L	115	108	PlayerProjectileDataOverview
 DarkRubyLevel	tex	resources.assets	467	L	28	144	512Light
 DarkRubyLevel	tex	sharedassets44.assets	12	L	28	152	SadowLily
-DarkRubyLevel	tex	resources.assets	682	L	28	160	Particle_RetrieveFocus_
-DarkRubyLevel	tex	resources.assets	393	L	28	152	UI_FocusLine_2
-DarkRubyLevel	var	Resources/unity_builtin_extra	10770	L	48	0	vs UNITY_UI_ALPHACLIP
-DarkRubyLevel	var	Resources/unity_builtin_extra	10770	L	48	0	ps UNITY_UI_ALPHACLIP
-DarkRubyLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-DarkRubyLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-DarkRubyLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-DarkRubyLevel	var	resources.assets	717	L	48	2	vs _NORMALMAP EFFECT_BUMP
-DarkRubyLevel	var	resources.assets	717	L	48	2	ps _ALPHAPREMULTIPLY_ON _NORMALMAP EFFECT_BUMP
 DarkRubyLevel	tex	sharedassets0.assets	12	L	28	156	UI_SavingIcon
 DarkRubyLevel	obj	sharedassets0.assets	48	L	213	488	UI_SavingIcon_1
 DarkRubyLevel	obj	sharedassets0.assets	40	L	213	504	UI_SavingIcon_2
 DarkRubyLevel	obj	sharedassets0.assets	38	L	213	496	UI_SavingIcon_3
 DarkRubyLevel	obj	sharedassets0.assets	36	L	213	496	UI_SavingIcon_4
 DarkRubyLevel	obj	sharedassets0.assets	37	L	213	504	UI_SavingIcon_5
-DarkRubyLevel	var	resources.assets	773	L	48	1	vs BMOverlay DUMMY
-DarkRubyLevel	var	resources.assets	773	L	48	1	ps BMOverlay DUMMY
 DarkRubyLevel	obj	sharedassets0.assets	39	L	213	504	UI_SavingIcon_6
 DarkRubyLevel	obj	sharedassets0.assets	31	L	213	496	UI_SavingIcon_7
 DarkRubyLevel	obj	sharedassets0.assets	34	L	213	520	UI_SavingIcon_8
-DarkRubyLevel	tex	resources.assets	676	L	28	152	fog_of_war_alpha
 DarkRubyLevel	obj	sharedassets0.assets	35	L	213	504	UI_SavingIcon_9
 DarkRubyLevel	obj	sharedassets0.assets	47	L	213	512	UI_SavingIcon_10
 DarkRubyLevel	obj	sharedassets0.assets	41	L	213	496	UI_SavingIcon_11
@@ -2991,6 +2970,18 @@ DarkRubyLevel	obj	sharedassets0.assets	44	L	213	504	UI_SavingIcon_14
 DarkRubyLevel	obj	sharedassets0.assets	43	L	213	504	UI_SavingIcon_15
 DarkRubyLevel	obj	sharedassets0.assets	46	L	213	504	UI_SavingIcon_16
 DarkRubyLevel	obj	sharedassets0.assets	33	L	213	504	UI_SavingIcon_17
+DarkRubyLevel	tex	resources.assets	682	L	28	160	Particle_RetrieveFocus_
+DarkRubyLevel	tex	resources.assets	393	L	28	152	UI_FocusLine_2
+DarkRubyLevel	var	Resources/unity_builtin_extra	10770	L	48	0	vs UNITY_UI_ALPHACLIP
+DarkRubyLevel	var	Resources/unity_builtin_extra	10770	L	48	0	ps UNITY_UI_ALPHACLIP
+DarkRubyLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+DarkRubyLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+DarkRubyLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+DarkRubyLevel	var	resources.assets	717	L	48	2	vs _NORMALMAP EFFECT_BUMP
+DarkRubyLevel	var	resources.assets	717	L	48	2	ps _ALPHAPREMULTIPLY_ON _NORMALMAP EFFECT_BUMP
+DarkRubyLevel	var	resources.assets	773	L	48	1	vs BMOverlay DUMMY
+DarkRubyLevel	var	resources.assets	773	L	48	1	ps BMOverlay DUMMY
+DarkRubyLevel	tex	resources.assets	676	L	28	152	fog_of_war_alpha
 DarkRubyLevel	obj	sharedassets44.assets	56	L	213	532	DarkRubyLevel_LilyShadowTransform_0
 DarkRubyLevel	obj	sharedassets44.assets	48	L	213	540	DarkRubyLevel_LilyShadowTransform_38
 DarkRubyLevel	tex	sharedassets44.assets	11	L	28	176	DarkRubyLevel_LilyShadowTransform
@@ -3585,6 +3576,7 @@ EyesTreeLevel	obj	resources.assets	662	-	28	144	Round
 EyesTreeLevel	obj	resources.assets	27243	-	199	308	
 EyesTreeLevel	obj	resources.assets	61407	-	114	40	
 EyesTreeLevel	obj	resources.assets	69464	-	114	32	
+EyesTreeLevel	bank	EyesTree.bank	0	L	0	36	
 EyesTreeLevel	var	resources.assets	807	L	48	1	vs BMHardLight
 EyesTreeLevel	var	resources.assets	807	L	48	1	ps BMHardLight
 EyesTreeLevel	tex	resources.assets	318	L	28	156	UI_FrameConner_Dec
@@ -4026,10 +4018,11 @@ EyesTreeLevel	var	resources.assets	769	L	48	0	ps BLOOM VIGNETTE FINALPASS COLOR_
 EyesTreeLevel	var	resources.assets	895	L	48	1	vs BMOverlay
 EyesTreeLevel	var	resources.assets	895	L	48	1	ps BMOverlay
 EyesTreeLevel	tex	resources.assets	673	L	28	148	smashEffect
-EyesTreeLevel	tex	resources.assets	591	L	28	156	EyesTree_Projectile
+EyesTreeLevel	bank	Dimon.bank	0	L	0	26	
 EyesTreeLevel	obj	resources.assets	3298	L	213	536	EyesTree_Projectile_1
 EyesTreeLevel	obj	resources.assets	3777	L	213	596	EyesTree_Projectile_2
 EyesTreeLevel	obj	resources.assets	3576	L	213	636	EyesTree_Projectile_3
+EyesTreeLevel	tex	resources.assets	591	L	28	156	EyesTree_Projectile
 EyesTreeLevel	obj	resources.assets	2060	L	213	504	EyesTree_Projectile_4
 EyesTreeLevel	obj	resources.assets	2551	L	213	564	EyesTree_Projectile_5
 EyesTreeLevel	obj	resources.assets	4012	L	213	616	EyesTree_Projectile_6
@@ -4064,6 +4057,12 @@ EyesTreeLevel	obj	resources.assets	394	-	28	148	Flower_Idle
 EyesTreeLevel	tex	resources.assets	394	L	28	148	Flower_Idle
 EyesTreeLevel	obj	resources.assets	2627	L	213	668	Flower_Idle_1
 EyesTreeLevel	obj	resources.assets	2925	L	213	720	Flower_Idle_2
+EyesTreeLevel	var	resources.assets	875	L	48	1	vs BMOverlay
+EyesTreeLevel	var	resources.assets	875	L	48	1	ps BMOverlay
+EyesTreeLevel	obj	resources.assets	3959	L	213	880	RingFlower_Wave_3
+EyesTreeLevel	obj	resources.assets	4149	L	213	952	RingFlower_Wave_4
+EyesTreeLevel	obj	resources.assets	2707	L	213	1032	RingFlower_Wave_5
+EyesTreeLevel	obj	resources.assets	2574	L	213	1008	RingFlower_Wave_7
 EyesTreeLevel	obj	resources.assets	2513	L	213	796	Flower_Idle_3
 EyesTreeLevel	obj	resources.assets	2771	L	213	676	Flower_Idle_4
 EyesTreeLevel	obj	resources.assets	3841	L	213	676	Flower_Idle_5
@@ -4073,12 +4072,6 @@ EyesTreeLevel	obj	resources.assets	2888	L	213	840	Flower_Idle_8
 EyesTreeLevel	obj	resources.assets	2679	L	213	688	Flower_Idle_9
 EyesTreeLevel	obj	resources.assets	2752	L	213	808	Flower_Idle_10
 EyesTreeLevel	tex	resources.assets	689	L	28	160	PerfectDash_NormalMap
-EyesTreeLevel	var	resources.assets	875	L	48	1	vs BMOverlay
-EyesTreeLevel	var	resources.assets	875	L	48	1	ps BMOverlay
-EyesTreeLevel	obj	resources.assets	3959	L	213	880	RingFlower_Wave_3
-EyesTreeLevel	obj	resources.assets	4149	L	213	952	RingFlower_Wave_4
-EyesTreeLevel	obj	resources.assets	2707	L	213	1032	RingFlower_Wave_5
-EyesTreeLevel	obj	resources.assets	2574	L	213	1008	RingFlower_Wave_7
 EyesTreeLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
 EyesTreeLevel	tex	resources.assets	640	L	28	152	KeyboardIcon_3
 EyesTreeLevel	tex	resources.assets	206	L	28	152	KeyboardIcon_4
@@ -6647,6 +6640,7 @@ GhostLevel	var	resources.assets	717	L	48	2	ps _ALPHAPREMULTIPLY_ON _NORMALMAP EF
 GhostLevel	tex	resources.assets	673	L	28	148	smashEffect
 GhostLevel	var	resources.assets	773	L	48	1	vs BMHardLight DUMMY
 GhostLevel	var	resources.assets	773	L	48	1	ps BMHardLight DUMMY
+GhostLevel	bank	Ghost.bank	0	L	0	116	
 GhostLevel	tex	resources.assets	671	L	28	164	Focus_MiddleCrystal_Split
 GhostLevel	var	resources.assets	722	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 GhostLevel	var	resources.assets	722	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
@@ -6665,11 +6659,6 @@ GhostLevel	var	resources.assets	769	L	48	0	ps BLOOM VIGNETTE FINALPASS COLOR_GRA
 GhostLevel	tex	resources.assets	300	L	28	160	BreakFrame_Distortion_ 1
 GhostLevel	var	resources.assets	895	L	48	1	vs BMOverlay
 GhostLevel	var	resources.assets	895	L	48	1	ps BMOverlay
-GhostLevel	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
-GhostLevel	var	resources.assets	711	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-GhostLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-GhostLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-GhostLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 GhostLevel	tex	resources.assets	334	L	28	168	Ghost_Prince_Track_Bullet_Summon
 GhostLevel	obj	resources.assets	3388	L	213	548	Ghost_Prince_Track_Bullet_Summon_1
 GhostLevel	obj	resources.assets	3469	L	213	616	Ghost_Prince_Track_Bullet_Summon_2
@@ -6703,10 +6692,10 @@ GhostLevel	obj	resources.assets	435	-	28	168	Ghost_Prince_Track_Bullet_Soul
 GhostLevel	tex	resources.assets	435	L	28	168	Ghost_Prince_Track_Bullet_Soul
 GhostLevel	obj	resources.assets	2221	L	213	504	Ghost_Prince_Track_Bullet_Soul_1
 GhostLevel	obj	resources.assets	3713	L	213	528	Ghost_Prince_Track_Bullet_Soul_2
+GhostLevel	obj	resources.assets	2595	L	213	528	Ghost_Prince_Track_Bullet_Soul_3
 GhostLevel	obj	resources.assets	1733	L	213	660	Ghost_Projectile_Hit_FX_0
 GhostLevel	obj	resources.assets	214	-	28	160	Ghost_Projectile_Hit_FX
 GhostLevel	tex	resources.assets	214	L	28	160	Ghost_Projectile_Hit_FX
-GhostLevel	obj	resources.assets	2595	L	213	528	Ghost_Prince_Track_Bullet_Soul_3
 GhostLevel	obj	resources.assets	1803	L	213	660	Ghost_Projectile_Hit_FX_1
 GhostLevel	obj	resources.assets	1664	L	213	668	Ghost_Projectile_Hit_FX_2
 GhostLevel	obj	resources.assets	1720	L	213	1056	Ghost_Projectile_Hit_FX_3
@@ -6718,6 +6707,36 @@ GhostLevel	obj	sharedassets19.assets	83	-	28	176	Ghost_Prince_Evocation_Bullet_L
 GhostLevel	tex	sharedassets19.assets	83	L	28	176	Ghost_Prince_Evocation_Bullet_Land
 GhostLevel	obj	sharedassets19.assets	631	L	213	628	Ghost_Prince_Evocation_Bullet_Land_1
 GhostLevel	obj	sharedassets19.assets	401	L	213	636	Ghost_Prince_Evocation_Bullet_Land_2
+GhostLevel	tex	resources.assets	304	L	28	164	Particle_RetrieveFocus_start
+GhostLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+GhostLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+GhostLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+GhostLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
+GhostLevel	tex	resources.assets	326	L	28	262264	Burnt
+GhostLevel	obj	resources.assets	1718	L	213	1236	Arrow_Fall_FX_0
+GhostLevel	obj	resources.assets	643	-	28	152	Arrow_Fall_FX
+GhostLevel	tex	resources.assets	691	L	28	152	Circle_Center
+GhostLevel	var	resources.assets	708	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+GhostLevel	var	resources.assets	708	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+GhostLevel	var	resources.assets	708	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+GhostLevel	tex	resources.assets	643	L	28	152	Arrow_Fall_FX
+GhostLevel	obj	resources.assets	1647	L	213	1776	Arrow_Fall_FX_1
+GhostLevel	obj	resources.assets	4399	L	213	2412	Arrow_Fall_FX_2
+GhostLevel	obj	resources.assets	4531	L	213	2508	Arrow_Fall_FX_3
+GhostLevel	obj	resources.assets	4299	L	213	3664	Arrow_Fall_FX_4
+GhostLevel	obj	resources.assets	1779	L	213	1068	Arrow_Fall_FX_5
+GhostLevel	obj	resources.assets	1908	L	213	940	Arrow_Fall_FX_6
+GhostLevel	obj	resources.assets	4357	L	213	548	Arrow_Fall_FX_7
+GhostLevel	obj	resources.assets	4221	L	213	684	Arrow_Fall_FX_8
+GhostLevel	obj	resources.assets	4420	L	213	548	Arrow_Fall_FX_9
+GhostLevel	var	resources.assets	895	L	48	1	vs BMLinearDodge
+GhostLevel	var	resources.assets	895	L	48	1	ps BMLinearDodge
+GhostLevel	obj	resources.assets	4400	L	213	1068	Arrow_Fall_FX_10
+GhostLevel	obj	resources.assets	4593	L	213	2664	Arrow_Fall_FX_11
+GhostLevel	obj	resources.assets	4378	L	213	3184	Arrow_Fall_FX_12
+GhostLevel	obj	resources.assets	1677	L	213	2552	Arrow_Fall_FX_13
+GhostLevel	obj	resources.assets	1938	L	213	1724	Arrow_Fall_FX_14
+GhostLevel	obj	resources.assets	4330	L	213	512	Arrow_Fall_FX_15
 GhostLevel	var	resources.assets	786	L	48	1	vs BMOverlay DUMMY
 GhostLevel	var	resources.assets	786	L	48	1	ps BMOverlay DUMMY
 GhostLevel	var	resources.assets	914	L	48	1	vs BMVividLight DUMMY
@@ -6726,7 +6745,6 @@ GhostLevel	tex	sharedassets1.assets	165	L	28	152	light_fade1
 GhostLevel	var	resources.assets	744	L	48	1	vs BMOverlay DUMMY
 GhostLevel	var	resources.assets	744	L	48	1	ps BMOverlay DUMMY
 GhostLevel	tex	sharedassets19.assets	75	L	28	156	PrinceLevel_Fire
-GhostLevel	tex	resources.assets	326	L	28	262264	Burnt
 GhostLevel	tex	sharedassets19.assets	52	L	28	152	Puppet_Parts
 GhostLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
 GhostLevel	tex	resources.assets	640	L	28	152	KeyboardIcon_3
@@ -7678,6 +7696,7 @@ GuardianLevel	obj	resources.assets	24312	-	4	68
 GuardianLevel	obj	resources.assets	68224	-	114	96	
 GuardianLevel	obj	resources.assets	59871	-	114	44	
 GuardianLevel	obj	resources.assets	66348	-	114	44	
+GuardianLevel	bank	Guardian.bank	0	L	0	89	
 GuardianLevel	var	resources.assets	707	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
 GuardianLevel	var	resources.assets	707	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 GuardianLevel	var	resources.assets	707	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
@@ -7974,11 +7993,6 @@ GuardianLevel	tex	resources.assets	300	L	28	160	BreakFrame_Distortion_ 1
 GuardianLevel	var	resources.assets	895	L	48	1	vs BMOverlay
 GuardianLevel	var	resources.assets	895	L	48	1	ps BMOverlay
 GuardianLevel	tex	resources.assets	673	L	28	148	smashEffect
-GuardianLevel	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
-GuardianLevel	var	resources.assets	711	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-GuardianLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-GuardianLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-GuardianLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 GuardianLevel	var	resources.assets	858	L	48	1	vs BMOverlay
 GuardianLevel	var	resources.assets	858	L	48	1	ps BMOverlay
 GuardianLevel	var	resources.assets	875	L	48	1	vs BMOverlay
@@ -8042,11 +8056,6 @@ GuardianLevel	obj	resources.assets	24306	-	4	68
 GuardianLevel	obj	resources.assets	68218	-	114	96	
 GuardianLevel	obj	resources.assets	59865	-	114	44	
 GuardianLevel	obj	resources.assets	66342	-	114	44	
-GuardianLevel	tex	resources.assets	304	L	28	164	Particle_RetrieveFocus_start
-GuardianLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-GuardianLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-GuardianLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-GuardianLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 GuardianLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
 GuardianLevel	tex	resources.assets	640	L	28	152	KeyboardIcon_3
 GuardianLevel	tex	resources.assets	206	L	28	152	KeyboardIcon_4
@@ -8067,6 +8076,10 @@ GuardianLevel	obj	sharedassets10.assets	194	L	213	644	Guardian_Second_Execution_
 GuardianLevel	obj	sharedassets10.assets	292	L	213	900	Guardian_Second_Execution_3
 GuardianLevel	obj	sharedassets10.assets	414	L	213	800	Guardian_Second_Execution_4
 GuardianLevel	obj	sharedassets10.assets	160	L	213	680	Guardian_Second_Execution_Ruby_8
+GuardianLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+GuardianLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+GuardianLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+GuardianLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 GuardianLevel	tex	sharedassets10.assets	40	L	28	168	Guardian_Execution_Spark2
 GuardianLevel	tex	sharedassets10.assets	7	L	28	168	Guardian_Execution_Spark1
 GuardianLevel	obj	sharedassets10.assets	735	L	213	1260	Guardian_Execution_Spark2_1
@@ -8712,6 +8725,7 @@ GuardianLevel2	obj	resources.assets	26697	-	198	7360
 GuardianLevel2	obj	resources.assets	27243	-	199	308	
 GuardianLevel2	obj	resources.assets	61407	-	114	40	
 GuardianLevel2	obj	resources.assets	69464	-	114	32	
+GuardianLevel2	bank	Guardian.bank	0	L	0	89	
 GuardianLevel2	var	resources.assets	707	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
 GuardianLevel2	var	resources.assets	707	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 GuardianLevel2	var	resources.assets	707	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
@@ -9007,17 +9021,22 @@ GuardianLevel2	tex	resources.assets	673	L	28	148	smashEffect
 GuardianLevel2	obj	sharedassets0.assets	43	L	213	504	UI_SavingIcon_15
 GuardianLevel2	obj	sharedassets0.assets	46	L	213	504	UI_SavingIcon_16
 GuardianLevel2	obj	sharedassets0.assets	33	L	213	504	UI_SavingIcon_17
+GuardianLevel2	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
+GuardianLevel2	var	resources.assets	711	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+GuardianLevel2	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+GuardianLevel2	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+GuardianLevel2	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 GuardianLevel2	tex	resources.assets	300	L	28	160	BreakFrame_Distortion_ 1
 GuardianLevel2	var	resources.assets	769	L	48	0	vs BLOOM VIGNETTE FINALPASS COLOR_GRADING_HDR_2D
 GuardianLevel2	var	resources.assets	769	L	48	0	ps BLOOM VIGNETTE FINALPASS COLOR_GRADING_HDR_2D
 GuardianLevel2	var	resources.assets	895	L	48	1	vs BMOverlay
 GuardianLevel2	var	resources.assets	895	L	48	1	ps BMOverlay
 GuardianLevel2	tex	resources.assets	203	L	28	156	Grab_Projectile_Hit
-GuardianLevel2	tex	resources.assets	686	L	28	160	Grab_Projectile_Hit_B
-GuardianLevel2	tex	resources.assets	324	L	28	160	Grab_Projectile_Hit_F
 GuardianLevel2	obj	resources.assets	2181	L	213	1008	Grab_Projectile_Hit_0
 GuardianLevel2	obj	resources.assets	203	-	28	156	Grab_Projectile_Hit
 GuardianLevel2	obj	resources.assets	2052	L	213	676	Grab_Projectile_Hit_1
+GuardianLevel2	tex	resources.assets	686	L	28	160	Grab_Projectile_Hit_B
+GuardianLevel2	tex	resources.assets	324	L	28	160	Grab_Projectile_Hit_F
 GuardianLevel2	obj	resources.assets	3324	L	213	672	Grab_Projectile_Hit_2
 GuardianLevel2	obj	resources.assets	3004	L	213	640	Grab_Projectile_Hit_3
 GuardianLevel2	obj	resources.assets	2441	L	213	832	Grab_Projectile_Hit_4
@@ -9035,10 +9054,7 @@ GuardianLevel2	obj	resources.assets	3224	L	213	616	Grab_Projectile_Hit_B_2
 GuardianLevel2	obj	resources.assets	2681	L	213	760	Grab_Projectile_Hit_8
 GuardianLevel2	obj	resources.assets	4020	L	213	616	Grab_Projectile_Hit_F_3
 GuardianLevel2	obj	resources.assets	2579	L	213	644	Grab_Projectile_Hit_B_3
-GuardianLevel2	var	resources.assets	858	L	48	1	vs BMOverlay
-GuardianLevel2	var	resources.assets	858	L	48	1	ps BMOverlay
-GuardianLevel2	var	resources.assets	875	L	48	1	vs BMOverlay
-GuardianLevel2	var	resources.assets	875	L	48	1	ps BMOverlay
+GuardianLevel2	tex	resources.assets	689	L	28	160	PerfectDash_NormalMap
 GuardianLevel2	obj	globalgamemanagers.assets	1019	L	115	100	CharacterDataOverview
 GuardianLevel2	obj	resources.assets	54927	S	114	324	CharacterDataOverview
 GuardianLevel2	obj	resources.assets	54658	-	114	112	CharacterData_None
@@ -9101,20 +9117,13 @@ GuardianLevel2	obj	resources.assets	66342	-	114	44
 GuardianLevel2	tex	resources.assets	667	L	28	152	KeyboardIcon_2
 GuardianLevel2	tex	resources.assets	640	L	28	152	KeyboardIcon_3
 GuardianLevel2	tex	resources.assets	206	L	28	152	KeyboardIcon_4
-GuardianLevel2	tex	resources.assets	689	L	28	160	PerfectDash_NormalMap
+GuardianLevel2	var	resources.assets	858	L	48	1	vs BMOverlay
+GuardianLevel2	var	resources.assets	858	L	48	1	ps BMOverlay
+GuardianLevel2	var	resources.assets	875	L	48	1	vs BMOverlay
+GuardianLevel2	var	resources.assets	875	L	48	1	ps BMOverlay
 GuardianLevel2	var	sharedassets1.assets	324	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 GuardianLevel2	var	sharedassets1.assets	324	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
 GuardianLevel2	var	sharedassets1.assets	324	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-GuardianLevel2	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
-GuardianLevel2	var	resources.assets	711	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-GuardianLevel2	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-GuardianLevel2	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-GuardianLevel2	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
-GuardianLevel2	tex	resources.assets	304	L	28	164	Particle_RetrieveFocus_start
-GuardianLevel2	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-GuardianLevel2	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-GuardianLevel2	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-GuardianLevel2	tex	resources.assets	365	L	28	156	SliceScreenTexture
 GuardianLevel2	obj	sharedassets10.assets	597	L	213	620	Guardian_Execution_Knife_3
 GuardianLevel2	obj	sharedassets1.assets	2333	L	213	1132	Blood_Spatter_Stain_0
 GuardianLevel2	obj	sharedassets10.assets	658	L	213	504	Pool_Of_Blood_0
@@ -9136,6 +9145,10 @@ GuardianLevel2	obj	sharedassets10.assets	194	L	213	644	Guardian_Second_Execution
 GuardianLevel2	obj	sharedassets10.assets	292	L	213	900	Guardian_Second_Execution_3
 GuardianLevel2	obj	sharedassets10.assets	160	L	213	680	Guardian_Second_Execution_Ruby_8
 GuardianLevel2	obj	sharedassets10.assets	414	L	213	800	Guardian_Second_Execution_4
+GuardianLevel2	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+GuardianLevel2	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+GuardianLevel2	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+GuardianLevel2	tex	resources.assets	365	L	28	156	SliceScreenTexture
 GuardianLevel2	tex	sharedassets10.assets	40	L	28	168	Guardian_Execution_Spark2
 GuardianLevel2	tex	sharedassets10.assets	7	L	28	168	Guardian_Execution_Spark1
 GuardianLevel2	obj	sharedassets10.assets	735	L	213	1260	Guardian_Execution_Spark2_1
@@ -10645,13 +10658,6 @@ MasterLevel	obj	resources.assets	4530	L	213	884	Smoke_04-1 12
 MasterLevel	obj	resources.assets	4421	L	213	960	Smoke_04-2 12
 MasterLevel	obj	resources.assets	4396	L	213	668	Smoke_04-1 13
 MasterLevel	obj	resources.assets	1982	L	213	668	Smoke_04-2 13
-MasterLevel	var	resources.assets	722	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-MasterLevel	var	resources.assets	722	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-MasterLevel	var	resources.assets	722	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-MasterLevel	tex	resources.assets	361	L	28	164	AimingEffect_Mask_RGBchannel
-MasterLevel	tex	resources.assets	676	L	28	152	fog_of_war_alpha
-MasterLevel	var	resources.assets	769	L	48	0	vs BLOOM
-MasterLevel	var	resources.assets	769	L	48	0	ps BLOOM
 MasterLevel	obj	resources.assets	4574	L	213	2348	Smoke_21-1 1
 MasterLevel	obj	resources.assets	1872	L	213	2300	Smoke_21-2 1
 MasterLevel	obj	resources.assets	4561	L	213	4840	Smoke_21-1 2
@@ -11903,12 +11909,12 @@ NestlingLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
 NestlingLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
 NestlingLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 NestlingLevel	tex	resources.assets	304	L	28	164	Particle_RetrieveFocus_start
+NestlingLevel	var	resources.assets	769	L	48	0	vs BLOOM VIGNETTE FINALPASS COLOR_GRADING_HDR_2D
+NestlingLevel	var	resources.assets	769	L	48	0	ps BLOOM VIGNETTE FINALPASS COLOR_GRADING_HDR_2D
 NestlingLevel	tex	resources.assets	318	L	28	156	UI_FrameConner_Dec
 NestlingLevel	tex	resources.assets	300	L	28	160	BreakFrame_Distortion_ 1
 NestlingLevel	var	resources.assets	717	L	48	2	vs _NORMALMAP EFFECT_BUMP
 NestlingLevel	var	resources.assets	717	L	48	2	ps _ALPHAPREMULTIPLY_ON _NORMALMAP EFFECT_BUMP
-NestlingLevel	var	resources.assets	769	L	48	0	vs BLOOM VIGNETTE FINALPASS COLOR_GRADING_HDR_2D
-NestlingLevel	var	resources.assets	769	L	48	0	ps BLOOM VIGNETTE FINALPASS COLOR_GRADING_HDR_2D
 NestlingLevel	var	resources.assets	895	L	48	1	vs BMOverlay
 NestlingLevel	var	resources.assets	895	L	48	1	ps BMOverlay
 NestlingLevel	tex	resources.assets	673	L	28	148	smashEffect
@@ -11916,6 +11922,10 @@ NestlingLevel	var	resources.assets	875	L	48	1	vs BMOverlay
 NestlingLevel	var	resources.assets	875	L	48	1	ps BMOverlay
 NestlingLevel	var	resources.assets	858	L	48	1	vs BMOverlay
 NestlingLevel	var	resources.assets	858	L	48	1	ps BMOverlay
+NestlingLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+NestlingLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+NestlingLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+NestlingLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 NestlingLevel	obj	resources.assets	2466	L	213	664	Nestling_Fireball_Generate_18
 NestlingLevel	obj	resources.assets	471	-	28	164	Nestling_Fireball_Generate
 NestlingLevel	tex	resources.assets	471	L	28	164	Nestling_Fireball_Generate
@@ -12029,10 +12039,6 @@ NestlingLevel	obj	sharedassets9.assets	860	L	213	636	Nestling_Execution_Ruby_60
 NestlingLevel	obj	sharedassets9.assets	135	L	213	816	Nestling_Execution_Ruby_61
 NestlingLevel	obj	sharedassets9.assets	136	L	213	816	Nestling_Execution_Ruby_62
 NestlingLevel	obj	sharedassets9.assets	917	L	213	756	Nestling_Execution_Ruby_63
-NestlingLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-NestlingLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-NestlingLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-NestlingLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 NestlingLevel	obj	sharedassets9.assets	844	L	213	680	Nestling_Execution_Ruby_64
 NestlingLevel	obj	sharedassets9.assets	817	L	213	752	Nestling_Execution_Ruby_65
 NestlingLevel	obj	sharedassets9.assets	883	L	213	632	Nestling_Execution_Ruby_66
@@ -12794,6 +12800,7 @@ PlagueLevel	obj	resources.assets	27181	-	199	308
 PlagueLevel	obj	resources.assets	69497	-	114	40	
 PlagueLevel	obj	resources.assets	61368	-	114	32	
 PlagueLevel	obj	resources.assets	54825	-	114	460	PlayerProjectileData_TalismanProjectile
+PlagueLevel	bank	PlagueBird.bank	0	L	0	41	
 PlagueLevel	obj	globalgamemanagers.assets	969	L	115	108	PlayerProjectileDataOverview
 PlagueLevel	tex	sharedassets0.assets	12	L	28	156	UI_SavingIcon
 PlagueLevel	tex	resources.assets	393	L	28	152	UI_FocusLine_2
@@ -12833,22 +12840,18 @@ PlagueLevel	var	resources.assets	895	L	48	1	vs BMOverlay
 PlagueLevel	var	resources.assets	895	L	48	1	ps BMOverlay
 PlagueLevel	obj	sharedassets0.assets	46	L	213	504	UI_SavingIcon_16
 PlagueLevel	obj	sharedassets0.assets	33	L	213	504	UI_SavingIcon_17
+PlagueLevel	bank	Ghost.bank	0	L	0	116	
 PlagueLevel	var	resources.assets	895	L	48	1	vs BMLighten
 PlagueLevel	var	resources.assets	895	L	48	1	ps BMLighten
 PlagueLevel	var	resources.assets	895	L	48	1	vs BMSoftLight
 PlagueLevel	var	resources.assets	895	L	48	1	ps BMSoftLight
-PlagueLevel	var	resources.assets	892	L	48	1	vs BMLighten
-PlagueLevel	var	resources.assets	892	L	48	1	ps BMLighten
-PlagueLevel	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
-PlagueLevel	var	resources.assets	711	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
-PlagueLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
-PlagueLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
-PlagueLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 PlagueLevel	var	resources.assets	895	L	48	1	vs BMMultiply
 PlagueLevel	var	resources.assets	895	L	48	1	ps BMMultiply
+PlagueLevel	var	resources.assets	892	L	48	1	vs BMLighten
+PlagueLevel	var	resources.assets	892	L	48	1	ps BMLighten
+PlagueLevel	tex	resources.assets	603	L	28	7184	MasterLevel_Rock
 PlagueLevel	var	resources.assets	875	L	48	1	vs BMOverlay
 PlagueLevel	var	resources.assets	875	L	48	1	ps BMOverlay
-PlagueLevel	tex	resources.assets	603	L	28	7184	MasterLevel_Rock
 PlagueLevel	var	resources.assets	858	L	48	1	vs BMOverlay
 PlagueLevel	var	resources.assets	858	L	48	1	ps BMOverlay
 PlagueLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
@@ -13546,6 +13549,7 @@ PlagueRootLevel	obj	resources.assets	63523	-	114	44
 PlagueRootLevel	obj	globalgamemanagers.assets	778	L	115	112	LanguageSourceAsset
 PlagueRootLevel	obj	resources.assets	54931	S	114	2398784	I2Languages
 PlagueRootLevel	obj	resources.assets	1587	-	128	2772982	Cubic_11
+PlagueRootLevel	bank	PlagueSource.bank	0	L	0	40	
 PlagueRootLevel	tex	sharedassets0.assets	12	L	28	156	UI_SavingIcon
 PlagueRootLevel	obj	sharedassets0.assets	48	L	213	488	UI_SavingIcon_1
 PlagueRootLevel	obj	sharedassets0.assets	40	L	213	504	UI_SavingIcon_2
@@ -13599,6 +13603,7 @@ PlagueRootLevel	var	resources.assets	773	L	48	1	vs BMOverlay DUMMY
 PlagueRootLevel	var	resources.assets	773	L	48	1	ps BMOverlay DUMMY
 PlagueRootLevel	tex	sharedassets23.assets	31	L	28	148	white
 PlagueRootLevel	tex	sharedassets9.assets	5	L	28	164	Butler_Black SDF Atlas
+PlagueRootLevel	bank	PlagueRoot.bank	0	L	0	1	
 PlagueRootLevel	tex	resources.assets	671	L	28	164	Focus_MiddleCrystal_Split
 PlagueRootLevel	tex	resources.assets	276	L	28	168	Focus_MiddleCrystal_ShineAlpha
 PlagueRootLevel	tex	resources.assets	318	L	28	156	UI_FrameConner_Dec
@@ -15201,6 +15206,7 @@ QueenLevel	obj	resources.assets	2417	L	213	7200	Alcina_Teleport_4
 QueenLevel	obj	resources.assets	4179	L	213	7112	Alcina_Teleport_5
 QueenLevel	obj	resources.assets	2920	L	213	6692	Alcina_Teleport_6
 QueenLevel	obj	resources.assets	3606	L	213	4928	Alcina_Teleport_7
+QueenLevel	bank	WitchCore.bank	0	L	0	114	
 SceneTransition	tex	resources.assets	418	LP	28	148	Attack_F_FX
 SceneTransition	tex	resources.assets	383	LP	28	81272	Ruby_Attack_F
 SceneTransition	tex	resources.assets	218	LP	28	164	Ruby_Attack_F_EmissionAlpha
@@ -17362,6 +17368,7 @@ TutorialLevel	obj	resources.assets	74664	-	114	44
 TutorialLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
 TutorialLevel	tex	resources.assets	640	L	28	152	KeyboardIcon_3
 TutorialLevel	tex	resources.assets	206	L	28	152	KeyboardIcon_4
+TutorialLevel	bank	Dimon.bank	0	L	0	26	
 TutorialLevel	tex	resources.assets	302	L	28	152	SkillBook_Status
 TutorialLevel	tex	resources.assets	323	L	28	148	MouseIcon
 TutorialLevel	tex	resources.assets	318	L	28	156	UI_FrameConner_Dec
@@ -17839,6 +17846,8 @@ WitchLevel	obj	resources.assets	74284	-	114	228
 WitchLevel	obj	globalgamemanagers.assets	1178	-	115	92	PlayerTrackingKnife
 WitchLevel	obj	resources.assets	25292	-	70	92	
 WitchLevel	obj	resources.assets	56721	-	114	32	
+WitchLevel	bank	WitchCore.bank	0	L	0	114	
+WitchLevel	bank	Guardian.bank	0	L	0	89	
 WitchLevel	var	resources.assets	786	L	48	1	vs BMOverlay DUMMY
 WitchLevel	var	resources.assets	786	L	48	1	ps BMOverlay DUMMY
 WitchLevel	var	resources.assets	807	L	48	1	vs BMHardLight
@@ -18141,6 +18150,11 @@ WitchLevel	var	resources.assets	711	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 WitchLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
 WitchLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
 WitchLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
+WitchLevel	tex	resources.assets	304	L	28	164	Particle_RetrieveFocus_start
+WitchLevel	var	resources.assets	706	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+WitchLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+WitchLevel	var	resources.assets	706	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+WitchLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 WitchLevel	tex	resources.assets	652	L	28	156	Alcina_SurroundBall
 WitchLevel	obj	resources.assets	2949	L	213	896	Alcina_SurroundBall_1
 WitchLevel	obj	resources.assets	4054	L	213	656	Alcina_SurroundBall_2
@@ -18160,29 +18174,9 @@ WitchLevel	obj	resources.assets	3512	L	213	2900	Alcina_FlyingSickle_8
 WitchLevel	obj	resources.assets	2833	L	213	944	Alcina_FlyingSickle_9
 WitchLevel	obj	resources.assets	3781	L	213	936	Alcina_FlyingSickle_10
 WitchLevel	obj	resources.assets	3513	L	213	836	Alcina_FlyingSickle_0
-WitchLevel	obj	resources.assets	3998	L	213	692	Alcina_SurroundBall_13
-WitchLevel	obj	resources.assets	4027	L	213	876	Alcina_SurroundBall_14
-WitchLevel	obj	resources.assets	3993	L	213	816	Alcina_SurroundBall_15
-WitchLevel	obj	resources.assets	4189	L	213	732	Alcina_SurroundBall_16
-WitchLevel	obj	resources.assets	2617	L	213	640	Alcina_SurroundBall_17
-WitchLevel	obj	resources.assets	3955	L	213	768	Alcina_SurroundBall_18
-WitchLevel	obj	resources.assets	4105	L	213	556	Alcina_SurroundBall_19
-WitchLevel	obj	resources.assets	2996	L	213	596	Alcina_SurroundBall_20
 WitchLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
 WitchLevel	tex	resources.assets	640	L	28	152	KeyboardIcon_3
 WitchLevel	tex	resources.assets	206	L	28	152	KeyboardIcon_4
-WitchLevel	tex	resources.assets	480	L	28	148	Alcina_Pike
-WitchLevel	tex	resources.assets	436	L	28	144	Triangle
-WitchLevel	obj	resources.assets	4337	L	213	744	Alcina_Pike_FX_0
-WitchLevel	obj	resources.assets	478	-	28	152	Alcina_Pike_FX
-WitchLevel	tex	resources.assets	478	L	28	152	Alcina_Pike_FX
-WitchLevel	obj	resources.assets	1799	L	213	880	Alcina_Pike_FX_1
-WitchLevel	obj	resources.assets	4526	L	213	1032	Alcina_Pike_FX_2
-WitchLevel	obj	resources.assets	4582	L	213	1680	Alcina_Pike_FX_3
-WitchLevel	obj	resources.assets	2019	L	213	1852	Alcina_Pike_FX_4
-WitchLevel	obj	resources.assets	4566	L	213	1476	Alcina_Pike_FX_5
-WitchLevel	obj	resources.assets	4467	L	213	1200	Alcina_Pike_FX_6
-WitchLevel	obj	resources.assets	1608	L	213	672	Alcina_Pike_FX_7
 WitchLevel	obj	resources.assets	2343	L	213	904	Alcina_Teleport_0
 WitchLevel	obj	resources.assets	4018	L	213	1080	Alcina_Teleport_1
 WitchLevel	obj	resources.assets	2743	L	213	1972	Alcina_Teleport_2
@@ -18204,6 +18198,18 @@ WitchLevel	obj	resources.assets	3176	L	213	872	Alcina_FlyingSickle_4
 WitchLevel	obj	resources.assets	2393	L	213	876	Alcina_FlyingSickle_White_4
 WitchLevel	obj	resources.assets	3209	L	213	900	Alcina_FlyingSickle_5
 WitchLevel	obj	resources.assets	2688	L	213	904	Alcina_FlyingSickle_White_5
+WitchLevel	tex	resources.assets	480	L	28	148	Alcina_Pike
+WitchLevel	tex	resources.assets	436	L	28	144	Triangle
+WitchLevel	obj	resources.assets	4337	L	213	744	Alcina_Pike_FX_0
+WitchLevel	obj	resources.assets	478	-	28	152	Alcina_Pike_FX
+WitchLevel	tex	resources.assets	478	L	28	152	Alcina_Pike_FX
+WitchLevel	obj	resources.assets	1799	L	213	880	Alcina_Pike_FX_1
+WitchLevel	obj	resources.assets	4526	L	213	1032	Alcina_Pike_FX_2
+WitchLevel	obj	resources.assets	4582	L	213	1680	Alcina_Pike_FX_3
+WitchLevel	obj	resources.assets	2019	L	213	1852	Alcina_Pike_FX_4
+WitchLevel	obj	resources.assets	4566	L	213	1476	Alcina_Pike_FX_5
+WitchLevel	obj	resources.assets	4467	L	213	1200	Alcina_Pike_FX_6
+WitchLevel	obj	resources.assets	1608	L	213	672	Alcina_Pike_FX_7
 WitchLevel	tex	sharedassets27.assets	73	L	28	172	Sanctuary_GoddessStatue_Broken
 WitchLevel	obj	sharedassets27.assets	635	L	213	796	Alcina_NextStage_0
 WitchLevel	obj	sharedassets27.assets	71	-	28	156	Alcina_NextStage
@@ -18268,12 +18274,21 @@ WitchLevel	obj	sharedassets27.assets	637	L	213	840	Alcina_NextStage_56
 WitchLevel	obj	sharedassets27.assets	304	L	213	940	Alcina_NextStage_57
 WitchLevel	obj	sharedassets27.assets	216	L	213	1004	Alcina_NextStage_58
 WitchLevel	obj	sharedassets27.assets	689	L	213	1064	Alcina_NextStage_59
+WitchLevel	obj	resources.assets	3998	L	213	692	Alcina_SurroundBall_13
+WitchLevel	obj	resources.assets	4027	L	213	876	Alcina_SurroundBall_14
+WitchLevel	obj	resources.assets	3993	L	213	816	Alcina_SurroundBall_15
+WitchLevel	obj	resources.assets	4189	L	213	732	Alcina_SurroundBall_16
+WitchLevel	obj	resources.assets	2617	L	213	640	Alcina_SurroundBall_17
+WitchLevel	obj	resources.assets	3955	L	213	768	Alcina_SurroundBall_18
+WitchLevel	obj	resources.assets	4105	L	213	556	Alcina_SurroundBall_19
+WitchLevel	obj	resources.assets	2996	L	213	596	Alcina_SurroundBall_20
 WitchLevel	tex	sharedassets1.assets	310	L	28	148	lit_fade
 WitchLevel	var	resources.assets	729	L	48	1	vs BMHardLight DUMMY
 WitchLevel	var	resources.assets	729	L	48	1	ps BMHardLight DUMMY
 WitchLevel	var	sharedassets27.assets	151	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 WitchLevel	var	sharedassets27.assets	151	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
 WitchLevel	var	sharedassets27.assets	151	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+WitchLevel	bank	Campfire.bank	0	L	0	49	
 WitchLevel	tex	resources.assets	501	L	28	148	BigCircle
 WitchLevel	tex	sharedassets1.assets	90	L	28	152	Wreckage_1
 WitchLevel	tex	resources.assets	538	L	28	156	T_Water_Splash_5_1
@@ -19496,6 +19511,8 @@ Witch_FirstRunLevel	obj	resources.assets	74284	-	114	228
 Witch_FirstRunLevel	obj	globalgamemanagers.assets	1178	-	115	92	PlayerTrackingKnife
 Witch_FirstRunLevel	obj	resources.assets	25292	-	70	92	
 Witch_FirstRunLevel	obj	resources.assets	56721	-	114	32	
+Witch_FirstRunLevel	bank	WitchCore.bank	0	L	0	114	
+Witch_FirstRunLevel	bank	Guardian.bank	0	L	0	89	
 Witch_FirstRunLevel	tex	resources.assets	436	L	28	144	Triangle
 Witch_FirstRunLevel	obj	resources.assets	54956	S	114	152	PlayerProjectileDataOverview
 Witch_FirstRunLevel	obj	resources.assets	54823	-	114	436	PlayerProjectileData_Needle
@@ -19785,12 +19802,6 @@ Witch_FirstRunLevel	var	resources.assets	895	L	48	1	vs BMOverlay
 Witch_FirstRunLevel	var	resources.assets	895	L	48	1	ps BMOverlay
 Witch_FirstRunLevel	tex	sharedassets29.assets	2	L	28	168	ThroneRoom_Chair_Breaking
 Witch_FirstRunLevel	tex	resources.assets	543	L	28	156	Alcina_FlyingSickle
-Witch_FirstRunLevel	obj	resources.assets	3425	L	213	1572	Alcina_FlyingSickle_7
-Witch_FirstRunLevel	tex	resources.assets	304	L	28	164	Particle_RetrieveFocus_start
-Witch_FirstRunLevel	obj	resources.assets	3512	L	213	2900	Alcina_FlyingSickle_8
-Witch_FirstRunLevel	obj	resources.assets	2833	L	213	944	Alcina_FlyingSickle_9
-Witch_FirstRunLevel	obj	resources.assets	3781	L	213	936	Alcina_FlyingSickle_10
-Witch_FirstRunLevel	obj	resources.assets	3513	L	213	836	Alcina_FlyingSickle_0
 Witch_FirstRunLevel	tex	resources.assets	652	L	28	156	Alcina_SurroundBall
 Witch_FirstRunLevel	obj	resources.assets	2949	L	213	896	Alcina_SurroundBall_1
 Witch_FirstRunLevel	obj	resources.assets	4054	L	213	656	Alcina_SurroundBall_2
@@ -19804,6 +19815,17 @@ Witch_FirstRunLevel	obj	resources.assets	3579	L	213	616	Alcina_SurroundBall_9
 Witch_FirstRunLevel	obj	resources.assets	4191	L	213	616	Alcina_SurroundBall_10
 Witch_FirstRunLevel	obj	resources.assets	4078	L	213	616	Alcina_SurroundBall_11
 Witch_FirstRunLevel	obj	resources.assets	3604	L	213	572	Alcina_SurroundBall_12
+Witch_FirstRunLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
+Witch_FirstRunLevel	tex	resources.assets	640	L	28	152	KeyboardIcon_3
+Witch_FirstRunLevel	tex	resources.assets	206	L	28	152	KeyboardIcon_4
+Witch_FirstRunLevel	obj	resources.assets	3998	L	213	692	Alcina_SurroundBall_13
+Witch_FirstRunLevel	obj	resources.assets	4027	L	213	876	Alcina_SurroundBall_14
+Witch_FirstRunLevel	obj	resources.assets	3993	L	213	816	Alcina_SurroundBall_15
+Witch_FirstRunLevel	obj	resources.assets	4189	L	213	732	Alcina_SurroundBall_16
+Witch_FirstRunLevel	obj	resources.assets	2617	L	213	640	Alcina_SurroundBall_17
+Witch_FirstRunLevel	obj	resources.assets	3955	L	213	768	Alcina_SurroundBall_18
+Witch_FirstRunLevel	obj	resources.assets	4105	L	213	556	Alcina_SurroundBall_19
+Witch_FirstRunLevel	obj	resources.assets	2996	L	213	596	Alcina_SurroundBall_20
 Witch_FirstRunLevel	tex	resources.assets	480	L	28	148	Alcina_Pike
 Witch_FirstRunLevel	obj	resources.assets	4337	L	213	744	Alcina_Pike_FX_0
 Witch_FirstRunLevel	obj	resources.assets	478	-	28	152	Alcina_Pike_FX
@@ -19815,10 +19837,6 @@ Witch_FirstRunLevel	obj	resources.assets	2019	L	213	1852	Alcina_Pike_FX_4
 Witch_FirstRunLevel	obj	resources.assets	4566	L	213	1476	Alcina_Pike_FX_5
 Witch_FirstRunLevel	obj	resources.assets	4467	L	213	1200	Alcina_Pike_FX_6
 Witch_FirstRunLevel	obj	resources.assets	1608	L	213	672	Alcina_Pike_FX_7
-Witch_FirstRunLevel	tex	resources.assets	667	L	28	152	KeyboardIcon_2
-Witch_FirstRunLevel	tex	resources.assets	640	L	28	152	KeyboardIcon_3
-Witch_FirstRunLevel	tex	resources.assets	206	L	28	152	KeyboardIcon_4
-Witch_FirstRunLevel	tex	resources.assets	689	L	28	160	PerfectDash_NormalMap
 Witch_FirstRunLevel	obj	resources.assets	2343	L	213	904	Alcina_Teleport_0
 Witch_FirstRunLevel	obj	resources.assets	4018	L	213	1080	Alcina_Teleport_1
 Witch_FirstRunLevel	obj	resources.assets	2743	L	213	1972	Alcina_Teleport_2
@@ -19826,33 +19844,17 @@ Witch_FirstRunLevel	obj	resources.assets	3615	L	213	5748	Alcina_Teleport_3
 Witch_FirstRunLevel	obj	resources.assets	2417	L	213	7200	Alcina_Teleport_4
 Witch_FirstRunLevel	obj	resources.assets	4179	L	213	7112	Alcina_Teleport_5
 Witch_FirstRunLevel	obj	resources.assets	2920	L	213	6692	Alcina_Teleport_6
-Witch_FirstRunLevel	obj	resources.assets	2137	L	213	840	Alcina_FlyingSickle_White_0
-Witch_FirstRunLevel	obj	resources.assets	352	-	28	164	Alcina_FlyingSickle_White
 Witch_FirstRunLevel	obj	resources.assets	3606	L	213	4928	Alcina_Teleport_7
-Witch_FirstRunLevel	tex	resources.assets	352	L	28	164	Alcina_FlyingSickle_White
-Witch_FirstRunLevel	obj	resources.assets	2084	L	213	920	Alcina_FlyingSickle_1
-Witch_FirstRunLevel	obj	resources.assets	4046	L	213	924	Alcina_FlyingSickle_White_1
-Witch_FirstRunLevel	obj	resources.assets	2860	L	213	856	Alcina_FlyingSickle_2
-Witch_FirstRunLevel	obj	resources.assets	3427	L	213	860	Alcina_FlyingSickle_White_2
-Witch_FirstRunLevel	obj	resources.assets	3746	L	213	736	Alcina_FlyingSickle_3
-Witch_FirstRunLevel	obj	resources.assets	2620	L	213	740	Alcina_FlyingSickle_White_3
-Witch_FirstRunLevel	obj	resources.assets	3176	L	213	872	Alcina_FlyingSickle_4
-Witch_FirstRunLevel	obj	resources.assets	2393	L	213	876	Alcina_FlyingSickle_White_4
-Witch_FirstRunLevel	obj	resources.assets	3209	L	213	900	Alcina_FlyingSickle_5
-Witch_FirstRunLevel	obj	resources.assets	2688	L	213	904	Alcina_FlyingSickle_White_5
-Witch_FirstRunLevel	obj	resources.assets	3998	L	213	692	Alcina_SurroundBall_13
-Witch_FirstRunLevel	obj	resources.assets	4027	L	213	876	Alcina_SurroundBall_14
-Witch_FirstRunLevel	obj	resources.assets	3993	L	213	816	Alcina_SurroundBall_15
-Witch_FirstRunLevel	obj	resources.assets	4189	L	213	732	Alcina_SurroundBall_16
-Witch_FirstRunLevel	obj	resources.assets	2617	L	213	640	Alcina_SurroundBall_17
-Witch_FirstRunLevel	obj	resources.assets	3955	L	213	768	Alcina_SurroundBall_18
-Witch_FirstRunLevel	obj	resources.assets	4105	L	213	556	Alcina_SurroundBall_19
-Witch_FirstRunLevel	obj	resources.assets	2996	L	213	596	Alcina_SurroundBall_20
 Witch_FirstRunLevel	var	resources.assets	705	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 Witch_FirstRunLevel	var	resources.assets	705	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
 Witch_FirstRunLevel	var	resources.assets	705	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
 Witch_FirstRunLevel	tex	resources.assets	228	L	28	152	FireNoise_Baked
 Witch_FirstRunLevel	tex	resources.assets	326	L	28	262264	Burnt
+Witch_FirstRunLevel	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
+Witch_FirstRunLevel	var	resources.assets	711	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
+Witch_FirstRunLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
+Witch_FirstRunLevel	var	resources.assets	711	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+Witch_FirstRunLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 Witch_FirstRunLevel	var	resources.assets	875	L	48	1	vs BMOverlay
 Witch_FirstRunLevel	var	resources.assets	875	L	48	1	ps BMOverlay
 Witch_FirstRunLevel	var	resources.assets	858	L	48	1	vs BMOverlay
