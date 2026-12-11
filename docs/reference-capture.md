@@ -311,12 +311,16 @@ Before it: current as of radical `cab4f2a` + this repo `8faba7d` (2026-12-10), a
 | `cult-win` | 8000 | 5955 | `ExecutionCutScene` (~6149) |
 | `guardian2-win` | 8500 | 7146 | `ExecutionCutScene2` (~6518) |
 | `witch-first-run-win` | 10300 | 6816 | `ExecutionCutScene` (~7547) → `FirstRunEnding` (~9034) |
-| `dark-ruby-win` | 7600 | 5160 | `DarkRubyFinishCutscene` (~5450) → `MasterSceneCamp` (~7030) |
+| `dark-ruby-win` | 7600 | 5253 | `DarkRubyFinishCutscene` → `MasterSceneCamp` |
 
 The last five (added 2026-12-10, radical `fbdbcf3` + this repo's routes) cover the fights the first nine didn't:
 [fights.md](fights.md) lists every fight scene and how the story, the bench and these routes reach it. Each reached
 its death frame twice in a row (the gate's base and candidate sides, identical runs). They have no real-game
 reference captures yet.
+
+`dark-ruby-win`'s 5253 is radical#493's (Unity's script start order, on #486's first frame). Dark Ruby PerfectDodges
+a hit outside its hurt window, and on that build the route's old attacks from frame 5000 never met one, so its
+eight-direction attacks now start at 5090 (any start from 5030 to 5150 lands the hit, 162 frames in).
 
 ### The Radical side: one fresh folder per run, and checking that a route replays
 

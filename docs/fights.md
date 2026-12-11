@@ -30,7 +30,7 @@ in `tools/reference-capture/routes/` that ends the fight; its boss death frame i
 | `QueenLevel` (26) | `QueenCore`, `KingCore` (+ 2 `KingArmCore`) | Map point → `BloodSea` | pad: `bench/QueenLevel.txt` | `queen-win` (6192) |
 | `WitchLevel` (27) | `WitchCore` | second run's last fight, from `QueenSceneCamp` → `EndingSea` | on its own | `witch-win` (6249) |
 | `Witch_FirstRunLevel` (29) | `WitchCore` | first run's last fight (Map point) → `FirstRunEnding` | on its own | `witch-first-run-win` (6816) |
-| `DarkRubyLevel` (44) | `DarkRubyCore` (1 HP: a one-hit duel) | second run, after `MasterLevel` is won and before `QueenLevel` → `MasterSceneCamp` | bench walk-in | `dark-ruby-win` (5160) |
+| `DarkRubyLevel` (44) | `DarkRubyCore` (1 HP: a one-hit duel) | second run, after `MasterLevel` is won and before `QueenLevel` → `MasterSceneCamp` | bench walk-in | `dark-ruby-win` (5253) |
 
 The scoreboard's other scenes (`NamelessChurch`, `TutorialLevel`, `Map`, `TitleMenu`) aren't fights; `docs/vita.md`
 gives their protocol.
