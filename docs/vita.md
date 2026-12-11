@@ -671,7 +671,7 @@ What's left in DarkRubyLevel:
 - **Changes:** once the scene has settled (`SceneTransition` gone, `VitaLowCuts.ScanBusy` false), every member and watched renderer is checked once at ≤1.5 ms a frame; after that 3 members (`RUBINITE_STATIC_SPRITES_CHECK`) and 1 watched renderer are checked a frame; a member turned on, off, moved, recoloured, re-sorted or given another sprite or material, or a watched renderer drawing, puts its group back as sprites for the scene.
 - `NestlingLevel` gets 2 groups (422 sprites); skeletons stay sprites (a few candle bases after them overlap). The merge runs in the load frame: 160 ms on the console (candidates 79, renderer scan 50, plan and meshes 32), inside the load stall (it cost a visible 146 ms hitch 8 frames after the load before).
 
-Real PS Vita (.151), `RubFightBench` `NestlingLevel`, game build 27284952 (`radical` `701bf41` + this port), one VPK built with `--precompile-shaders` (0 runtime compiles), separate processes, sandboxed saves cleared, `RADICAL_FIXED_DT=50`, window = `RUB_PERF_SEG`:
+Real PS Vita (the second console), `RubFightBench` `NestlingLevel`, game build 27284952 (`radical` `701bf41` + this port), one VPK built with `--precompile-shaders` (0 runtime compiles), separate processes, sandboxed saves cleared, `RADICAL_FIXED_DT=50`, window = `RUB_PERF_SEG`:
 
 | State | fps (runs) | `work_ms` mean / p50 / p90 / p99 | `gpu_wait` p50 | draws p50 |
 |---|---:|---:|---:|---:|
