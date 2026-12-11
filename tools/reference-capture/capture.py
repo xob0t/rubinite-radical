@@ -523,6 +523,9 @@ def main():
                     "(PostProcessLayer, AmplifyColorEffect): the real game without that stage")
     ap.add_argument("--keep-saves", action="store_true", help="copy the run's sandbox saves to <run>/saves before "
                     "they are removed (to compare what the real game wrote with Radical's)")
+    ap.add_argument("--seed-saves", type=Path, help="start from these saves: the folder's contents (save<N>/, "
+                    "SettingData.json: the game's Release folder, e.g. a copy of a Radical run's "
+                    "sandbox/<company>/<product>/Release) are copied into the run's fresh sandbox before the game starts")
     ap.add_argument("--dump-rt", help="diagnostics: RenderTexture names saved beside every shot, comma-separated")
     ap.add_argument("--hide", action="append", help="diagnostics: Renderers whose hierarchy path ends with this (whole "
                     "names, e.g. 'Floor/light (3)/light_mask') kept disabled every frame; repeatable")
@@ -597,6 +600,11 @@ def main():
     run_dir, stamp = allocate_run_dir(a.out, stamp)
     clear_run_logs(run_dir)
     sandbox = (a.work / "sandbox" / stamp).resolve()
+    if a.seed_saves:
+        if not a.seed_saves.is_dir():
+            sys.exit(f"--seed-saves: {a.seed_saves} is not a folder")
+        shutil.copytree(a.seed_saves, sandbox)
+        print(f"sandbox seeded from {a.seed_saves}", flush=True)
     plan, meta, loads = make_plan(a, run_dir, sandbox)
     (run_dir / "plan.txt").write_text(plan, encoding="utf-8")
 
@@ -739,7 +747,9 @@ def main():
                                          how="real Rubinite (Steam build) via UnityDoorstop + RefCapture: scripted "
                                              "keys through InControl/uGUI, Time.captureFramerate "
                                              f"{a.fps}, managed unscaled time frame-locked, wall clock paced at "
-                                             f"{a.pace} fps, {a.width}x{a.height} windowed, fresh sandbox save")
+                                             f"{a.pace} fps, {a.width}x{a.height} windowed, "
+                                             + (f"sandbox seeded from {a.seed_saves.name}" if a.seed_saves
+                                                else "fresh sandbox save"))
     index["runs"] = index.get("runs", {})
     index["runs"][stamp] = {"route": a.route and Path(a.route).name, "radical_scene_loads": loads,
                             "unity_scene_loads": scenes, "exit_code": code, "seconds": round(time.time() - t0),
