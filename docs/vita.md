@@ -372,6 +372,15 @@ flips `ApplicationCore` into dead `JoyStick` mode and breaks D-pad navigation.
 - `RUBINITE_VITA_PAD=1` or `0` forces the native Vita pad device on or off. The choice is evaluated once at InControl
   startup.
 
+### Button prompts
+
+With the native Vita pad active, `ControlIconSetting.GetDataForJoystickController` uses the port's
+`RubCompat.VitaPadGlyphs` for pause (**START**), the player menu (**SELECT**) and the shoulders (**L** and **R**).
+Both the bumper bindings used for paging and the trigger bindings used in combat show the same physical key.
+The bindings and the other icons stay unchanged. Each replacement has four press frames for both UI and world
+prompts. The port creates them once on demand, so rebuilding the game assembly or VPK is enough. The texture
+substitution pack and staged data need no changes.
+
 ## LiveArea
 
 The PS Vita bubble icon, LiveArea background, start gate, and launch splash are declared in `recovered/livearea.json`

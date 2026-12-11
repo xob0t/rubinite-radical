@@ -93,7 +93,7 @@ static class PassTestDriver
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
-            if (viSites != 3) throw new Exception("Expected 3 VitaInput sites on Assembly-CSharp, got " + viSites);
+            if (viSites != 4) throw new Exception("Expected 4 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
             if (vsSites != 8) throw new Exception("Expected 8 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
@@ -181,6 +181,12 @@ static class PassTestDriver
             var pinvokes = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasPInvokeInfo).ToList();
             if (pinvokes.Count > 0)
                 throw new Exception("Written Assembly-CSharp still has P/Invokes: " + string.Join(", ", pinvokes.Select(m => m.FullName)));
+            var prompts = check.GetType("ControlIconSetting").Methods.Single(m => m.Name == "GetDataForJoystickController");
+            var prefix = prompts.Body.Instructions.Take(6).ToArray();
+            var expected = new[] { OpCodes.Ldarg_1, OpCodes.Call, OpCodes.Dup, OpCodes.Brfalse, OpCodes.Ret, OpCodes.Pop };
+            if (!prefix.Select(i => i.OpCode).SequenceEqual(expected) || prefix[3].Operand != prefix[5] ||
+                ((MethodReference)prefix[1].Operand).FullName != "ControlIconData RubCompat.VitaPadGlyphs::Resolve(System.String)")
+                throw new Exception("Vita glyphs must return the match or fall through to the original lookup on null");
             if (RunPass("VitaInput(Assembly-CSharp, again)", check, VitaInput.Run) != 0)
                 throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
             if (RunPass("VitaSwitchCuts(Assembly-CSharp, again)", check, VitaSwitchCuts.Run) != 0)

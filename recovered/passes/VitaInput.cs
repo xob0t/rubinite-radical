@@ -64,6 +64,7 @@ static class VitaInput
         int sites = 0;
         sites += VitaPadDevice(module, log, errors);
         sites += NoKeyboardMode(module, log, errors);
+        if (hasCore) sites += PadGlyphs(module, log, errors);
         return sites;
     }
 
@@ -253,6 +254,35 @@ static class VitaInput
         clears[0].Next.OpCode = OpCodes.Nop;
         clears[0].Next.Operand = null;
         log.Add("VITAINPUT: removed playerActionSets.Clear() from InputManager.SetupInternal");
+        return 1;
+    }
+
+    static int PadGlyphs(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition icons = module.GetType("ControlIconSetting");
+        MethodDefinition get = icons == null ? null : icons.Methods.SingleOrDefault(m =>
+            m.Name == "GetDataForJoystickController" && m.HasThis && m.HasBody && m.Parameters.Count == 1 &&
+            m.Parameters[0].ParameterType.FullName == "System.String" && m.ReturnType.FullName == "ControlIconData");
+        if (get == null)
+        {
+            errors.Add("VitaInput: missing ControlIconSetting.GetDataForJoystickController(string)");
+            return 0;
+        }
+        if (get.Body.Instructions.Any(i => i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.VitaPadGlyphs")) return 0;
+
+        var resolve = new MethodReference("Resolve", get.ReturnType, FindOrMakeCompatType(module, "VitaPadGlyphs"));
+        resolve.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        ILProcessor il = get.Body.GetILProcessor();
+        Instruction first = get.Body.Instructions[0];
+        Instruction fallback = il.Create(OpCodes.Pop);
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+        il.InsertBefore(first, il.Create(OpCodes.Call, resolve));
+        il.InsertBefore(first, il.Create(OpCodes.Dup));
+        il.InsertBefore(first, il.Create(OpCodes.Brfalse, fallback));
+        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        il.InsertBefore(first, fallback);
+        log.Add("VITAINPUT: Vita glyphs for START, SELECT, L and R");
         return 1;
     }
 
