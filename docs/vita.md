@@ -574,10 +574,11 @@ Profiled window on game build 26734516 (`RADICAL_PROFILE_WINDOW=400-1000`, `RADI
 
 Real PS Vita console measurements (`444/222/166 MHz`, pre-compiled `app0:shader-cache.bin`, target `16.67 ms/frame` = `60 fps`).
 
-Benches #1–#4 covered 9 of the game's 14 fights. From the next bench on, the scoreboard adds `PlagueLevel`,
+Benches #1–#4 covered 9 of the game's 14 fights. From bench #5 on, the scoreboard adds `PlagueLevel`,
 `CultLevel`, `GuardianLevel2`, `Witch_FirstRunLevel` and `DarkRubyLevel`, with the same `RubFightBench` protocol (18
 scenes). [fights.md](fights.md) lists every fight and how the bench starts it; the walk-in pad scripts are in
 `tools/reference-capture/routes/bench/`, and `CultLevel` and `DarkRubyLevel` need none (the bench walks in itself).
+`bench/traversal.txt` is the `TutorialLevel` / `Map` traversal.
 
 ### Stutter: what every bench reports (from bench #5 on)
 
@@ -651,6 +652,151 @@ A/Bs on the console (one VPK, one process per run, A B B A):
   - In B no frame has more than one step, and that frame takes 18–22 ms.
   - The display repeats around it drop from 4 to 2.
   - The window's dropped frames (44, 47 vs 48, 46) are the fight's frame rate, not this.
+
+### Batched bench #5: all 18 scenes, with stutter (`radical` `2d0f5dc` + `rubinite-radical` `ddbbee0`, 2026-12-11)
+
+Covers what merged since bench #4:
+- `radical`:
+  - `#426`, `#437`, `#447`, `#460`/`#467`, `#466`/`#474`: physics, texture upload, animator binding, queries.
+  - `#428`: the first-use list, now with textures.
+  - `#434`/`#436`: the CJK atlas unload.
+  - `#476`: half-precision built-in shaders.
+  - `#461`: the stutter metrics.
+  - `#462`: screen-off mode.
+  - `#470`: the dn2cpp pin bump.
+  - `#478`: cheaper tiny FixedUpdate steps.
+  - `#464`: 14 fights in `RubFightBench`.
+- Port:
+  - `#126`: the vignette bake.
+  - `#127`/`#139`: the first-use list, retraced with textures.
+  - `#131`: the sprite rules.
+  - `#134`: static sprites.
+  - `#137`: the five new arenas.
+  - `#141`: the distortion cut.
+
+Full commits: `radical` `2d0f5dcda6a0`, `rubinite-radical` `ddbbee030cbc`, Steam build 27284952. Later merges (`radical#477`, `#479`, `#481`, `#482`) are not in this build.
+
+Build and runtime config:
+- ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, LiveArea injected), `1,116/1,116` precompiled GXPs in `app0:shader-cache.bin`.
+- `0` shaders compiled at run time in all 42 runs; `libshacccg.suprx` was never loaded.
+- Texture substitution pack with #131's rules: manifest `54724e60`, `1,883` textures, `89.6 MiB` stored. Staged data `469a0554`, `561.0 MiB`, with #139's first-use list.
+- Shipped Vita defaults, `RADICAL_FIXED_DT=50`, no `RADICAL_LOG_SYNC`, no profiling in scoreboard runs.
+- `run.py`'s defaults: screen-off black buffer, saves sandboxed and cleared, `RADICAL_SYSTEM_LANGUAGE=English`.
+
+Every scene ran twice, one process per run, on the second console. Bench #4's scoreboard ran on the first console, which another agent was using. That makes 36 scoreboard runs, plus 3 CPU-profiled and 3 GPU-profiled runs on the same console.
+
+Protocol: as bench #4 (below), with these differences:
+- The `TutorialLevel` / `Map` traversal is now kept as `bench/traversal.txt`, rebuilt from bench #4's description.
+- **Wall fps** for every scene is the window's frame count over its summed `frame_ms` (the wall time between frame ends), without the screenshot frames. For the fights it matches the `RUB_PERF_SEG` stopwatch fps within `0.15 fps`. For `TutorialLevel`, `Map` and `TitleMenu` it replaces bench #4's `1000 / mean(work_ms + host_ms)`, which read about `0.7 fps` above the vblank cap.
+- **Screenshots:** each fight took one `RADICAL_RENDER_SHOT` per run, outside the measured stutter figures.
+  - Run 1 shot about 60–100 frames before the segment.
+  - Run 2 shot after the segment, with `RADICAL_GAME_BENCH_QUIT=0`.
+  - A shot holds the display for about 1.1 s, and the segment is 15 s of real time. Run 1's shot moved run 2's segment about 65 frames later, so in 9 of the 18 second runs (the older fights) the shot landed on the segment's next-to-last frame. That cut those segments short by about 10 frames.
+  - The stutter figures and wall fps leave the shot frame and the three after it out (`tools/frames.py`'s `tooling_frames`).
+  - All 18 scenes' screenshots show the scene drawn. The second runs show every fight's arena in play.
+- `work_ms` p50/p90/p99 are over both runs' window frames without stalls (`> 50 ms`).
+- Dropped frames a minute, the 1% low and frames over 33 ms come from `tools/frames.py`'s `stutter()` (both runs pooled; the 1% low by `frame_ms`). The longest frame is `frame_ms` / the longest a picture stayed on screen.
+- Peaks are over the whole run.
+
+#### All 18 scenes (ranked by dropped frames a minute)
+
+| Scene | Window (run 1, run 2) | Wall fps (r1 / r2) | `work_ms` p50 / p90 / p99 | Dropped / min (r1 / r2) | 1% low (fps) | Longest frame (ms, `frame_ms` / on screen) | Frames > 33 ms | `gpu_wait` p50 (ms) | Draws p50 | Peak C / CDRAM / LPDDR (MiB) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `PlagueRootLevel` | f501–1351, f501–1350 | **56.44** (56.48 / 56.40) | 16.5 / 19.7 / 24.5 | **271.8** (277.2 / 266.4) | 23.0 | 72.2 / 333.7 | 8 | 0.03 | 60 | 93.0 / 40.4 / 11.6 |
+| `DarkRubyLevel` | f2678–3503, f2744–3584 | **55.43** (54.93 / 55.94) | 16.4 / 17.6 / 33.4 | **269.4** (299.4 / 239.5) | 25.1 | 69.0 / 50.0 | 108 | 4.64 | 78 | 61.1 / 31.9 / 16.6 |
+| `EyesTreeLevel` | f173–1048, f270–1109 | **57.75** (58.28 / 57.23) | 16.4 / 19.2 / 25.5 | **133.5** (99.9 / 167.9) | 21.2 | 143.9 / 150.2 | 8 | 0.04 | 92 | 68.8 / 47.6 / 10.5 |
+| `PlagueLevel` | f195–1093, f262–1130 | **58.83** (59.85 / 57.80) | 16.4 / 17.3 / 22.9 | **67.9** (12.0 / 123.7) | 36.6 | 54.4 / 33.4 | 3 | 5.31 | 73 | 57.6 / 50.7 / 10.5 |
+| `GuardianLevel2` | f180–1064, f249–1138 | **59.06** (58.91 / 59.20) | 16.4 / 18.8 / 23.8 | **51.9** (59.9 / 43.9) | 31.1 | 75.1 / 66.7 | 2 | 3.61 | 74 | 73.9 / 50.7 / 10.5 |
+| `NestlingLevel` | f265–1158, f331–1219 | **59.43** (59.45 / 59.40) | 16.4 / 17.1 / 22.5 | **30.0** (27.9 / 32.1) | 35.5 | 59.1 / 50.0 | 2 | 3.71 | 48 | 60.1 / 44.1 / 10.5 |
+| `WitchLevel` | f272–1162, f338–1223 | **59.47** (59.26 / 59.67) | 16.4 / 16.6 / 22.2 | **28.1** (39.9 / 16.2) | 24.9 | 150.4 / 133.5 | 8 | 4.57 | 76 | 70.7 / 64.0 / 10.5 |
+| `MasterLevel` | f1288–2184, f1355–2245 | **59.67** (59.67 / 59.67) | 16.4 / 16.5 / 19.7 | **16.0** (16.0 / 16.1) | 34.5 | 53.9 / 33.4 | 5 | 7.81 | 46 | 63.2 / 63.4 / 16.4 |
+| `BeastLevel` | f173–1067, f255–1128 | **59.73** (59.53 / 59.94) | 16.4 / 16.6 / 20.6 | **12.2** (23.9 / 0.0) | 33.6 | 56.0 / 66.7 | 4 | 4.74 | 64 | 60.2 / 53.1 / 10.5 |
+| `GhostLevel` | f1175–2073, f1241–2134 | **59.77** (59.81 / 59.74) | 16.4 / 16.6 / 19.6 | **10.0** (8.0 / 12.1) | 37.8 | 58.3 / 50.0 | 3 | 7.36 | 48 | 75.5 / 51.4 / 10.5 |
+| `GuardianLevel` | f180–1077, f254–1138 | **59.83** (59.72 / 59.94) | 16.4 / 16.7 / 20.8 | **6.0** (12.0 / 0.0) | 38.3 | 52.6 / 50.0 | 3 | 6.43 | 56 | 68.7 / 46.1 / 10.5 |
+| `Witch_FirstRunLevel` | f191–1090, f261–1159 | **59.82** (59.81 / 59.82) | 16.4 / 16.7 / 20.5 | **6.0** (8.0 / 4.0) | 37.0 | 54.5 / 33.4 | 3 | 3.22 | 126 | 62.9 / 56.2 / 10.5 |
+| `TutorialLevel` | f1600–2199 (both) | **59.84** (59.84 / 59.84) | 16.5 / 16.5 / 16.6 | **6.0** (6.0 / 6.0) | 45.4 | 37.3 / 33.4 | 2 | 10.48 | 66 | 54.1 / 43.9 / 12.4 |
+| `CultLevel` | f731–1633, f804–1702 | **59.89** (59.99 / 59.79) | 16.4 / 16.5 / 16.9 | **4.0** (0.0 / 8.0) | 45.1 | 71.5 / 50.0 | 1 | 7.45 | 53 | 59.7 / 41.9 / 10.5 |
+| `QueenLevel` | f851–1751, f920–1812 | **59.91** (59.94 / 59.87) | 16.4 / 16.5 / 18.3 | **2.0** (0.0 / 4.0) | 38.6 | 39.8 / 33.4 | 4 | 8.02 | 42 | 57.8 / 52.4 / 10.5 |
+| `NamelessChurch` | f241–1141, f301–1201 | **59.93** (59.94 / 59.91) | 16.4 / 16.5 / 16.6 | **0.0** | 55.2 | 23.9 / 16.7 | 0 | 7.14 | 70 | 61.6 / 36.9 / 10.5 |
+| `Map` | f1600–2199 (both) | **59.94** (59.94 / 59.94) | 16.5 / 16.5 / 16.6 | **0.0** | 59.6 | 16.8 / 16.7 | 0 | 12.74 | 27 | 54.1 / 40.0 / 10.5 |
+| `TitleMenu` | f750–1199 (both) | **59.94** (59.94 / 59.94) | 16.5 / 16.5 / 16.6 | **0.0** | 59.7 | 16.8 / 16.7 | 0 | 13.32 | 39 | 51.6 / 39.1 / 10.3 |
+
+*Notes:*
+- **Stutter is in three scenes.** `PlagueRootLevel`, `DarkRubyLevel` and `EyesTreeLevel` drop 130–270 frames a minute. Every other scene drops at most 68 a minute, and 11 of the 18 drop at most 16. The first frame of `PlagueRootLevel`'s window (f501) is the worms' creation, and the display repeated 19 and 15 vblanks behind it. That one frame is the window's 333 ms on screen. Without f501–502, PlagueRoot drops about 190 a minute.
+- **Runs disagree.** `PlagueLevel` dropped 12 a minute in run 1 and 124 in run 2, and `EyesTreeLevel` 100 and 168. With two runs, the per-scene dropped figures are good to about a factor of two below 70 a minute.
+- **Memory.** No run spilled textures to LPDDR (`0.0 MiB`). Kernel user memory free stays `>= 117 MiB`. Kernel CDRAM free drops to `10 MiB` in `WitchLevel`'s second run; every other scene keeps `>= 26 MiB`.
+- **The first-use list with textures costs C heap.** #139's list reads textures' texels ahead. The C heap peak rose against bench #4:
+  - `PlagueRootLevel` `83.6 → 93.0 MiB`
+  - `GhostLevel` `69.8 → 75.5`
+  - `WitchLevel` `61.9 → 70.7`
+  - `EyesTreeLevel` `61.9 → 68.8`
+  - `GuardianLevel` `63.0 → 68.7`
+- The longest GC stop in any window is `3.2 ms`.
+- Every run logged only the two known exceptions: the `ObjectPooler.Start` NRE at the warp, and `DataSaver` finding no first save in a fresh sandbox. None came during a fight.
+
+#### The nine older fights against bench #4
+
+Different consoles, the same protocol. Wall fps, `work_ms` p50 and p99:
+
+| Fight | Bench #4 fps | Bench #5 fps | Δ fps | Δ p50 (ms) | Δ p99 (ms) |
+|---|---:|---:|---:|---:|---:|
+| `PlagueRootLevel` | 47.69 | 56.44 | **+8.75** | −3.1 | −11.2 |
+| `EyesTreeLevel` | 52.83 | 57.75 | **+4.92** | −1.0 | −6.4 |
+| `NestlingLevel` | 56.85 | 59.43 | **+2.58** | −0.1 | −3.9 |
+| `MasterLevel` | 58.53 | 59.67 | +1.14 | −0.1 | −10.8 |
+| `BeastLevel` | 59.14 | 59.73 | +0.59 | 0.0 | −3.0 |
+| `GuardianLevel` | 59.61 | 59.83 | +0.22 | 0.0 | −3.1 |
+| `GhostLevel` | 59.57 | 59.77 | +0.20 | 0.0 | −1.2 |
+| `QueenLevel` | 59.91 | 59.91 | 0.00 | −0.1 | −0.1 |
+| `WitchLevel` | 59.64 | 59.47 | −0.17 | 0.0 | −0.8 |
+
+- No fight lost more than `0.2 fps`. `WitchLevel`'s `−0.17` is inside its two runs' spread (`59.26` / `59.67`), and its p99 is lower.
+- **9 of the 14 fights now run at `>= 59.4 fps`, 11 at `>= 58.8`**, and all 14 at `>= 55.4`.
+- `NamelessChurch` is unchanged (`59.94 → 59.93`, p99 `17.1 → 16.6 ms`).
+- `TutorialLevel`, `Map` and `TitleMenu` stay at the vblank cap. Bench #4's formula gives `60.58` / `60.63` / `60.61`, against bench #4's `60.47` / `60.54` / `60.52`.
+- Bench #4 had no stutter figures. The stutter section above measured profiled runs on build 27284952, so its numbers read a little high. Against it:
+  - `PlagueRootLevel` drops `546 → 272` a minute.
+  - `EyesTreeLevel` drops `213 → 134`.
+  - `MasterLevel` drops `56 → 16`.
+  - `GuardianLevel2` drops `116 → 52`.
+  - `DarkRubyLevel` drops `300 → 269`.
+
+#### TitleMenu load
+
+From the two `TitleMenu` runs (empty sandbox, no input):
+
+| | run 1 | run 2 | bench #4 |
+|---|---:|---:|---:|
+| Frame before the transition (f681) | 778 ms | 774 ms | not recorded |
+| SceneTransition frame (f682) | 1,926 ms | 1,927 ms | 1,841–1,848 ms |
+| TitleMenu load frame (f683) | **8,184 ms** | **8,246 ms** | 10,814–10,817 ms |
+| First frame after the load (f684) | 25 ms | 25 ms | 51.5–52.3 ms |
+| Whole load (f681–684) | **10.91 s** | **10.97 s** | 12.71 s (f682–684) |
+
+The TitleMenu load frame is `~2.6 s` shorter. Nothing after the title appears takes longer than `30 ms`. Bench #4 measured the load on the other console. The SaveMenu's first open wasn't measured this time.
+
+#### The three worst scenes by dropped frames: what they cost
+
+Profiled runs:
+- **CPU:** `RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0 RADICAL_PROFILE_SLOW_MS=25 RADICAL_PROFILE_WINDOW=<lo>-<hi>`, one run each. The windows are 691–721 frames inside the fight segment, with no frame left out as a stall.
+- **GPU:** `RADICAL_GPU_PROFILE=gpu` with `RADICAL_GPU_PROFILE_WINDOW`, one run each. Hardware scene times, synchronous, so these runs run at about half speed.
+
+Spike classes come from Radical's `tools/spikes.py --ms 33` over the scoreboard runs and the profiled runs.
+
+| | `PlagueRootLevel` | `DarkRubyLevel` | `EyesTreeLevel` |
+|---|---|---|---|
+| Bound by | **CPU**: GPU `14.1 ms/f` (scene `9.3`, post + UI `3.8`); `gpu_wait` p50 `0.03 ms` | **GPU**: `19.0 ms/f` of GPU scenes per frame; 123 of 132 scoreboard spikes are present waits | **CPU**: GPU `11.3 ms/f` (scene `6.3`, post + UI `4.1`, light mask `0.9`) |
+| Spikes (scoreboard runs) | 87 over-budget (steady frames 1–13 ms over), 7 unexplained without profiling (below) | 123 gpu-wait, 5 over-budget | 42 over-budget, 8 unexplained without profiling (below) |
+| Top self time (ms/frame in the window) | `render: scene_sprites` 1.41 · `render: overlay_canvases` 0.91 · `anim: animators` 0.75 · `physics2d: sync (pose)` 0.74 · `render: cull_and_sort` 0.73 · `physics2d: trigger_pairs` 0.69 · `physics2d: b2World::Step` 0.61 · `GamePlayCore.Update` 0.61 · `physics2d: step colliders` 0.56 · `render: prepare_canvases` 0.46 | `render: present` **4.89** (the wait for the GPU) · `render: scene_sprites` 1.63 · `render: cull_and_sort` 1.29 · `anim: animators` 1.09 · `render: scene_tilemaps` 0.91 · `InControlManager.Update` 0.38 · `render: image_effects` 0.33 · `render: scene_particles` 0.33 | `render: scene_sprites` **2.57** · `render: cull_and_sort` 1.57 · `render: overlay_canvases` 0.92 · `anim: animators` 0.83 · `render: present` 0.78 · `GamePlayCore.Update` 0.61 · `FocusItem.Update` 0.51 · `TreeRoot.Update` 0.42 · `InControlManager.Update` 0.42 · `physics2d: sync (pose)` 0.38 |
+| Totals | `physics2d: fixed_update` **6.41 ms/f** (total), `player: render` 5.54, Update dispatch 4.62, LateUpdate dispatch 2.12 | `player: render` 10.82 (with `present`), Update dispatch 2.77 | `player: render` **7.87**, Update dispatch 4.10, `physics2d: fixed_update` 3.12 |
+| GPU scenes (ms per frame) | `Main Camera` 9.26 (36 draws, 11.8k triangles a scene), post + UI 3.78, `LightMaskCamera` 0.41 | `Main Camera` (with and without `LightMaskCamera`) 6.1 + 6.1 (14.7 ms a scene, 65 draws, 14.8k triangles, on 381 of 457 frames), post + UI 3.64, `EnemyRendererCamera` 1.67 (13.6 ms a scene, 146 draws, 26.4k triangles, on 56 frames) | `Main Camera` 6.26, post + UI 4.11, `LightMaskCamera` 0.90 (31k triangles a scene) |
+| Worst single frames (profiled) | f501 73 ms: the worms' creation (`physics2d` 15.5 ms structural sync, `PlagueRootBodyManager.Start` 5.7 ms); f526 79 ms: `render` 44.8 ms self; the hit-stop pair f581 57 ms (`ui` 13.7 + `io` 13.1: the overlay's first draw) and f582 75 ms (30 FixedUpdate steps of catch-up, 44 ms) | f2947: present waits up to 17 ms over the median, every frame the arena's two `Main Camera` passes run | the hit-stop pair f362 65 ms (`ui` 15.8 + `io` 14.7) and f363 40 ms (15 steps of catch-up); `TreeRoot.Update` 6.5–13 ms (f737); `RubTrace.LateUpdate` 6.9 ms (f377, the bench's own trace) |
+
+What's left, by scene:
+- **`PlagueRootLevel`:** the steady frame is a few ms over budget (`frame_ms` p50 `16.77`–`16.78`, `work_ms` p90 `19.7`), on the CPU. Physics costs `6.4 ms/f` in all: pose sync, trigger pairs, the Box2D step and collider steps. Rendering adds `~3.5 ms/f` (`scene_sprites`, `overlay_canvases`, `cull_and_sort`, `prepare_canvases`), and `anim: animators` `0.75`. The GPU has `~2.5 ms` of headroom.
+- **`DarkRubyLevel`:** the GPU. The arena's `Main Camera` scene costs `14.7 ms`, so most frames wait `~5 ms` in `present`, and 52–56 frames a run are over 33 ms. The cut belongs in what that scene draws: 65 draws, 14.8k triangles a scene.
+- **`EyesTreeLevel`:** CPU rendering (`scene_sprites` `2.57` + `cull_and_sort` `1.57`, `player: render` `7.9 ms/f` in all) and the tree's scripts (`FocusItem`, `TreeRoot`).
+- **In `PlagueRootLevel` and `EyesTreeLevel`, the hit-stop pair is still there.** The overlay's first draw still reads on the frame (`io` 13–15 ms inside it), so the retraced list didn't take that read off the frame. The next frame still runs 15–30 tiny FixedUpdate steps: #478 made each step cheaper, but the step debt is still caught up in one frame (port `#140`'s `absorb` isn't in this build).
 
 ### Batched bench #4: all 13 scenes (`radical` `66c7d37` + `rubinite-radical` `d8cef8f`, 2026-12-10)
 

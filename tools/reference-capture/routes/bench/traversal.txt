@@ -1,0 +1,32 @@
+# TEST-ONLY scoreboard traversal for TutorialLevel and Map (RADICAL_INPUT_SCRIPT), as bench #4 ran it (docs/vita.md):
+# Cross every 60 frames f1000-1485, then stick right f1560-1670, R1 f1700-1765, left f1820-1920, right f1960-2100.
+# 26 events. Run with the VitaQuality warp (RADICAL_GAME_QUALITY_BENCH=1, RADICAL_GAME_WARP_SCENE=<scene>),
+# RADICAL_FIXED_DT=50, 2,200 frames, window f1600-2199. Vita pad layout: button 0 = Cross, 5 = R1; axis 0 = left
+# stick x (+1 right). On PC add frame -1 connect joystick1 "PS Vita" first.
+frame 1000 button joystick1 0 down
+frame 1005 button joystick1 0 up
+frame 1060 button joystick1 0 down
+frame 1065 button joystick1 0 up
+frame 1120 button joystick1 0 down
+frame 1125 button joystick1 0 up
+frame 1180 button joystick1 0 down
+frame 1185 button joystick1 0 up
+frame 1240 button joystick1 0 down
+frame 1245 button joystick1 0 up
+frame 1300 button joystick1 0 down
+frame 1305 button joystick1 0 up
+frame 1360 button joystick1 0 down
+frame 1365 button joystick1 0 up
+frame 1420 button joystick1 0 down
+frame 1425 button joystick1 0 up
+frame 1480 button joystick1 0 down
+frame 1485 button joystick1 0 up
+frame 1560 axis joystick1 0 1
+frame 1670 axis joystick1 0 0
+frame 1700 button joystick1 5 down
+frame 1765 button joystick1 5 up
+frame 1820 axis joystick1 0 -1
+frame 1920 axis joystick1 0 0
+frame 1960 axis joystick1 0 1
+frame 2100 axis joystick1 0 0
+frame 99999 end
