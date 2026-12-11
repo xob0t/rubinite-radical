@@ -4,13 +4,13 @@
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_BOSS_SCRIPTS     = 1|0  Master switch (Vita default 1, PC default 0)
-//   RUBINITE_BOSS_LIGHT_FLASH = 1|0  LightFlash managed curve eval + RGB/alpha write-on-change + shared hub dt (default: master)
+//   RUBINITE_BOSS_LIGHT_FLASH = 1|0  LightFlash managed curve eval + alpha written when the renderer's differs + shared hub dt (default: master)
 //   RUBINITE_BOSS_FOCUS_ITEM  = 1|0  FocusItem SetAlpha/SetDistanceWarningArrowAngle/HandleDistanceWarningInput fast paths (default: master)
 //   RUBINITE_BOSS_TREE_LINE   = 1|0  TreeRootLine.LateUpdate layout cache + loop hoisting (default: master)
 //   RUBINITE_BOSS_EYE_MOVE    = 1|0  EyeMoveController.Update shared target/bounds cache + write-on-change (default: master)
-//   RUBINITE_BOSS_PARALLAX    = 1|0  ParallaxObject.LateUpdate cached Camera.main + single position write-on-change (default: master)
+//   RUBINITE_BOSS_PARALLAX    = 1|0  ParallaxObject.LateUpdate cached Camera.main + one position write, when the transform's differs (default: master)
 //   RUBINITE_BOSS_PLAYER_UI   = 1|0  PlayerUI setHPBarWithAttrMaxHP maxHP cache + SetActive guard (default: master)
-//   RUBINITE_BOSS_COMBUSTION  = 1|0  Combustion_Debuff SetActive guards + cached Camera.main screenFX sync (default: master)
+//   RUBINITE_BOSS_COMBUSTION  = 1|0  Combustion_Debuff SetActive guards + cached Camera.main screenFX sync (current-value compare) (default: master)
 //   RUBINITE_BOSS_TEXT_SIZE   = 1|0  TextAutoSetRectSize.LateUpdate skip preferredWidth/Height on unchanged text (default: master)
 //   RUBINITE_BOSS_MISC        = 1|0  RenderTextureResizeWithScreen + ChangeAllInOneValue + ShootAction SetActive (default: master)
 
@@ -191,6 +191,13 @@ namespace RubCompat
             s_HubDt = Time.deltaTime;
         }
 
+        // A handler in this file may skip a write only when the target already holds the value: it compares with the
+        // target's CURRENT value, never with what it wrote last or with the inputs it last wrote from (the rule
+        // VitaHotScriptCuts gives, port#153). Another writer may change the target between two calls: an Animator (a
+        // light's m_Color.a in 481 LightFlash objects' clips), another script, or, for anything set in world space, any
+        // ancestor that moves, turns or scales (a boss's or the player's Rigidbody2D, an animated parent). The game's
+        // script puts its value back every frame; a handler that trusted its last write would leave the other value
+        // standing.
         sealed class LightFlashCache
         {
             public AnimationCurve Curve;
@@ -199,11 +206,6 @@ namespace RubCompat
             public int PostWrap;
             public VariableFloat CachedIntensity;
             public bool HasIntensity;
-            public float BaseR;
-            public float BaseG;
-            public float BaseB;
-            public float LastAlpha;
-            public bool HasColor;
         }
 
         static float WrapCurveTime(float t, float t0, float t1, float span, int mode)
@@ -362,16 +364,6 @@ namespace RubCompat
 
             if (!self.IsUsprite)
             {
-                if (!c.HasColor)
-                {
-                    Color col = lightRenderer.color;
-                    c.BaseR = col.r;
-                    c.BaseG = col.g;
-                    c.BaseB = col.b;
-                    c.LastAlpha = col.a;
-                    c.HasColor = true;
-                }
-
                 VariableFloat intensity = self.intensity;
                 if (!ReferenceEquals(intensity, c.CachedIntensity))
                 {
@@ -382,10 +374,13 @@ namespace RubCompat
                 float a = originAlpha * currentAlphaScale;
                 if (c.HasIntensity) a *= intensity.GetValue();
 
-                if (a != c.LastAlpha)
+                // The game writes (current r, g, b, a) every frame: the colour keeps whatever else wrote its r, g, b,
+                // and the alpha is put back over an Animator's (write defaults) or another script's.
+                Color col = lightRenderer.color;
+                if (col.a != a)
                 {
-                    lightRenderer.color = new Color(c.BaseR, c.BaseG, c.BaseB, a);
-                    c.LastAlpha = a;
+                    col.a = a;
+                    lightRenderer.color = col;
                 }
             }
 
@@ -763,13 +758,11 @@ namespace RubCompat
 
         // ------------------------------------------------------------ 5. ParallaxObject
 
+        // The position is a world position: compared with the transform's current one, since a parent that moves, turns
+        // or scales moves it too (30 ParallaxObjects sit under Sanctuary_Art_DefaultOff, whose scale a clip animates).
         sealed class ParallaxCache
         {
             public Transform SelfTr;
-            public Vector3 LastPos;
-            public Vector3 LastOriginPos;
-            public Vector3 LastPivot;
-            public bool HasPos;
         }
 
         public static void HandleParallaxLateUpdate(ParallaxObject self, ref object cacheObj)
@@ -805,14 +798,17 @@ namespace RubCompat
             float y = self.originPos.y + self.parallaxScale.y * v2.y;
             Vector3 want = new Vector3(x, y, self.z) + self.offset;
 
-            if (!c.HasPos || want != c.LastPos || self.originPos != c.LastOriginPos || self.pivot != c.LastPivot)
-            {
-                c.SelfTr.position = want;
-                c.LastPos = want;
-                c.LastOriginPos = self.originPos;
-                c.LastPivot = self.pivot;
-                c.HasPos = true;
-            }
+            if (!Vec3Exact(c.SelfTr.position, want)) c.SelfTr.position = want;
+        }
+
+        static bool Vec3Exact(Vector3 a, Vector3 b)
+        {
+            return a.x == b.x && a.y == b.y && a.z == b.z;
+        }
+
+        static bool Vec2Exact(Vector2 a, Vector2 b)
+        {
+            return a.x == b.x && a.y == b.y;
         }
 
         // ------------------------------------------------------------ 7. PlayerUI
@@ -849,13 +845,13 @@ namespace RubCompat
 
         // ------------------------------------------------------------ 8. Combustion_Debuff
 
+        // The screen fire is a child of the player (GamePlayCore/Player/Debuffs/Combustion/ScreenFX, under the player's
+        // Rigidbody2D): when the player walks and the camera stays (an arena's confiner edge), the player carries it off
+        // the camera. Compared with its current position and scale, as the game puts both back every frame.
         sealed class CombustionCache
         {
             public GameObject CachedScreenFx;
             public Transform ScreenFxTr;
-            public Vector3 LastPos;
-            public Vector3 LastScale;
-            public bool HasFx;
         }
 
         public static void SetActiveCombustion(GameObject go, bool active)
@@ -880,7 +876,6 @@ namespace RubCompat
             {
                 c.CachedScreenFx = screenFX;
                 c.ScreenFxTr = screenFX.transform;
-                c.HasFx = false;
             }
 
             Vector3 camPos = camTr.position;
@@ -888,17 +883,9 @@ namespace RubCompat
             float s = cam.orthographicSize / 5f;
             Vector3 wantScale = new Vector3(s, s, 1f);
 
-            if (!c.HasFx || wantPos != c.LastPos)
-            {
-                c.ScreenFxTr.position = wantPos;
-                c.LastPos = wantPos;
-            }
-            if (!c.HasFx || wantScale != c.LastScale)
-            {
-                c.ScreenFxTr.localScale = wantScale;
-                c.LastScale = wantScale;
-            }
-            c.HasFx = true;
+            Transform tr = c.ScreenFxTr;
+            if (!Vec3Exact(tr.position, wantPos)) tr.position = wantPos;
+            if (!Vec3Exact(tr.localScale, wantScale)) tr.localScale = wantScale;
         }
 
         // ------------------------------------------------------------ 9. TextAutoSetRectSize
@@ -949,6 +936,10 @@ namespace RubCompat
             string curStr = txt.text;
             bool sameStr = ReferenceEquals(curStr, c.LastStr) || string.Equals(curStr, c.LastStr, StringComparison.Ordinal);
 
+            // The skip keeps the measuring (preferredWidth/Height) off steady text; the size itself is compared with the
+            // target's CURRENT sizeDelta, since other scripts size the same rects (ControlTipSpacingSet.Update sets its
+            // texts to their bare preferred size, DialogueBox, TalkingChoice, SetRectTransformSizeByAnotherOne) and the
+            // game's LateUpdate puts its own size back every frame.
             if (c.StableFrames >= 2 &&
                 sameTmp &&
                 sameStr &&
@@ -961,7 +952,10 @@ namespace RubCompat
                 self.offset == c.LastOffset &&
                 ReferenceEquals(self.anotherTarget, c.LastAnotherTarget))
             {
-                if ((self.setWidth && self.setHeight) || c.TextRt.sizeDelta == c.LastTextRtSize)
+                RectTransform target = (!ReferenceEquals(c.LastAnotherTarget, null) && (bool)c.LastAnotherTarget)
+                    ? c.LastAnotherTarget : c.TextRt;
+                if (((self.setWidth && self.setHeight) || c.TextRt.sizeDelta == c.LastTextRtSize) &&
+                    Vec2Exact(target.sizeDelta, c.LastApplied))
                 {
                     return;
                 }
