@@ -63,26 +63,26 @@ uniform float _Maskpower;
 uniform sampler2D _MainTexture;
 uniform sampler2D _Noise;
 
-float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
+half4 main(half4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
     float tCol = min(pow(max(uv.x * _Colorrange, 1e-5), _Colorpower), 1.0);
-    float3 rgb = lerp(_StartColor.rgb, _EndColor.rgb, tCol) * color.rgb * _Emission;
+    half3 rgb = (half3)(lerp(_StartColor.rgb, _EndColor.rgb, tCol) * _Emission) * color.rgb;
 
     float2 uvNoise = uv.xy * _Noise_ST.xy + _Noise_ST.zw + _SpeedMainTexUVNoiseZW.zw * _Time.y;
-    float3 noise = tex2D(_Noise, uvNoise).rgb;
+    half3 noise = (half3)tex2D(_Noise, uvNoise).rgb;
 
     float omx = 1.0 - uv.x;
     float omy = 1.0 - uv.y;
     float edge = clamp(pow(max(omx, 1e-5), 0.8), 0.2, 0.6);
-    float3 n = saturate(noise + edge - uv.x);
+    half3 n = saturate(noise + (half)(edge - uv.x));
 
     float2 uvMain = uv.xy * _MainTexture_ST.xy + _MainTexture_ST.zw + _SpeedMainTexUVNoiseZW.xy * _Time.y + uv.z;
-    float3 mainTex = tex2D(_MainTexture, uvMain).rgb * color.a;
-    float3 m = n * mainTex;
+    half3 mainTex = (half3)tex2D(_MainTexture, uvMain).rgb * color.a;
+    half3 m = n * mainTex;
 
     float maskY = omy * omx * uv.y * 6.0;
     float maskX = 1.0 + _Mask * (uv.x * _Maskpower - 1.0);
-    float maskVal = saturate(maskX * maskY);
+    half maskVal = (half)saturate(maskX * maskY);
 
-    float3 modRgb = lerp(float3(1.0, 1.0, 1.0), m * maskVal, _Usedark);
-    return float4(rgb * modRgb, maskVal * m.r);
+    half3 modRgb = lerp(half3(1.0, 1.0, 1.0), m * maskVal, (half)_Usedark);
+    return half4(rgb * modRgb, maskVal * m.r);
 }

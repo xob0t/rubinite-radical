@@ -6,7 +6,7 @@ uniform float _Exposure;
 #else
 #define _Exposure 1.0
 #endif
-float4 main(float4 texcoord : TEXCOORD0) : COLOR {
-    float4 c = tex2D(_MainTex, texcoord.xy);
-    return float4(min(c.rgb * _Exposure, float3(0.999, 0.999, 0.999)), c.a);
+half4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, texcoord.xy);
+    return half4(min(c.rgb * (half)_Exposure, half3(0.999, 0.999, 0.999)), c.a);
 }

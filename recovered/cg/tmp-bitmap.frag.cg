@@ -6,20 +6,20 @@ uniform sampler2D _FaceTex;
 uniform float4 _ClipRect;
 #endif
 
-float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0, float4 mask : TEXCOORD1) : COLOR {
-    float4 face = tex2D(_FaceTex, uv.zw);
-    float4 glyph = tex2D(_MainTex, uv.xy);
-    float4 col = float4(face.rgb * color.rgb, glyph.a * color.a);
+half4 main(half4 color : COLOR0, float4 uv : TEXCOORD0, float4 mask : TEXCOORD1) : COLOR {
+    half3 face = (half3)tex2D(_FaceTex, uv.zw).rgb;
+    half glyph = (half)tex2D(_MainTex, uv.xy).a;
+    half4 col = half4(face * color.rgb, glyph * color.a);
 #if defined(UNITY_UI_CLIP_RECT) && defined(HAS__ClipRect)
     float2 m = saturate((_ClipRect.zw - _ClipRect.xy - abs(mask.xy)) * mask.zw);
-    float clipMul = m.x * m.y;
+    half clipMul = (half)(m.x * m.y);
 #ifdef UNITY_UI_ALPHACLIP
-    if (col.a * clipMul - 0.001 < 0.0) discard;
+    if (col.a * clipMul - half(0.001) < half(0.0)) discard;
 #endif
     col *= clipMul;
 #else
 #ifdef UNITY_UI_ALPHACLIP
-    if (col.a - 0.001 < 0.0) discard;
+    if (col.a - half(0.001) < half(0.0)) discard;
 #endif
 #endif
     return col;

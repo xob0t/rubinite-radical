@@ -17,9 +17,9 @@ uniform float _Alpha;
 #else
 #define _Alpha 0.0
 #endif
-float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float denom = abs(_Distortion) > 1e-4 ? _Distortion : 1.0;
     float u = frac(abs(texcoord.x + (texcoord.y / denom) * _Wind));
-    float4 c = tex2D(_MainTex, float2(u, texcoord.y));
-    return float4(c.rgb * color.rgb, c.a * color.a - _Alpha);
+    half4 c = (half4)tex2D(_MainTex, float2(u, texcoord.y));
+    return half4(c.rgb * color.rgb, c.a * color.a - (half)_Alpha);
 }

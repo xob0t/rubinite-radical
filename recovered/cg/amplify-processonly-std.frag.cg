@@ -4,10 +4,10 @@ uniform sampler2D _MainTex;
 #ifdef HAS__Exposure
 uniform float _Exposure;
 #endif
-float4 main(float4 texcoord : TEXCOORD0) : COLOR {
-    float4 c = tex2D(_MainTex, texcoord.xy);
+half4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, texcoord.xy);
 #ifdef HAS__Exposure
-    return float4(saturate(c.rgb * _Exposure), c.a);
+    return half4(saturate(c.rgb * (half)_Exposure), c.a);
 #else
     return c;
 #endif

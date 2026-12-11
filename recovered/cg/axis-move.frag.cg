@@ -35,8 +35,8 @@ float3 lin_to_srgb(float3 c) {
                   c.z <= 0.003131 ? lo.z : hi.z);
 }
 
-float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
-    float3 tint = (_HDR_Color != 0.0) ? lin_to_srgb(_Color_HDR.rgb) : _Color.rgb;
-    float4 t = tex2D(_MainTex, texcoord.xy + _Speed * _Time.y);
-    return float4(tint * t.rgb, t.r);
+half4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+    half3 tint = (half3)((_HDR_Color != 0.0) ? lin_to_srgb(_Color_HDR.rgb) : _Color.rgb);
+    half4 t = (half4)tex2D(_MainTex, texcoord.xy + _Speed * _Time.y);
+    return half4(tint * t.rgb, t.r);
 }

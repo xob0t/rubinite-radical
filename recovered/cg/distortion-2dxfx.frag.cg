@@ -41,12 +41,12 @@ uniform float _Effect_Fade;
 #else
 #define _Effect_Fade 1.0
 #endif
-float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float t = frac((DistortionUV_Speed_1 * _Time.x * 100.0) * 0.15915494) * 6.2831853;
     float nx = texcoord.x + sin(texcoord.y * DistortionUV_WaveX_1 + t) * DistortionUV_DistanceX_1 * 0.05;
     float ny = texcoord.y + cos(nx * DistortionUV_WaveY_1 + t) * DistortionUV_DistanceY_1 * 0.05;
     float2 uv = lerp(texcoord, float2(nx, ny), _Effect_Fade);
-    float4 c = tex2D(_MainTex, uv);
-    c.a *= _SpriteFade;
+    half4 c = (half4)tex2D(_MainTex, uv);
+    c.a *= (half)_SpriteFade;
     return c * color;
 }

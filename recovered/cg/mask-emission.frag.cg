@@ -26,9 +26,9 @@ float3 lin_to_srgb(float3 c) {
                   c.z <= 0.003131 ? lo.z : hi.z);
 }
 
-float4 main(float4 uv : TEXCOORD0) : COLOR {
-    float em = tex2D(_EmissionTex, uv.xy).r;
-    float4 t = tex2D(_MainTex, uv.xy);
-    float3 rgb = lin_to_srgb(_Color.rgb) * em * _EmissionValue + t.rgb;
-    return float4(rgb, t.a * _Opacity);
+half4 main(float4 uv : TEXCOORD0) : COLOR {
+    half em = (half)tex2D(_EmissionTex, uv.xy).r;
+    half4 t = (half4)tex2D(_MainTex, uv.xy);
+    half3 rgb = (half3)(lin_to_srgb(_Color.rgb) * _EmissionValue) * em + t.rgb;
+    return half4(rgb, t.a * (half)_Opacity);
 }

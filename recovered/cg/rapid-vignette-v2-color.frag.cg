@@ -20,11 +20,11 @@ uniform float4 _VignetteColor;
 #else
 #define _VignetteColor float4(0.0, 0.0, 0.0, 1.0)
 #endif
-float4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
+half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
     float2 d = uv - _VignetteCenter;
     float len = sqrt(dot(d, d));
     float t = saturate((len * (_VignetteIndensity + _VignetteSharpness) - 0.8) / (_VignetteSharpness * 0.799 - 0.8));
-    float v = t * t * (3.0 - 2.0 * t);
-    float4 c = tex2D(_MainTex, uv_stereo);
-    return float4(lerp(_VignetteColor.rgb, c.rgb, v), _VignetteColor.a);
+    half v = (half)(t * t * (3.0 - 2.0 * t));
+    half4 c = (half4)tex2D(_MainTex, uv_stereo);
+    return half4(lerp((half3)_VignetteColor.rgb, c.rgb, v), (half)_VignetteColor.a);
 }

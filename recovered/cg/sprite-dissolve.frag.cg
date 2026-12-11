@@ -40,14 +40,14 @@ float3 lin_to_srgb(float3 c) {
                   c.z <= 0.003131 ? lo.z : hi.z);
 }
 
-float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+half4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
     float2 uv = texcoord.xy;
     float n = vnoise(uv * 25.0) * 0.5 + vnoise(uv * 50.0) * 0.25 + vnoise(uv * 100.0) * 0.125;
-    float inner = (1.0 - _DissolveAmount >= n) ? 1.0 : 0.0;
-    float outer = (1.1 - _DissolveAmount >= n) ? 1.0 : 0.0;
-    float edgeMask = outer - inner;
-    float4 t = tex2D(_MainTex, uv);
-    float4 body = float4(t.rgb * lin_to_srgb(_MainColor.rgb), inner * t.a * _MainColor.a);
-    float4 edge = float4(lin_to_srgb(_Color.rgb) * (edgeMask * t.a), edgeMask * t.a * _Color.a);
+    half inner = (1.0 - _DissolveAmount >= n) ? half(1.0) : half(0.0);
+    half outer = (1.1 - _DissolveAmount >= n) ? half(1.0) : half(0.0);
+    half edgeMask = outer - inner;
+    half4 t = (half4)tex2D(_MainTex, uv);
+    half4 body = half4(t.rgb * (half3)lin_to_srgb(_MainColor.rgb), inner * t.a * (half)_MainColor.a);
+    half4 edge = half4((half3)lin_to_srgb(_Color.rgb) * (edgeMask * t.a), edgeMask * t.a * (half)_Color.a);
     return body + edge;
 }

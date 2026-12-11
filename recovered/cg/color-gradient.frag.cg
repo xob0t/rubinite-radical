@@ -9,13 +9,13 @@ uniform float _Tilling;
 uniform float _Offset;
 uniform float _PixelStep;
 uniform float _Alpha;
-float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+half4 main(float4 texcoord : TEXCOORD0, half4 color : TEXCOORD1) : COLOR {
     float a = _Direction * 0.017453292;
     float2 d = float2(cos(a), sin(a));
     float t = dot(texcoord.xy - 0.5, d) + 0.5;
     t = saturate(t * abs(_Tilling) * 0.001 + _Offset);
     t = floor(t * _PixelStep) / _PixelStep;
-    float4 c = lerp(_Color1, _Color2, t);
-    c.a *= _Alpha * color.a;
+    half4 c = lerp((half4)_Color1, (half4)_Color2, (half)t);
+    c.a *= (half)_Alpha * color.a;
     return c;
 }

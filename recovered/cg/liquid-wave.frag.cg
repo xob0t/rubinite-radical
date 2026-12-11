@@ -41,7 +41,7 @@ uniform float Effect_Fade;
 #else
 #define Effect_Fade 1.0
 #endif
-float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float t = frac((LiquidUV_Speed_1 * _Time.x * 100.0) * 0.15915494) * 6.2831853;
     float sx = sin(texcoord.y * LiquidUV_WaveX_1 * 4.0 + t) + sin(texcoord.x) * 0.1;
     float cy = cos(texcoord.x * LiquidUV_WaveY_1 * 4.0 + t) + cos(texcoord.y) * 0.1;
@@ -49,7 +49,7 @@ float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
     float tx = cy * sc + LiquidUV_WaveY_1 * 8.0;
     float ty = sc * tx + LiquidUV_WaveX_1 * 8.0;
     float2 d = float2(tx * sc * LiquidUV_DistanceX_1, ty * sc * cy * LiquidUV_DistanceY_1) * 0.015;
-    float4 c = tex2D(_MainTex, texcoord + Effect_Fade * d);
-    c.a *= _SpriteFade;
+    half4 c = (half4)tex2D(_MainTex, texcoord + Effect_Fade * d);
+    c.a *= (half)_SpriteFade;
     return c * color;
 }

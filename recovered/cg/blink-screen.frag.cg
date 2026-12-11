@@ -17,12 +17,12 @@ uniform float _Scale;
 #endif
 uniform sampler2D _MainTex;
 
-float4 main(float4 uv : TEXCOORD0) : COLOR {
+half4 main(float4 uv : TEXCOORD0) : COLOR {
     float2 es = max(_EyeSize, float2(1e-5, 1e-5));
     float2 p = (uv.xy - 0.5) * pow(es, _EyeSize);
     float dist = length(p);
     float t = saturate((_Scale - dist) * 6.25);
-    float mask = 1.0 - t * t * (3.0 - 2.0 * t);
-    float4 c = tex2D(_MainTex, uv.xy);
-    return float4(c.rgb * _Color.rgb, mask * c.r);
+    half mask = (half)(1.0 - t * t * (3.0 - 2.0 * t));
+    half4 c = (half4)tex2D(_MainTex, uv.xy);
+    return half4(c.rgb * (half3)_Color.rgb, mask * c.r);
 }

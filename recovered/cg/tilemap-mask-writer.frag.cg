@@ -2,8 +2,8 @@
 // (ColorMask 0 in the shader pass state) discarding pixels with alpha < 0.01.
 uniform sampler2D _MainTex;
 
-float4 main(float2 uv : TEXCOORD0, float4 color : COLOR0) : COLOR {
-    float4 c = tex2D(_MainTex, uv) * color;
-    if (c.a - 0.01 < 0.0) discard;
+half4 main(float2 uv : TEXCOORD0, half4 color : COLOR0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv) * color;
+    if (c.a - half(0.01) < half(0.0)) discard;
     return c;
 }

@@ -37,11 +37,11 @@ float vnoise1d(float p) {
     return lerp(h.x, h.y, u);
 }
 
-float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+half4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
     float2 uv = texcoord.xy;
     float s = uv.y * (100.0 / max(_SliceSize.y, 1.0)) + _Time.y * 0.1;
     float n = vnoise1d(s * 10.0) * 0.5 + vnoise1d(s * 20.0) * 0.25 + vnoise1d(s * 40.0) * 0.125;
     float mask = saturate(uv.y - _SlicePos.y / max(_TextureSize.y, 1.0));
     float dx = (n - 0.5) * mask * 0.5;
-    return tex2D(_MainTex, float2(uv.x + dx, uv.y)) * _Color;
+    return (half4)tex2D(_MainTex, float2(uv.x + dx, uv.y)) * (half4)_Color;
 }

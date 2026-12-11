@@ -65,13 +65,13 @@ float3 lin_to_srgb(float3 c) {
                   c.z <= 0.003131 ? lo.z : hi.z);
 }
 
-float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+half4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
     float2 uv = texcoord.xy;
     float2 np = (uv * _NoiseTilling + _Time.y * _DissolveSpped) * _DissolveScale;
     float n = vnoise(np * 0.25) * 0.5 + vnoise(np * 0.5) * 0.25 + vnoise(np) * 0.125;
     float m = n + _FadePos - 2.0 * uv.x;
-    float4 t = tex2D(_MainTex, uv + _Time.y * _MainTexSpeed);
-    float3 c = m * t.rgb;
-    float3 grad = lerp(lin_to_srgb(_Color_Ahead.rgb), lin_to_srgb(_Color_Back.rgb), uv.x);
-    return float4(c * grad, saturate(c.x));
+    half3 t = (half3)tex2D(_MainTex, uv + _Time.y * _MainTexSpeed).rgb;
+    half3 c = (half)m * t;
+    half3 grad = (half3)lerp(lin_to_srgb(_Color_Ahead.rgb), lin_to_srgb(_Color_Back.rgb), uv.x);
+    return half4(c * grad, saturate(c.x));
 }
