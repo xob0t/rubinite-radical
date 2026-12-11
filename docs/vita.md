@@ -539,7 +539,7 @@ Unity's own fix is `Canvas.pixelPerfect`, which puts every `Graphic`'s rect on w
 (`Graphic.GetPixelAdjustedRect`); the game already ticks it on 68 of its 770 screen-space canvases. On the Vita,
 `VitaQuality` now ticks it on every root screen-space canvas (and their prefab assets, so later instances are too) at
 each scene load and rebuilds those canvases' graphics once. Radical's `RectTransformUtility.PixelAdjustRect` returned
-the rect unsnapped, so it did nothing before; radical#RADICAL_PR implements it as Unity does (corners rounded half up,
+the rect unsnapped, so it did nothing before; radical#516 implements it as Unity does (corners rounded half up,
 conformance probe `pixeladjust`), which also fixes those 68 canvases on PC.
 
 Not done here: the texture pack resamples big point-filtered sheets to powers of two and compresses them
