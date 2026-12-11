@@ -6,7 +6,10 @@ Verifies:
    schedule exercising event/track limiters & compressors, `SFX_ExceptUI` dry gain,
    and all three sidechain bus compressors (overall RMS, peak, and every aligned
    1.0 s window RMS against real FMOD).
-2. Vita +10 dB makeup gain, dynamic voice headroom (`10.0x` including positive
+2. Room reverb parity: the church's `snapshot:/Space_Sanctuary` sends the SFX to `bus:/SFX/reverb_Sanctuary`
+   (an SFX Reverb, 4.3 s): Ruby's slash on its own and stacked five deep as when it hits a wall, the level of their
+   tails against real FMOD, with and without the snapshot (`verify_room_reverb`; `--only reverb` runs just this).
+3. Vita +10 dB makeup gain, dynamic voice headroom (`10.0x` including positive
    volume automation curves such as `PlasterStatue_Float`), `<= 0 dBFS` output
    safety, UI `OnSelect`, and `RUBINITE_FMOD_GAIN=0` digital silence.
 
@@ -460,6 +463,97 @@ def align_and_compare_wavs(
     }
 
 
+# Room reverb: hits (Ruby's SlashSwing alone, and five at once as a slash on a wall starts it) with a room snapshot on,
+# and without one. Times in seconds from the first call.
+ROOM_HITS = [1.0, 2.6, 4.2, 5.8]
+ROOM_STACKS = [7.4, 9.0, 10.6]
+ROOM_SNAPSHOT = "snapshot:/Space_Sanctuary"
+ROOM_EVENT = "event:/2D/SoundEvents/Ruby/Attack/SlashSwing"
+
+
+def _window_rms_db(vals, rate, ch, start_s, end_s):
+    i0, i1 = max(0, int(start_s * rate) * ch), min(len(vals), int(end_s * rate) * ch)
+    seg = vals[i0:i1]
+    if not seg:
+        return -240.0
+    return 10.0 * math.log10(max(1e-24, sum(v * v for v in seg) / len(seg)))
+
+
+def _hit_levels(wav: Path, first_hit_s: float, hits: list[float]):
+    """Per hit: (direct dB over its first 0.3 s, tail dB 0.4-1.2 s after it), the WAV's hits found from the first
+    one's onset (searched near first_hit_s) at the schedule's offsets."""
+    rate, ch, vals = read_wav_samples(wav)
+    onset = _first_audible_s(vals, rate, ch, max(0.0, first_hit_s - 0.3), 1e-3)
+    if onset < 0:
+        raise AssertionError(f"{wav}: no hit found")
+    out = []
+    for t in hits:
+        at = onset + (t - hits[0])
+        out.append((_window_rms_db(vals, rate, ch, at, at + 0.3), _window_rms_db(vals, rate, ch, at + 0.4, at + 1.2)))
+    return out
+
+
+def verify_room_reverb(radical_exe: Path, game_dir: Path, ga: Path, events: Path, schemas: Path, tmp_path: Path):
+    """The tail after hits in a room against real FMOD: the room's snapshot on (wet) and off (dry)."""
+    ev_data = json.loads(events.read_text(encoding="utf-8"))
+    idx_by_path = {e["path"]: i for i, e in enumerate(ev_data["events"]) if e.get("path")}
+    hits = sorted(ROOM_HITS + ROOM_STACKS)
+    results = {}
+    for label, snapshot in (("wet", True), ("dry", False)):
+        # Ambience off (the title screen's, in Radical's run) in both.
+        schedule = [(0.1, "snapshot:/amb_mute")] + ([(0.2, ROOM_SNAPSHOT)] if snapshot else [])
+        for t in ROOM_HITS:
+            schedule.append((t, ROOM_EVENT))
+        for t in ROOM_STACKS:
+            schedule += [(t, ROOM_EVENT)] * 5
+        base_frame = 750  # 15 s at RADICAL_FIXED_DT=50: the title screen has loaded (its music is off: BGM 0)
+        calls = "\n".join(
+            f"frame {base_frame + int(round(t_s * 50))} call RubCompat.RubTrace PlayFmodEvent {idx_by_path[ep]}"
+            for t_s, ep in schedule
+        ) + "\n"
+        rad_wav, _ = run_radical_wav(
+            radical_exe, game_dir, ga, events, schemas, tmp_path / f"room-{label}", f"room-{label}.wav",
+            frames=base_frame + 13 * 50, settings=(1.0, 0.0, 1.0), gain_override=None,
+            test_calls=calls, test_calls_allow="RubCompat.RubTrace.PlayFmodEvent(i)",
+        )
+        ref_wav = render_fmod_schedule_nrt(
+            game_dir, schedule, tmp_path / f"fmod-room-{label}.wav", duration_s=13.0,
+            vca_volumes={"vca:/Master": 1.0, "vca:/Music": 0.0, "vca:/Sfx": 1.0},
+        )
+        rad = _hit_levels(rad_wav, base_frame / 50.0 + hits[0], hits)
+        ref = _hit_levels(ref_wav, hits[0], hits)
+        for t, (rd, rt), (fd, ft) in zip(hits, rad, ref):
+            print(f"  {label} hit at {t:4.1f} s: hit {rd:+.1f} dB (real {fd:+.1f}), tail {rt:+.1f} dB (real {ft:+.1f})", flush=True)
+        n = len(hits)
+        results[label] = {
+            "rad_tail_db": sum(t for _, t in rad) / n,
+            "ref_tail_db": sum(t for _, t in ref) / n,
+            "rad_tail_ratio_db": sum(t - d for d, t in rad) / n,
+            "ref_tail_ratio_db": sum(t - d for d, t in ref) / n,
+            "rad_direct_db": sum(d for d, _ in rad) / n,
+            "ref_direct_db": sum(d for d, _ in ref) / n,
+        }
+    for label, r in results.items():
+        print(f"room reverb {label}: tail {r['rad_tail_db']:+.1f} dB (real FMOD {r['ref_tail_db']:+.1f}), tail vs hit "
+              f"{r['rad_tail_ratio_db']:+.1f} dB (real {r['ref_tail_ratio_db']:+.1f}), hits {r['rad_direct_db']:+.1f} dB "
+              f"(real {r['ref_direct_db']:+.1f})", flush=True)
+    wet, dry = results["wet"], results["dry"]
+    # FMOD: the room adds a tail (the tail against the hit rises by several dB with the snapshot on).
+    assert wet["ref_tail_ratio_db"] - dry["ref_tail_ratio_db"] >= 3.0, f"real FMOD's room reverb not found: {results}"
+    # The tail as heard (0.4-1.2 s after each hit) within 3 dB of FMOD's, the room's and the always-on SFX_ExceptUI
+    # reverb's. The hits themselves are within 3 dB: SlashSwing plays about 2.5 dB louder than in FMOD, before and
+    # after the reverb (not the reverb: its dry level matches; a follow-up).
+    for label in ("wet", "dry"):
+        r = results[label]
+        d = r["rad_tail_db"] - r["ref_tail_db"]
+        assert abs(d) <= 3.0, (
+            f"{label}: tail {r['rad_tail_db']:+.1f} dB vs real FMOD {r['ref_tail_db']:+.1f} dB ({d:+.1f} dB, more than 3 dB)"
+        )
+        dd = r["rad_direct_db"] - r["ref_direct_db"]
+        assert abs(dd) <= 3.0, f"{label}: hits {r['rad_direct_db']:+.1f} dB vs real FMOD {r['ref_direct_db']:+.1f} dB"
+    return results
+
+
 def _resolve_paths():
     game_dir = locate.default_game()
     rad_root = locate._radical_root()
@@ -670,6 +764,8 @@ def verify_levels(radical_exe: Path, game_dir: Path, ga: Path, events: Path, sch
                 f"exceeds +/-1.5 dB"
             )
 
+            results["room_reverb"] = verify_room_reverb(radical_exe, game_dir, ga, events, schemas, tmp_path)
+
         return results
 
 
@@ -687,7 +783,9 @@ class AudioLevelsTest(unittest.TestCase):
                 self.skipTest(f"{label} not found ({p})")
         results = verify_levels(radical_exe, game_dir, ga, events, schemas)
         for k, v in results.items():
-            if isinstance(v, dict):
+            if k == "room_reverb":
+                print(f"{k}: {v}")
+            elif isinstance(v, dict):
                 print(
                     f"{k}: rms={v['rad_rms_db']:+.2f} vs FMOD {v['ref_rms_db']:+.2f} ({v['rms_delta_db']:+.2f} dB), "
                     f"peak={v['rad_peak_db']:+.2f} vs {v['ref_peak_db']:+.2f} ({v['peak_delta_db']:+.2f} dB), "
@@ -705,10 +803,25 @@ def main():
     parser.add_argument("--game-assembly", type=Path, required=True)
     parser.add_argument("--events", type=Path, required=True)
     parser.add_argument("--schemas", type=Path, required=True)
+    parser.add_argument("--only", choices=["reverb"], help="run one check: reverb (verify_room_reverb)")
+    parser.add_argument("--keep", type=Path, help="with --only: keep the runs and WAVs in this folder")
     args = parser.parse_args()
-    results = verify_levels(args.radical, args.game, args.game_assembly, args.events, args.schemas)
+    if args.only == "reverb" and args.keep:
+        args.keep.mkdir(parents=True, exist_ok=True)
+        results = {"room_reverb": verify_room_reverb(
+            args.radical, args.game, args.game_assembly, args.events, args.schemas, args.keep.resolve())}
+    elif args.only == "reverb":
+        with tempfile.TemporaryDirectory(prefix="rub-room-reverb-") as tmp:
+            results = {"room_reverb": verify_room_reverb(
+                args.radical, args.game, args.game_assembly, args.events, args.schemas, Path(tmp))}
+    else:
+        results = verify_levels(args.radical, args.game, args.game_assembly, args.events, args.schemas)
     for k, v in results.items():
-        if isinstance(v, dict):
+        if k == "room_reverb":
+            for label, r in v.items():
+                print(f"PASS room reverb {label}: tail {r['rad_tail_db']:+.1f} dB (real FMOD {r['ref_tail_db']:+.1f}), "
+                      f"hits {r['rad_direct_db']:+.1f} dB (real {r['ref_direct_db']:+.1f})")
+        elif isinstance(v, dict):
             print(
                 f"PASS {k:22s}: rms={v['rad_rms_db']:+.2f} vs FMOD {v['ref_rms_db']:+.2f} ({v['rms_delta_db']:+.2f} dB), "
                 f"peak={v['rad_peak_db']:+.2f} vs {v['ref_peak_db']:+.2f} ({v['peak_delta_db']:+.2f} dB), "

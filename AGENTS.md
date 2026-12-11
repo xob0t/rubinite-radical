@@ -21,6 +21,7 @@ Facts about one PC (which consoles and Vita host it uses, their locks, who else 
 
 The FMOD Studio shim (`recovered/compat/Fmod*.cs`, `FmodRedirect`, `tools/fmod/`) stays frozen at what Rubinite's own code and data use: the events, parameters and calls the game's assemblies and scenes reach (`events.json`, the 124 redirected `fmodstudio` calls). It is not a general FMOD Studio runtime.
 - Don't add FMOD Studio features (DSP graphs, mixer snapshots, buses beyond what the game sets, automation, 3D panning models, programmer sounds) for their own sake. A new feature lands only with the game call or cue that needs it.
+- Reverbs are in for the mixer's buses: each bus's SFX Reverb (Radical's `AddBusReverb`), the sends between buses (`SetBusSend`), and the snapshot values that set them. The rooms' snapshots (`Space_Sanctuary`, `Space_Basement` and the others) work by turning up `SFX_ExceptUI`'s send to their reverb returns. Reverbs and sends on an event's own tracks are still left out (`fmod_rules.py` notes them).
 - For a cue that is hard to reproduce (multi-instrument timelines, modulated or scattered sounds, tricky loop regions), prefer pre-unpacking it to plain sounds at build time, or a simple per-cue rewrite in `fmod_rules.py`, over growing the runtime.
 - Generic audio (FSB5 decoding, mixing, `AudioSource`) belongs in Radical; FMOD's event model stays here.
 

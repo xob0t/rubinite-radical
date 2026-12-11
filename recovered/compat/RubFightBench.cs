@@ -123,6 +123,7 @@ namespace RubCompat
         int godRefills, bossRefills, attackPresses;
         float nextAttack, nextDodge, nextAim, aimUntil, nextSkip, nextBeat;
         int dodgeFrames, attackFrames, critFrames, healFrames;
+        float walkSlash = -1f;
         Vector2 dodgeDir;
 
         // Process-clock GameSpeed + frame timing (Stopwatch)
@@ -518,6 +519,24 @@ namespace RubCompat
             {
                 float dir = ((int)(nowSec / 2.5)) % 2 == 0 ? 1f : -1f;
                 pad.StickL = new Vector2(dir, 0f);
+                // TEST-ONLY RUBINITE_BENCH_SLASH (RADICAL_GAME_BENCH_SLASH)=<seconds>: a slash that often while walking (into the pews and walls:
+                // the hub's audio, its room reverb included).
+                if (walkSlash < 0f)
+                {
+                    float v;
+                    walkSlash = float.TryParse(VitaPerf.ReadEnv("RUBINITE_BENCH_SLASH", "RADICAL_GAME_BENCH_SLASH") ?? "",
+                        System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) && v > 0f ? v : 0f;
+                }
+                if (walkSlash > 0f && nowSec >= nextAttack)
+                {
+                    nextAttack = (float)nowSec + walkSlash;
+                    attackFrames = 3;
+                }
+                if (attackFrames > 0)
+                {
+                    pad.Square = true;
+                    attackFrames--;
+                }
             }
 
             // Start / advance A/B segments once in active fight (or walking in hub).

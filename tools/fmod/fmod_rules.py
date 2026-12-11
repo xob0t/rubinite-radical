@@ -35,6 +35,10 @@ EXPECTED = {
 }
 KIND = {"single": 0, "multi": 1, "scatterer": 2, "event": 3, "snapshot": 4, "command": 5}
 DYN_KIND = {fb.DSP_COMPRESSOR: 0, fb.DSP_LIMITER: 1}
+DSP_SFX_REVERB = 19
+# Snapshot properties on a bus beyond volume (0) and pitch (1): a send's level (SNAP_SEND + the send's target bus) and a
+# parameter of the bus's SFX reverb (SNAP_REVERB + FMOD's parameter index, 0..12).
+SNAP_REVERB, SNAP_SEND = 1000, 2000
 PROP_USED = (fb.PROP_VOLUME, fb.PROP_PITCH, fb.PROP_INTENSITY, fb.PROP_FADE)
 PAN_PARAMS = {fb.DSP_PAN: (11, 12, 13, 23), fb.DSP_OBJECTPAN: (1, 2, 3, 10)}
 
@@ -72,6 +76,11 @@ class Builder:
                     for target_guid in effect.sidechain_targets:
                         self.sidechain_sources[target_guid] = bus_guid
         self._bus_dyn_refs = []  # (dyn_dict, sender_bus_guid) resolved after all mixer buses exist
+        # Which bus each mixer effect (sends, reverbs) is on, for snapshots that change them.
+        self.effect_bus = {}
+        for bus_guid, bus in project.buses.items():
+            for effect_guid in bus.effects:
+                self.effect_bus[effect_guid] = bus_guid
 
     def path(self, guid):
         return self.p.path(guid)
@@ -117,12 +126,13 @@ class Builder:
             })
         return self.param_index[guid]
 
-    def _dynamics_entry(self, effect: fb.Effect, pre_fader: bool):
+    def _dynamics_entry(self, effect: fb.Effect, pre_fader: bool, order: int = 0):
         if effect.dsp == fb.DSP_COMPRESSOR and len(effect.params) >= 7:
             sc_raw = effect.params[5]
             use_sc = bool(isinstance(sc_raw, (bytes, bytearray)) and len(sc_raw) >= 4 and struct.unpack_from("<I", sc_raw, 0)[0] != 0)
             return {
                 "kind": DYN_KIND[fb.DSP_COMPRESSOR],
+                "order": order,
                 "preFader": pre_fader,
                 "bypass": effect.bypass,
                 "threshold": float(effect.params[0]),
@@ -138,6 +148,7 @@ class Builder:
         if effect.dsp == fb.DSP_LIMITER and len(effect.params) >= 4:
             return {
                 "kind": DYN_KIND[fb.DSP_LIMITER],
+                "order": order,
                 "preFader": pre_fader,
                 "bypass": effect.bypass,
                 "threshold": 0.0,
@@ -161,7 +172,7 @@ class Builder:
             effect = self.p.effects.get(effect_guid)
             if not effect or effect.kind != "dsp" or effect.dsp not in DYN_KIND:
                 continue
-            entry = self._dynamics_entry(effect, idx < bus.prefader)
+            entry = self._dynamics_entry(effect, idx < bus.prefader, idx)
             if entry is None:
                 continue
             if record_sidechain and entry["useSidechain"] and effect_guid in self.sidechain_sources:
@@ -174,42 +185,37 @@ class Builder:
             return self.bus_index[guid]
         bus = self.p.buses[guid]
         parent = self.mixer_bus(bus.parent) if bus.parent != fb.ZERO and bus.parent in self.p.buses else -1
-        for effect_guid in bus.effects:
+        reverbs, sends = [], []
+        for idx, effect_guid in enumerate(bus.effects):
             effect = self.p.effects.get(effect_guid)
-            if effect and effect.kind == "dsp" and effect.dsp not in (fb.DSP_PAN, fb.DSP_OBJECTPAN, 7, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
+            if effect and effect.kind == "dsp" and effect.dsp == DSP_SFX_REVERB and len(effect.params) >= 13:
+                # [order, bypass, FMOD's 13 SFX reverb parameters in their order]
+                reverbs += [float(idx), 1.0 if effect.bypass else 0.0, *(float(v) for v in effect.params[:13])]
+            elif effect and effect.kind == "dsp" and effect.dsp not in (fb.DSP_PAN, fb.DSP_OBJECTPAN, 7, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
                 self.notes[f"mixer effect left out: {fb.DSP_NAMES.get(effect.dsp, effect.dsp)}"] += 1
             elif effect and effect.kind == "send":
-                self.notes["mixer send left out (reverb returns)"] += 1
+                if effect.send_to in self.p.buses and not effect.bypass:
+                    sends.append((idx, effect.send_to, float(effect.level)))
+                else:
+                    self.notes["mixer send left out (no target bus, or bypassed)"] += 1
         dynamics = self.dynamics_for_bus(guid, record_sidechain=True)
-        # Non-return mixer buses with an inline SFX reverb (e.g. bus:/SFX/SFX_ExceptUI: compressor at [0],
-        # SFX reverb at [1] with DRYLEVEL=-4.5 dB, highCut=240 Hz, lowShelf=-19 dB) attenuate the dry path
-        # via params[12] (DRYLEVEL). Respect the actual DSP order: dry attenuation after the last active
-        # dynamics effect becomes post-DSP dryGainDb; before it folds into pre-DSP bus volume.
-        bus_vol = bus.volume
-        dry_gain_db = 0.0
-        if bus.kind != "RBSB":
-            last_dyn_idx = -1
-            for idx, effect_guid in enumerate(bus.effects):
-                effect = self.p.effects.get(effect_guid)
-                if effect and effect.kind == "dsp" and effect.dsp in DYN_KIND and not effect.bypass:
-                    last_dyn_idx = idx
-            for idx, effect_guid in enumerate(bus.effects):
-                effect = self.p.effects.get(effect_guid)
-                if effect and effect.kind == "dsp" and effect.dsp == 19 and not effect.bypass and len(effect.params) >= 13:
-                    if idx > last_dyn_idx:
-                        dry_gain_db += float(effect.params[12])
-                    else:
-                        bus_vol += float(effect.params[12])
         self.bus_index[guid] = len(self.buses)
-        self.buses.append({
+        entry = {
             "path": self.path(guid),
             "guid": fmod_guid(guid),
             "parent": parent,
-            "volume": bus_vol,
-            "dryGainDb": dry_gain_db,
+            "volume": bus.volume,
+            # How many of its effects come before its fader (FMOD's pre-fader effects and sends).
+            "fader": bus.prefader,
             "dynamics": dynamics,
+            "reverbs": reverbs,
+            "sends": [],
             "sidechainSender": False,
-        })
+        }
+        self.buses.append(entry)
+        # [order, target bus, level dB] per send; the targets (return buses) after this bus has its index.
+        for idx, target, level in sends:
+            entry["sends"] += [float(idx), float(self.mixer_bus(target)), level]
         return self.bus_index[guid]
 
     def prop(self, owner, index):
@@ -414,6 +420,8 @@ class Builder:
                 effect = p.effects.get(effect_guid)
                 if effect and effect.kind == "dsp" and effect.dsp not in (*PAN_PARAMS, 7, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
                     self.notes[f"event effect left out: {fb.DSP_NAMES.get(effect.dsp, effect.dsp)}"] += 1
+                elif effect and effect.kind == "send":
+                    self.notes["event send left out"] += 1
             self.note_unread_modulators(bus_guid)
 
         event_dynamics = self.dynamics_for_bus(e.master_bus)
@@ -598,12 +606,23 @@ class Builder:
         snap = self.p.snapshots[event.snapshot]
         buses, props, values = [], [], []
         for target, prop, value, _ in snap.entries:
+            effect = self.p.effects.get(target)
+            owner = self.effect_bus.get(target)
             if target in self.p.buses and prop in (fb.PROP_VOLUME, fb.PROP_PITCH):
                 buses.append(self.mixer_bus(target))
                 props.append(prop)
                 values.append(value)
+            elif effect and owner and effect.kind == "send" and prop == fb.PROP_VOLUME and effect.send_to in self.p.buses:
+                # A send's level, on the bus the send is on.
+                buses.append(self.mixer_bus(owner))
+                props.append(SNAP_SEND + self.mixer_bus(effect.send_to))
+                values.append(value)
+            elif effect and owner and effect.kind == "dsp" and effect.dsp == DSP_SFX_REVERB and 0 <= prop - fb.PROP_EFFECT < 13:
+                buses.append(self.mixer_bus(owner))
+                props.append(SNAP_REVERB + prop - fb.PROP_EFFECT)
+                values.append(value)
             else:
-                self.notes["snapshot entry on an effect or send left out"] += 1
+                self.notes["snapshot entry on another effect left out"] += 1
         index = len(self.snapshots)
         self.snapshot_index[event.snapshot] = index
         self.snapshots.append({

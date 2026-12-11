@@ -37,6 +37,17 @@ namespace Radical
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         public static extern void SetSourceBus(AudioSource source, int busId, float inputScale);
+
+        // FMOD's SFX Reverb on a bus: its 13 parameters in FMOD's order and units.
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern void AddBusReverb(
+            int busId, float decayMs, float earlyDelayMs, float lateDelayMs, float hfReferenceHz, float hfDecayRatio,
+            float diffusion, float density, float lowShelfHz, float lowShelfGainDb, float highCutHz, float earlyLateMix,
+            float wetDb, float dryDb);
+
+        // The bus's signal after its effects, times gain, into the target bus too (0 removes the send).
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern void SetBusSend(int busId, int targetBusId, float gain);
     }
 
     public static class Runtime
@@ -67,6 +78,14 @@ namespace RubFmod
         internal float GainToParentNative = 1f;
         internal float LastNativeGain = -1f;
         internal float LastNativePostGain = -1f;
+        // Reverbs and sends (events.json's "reverbs" and "sends"): their current values with the snapshots applied,
+        // and what the mixer last got.
+        internal float[] Reverb = new float[0], ReverbApplied = new float[0];
+        internal float[] SendDb = new float[0];
+        internal float[] SendApplied = new float[0];
+        internal bool SendTarget;    // some bus sends to it (a reverb return)
+        internal bool EffectsLive;   // its effect chain is on the mixer bus (a return's only once a send reaches it)
+        internal bool FaderAfterEffects;  // FMOD puts effects or sends before its fader: its gain goes after them
     }
 
     sealed class FmodEvent
@@ -197,12 +216,41 @@ namespace RubFmod
             dynamicBusPoolExhaustedLogged = false;
             busDspAvailable = DetectBusDsp();
             if (!busDspAvailable) return;
+            // Radical decides what a reverb costs (RADICAL_AUDIO_REVERB=full|half|off, per platform by default); a reverb
+            // it turns off keeps its dry level.
+            reverbAvailable = true;
+            for (int i = 0; i < Buses.Length; i++)
+            {
+                FmodBusData d = Buses[i].Data;
+                Buses[i].Reverb = new float[d.reverbs.Length];
+                Array.Copy(d.reverbs, Buses[i].Reverb, d.reverbs.Length);
+                Buses[i].ReverbApplied = new float[d.reverbs.Length];
+                int sends = d.sends.Length / FmodBusData.SendStride;
+                Buses[i].SendDb = new float[sends];
+                Buses[i].SendApplied = new float[sends];
+                for (int k = 0; k < sends; k++)
+                {
+                    Buses[i].SendApplied[k] = -1f;
+                    int target = (int)d.sends[k * FmodBusData.SendStride + 1];
+                    if (target >= 0 && target < Buses.Length) Buses[target].SendTarget = true;
+                }
+                Buses[i].FaderAfterEffects = d.fader > 0 && (HasActiveDynamics(d.dynamics) || HasActiveReverb(d) || sends > 0);
+            }
+            // Buses some event plays into, directly or below them; a reverb on a bus that nothing reaches (a return only
+            // events send to: the shim doesn't render event sends yet) gets no mixer bus and no delay lines.
+            var reached = new bool[Buses.Length];
+            for (int e = 0; e < Data.events.Length; e++)
+                for (int b = Data.events[e].bus; b >= 0 && b < Buses.Length && !reached[b]; b = Buses[b].Data.parent)
+                    reached[b] = true;
             int nextId = 1;
             for (int i = 0; i < Buses.Length; i++)
             {
                 FmodBus b = Buses[i];
-                bool needsNative = HasActiveDynamics(b.Data.dynamics) || b.Data.sidechainSender || Math.Abs(b.Data.dryGainDb) > 1e-4f;
+                bool needsNative = HasActiveDynamics(b.Data.dynamics) || b.Data.sidechainSender ||
+                                   (HasActiveReverb(b.Data) && (reached[i] || b.SendTarget)) ||
+                                   (b.Data.sends.Length > 0 && reached[i]) || b.SendTarget;
                 if (needsNative && nextId <= MaxNativeBusId) b.MixerBusId = nextId++;
+                else if (needsNative) Debug.LogWarning("RUB_FMOD no mixer bus left for " + b.Data.path);
                 if (b.Parent != null)
                 {
                     b.ParentNativeBus = b.Parent.EffectiveMixerBus;
@@ -219,8 +267,98 @@ namespace RubFmod
             {
                 FmodBus b = Buses[i];
                 if (b.MixerBusId <= 0) continue;
-                Radical.Audio.ClearBusEffects(b.MixerBusId, true);
-                ApplyDynamicsToBus(b.MixerBusId, b.Data.dynamics);
+                // A reverb return gets its reverb (and its delay lines) when a send first reaches it.
+                if (b.SendTarget && HasActiveReverb(b.Data) && !HasActiveDynamics(b.Data.dynamics))
+                    Radical.Audio.ClearBusEffects(b.MixerBusId, true);
+                else ApplyBusEffects(b, false);
+            }
+        }
+
+        static bool reverbAvailable;
+
+        static bool HasActiveReverb(FmodBusData d)
+        {
+            for (int k = 0; k + FmodBusData.ReverbStride <= d.reverbs.Length; k += FmodBusData.ReverbStride)
+                if (d.reverbs[k + 1] == 0f) return true;
+            return false;
+        }
+
+        // The bus's effects in their FMOD order: its compressors and limiters, and its SFX reverbs with the snapshots'
+        // values. `preserve` keeps the effects' state (a reverb's tail) when only their parameters change.
+        static void ApplyBusEffects(FmodBus b, bool preserve)
+        {
+            Radical.Audio.ClearBusEffects(b.MixerBusId, !preserve);
+            if (!preserve)
+                for (int k = 0; k < b.SendApplied.Length; k++) b.SendApplied[k] = -1f;  // a reset clear drops the sends
+            FmodDynamicsData[] dynamics = b.Data.dynamics;
+            float[] reverbs = b.Reverb;
+            int di = 0, ri = 0;
+            while (true)
+            {
+                while (di < dynamics.Length && (dynamics[di] == null || dynamics[di].bypass)) di++;
+                while (ri + FmodBusData.ReverbStride <= reverbs.Length && reverbs[ri + 1] != 0f) ri += FmodBusData.ReverbStride;
+                bool haveD = di < dynamics.Length, haveR = ri + FmodBusData.ReverbStride <= reverbs.Length;
+                if (!haveD && !haveR) break;
+                if (haveR && (!haveD || reverbs[ri] < dynamics[di].order))
+                {
+                    AddReverb(b.MixerBusId, reverbs, ri + 2);
+                    ri += FmodBusData.ReverbStride;
+                }
+                else
+                {
+                    ApplyDynamicsToBus(b.MixerBusId, new[] { dynamics[di] });
+                    di++;
+                }
+            }
+            Array.Copy(b.Reverb, b.ReverbApplied, b.Reverb.Length);
+            b.EffectsLive = true;
+        }
+
+        static void AddReverb(int busId, float[] v, int at)
+        {
+            if (!reverbAvailable) return;
+            try
+            {
+                Radical.Audio.AddBusReverb(busId, v[at], v[at + 1], v[at + 2], v[at + 3], v[at + 4], v[at + 5], v[at + 6],
+                                           v[at + 7], v[at + 8], v[at + 9], v[at + 10], v[at + 11], v[at + 12]);
+            }
+            catch (Exception e)
+            {
+                // A Radical without the reverb: play on without it (the dry level still applies through it otherwise).
+                reverbAvailable = false;
+                Debug.LogWarning("RUB_FMOD no bus reverb in this Radical (" + e.GetType().Name + "): reverbs left out");
+            }
+        }
+
+        // Each frame the buses change: the snapshots' send levels and reverb parameters, and the sends' gains (a send
+        // into a return whose own level is off is dropped, so its reverb doesn't run on nothing).
+        static void UpdateEffects()
+        {
+            if (!busDspAvailable) return;
+            for (int i = 0; i < Buses.Length; i++)
+            {
+                FmodBus b = Buses[i];
+                if (b.MixerBusId <= 0) continue;
+                if (b.EffectsLive && b.Reverb.Length > 0)
+                {
+                    bool changed = false;
+                    for (int k = 0; k < b.Reverb.Length && !changed; k++)
+                        changed = Math.Abs(b.Reverb[k] - b.ReverbApplied[k]) > 1e-3f;
+                    if (changed) ApplyBusEffects(b, true);
+                }
+                float[] sends = b.Data.sends;
+                for (int k = 0; k < b.SendDb.Length; k++)
+                {
+                    int t = (int)sends[k * FmodBusData.SendStride + 1];
+                    FmodBus target = t >= 0 && t < Buses.Length ? Buses[t] : null;
+                    float gain = target != null && target.MixerBusId > 0 && target.OwnGain > 1e-4f ? Decibels(b.SendDb[k]) : 0f;
+                    if (gain > 0f && !target.EffectsLive) ApplyBusEffects(target, false);
+                    if (Math.Abs(gain - b.SendApplied[k]) <= 1e-5f) continue;
+                    b.SendApplied[k] = gain;
+                    if (!reverbAvailable && gain > 0f) continue;
+                    try { Radical.Audio.SetBusSend(b.MixerBusId, target != null ? target.MixerBusId : 0, gain); }
+                    catch (Exception) { reverbAvailable = false; }
+                }
             }
         }
 
@@ -274,7 +412,9 @@ namespace RubFmod
 
         static string LoadEventsJsonText()
         {
+            // RADICAL_GAME_FMOD_EVENTS too: a console run's run.txt only passes RADICAL_* names.
             string envPath = Environment.GetEnvironmentVariable("RUBINITE_FMOD_EVENTS");
+            if (string.IsNullOrEmpty(envPath)) envPath = Environment.GetEnvironmentVariable("RADICAL_GAME_FMOD_EVENTS");
             if (!string.IsNullOrEmpty(envPath) && File.Exists(envPath))
                 return File.ReadAllText(envPath);
             string streamingPath = System.IO.Path.Combine(Application.streamingAssetsPath, "FmodData/events.json");
@@ -609,6 +749,8 @@ namespace RubFmod
 
         internal static void Untrack(FmodInstance instance) { updating.Remove(instance); }
 
+        internal static int BusyVoices { get { return usedVoices.Count; } }
+
         internal static FmodVoice Allocate(bool stream, float gain)
         {
             if (Quitting) return null;
@@ -628,7 +770,12 @@ namespace RubFmod
                     if (stream && streams >= MaxStreams && !candidate.Stream) continue;
                     if (quietest == null || candidate.AudibleVolume < quietest.AudibleVolume) quietest = candidate;
                 }
-                if (quietest == null || quietest.AudibleVolume >= gain) return null;
+                if (quietest == null || quietest.AudibleVolume >= gain)
+                {
+                    if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice dropped (gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
+                    return null;
+                }
+                if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice stolen from " + quietest.Owner.Event.Data.path + " (" + quietest.AudibleVolume.ToString("0.0000") + " < " + gain.ToString("0.0000") + ")");
                 quietest.Owner.Lose(quietest);
                 Free(quietest);
                 freeVoices.Remove(quietest);
@@ -659,8 +806,11 @@ namespace RubFmod
             BusesDirty = false;
             for (int i = 0; i < Buses.Length; i++)
             {
-                Buses[i].SnapshotDb = Buses[i].Data.volume;
-                Buses[i].Vca = 1f;
+                FmodBus b = Buses[i];
+                b.SnapshotDb = b.Data.volume;
+                b.Vca = 1f;
+                if (b.Reverb.Length == b.Data.reverbs.Length) Array.Copy(b.Data.reverbs, b.Reverb, b.Reverb.Length);
+                for (int k = 0; k < b.SendDb.Length; k++) b.SendDb[k] = b.Data.sends[k * FmodBusData.SendStride + 2];
             }
             sortedSnapshots.Clear();
             for (int s = 0; s < Snapshots.Count; s++)
@@ -676,9 +826,23 @@ namespace RubFmod
                 float t = Mathf.Clamp01(use.Intensity);
                 for (int i = 0; i < use.Data.buses.Length; i++)
                 {
-                    if (use.Data.properties[i] != 0) continue;
+                    int prop = use.Data.properties[i];
                     FmodBus bus = Buses[use.Data.buses[i]];
-                    bus.SnapshotDb += (use.Data.values[i] - bus.SnapshotDb) * t;
+                    float value = use.Data.values[i];
+                    if (prop == 0) bus.SnapshotDb += (value - bus.SnapshotDb) * t;
+                    else if (prop >= SnapSend)
+                    {
+                        // A send's level (to the bus prop - SnapSend).
+                        float[] sends = bus.Data.sends;
+                        for (int k = 0; k < bus.SendDb.Length; k++)
+                            if ((int)sends[k * FmodBusData.SendStride + 1] == prop - SnapSend)
+                                bus.SendDb[k] += (value - bus.SendDb[k]) * t;
+                    }
+                    else if (prop >= SnapReverb && prop < SnapReverb + 13 && bus.Reverb.Length >= FmodBusData.ReverbStride)
+                    {
+                        int at = 2 + prop - SnapReverb;  // the bus's first reverb
+                        bus.Reverb[at] += (value - bus.Reverb[at]) * t;
+                    }
                 }
             }
             for (int v = 0; v < Data.vcas.Length; v++)
@@ -690,26 +854,33 @@ namespace RubFmod
             {
                 FmodBus bus = Buses[i];
                 float own = bus.Muted ? 0f : Decibels(bus.SnapshotDb) * bus.Fader * bus.Vca;
-                float dryPost = Math.Abs(bus.Data.dryGainDb) > 1e-4f ? Decibels(bus.Data.dryGainDb) : 1f;
                 bus.OwnGain = own;
-                bus.Gain = (bus.Parent != null ? bus.Parent.Gain : 1f) * own * dryPost;
+                bus.Gain = (bus.Parent != null ? bus.Parent.Gain : 1f) * own;
                 bus.ChainPaused = bus.Paused || (bus.Parent != null && bus.Parent.ChainPaused);
                 if (bus.MixerBusId > 0)
                 {
                     bus.GainBelowNativeBus = 1f;
-                    bus.GainToParentNative = dryPost * (bus.Parent != null
+                    bus.GainToParentNative = bus.Parent != null
                         ? (bus.ParentNativeBus != null ? bus.Parent.GainBelowNativeBus : bus.Parent.Gain)
-                        : 1f);
+                        : 1f;
                     if (busDspAvailable)
                     {
                         float postGain = bus.ParentNativeBus != null
                             ? bus.GainToParentNative
                             : (VoiceHeadroom > 0f ? bus.GainToParentNative / VoiceHeadroom : 0f);
-                        if (Math.Abs(own - bus.LastNativeGain) > 1e-4f || Math.Abs(postGain - bus.LastNativePostGain) > 1e-4f)
+                        // The mixer's bus gain comes before its effects and sends; FMOD's fader comes after those
+                        // FMOD puts before it.
+                        float pre = own;
+                        if (bus.FaderAfterEffects)
                         {
-                            bus.LastNativeGain = own;
+                            pre = 1f;
+                            postGain *= own;
+                        }
+                        if (Math.Abs(pre - bus.LastNativeGain) > 1e-4f || Math.Abs(postGain - bus.LastNativePostGain) > 1e-4f)
+                        {
+                            bus.LastNativeGain = pre;
                             bus.LastNativePostGain = postGain;
-                            Radical.Audio.SetBus(bus.MixerBusId, bus.ParentNativeBus != null ? bus.ParentNativeBus.MixerBusId : 0, own, postGain);
+                            Radical.Audio.SetBus(bus.MixerBusId, bus.ParentNativeBus != null ? bus.ParentNativeBus.MixerBusId : 0, pre, postGain);
                         }
                     }
                 }
@@ -720,7 +891,11 @@ namespace RubFmod
                         : (bus.Parent != null ? bus.Parent.Gain * own : own);
                 }
             }
+            UpdateEffects();
         }
+
+        // events.json snapshot properties beyond volume (0) and pitch (1): a reverb parameter, a send's level.
+        const int SnapReverb = 1000, SnapSend = 2000;
 
         internal static bool BusContains(FmodBus outer, FmodBus bus)
         {

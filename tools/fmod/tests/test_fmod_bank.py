@@ -112,7 +112,24 @@ class FmodBankExporterTest(unittest.TestCase):
             self.assertTrue(sc_focus["sidechainSender"])
             self.assertTrue(sc_skill["sidechainSender"])
             _, sfx_ex = bus_by_path["bus:/SFX/SFX_ExceptUI"]
-            self.assertAlmostEqual(sfx_ex["dryGainDb"], -4.5, places=3)
+            # Its inline SFX reverb (after the compressor, dry -4.5 dB) and its sends to the rooms' reverb returns, which
+            # the room snapshots turn up (Space_Sanctuary: the send to reverb_Sanctuary from -80 to -12 dB).
+            self.assertEqual(len(sfx_ex["reverbs"]), 15)
+            self.assertEqual(sfx_ex["reverbs"][0], 1.0)
+            self.assertAlmostEqual(sfx_ex["reverbs"][2], 950.0, places=3)
+            self.assertAlmostEqual(sfx_ex["reverbs"][2 + 12], -4.5, places=3)
+            sanct_idx, sanct = bus_by_path["bus:/SFX/reverb_Sanctuary"]
+            self.assertAlmostEqual(sanct["reverbs"][2], 4300.0, places=3)
+            sends = sfx_ex["sends"]
+            send_targets = {int(sends[i + 1]): sends[i + 2] for i in range(0, len(sends), 3)}
+            self.assertEqual(send_targets[sanct_idx], -80.0)
+            snaps = {sn["path"]: sn for sn in parsed["snapshots"]}
+            sanctuary = snaps["snapshot:/Space_Sanctuary"]
+            sfx_ex_idx = bus_by_path["bus:/SFX/SFX_ExceptUI"][0]
+            at = [i for i, prop in enumerate(sanctuary["properties"]) if prop == fr.SNAP_SEND + sanct_idx]
+            self.assertEqual(len(at), 1)
+            self.assertEqual(sanctuary["buses"][at[0]], sfx_ex_idx)
+            self.assertAlmostEqual(sanctuary["values"][at[0]], -12.0, places=3)
             self.assertEqual(len(sfx_ex["dynamics"]), 1)
             self.assertEqual(sfx_ex["dynamics"][0]["kind"], 0)
             self.assertAlmostEqual(sfx_ex["dynamics"][0]["threshold"], -22.5, places=3)

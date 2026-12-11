@@ -1,0 +1,102 @@
+# TEST-ONLY church slash route (RADICAL_INPUT_SCRIPT), with church-slash-calls.txt (NamelessChurch at frame 900):
+# Ruby stands where she wakes and slashes, one aimed attack every 30 frames, at what's around her: 6 at the left pew,
+# 6 at the right pew, 6 up at the bed's shelf, 6 down at the fire pit, then 8 fast ones (every 12 frames) at the left
+# pew. For audio comparisons (RADICAL_AUDIO=wav:<path>, capture.py --wav --fmod-trace). Run with RADICAL_FIXED_DT=50
+# and --frames 3800.
+frame 2400 mouse 540 540
+frame 2401 mousedown 0
+frame 2404 mouseup 0
+frame 2430 mouse 540 540
+frame 2431 mousedown 0
+frame 2434 mouseup 0
+frame 2460 mouse 540 540
+frame 2461 mousedown 0
+frame 2464 mouseup 0
+frame 2490 mouse 540 540
+frame 2491 mousedown 0
+frame 2494 mouseup 0
+frame 2520 mouse 540 540
+frame 2521 mousedown 0
+frame 2524 mouseup 0
+frame 2550 mouse 540 540
+frame 2551 mousedown 0
+frame 2554 mouseup 0
+frame 2620 mouse 1350 500
+frame 2621 mousedown 0
+frame 2624 mouseup 0
+frame 2650 mouse 1350 500
+frame 2651 mousedown 0
+frame 2654 mouseup 0
+frame 2680 mouse 1350 500
+frame 2681 mousedown 0
+frame 2684 mouseup 0
+frame 2710 mouse 1350 500
+frame 2711 mousedown 0
+frame 2714 mouseup 0
+frame 2740 mouse 1350 500
+frame 2741 mousedown 0
+frame 2744 mouseup 0
+frame 2770 mouse 1350 500
+frame 2771 mousedown 0
+frame 2774 mouseup 0
+frame 2840 mouse 955 760
+frame 2841 mousedown 0
+frame 2844 mouseup 0
+frame 2870 mouse 955 760
+frame 2871 mousedown 0
+frame 2874 mouseup 0
+frame 2900 mouse 955 760
+frame 2901 mousedown 0
+frame 2904 mouseup 0
+frame 2930 mouse 955 760
+frame 2931 mousedown 0
+frame 2934 mouseup 0
+frame 2960 mouse 955 760
+frame 2961 mousedown 0
+frame 2964 mouseup 0
+frame 2990 mouse 955 760
+frame 2991 mousedown 0
+frame 2994 mouseup 0
+frame 3060 mouse 880 380
+frame 3061 mousedown 0
+frame 3064 mouseup 0
+frame 3090 mouse 880 380
+frame 3091 mousedown 0
+frame 3094 mouseup 0
+frame 3120 mouse 880 380
+frame 3121 mousedown 0
+frame 3124 mouseup 0
+frame 3150 mouse 880 380
+frame 3151 mousedown 0
+frame 3154 mouseup 0
+frame 3180 mouse 880 380
+frame 3181 mousedown 0
+frame 3184 mouseup 0
+frame 3210 mouse 880 380
+frame 3211 mousedown 0
+frame 3214 mouseup 0
+frame 3280 mouse 540 540
+frame 3281 mousedown 0
+frame 3284 mouseup 0
+frame 3292 mouse 540 540
+frame 3293 mousedown 0
+frame 3296 mouseup 0
+frame 3304 mouse 540 540
+frame 3305 mousedown 0
+frame 3308 mouseup 0
+frame 3316 mouse 540 540
+frame 3317 mousedown 0
+frame 3320 mouseup 0
+frame 3328 mouse 540 540
+frame 3329 mousedown 0
+frame 3332 mouseup 0
+frame 3340 mouse 540 540
+frame 3341 mousedown 0
+frame 3344 mouseup 0
+frame 3352 mouse 540 540
+frame 3353 mousedown 0
+frame 3356 mouseup 0
+frame 3364 mouse 540 540
+frame 3365 mousedown 0
+frame 3368 mouseup 0
+frame 3426 end
