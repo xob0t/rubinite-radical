@@ -11,7 +11,7 @@
 //   - DataSaver.GetFrameRateMode:          returns FrameRateMode.VSync (60 fps) on Vita when PC settings are hidden
 //   - GraphSettingPaper.Enter:             hides Full Screen / Resolution / Frame Rate / Graphic Quality rows on Vita and re-lays out Talismans
 //   - SettingMenu.Init:                    hides Keyboard/Mouse tab on Vita
-//   - RenderTextureResizeWithScreen.ApplySize: routes GetExtraScale through VitaQuality.MaskScale(scale, rt)
+//   - RenderTextureResizeWithScreen.ApplySize: routes GetExtraScale through VitaQuality.MaskScale(scale, rt, this)
 //
 // Zero reflection: all fields are loaded directly in IL and passed typed to RubCompat.VitaQuality,
 // so --dn2cpp-trim-reflection cannot break any hook. Every behaviour defaults to Vita-only
@@ -271,7 +271,8 @@ static class VitaQuality
     }
 
     // Routes RenderTextureResizeWithScreen.ApplySize's GetExtraScale result through
-    // RubCompat.VitaQuality.MaskScale(scale, this.rt) so mask RTs stay at <= 0.5x screen on Vita.
+    // RubCompat.VitaQuality.MaskScale(scale, this.rt, this) so mask RTs stay at <= 0.5x screen on Vita, and the ones a
+    // RawImage shows at >= 0.5x (the resizer's flags say whether ApplySize applies the graphic quality).
     static int RouteRenderTextureMaskScale(ModuleDefinition module, List<string> log, List<string> errors)
     {
         TypeDefinition resizer = module.GetType("RenderTextureResizeWithScreen");
@@ -291,6 +292,7 @@ static class VitaQuality
         var helper = new MethodReference("MaskScale", module.TypeSystem.Single, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
         helper.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
         helper.Parameters.Add(new ParameterDefinition(rt.FieldType));
+        helper.Parameters.Add(new ParameterDefinition(resizer));
 
         ExpandShortBranches(apply.Body);
         ILProcessor il = apply.Body.GetILProcessor();
@@ -301,10 +303,12 @@ static class VitaQuality
             if (call.OpCode != OpCodes.Call || mr == null || mr.Name != "GetExtraScale") continue;
             Instruction ld0 = il.Create(OpCodes.Ldarg_0);
             Instruction ldf = il.Create(OpCodes.Ldfld, rt);
+            Instruction ldThis = il.Create(OpCodes.Ldarg_0);
             Instruction invoke = il.Create(OpCodes.Call, helper);
             il.InsertAfter(call, ld0);
             il.InsertAfter(ld0, ldf);
-            il.InsertAfter(ldf, invoke);
+            il.InsertAfter(ldf, ldThis);
+            il.InsertAfter(ldThis, invoke);
             n++;
         }
         if (n != 1)

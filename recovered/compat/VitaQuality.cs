@@ -12,6 +12,13 @@
 //                                                    1: show all (PC default)
 //   RUBINITE_RT_CAP          = 1|0                   1: scale >screen RenderTexture assets on load (Vita default); 0: off (PC default)
 //   RUBINITE_RT_HALF         = 1|0                   1: cap mask RenderTextures at <= 0.5x screen (Vita default); 0: off (PC default)
+//   RUBINITE_RT_SHOWN        = 1|0                   1: a resizer's RenderTexture that a RawImage shows on screen (the kill
+//                                                    silhouette's CharacterMask) stays at >= 0.5x screen whatever the
+//                                                    graphic quality, the size the game gives it on the Switch (Vita default);
+//                                                    0: it follows GraphicQuality like the other masks (PC default)
+//   RUBINITE_UI_PIXEL_SNAP   = 1|0                   1: screen-space canvases are pixel-perfect (Canvas.pixelPerfect), so
+//                                                    the UI, laid out for 1920x1080 and drawn at half that, keeps whole
+//                                                    pixels (Vita default); 0: as the scene has them (PC default)
 //   RUBINITE_RT_DUMP         = 1|0                   1: log RenderTexture inventory on scene load (default 0)
 //   RUBINITE_QUALITY_BENCH   = 1|0                   Explicit opt-in gate for benchmark warp/A-B/quit harness (default 0)
 //   RUBINITE_QUALITY_AB      = <mode>:<seconds>      Optional in-session A-B-B-A toggler (quality, rt-cap, all; requires BENCH=1)
@@ -33,6 +40,9 @@ namespace RubCompat
         static bool s_HidePcSettings;
         static bool s_RtCap;
         static bool s_HalfMasks;
+        static bool s_ShownMasks;
+        static bool s_PixelSnap;
+        static int s_SnappedCanvases;
         // SliceScreenTexture's size against what the game asks for (RUBINITE_SLICE_RT_SCALE).
         const string SliceScreenName = "SliceScreenTexture";
         static float s_SliceScale = 1f;
@@ -71,6 +81,11 @@ namespace RubCompat
         }
         static readonly Dictionary<int, RtOrigSize> s_RtOrig = new Dictionary<int, RtOrigSize>();
         static readonly Dictionary<int, bool> s_HalfMaskById = new Dictionary<int, bool>();
+        // Instance IDs of the RenderTextures some RawImage shows (RUBINITE_RT_SHOWN); null = to be collected again
+        // (after a scene load).
+        static HashSet<int> s_ShownRtIds;
+        // The least share of the screen, on each side, a shown RenderTexture keeps.
+        const float ShownMinScale = 0.5f;
 
         // Screen-space masks and tutorial preview RTs that stay <= 0.5x screen on Vita (from rubinite-vita perf_rules.py).
         static readonly string[] HalfMaskNames =
@@ -156,6 +171,8 @@ namespace RubCompat
             s_HidePcSettings = ResolveHidePcSettings(s_IsVita, GetEnv("RUBINITE_PC_SETTINGS", "RADICAL_GAME_PC_SETTINGS"));
             s_RtCap = ParseBool(GetEnv("RUBINITE_RT_CAP", "RADICAL_GAME_RT_CAP"), s_IsVita);
             s_HalfMasks = ParseBool(GetEnv("RUBINITE_RT_HALF", "RADICAL_GAME_RT_HALF"), s_IsVita);
+            s_ShownMasks = ParseBool(GetEnv("RUBINITE_RT_SHOWN", "RADICAL_GAME_RT_SHOWN"), s_IsVita);
+            s_PixelSnap = ParseBool(GetEnv("RUBINITE_UI_PIXEL_SNAP", "RADICAL_GAME_UI_PIXEL_SNAP"), s_IsVita);
             s_RtDump = ParseBool(GetEnv("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP"), false);
             s_SliceScale = ResolveSliceScale(s_IsVita, GetEnv("RUBINITE_SLICE_RT_SCALE", "RADICAL_GAME_SLICE_RT_SCALE"));
 
@@ -192,7 +209,7 @@ namespace RubCompat
                 host.AddComponent<AbRunner>();
             }
 
-            if (s_RtCap || !string.IsNullOrEmpty(s_AbMode) || s_RtDump)
+            if (s_RtCap || !string.IsNullOrEmpty(s_AbMode) || s_RtDump || s_ShownMasks || s_PixelSnap)
                 SceneManager.sceneLoaded += OnSceneLoaded;
 
             Debug.Log(
@@ -202,6 +219,8 @@ namespace RubCompat
                 " hide_pc_settings=" + (s_HidePcSettings ? "1" : "0") +
                 " rt_cap=" + (s_RtCap ? "1" : "0") +
                 " rt_half=" + (s_HalfMasks ? "1" : "0") +
+                " rt_shown=" + (s_ShownMasks ? "1" : "0") +
+                " ui_pixel_snap=" + (s_PixelSnap ? "1" : "0") +
                 (string.IsNullOrEmpty(s_AbMode) ? "" : " ab=" + s_AbMode + ":" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
         }
 
@@ -258,13 +277,49 @@ namespace RubCompat
             return half;
         }
 
-        // Called by RenderTextureResizeWithScreen.ApplySize right after GetExtraScale.
-        public static float MaskScale(float scale, RenderTexture rt)
+        // Called by RenderTextureResizeWithScreen.ApplySize right after GetExtraScale. ApplySize multiplies the result by
+        // the graphic quality's render scale unless the resizer ignores the quality.
+        public static float MaskScale(float scale, RenderTexture rt, RenderTextureResizeWithScreen resizer)
         {
             EnsureInit();
             float s = MaskScaleOf(scale, rt);
             if (s_SliceScale < 1f && rt != null && rt.name == SliceScreenName) s *= s_SliceScale;
+            if (s_ShownMasks && rt != null && IsShownRt(rt))
+            {
+                // RenderTextureResizeWithScreen applies the quality unless ignoreGraphicQuality is set and the resizer
+                // isn't switchOnly (off the Switch, a switchOnly resizer's flags are ignored).
+                bool qualityApplies = resizer == null || !resizer.ignoreGraphicQuality || resizer.switchOnly;
+                float quality = qualityApplies ? CurrentRenderScale() : 1f;
+                if (quality > 0f && s * quality < ShownMinScale) s = ShownMinScale / quality;
+            }
             return s;
+        }
+
+        // A RenderTexture that a RawImage draws on screen shows its own pixels, magnified by however much smaller than
+        // the screen it is; the masks Amplify Color and the light shaders blend with stay soft at any size. In
+        // Rubinite's data: CharacterMask (the red-and-white kill silhouette: GameWin, the execution cutscenes, the
+        // witch's final strike) and FoucsTutorial (the tutorial previews, a fixed-size asset ApplyRenderTextureScaling
+        // keeps at 0.5x).
+        static bool IsShownRt(RenderTexture rt)
+        {
+            if (s_ShownRtIds == null)
+            {
+                s_ShownRtIds = new HashSet<int>();
+                RawImage[] images;
+                try { images = Resources.FindObjectsOfTypeAll<RawImage>(); }
+                catch { images = null; }
+                if (images != null)
+                {
+                    for (int i = 0; i < images.Length; i++)
+                    {
+                        RawImage img = images[i];
+                        if (img == null) continue;
+                        RenderTexture t = img.texture as RenderTexture;
+                        if (t != null) s_ShownRtIds.Add(t.GetInstanceID());
+                    }
+                }
+            }
+            return s_ShownRtIds.Contains(rt.GetInstanceID());
         }
 
         static float MaskScaleOf(float scale, RenderTexture rt)
@@ -292,9 +347,42 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            s_ShownRtIds = null;
             string name = string.IsNullOrEmpty(scene.name) ? SceneManager.GetActiveScene().name : scene.name;
             if (string.IsNullOrEmpty(name)) name = "<unnamed>";
+            if (s_PixelSnap) SnapCanvases(name);
             ApplyRenderTextureScaling(name);
+        }
+
+        // Rubinite's UI is laid out on a 1920x1080 reference (CanvasScaler) and the Vita draws it at 960x544, half that:
+        // every odd-sized or odd-placed element then has its edges half way across a pixel. Its pixel art is
+        // point-filtered, so its texels come out one and two pixels wide, and an edge that lands exactly on a pixel's
+        // centre samples the neighbouring texel: in a sprite sheet with no gutter, the next frame's (the saving icon's
+        // last frame shows the frame beside it as a one-pixel line; Unity does the same at 960x544). A pixel-perfect
+        // canvas puts every Graphic's rect on whole pixels (Graphic.GetPixelAdjustedRect), as the game already does on
+        // 68 of its 770 screen-space canvases. The prefab assets are marked too, so canvases instantiated later are
+        // pixel-perfect from the start. World-space canvases are left alone.
+        static void SnapCanvases(string sceneName)
+        {
+            Canvas[] canvases;
+            try { canvases = Resources.FindObjectsOfTypeAll<Canvas>(); }
+            catch { return; }
+            if (canvases == null) return;
+            int snapped = 0;
+            for (int i = 0; i < canvases.Length; i++)
+            {
+                Canvas c = canvases[i];
+                if (c == null || !c.isRootCanvas || c.renderMode == RenderMode.WorldSpace || c.pixelPerfect) continue;
+                c.pixelPerfect = true;
+                snapped++;
+                // Graphics built their meshes before; rebuild them on whole pixels.
+                Graphic[] graphics = c.GetComponentsInChildren<Graphic>(true);
+                for (int g = 0; g < graphics.Length; g++)
+                    if (graphics[g] != null) graphics[g].SetVerticesDirty();
+            }
+            s_SnappedCanvases += snapped;
+            if (snapped > 0)
+                Debug.Log("RUB_UI [" + sceneName + "] pixel-perfect: " + snapped + " screen-space canvases (" + s_SnappedCanvases + " in all)");
         }
 
         static bool IsLutRt(RenderTexture rt)
