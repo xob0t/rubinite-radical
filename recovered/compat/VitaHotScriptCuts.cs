@@ -5,8 +5,8 @@
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_HOT_SCRIPTS       = 1|0  Master switch (Vita default 1, PC default 0)
-//   RUBINITE_HOT_SPRITE_SYNC   = 1|0  SetSpriteByAnotherSpriteRenderer per-instance state cache (default: master)
-//   RUBINITE_HOT_SORT_ORDER    = 1|0  SetSortOrderByAnotherSpriteRenderer + SortOrderSetter + LightFlash cache (default: master)
+//   RUBINITE_HOT_SPRITE_SYNC   = 1|0  SetSpriteByAnotherSpriteRenderer per-instance lookups, writes only on change (default: master)
+//   RUBINITE_HOT_SORT_ORDER    = 1|0  SetSortOrderByAnotherSpriteRenderer + SortOrderSetter + LightFlash, writes only on change (default: master)
 //   RUBINITE_HOT_INCONTROL     = 1|0  InControl RefreshActionSetPolling + mouse/unknown skip + Pad cache (default: master)
 //   RUBINITE_HOT_GAMEPLAYCORE  = 1|0  GamePlayCore pause/SetActive + MenuCore.Instance + PushReciver + PlayerCore hashes (default: master)
 //   RUBINITE_HOT_MASK_THROTTLE = 1|0  PlagueRootMaskCameraThrottle O(1) PoisonWaterLifecycle tracking (default: master)
@@ -130,6 +130,8 @@ namespace RubCompat
 
         // ------------------------------------------------------------ 1. SetSpriteByAnotherSpriteRenderer
 
+        // Compares with the synced renderer's and transform's CURRENT values (see SetSortOrderCache below): the game's
+        // script re-syncs every frame, so another writer's value never stands for more than a frame there either.
         sealed class SpriteSyncCache
         {
             public Transform SelfTransform;
@@ -137,23 +139,11 @@ namespace RubCompat
             public GameObject CachedTargetGo;
             public PlayerCore CachedPlayer;
             public Transform CachedPlayerAnimTransform;
-            public Sprite LastSprite;
-            public bool LastFlipX;
-            public bool LastFlipY;
-            public SpriteMaskInteraction LastMask;
-            public float LastLocalY;
-            public bool Valid;
-            public bool Cleared;
         }
 
         public static void ResetSpriteSyncCache(object cacheObj)
         {
-            var c = cacheObj as SpriteSyncCache;
-            if (c != null)
-            {
-                c.Valid = false;
-                c.Cleared = false;
-            }
+            // Nothing to reset: only lookups are cached, and they are checked against the live objects on every call.
         }
 
         public static void HandleSpriteSync(
@@ -196,13 +186,7 @@ namespace RubCompat
             SpriteRenderer target = self.target;
             if (!target)
             {
-                if (!c.Cleared)
-                {
-                    if (sr.sprite != null) sr.sprite = null;
-                    c.Cleared = true;
-                    c.Valid = false;
-                    c.LastSprite = null;
-                }
+                if (sr.sprite != null) sr.sprite = null;
                 return;
             }
 
@@ -210,42 +194,22 @@ namespace RubCompat
             {
                 c.CachedTarget = target;
                 c.CachedTargetGo = target.gameObject;
-                c.Valid = false;
             }
 
             if (!c.CachedTargetGo.activeInHierarchy)
             {
-                if (!c.Cleared)
-                {
-                    if (sr.sprite != null) sr.sprite = null;
-                    c.Cleared = true;
-                    c.Valid = false;
-                    c.LastSprite = null;
-                }
+                if (sr.sprite != null) sr.sprite = null;
                 return;
             }
 
             Sprite targetSprite = target.sprite;
-            if (!c.Valid || !ReferenceEquals(targetSprite, c.LastSprite))
-            {
-                if (sr.sprite != targetSprite) sr.sprite = targetSprite;
-                c.LastSprite = targetSprite;
-                c.Cleared = ReferenceEquals(targetSprite, null);
-            }
+            if (sr.sprite != targetSprite) sr.sprite = targetSprite;
 
             bool targetFlipX = target.flipX;
-            if (!c.Valid || targetFlipX != c.LastFlipX)
-            {
-                if (sr.flipX != targetFlipX) sr.flipX = targetFlipX;
-                c.LastFlipX = targetFlipX;
-            }
+            if (sr.flipX != targetFlipX) sr.flipX = targetFlipX;
 
             bool targetFlipY = target.flipY;
-            if (!c.Valid || targetFlipY != c.LastFlipY)
-            {
-                if (sr.flipY != targetFlipY) sr.flipY = targetFlipY;
-                c.LastFlipY = targetFlipY;
-            }
+            if (sr.flipY != targetFlipY) sr.flipY = targetFlipY;
 
             if (self.rotationFlip && c.SelfTransform.rotation != lockedRotation)
             {
@@ -255,44 +219,37 @@ namespace RubCompat
             if (self.enableMaskInteractionFollow)
             {
                 SpriteMaskInteraction targetMask = target.maskInteraction;
-                if (!c.Valid || targetMask != c.LastMask)
-                {
-                    if (sr.maskInteraction != targetMask) sr.maskInteraction = targetMask;
-                    c.LastMask = targetMask;
-                }
+                if (sr.maskInteraction != targetMask) sr.maskInteraction = targetMask;
             }
 
             Transform pt = self.parentTransform;
             if (!self.disableHighOffset && !ReferenceEquals(pt, null) && (bool)pt)
             {
-                float wantY = (0f - pt.localPosition.y) * 2f;
-                if (!c.Valid || wantY != c.LastLocalY)
-                {
-                    Vector3 v = new Vector3(0f, wantY, 0f);
-                    if (c.SelfTransform.localPosition != v) c.SelfTransform.localPosition = v;
-                    c.LastLocalY = wantY;
-                }
+                Vector3 v = new Vector3(0f, (0f - pt.localPosition.y) * 2f, 0f);
+                if (c.SelfTransform.localPosition != v) c.SelfTransform.localPosition = v;
             }
-
-            c.Valid = true;
         }
 
         // ------------------------------------------------------------ 2. SortOrderSetter & SetSortOrderByAnotherSpriteRenderer & LightFlash
 
+        // A handler here may skip a write only when the target already holds the value: it compares with the target's
+        // CURRENT value, never with what it wrote last. Something else may write the same property between two calls
+        // (an Animator with write defaults puts its captured default back every frame for a property only another
+        // state animates; other scripts; clips), and the game's script puts it right again every frame. A handler that
+        // trusted its own last write would leave the other writer's value standing: the treasure chests' lid
+        // (Art/Cover, ordered above the box by SetSortOrderByAnotherSpriteRenderer, its m_SortingOrder animated by the
+        // Open/ToOpen clips) sorted behind the open box, and closed chests looked opened.
         sealed class SetSortOrderCache
         {
             public bool CheckedSr;
             public bool HasSr;
             public bool CheckedPsr;
             public bool HasPsr;
-            public int LastOrder;
-            public bool OrderValid;
         }
 
         public static void ResetSortOrderCache(object cacheObj)
         {
-            var c = cacheObj as SetSortOrderCache;
-            if (c != null) c.OrderValid = false;
+            // Nothing to reset: the component lookups stay valid, and no written value is cached.
         }
 
         public static void HandleSetSortOrder(
@@ -330,21 +287,23 @@ namespace RubCompat
             }
 
             int order = target.sortingOrder + self.offset;
-            if (c.OrderValid && order == c.LastOrder) return;
 
             if (c.HasSr)
             {
-                if ((bool)sr) sr.sortingOrder = order;
+                if ((bool)sr)
+                {
+                    if (sr.sortingOrder != order) sr.sortingOrder = order;
+                }
                 else c.HasSr = false;
             }
             if (self.forParticleSystem && c.HasPsr)
             {
-                if ((bool)psr) psr.sortingOrder = order;
+                if ((bool)psr)
+                {
+                    if (psr.sortingOrder != order) psr.sortingOrder = order;
+                }
                 else c.HasPsr = false;
             }
-
-            c.LastOrder = order;
-            c.OrderValid = true;
         }
 
         sealed class SortSetterCache
