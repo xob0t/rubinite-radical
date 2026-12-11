@@ -311,11 +311,23 @@ carry what only the Vita does: the Low preset's `distort` copies of AllIn1 mater
 (PlagueRoot's worms, 33 ms of reads at their creation), and textures the Vita's scene prewarm leaves to their first
 draw for its fast-memory budget.
 
+The list names FMOD banks too (`bank` lines, Radical's docs/first-use.md). The first clip from a bank opens it: the
+RIFF chunk headers and the FSB5 header table, seven small reads with two cold seeks, about 9 ms on the console's card,
+once a run. In the benches that was the fight's first boss sounds (EyesTree.bank at EyesTree's f72, PlagueSource.bank
+and WitchCore.bank + Guardian.bank at f40 of PlagueRoot and Witch_FirstRun) and later ones (Dimon.bank at EyesTree's
+f422, PlagueRoot.bank at f501). The banks a fight first opens on a game frame are opened at the end of its load
+instead; a bank its own load opens (Beast.bank, Nestling.bank, MasterMT.bank, Memory.bank) isn't listed.
+On the console (2026-12-11, one profiled bench run per fight with the trace on, the list before and after the bank
+lines on one VPK) a bank's first open took 7–37 ms on the main thread, 4–12 ms of it reads; the frames it fell in went
+from 39.0 to 16.6 ms (EyesTree f71), 65.0 to 15.0 (EyesTree f421), 35.4 to 16.5 (Ghost f739) and 225.7 to 187.7
+(PlagueRoot f500). PlagueRoot's and Witch_FirstRun's first banks open on the frame after the load, already seconds
+long. No bank opens in the game's frames with the list. The header tables cost 6–34 KiB of C heap a fight.
+
 Audit (2026-12-11, `radical` first-use variants PR + this list, one profiled bench run per fight on the console with
 the trace on, `first_use.py lazy`): the storage reads in the game's frames went from 20–133 a fight (old list) to
 1–19, and the hit-stop's first frame from 80–101 ms of work with 8–27 ms of reads to 16–45 ms with none. What's left:
-the FMOD banks' first open (7 small reads, about 4.5 ms, for each of a fight's banks: `io` rows; the banks aren't
-Unity objects, so the list can't name them), the game's ScriptableObjects (`S`, never loaded ahead:
+the FMOD banks' first open (7 small reads, about 9 ms, for each of a fight's banks: `io` rows; the list now opens
+them during the load, above), the game's ScriptableObjects (`S`, never loaded ahead:
 their loads run game code), and a few textures the fast-memory budget left to their first draw.
 
 Run it again when the routes, the game's data or what this port changes in the game (passes, compat) change. The same
@@ -324,7 +336,7 @@ hand-written `RADICAL_PRELOAD_RESOURCES` the pack's `vita.env` had. That one loa
 at TitleMenu's load, which changed the warp routes: an overview's `OnEnable` saw the game's state at another moment.
 The list only reads such objects' bytes ahead.
 
-The list in the repo is from Steam build `27284952`, recorded on Windows (D3D11, hidden window) from the fourteen fights' win routes, `story-tutorial`, `savemenu-open` and the fourteen benches, merged with one bench run per fight on the console: 20014 lines, 3295 of them textures (2483 `LP`, 812 `L`) and 689 shader variants (`var`). Record it on a device that draws. The null renderer (a device-less Linux or Colab run) never reads texels, so its traces have no texture lines. The first list for this build was made that way: 13840 lines, all objects. Every texture a fight first drew in play, such as the hit-stop overlay `BreakFrame_Distortion` (20–45 ms on the console, the first frame of each fight's first hit-stop), was then read and decoded on a visible frame. It also listed objects the scene's own load reaches through its texture prewarm, which doesn't run without a device; a device run loads those during the load. Radical's `tools/first_use.py make` now refuses such traces. The engine checks every line against the data.
+The list in the repo is from Steam build `27284952`, recorded on Windows (D3D11, hidden window) from the fourteen fights' win routes, `story-tutorial`, `savemenu-open` and the fourteen benches, merged with one bench run per fight on the console: 20016 lines, 3286 of them textures (2483 `LP`, 803 `L`), 683 shader variants (`var`) and 17 FMOD banks (`bank`). Record it on a device that draws. The null renderer (a device-less Linux or Colab run) never reads texels, so its traces have no texture lines. The first list for this build was made that way: 13840 lines, all objects. Every texture a fight first drew in play, such as the hit-stop overlay `BreakFrame_Distortion` (20–45 ms on the console, the first frame of each fight's first hit-stop), was then read and decoded on a visible frame. It also listed objects the scene's own load reaches through its texture prewarm, which doesn't run without a device; a device run loads those during the load. Radical's `tools/first_use.py make` now refuses such traces. The engine checks every line against the data.
 
 ## Memory
 
