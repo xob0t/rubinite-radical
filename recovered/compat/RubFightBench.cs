@@ -123,6 +123,10 @@ namespace RubCompat
         int godRefills, bossRefills, attackPresses;
         float nextAttack, nextDodge, nextAim, aimUntil, nextSkip, nextBeat;
         int dodgeFrames, attackFrames, critFrames, healFrames;
+        // Cutscene skip: Start up for SkipReleaseFrames, then held, every SkipHoldCycle frames (> 1 s of hold at 60 fps
+        // or RADICAL_FIXED_DT=50).
+        const int SkipHoldCycle = 90, SkipReleaseFrames = 3;
+        int skipHoldFrames;
         float walkSlash = -1f;
         Vector2 dodgeDir;
 
@@ -460,12 +464,17 @@ namespace RubCompat
                 lastBossHP = hp;
             }
 
-            // Hold Start during cutscenes to skip boss intro quickly.
+            // Hold Start during cutscenes to skip boss intro quickly. The game's SkipCheck arms only after it has seen
+            // Start up once since it was enabled (waitForRelease), then skips after a 1 s hold, so the hold starts
+            // with Start up for a few frames and lets go again every SkipHoldCycle frames. (Held without a release,
+            // the skip only worked while Radical ran this script after InControl's update, a frame behind; radical#532
+            // honours this class's [DefaultExecutionOrder(-29000)], as Unity does, and the pad is read the same frame.)
             if (cutscene || !canMove)
             {
                 if (pad != null)
                 {
-                    pad.Start = true;
+                    pad.Start = skipHoldFrames % SkipHoldCycle >= SkipReleaseFrames;
+                    skipHoldFrames++;
                     if (nowSec >= nextSkip)
                     {
                         nextSkip = (float)nowSec + 0.5f;
@@ -475,6 +484,7 @@ namespace RubCompat
                 lastTimeScale = Time.timeScale;
                 return;
             }
+            skipHoldFrames = 0;
 
             // Walk into the arena's trigger first, where the scene has a walk-in path.
             Vector3[] walk;
