@@ -997,6 +997,24 @@ The peak is `+0.7` to `+4.8 MiB` higher in every scene, `TitleMenu` included (`5
 
 Kernel user memory free is the same as bench #5's (`>= 117 MiB` in every run).
 
+#### Follow-up: the FMOD runtime and the C heap (2026-12-12)
+
+**The FMOD runtime's +0.15 to +0.19 ms was `#155`'s bus bookkeeping, and it is gone.**
+- With the reverbs off (the Vita's default), every send still got a mixer bus and its returns their effect chains, and `UpdateBuses` re-applied every bus each frame while any snapshot was alive.
+- Now, with the reverbs off, there are no sends or returns. Only the buses that hold reverbs or sends are reset and visited. A snapshot's intensity marks the buses dirty only when it changes.
+- `RADICAL_GAME_FMOD_LEAN=0` turns this off for A/Bs.
+- Measured on `GuardianLevel2` (one VPK, profiled A B B A, per frame):
+  - `FMODUnity.RuntimeManager.Update`: `0.42–0.46` → `0.29–0.35 ms`.
+  - `RubFmod.FmodHost.LateUpdate`: `0.14` → `0.05–0.06 ms`.
+
+**`det_math` (`radical#509`) isn't the rest.** The same VPK with newlib's float functions in its place measured the same, within the runs' spread.
+
+**The heap.** `radical#554` names the engine's tables in the memory breakdown, holds the first-use list compactly and shrinks `MonoBehaviour`. On the console:
+- The C heap at frame 0 drops from `48.7–48.9` to `46.3 MiB`.
+- `GuardianLevel2`'s peak drops from `84.0 / 82.7` to `83.4 / 80.1 MiB`.
+- `PlagueRootLevel` runs `56.73 → 57.86 fps` (`247–252 → 179–183` dropped a minute) with `radical#552` and both PRs.
+- Its peak is higher because the load now uploads the boss name's TMP atlas (`SILVER SDF BossName Atlas`, 4 MiB, readable, so its texels stay). Bench #5 did that too. A player pays it at the boss intro, which the bench warps past.
+
 #### TitleMenu load
 
 From the two `TitleMenu` runs (empty sandbox, no input; `work_ms`, as bench #5). The load is one frame later than bench #5's (`radical#486`: Unity's first frame).
