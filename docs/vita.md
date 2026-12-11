@@ -867,6 +867,149 @@ A/Bs on the console (one VPK, one process per run, A B B A):
   - The display repeats around it drop from 4 to 2.
   - The window's dropped frames (44, 47 vs 48, 46) are the fight's frame rate, not this.
 
+### Batched bench #6: all 18 scenes (`radical` `a4586f6` + `rubinite-radical` `cfebfc3` + `#157`, 2026-12-11)
+
+Covers what merged since bench #5:
+- `radical`:
+  - `#509`: deterministic float transcendentals (`det_math`).
+  - `#488`, `#496`: cheaper FixedUpdate catch-up steps (burst rounds 2 and 3).
+  - `#495`, `#501`: hit-stop first-use (shader variants traced and warmed).
+  - `#510`: FMOD banks in the first-use list.
+  - `#486`, `#493`, `#504`, `#517`, `#532`, `#543`: script lifecycle (Unity's first frame, start order, Destroy timing, lazy Start, `[DefaultExecutionOrder]`, scripts enabled mid-frame).
+  - `#491`: engine components Radical doesn't model keep their managed class and enabled state.
+  - `#541`: the SFX Reverb bus effect, off on the Vita.
+  - `#533`–`#537`: the render and animator file splits.
+- Port:
+  - `#144`: half-precision Cg.
+  - `#146`, `#149`: Dark Ruby's GPU cuts (AllIn1 fade at rest, the slice screen's water).
+  - `#147`, `#148`: the first-use list with shader variants and FMOD banks.
+  - `#150`: the kill silhouette at half the screen.
+  - `#153`, `#156`: the hot, boss and arena script cuts write when the target differs.
+  - `#155`: FMOD reverbs and sends.
+  - `#157`: the bench's cutscene skip (below).
+
+Full commits: `radical` `a4586f6ed89d`, `rubinite-radical` `cfebfc3aa3` with `#157` (`6ad13f5`) on top. Steam build 27284952.
+
+Build and runtime config, as bench #5:
+- ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, LiveArea injected), `1,116/1,116` precompiled GXPs in `app0:shader-cache.bin`.
+- `0` shaders compiled at run time in all 36 scoreboard runs and the 18 A/B and profiled runs.
+- Texture pack unchanged (manifest `54724e60`, `1,883` textures, `89.6 MiB`). Staged data `745a92f2`, `561.3 MiB`, with `#147`/`#148`'s first-use list (shader variants and banks: 3,628 items read ahead in a `TitleMenu` run against bench #5's 2,084).
+- Shipped Vita defaults, `RADICAL_FIXED_DT=50`, no `RADICAL_LOG_SYNC`, no profiling in scoreboard runs.
+- `run.py`'s defaults: screen-off black buffer, saves sandboxed and cleared, `RADICAL_SYSTEM_LANGUAGE=English`.
+
+Every scene ran twice, one process per run, on the second console, the one bench #5 used. Protocol, windows, screenshot frames (`RADICAL_RENDER_SHOT` before the segment in run 1, after it in run 2) and the analysis are bench #5's. All 36 screenshots show the scene drawn, and run 2's show every arena in play.
+
+**The bench's cutscene skip.** The first batch on `cfebfc3` started the Beast, Witch, Nestling, EyesTree and Guardian segments about 1,500 frames late (Beast `f1726` against bench #5's `f173`): the boss intros played out. The game's `SkipCheck` arms only after it has seen Start up once since it was enabled, then skips after a 1 s hold. The bench held Start through every cutscene. That worked only while Radical ran `RubFightBench` after InControl's update, a frame behind. `radical#532` honours the class's `[DefaultExecutionOrder(-29000)]`, as Unity does, so InControl reads the pad the frame the bench writes it and Start never reads up. PC runs with cached builds put the change between `ed6ba73` (`#537`, the fight starts at `f94`) and `1e7178d` (`#532`, `f1560`). `#157` lets go of Start for 3 frames in every 90. Players aren't affected. That batch is not in the tables; with `#157` every window starts where bench #5's did, within about 40 frames.
+
+#### All 18 scenes (ranked by dropped frames a minute)
+
+| Scene | Window (run 1, run 2) | Wall fps (r1 / r2) | `work_ms` p50 / p90 / p99 | Dropped / min (r1 / r2) | 1% low (fps) | Longest frame (ms, `frame_ms` / on screen) | Frames > 33 ms | `gpu_wait` p50 (ms) | Draws p50 | Peak C / CDRAM / LPDDR (MiB) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `PlagueRootLevel` | f503–1344, f503–1345 | **56.12** (56.09 / 56.15) | 16.6 / 20.1 / 24.6 | **245.1** (247.2 / 242.9) | 27.9 | 55.0 / 83.4 | 5 | 0.03 | 59 | 94.6 / 40.8 / 11.6 |
+| `GuardianLevel2` | f162–1039, f250–1124 | **58.28** (58.37 / 58.19) | 16.4 / 19.8 / 24.7 | **99.8** (96.0 / 103.7) | 27.1 | 93.8 / 83.4 | 5 | 2.89 | 81 | 77.5 / 50.8 / 10.5 |
+| `EyesTreeLevel` | f182–1062, f269–1110 | **58.88** (58.57 / 59.19) | 16.4 / 18.9 / 23.2 | **65.7** (75.9 / 54.9) | 32.9 | 61.9 / 50.0 | 4 | 0.14 | 85 | 69.5 / 47.7 / 11.5 |
+| `NestlingLevel` | f266–1153, f332–1219 | **59.06** (59.06 / 59.07) | 16.4 / 18.4 / 24.1 | **52.0** (51.9 / 52.0) | 35.3 | 49.3 / 33.4 | 2 | 3.23 | 49 | 63.5 / 46.0 / 10.5 |
+| `DarkRubyLevel` | f2672–3568, f2752–3643 | **59.51** (59.69 / 59.34) | 16.4 / 16.6 / 22.1 | **24.0** (12.0 / 35.9) | 37.4 | 37.2 / 33.4 | 3 | 3.99 | 70 | 61.8 / 32.2 / 16.7 |
+| `MasterLevel` | f1298–2194, f1367–2246 | **59.60** (59.67 / 59.53) | 16.4 / 16.6 / 23.2 | **20.2** (16.0 / 24.4) | 33.1 | 40.9 / 50.0 | 5 | 7.39 | 50 | 68.0 / 64.1 / 16.4 |
+| `WitchLevel` | f274–1169, f343–1224 | **59.73** (59.59 / 59.87) | 16.4 / 16.8 / 20.6 | **12.1** (20.0 / 4.1) | 34.4 | 111.8 / 100.1 | 2 | 3.97 | 73 | 73.8 / 62.6 / 10.5 |
+| `Witch_FirstRunLevel` | f192–1090, f264–1160 | **59.74** (59.81 / 59.68) | 16.4 / 17.5 / 21.2 | **10.0** (8.0 / 12.0) | 41.6 | 30.5 / 33.4 | 0 | 2.07 | 132 | 65.1 / 55.7 / 10.5 |
+| `BeastLevel` | f170–1068, f259–1129 | **59.84** (59.80 / 59.87) | 16.4 / 16.6 / 20.0 | **6.1** (8.0 / 4.1) | 37.4 | 52.1 / 33.4 | 3 | 5.26 | 56 | 62.2 / 53.1 / 10.5 |
+| `TutorialLevel` | f1600–2199 (both) | **59.84** (59.84 / 59.84) | 16.5 / 16.5 / 16.6 | **6.0** (6.0 / 6.0) | 45.4 | 39.4 / 33.4 | 2 | 10.17 | 66 | 56.3 / 45.8 / 12.4 |
+| `PlagueLevel` | f191–1091, f266–1165 | **59.91** (59.94 / 59.87) | 16.4 / 16.6 / 19.0 | **2.0** (0.0 / 4.0) | 43.8 | 41.4 / 33.4 | 2 | 5.66 | 65 | 59.9 / 50.3 / 10.5 |
+| `GuardianLevel` | f165–1064, f254–1139 | **59.91** (59.88 / 59.94) | 16.4 / 17.5 / 20.9 | **2.0** (4.0 / 0.0) | 41.5 | 37.7 / 33.4 | 2 | 5.88 | 55 | 73.3 / 46.1 / 10.5 |
+| `CultLevel` | f732–1632, f807–1707 | **59.93** (59.91 / 59.94) | 16.4 / 16.5 / 17.2 | **2.0** (4.0 / 0.0) | 45.9 | 46.0 / 33.4 | 1 | 7.63 | 52 | 60.4 / 42.7 / 10.5 |
+| `GhostLevel` | f1174–2074, f1241–2135 | **59.93** (59.91 / 59.94) | 16.4 / 16.6 / 20.6 | **0.0** | 44.1 | 31.0 / 16.7 | 0 | 6.84 | 49 | 78.5 / 51.9 / 10.5 |
+| `Map` | f1600–2199 (both) | **59.94** (59.94 / 59.94) | 16.5 / 16.5 / 16.6 | **0.0** | 59.6 | 16.9 / 16.7 | 0 | 12.69 | 30 | 56.3 / 40.2 / 10.5 |
+| `QueenLevel` | f890–1790, f944–1813 | **59.94** (59.94 / 59.94) | 16.4 / 16.5 / 17.4 | **0.0** | 50.6 | 25.0 / 16.7 | 0 | 7.89 | 42 | 61.1 / 52.4 / 10.5 |
+| `TitleMenu` | f750–1199 (both) | **59.94** (59.94 / 59.94) | 16.5 / 16.5 / 16.5 | **0.0** | 59.6 | 16.8 / 16.7 | 0 | 13.19 | 39 | 53.7 / 39.2 / 10.3 |
+| `NamelessChurch` | f242–1143, f304–1204 | **59.97** (60.00 / 59.94) | 16.4 / 16.5 / 16.6 | **0.0** | 56.6 | 19.8 / 16.7 | 0 | 6.56 | 76 | 64.1 / 37.8 / 10.5 |
+
+*Notes:*
+- **Most of the stutter is in one scene.** `PlagueRootLevel` drops 245 frames a minute. `GuardianLevel2` drops 100, `EyesTreeLevel` 66 and `NestlingLevel` 52. Every other scene drops at most 24, and 11 of the 18 drop at most 10.
+- **Memory.** No run spilled textures to LPDDR. Kernel user memory free stays `>= 117 MiB`. Kernel CDRAM free drops to `10 MiB` in `MasterLevel` (bench #5: `WitchLevel`); every other scene keeps `>= 26 MiB`. The C heap peak is higher in every scene (below).
+- The longest GC stop in any window is `3.5 ms`.
+- Every run logged only the two known exceptions: the `ObjectPooler.Start` NRE at the warp, and `DataSaver` finding no first save in a fresh sandbox.
+
+#### Against bench #5
+
+Same console, same protocol. Bold: a change of at least `0.3 fps`.
+
+| Scene | Bench #5 fps (r1 / r2) | Bench #6 fps | Δ fps | Δ `work_ms` p90 / p99 (ms) | Dropped / min (#5 → #6) | 1% low (#5 → #6) | Δ `gpu_wait` p50 (ms) | Δ peak C heap (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `GuardianLevel2` | 59.06 (58.91 / 59.20) | 58.28 | **-0.78** | +0.9 / +0.8 | 52 → 100 | 31.1 → 27.1 | -0.72 | +3.6 |
+| `NestlingLevel` | 59.43 (59.45 / 59.40) | 59.06 | **-0.36** | +1.3 / +1.6 | 30 → 52 | 35.5 → 35.3 | -0.48 | +3.3 |
+| `PlagueRootLevel` | 56.44 (56.48 / 56.40) | 56.12 | **-0.32** | +0.4 / +0.1 | 272 → 245 | 23.0 → 27.9 | +0.00 | +1.7 |
+| `Witch_FirstRunLevel` | 59.82 (59.81 / 59.82) | 59.74 | -0.08 | +0.8 / +0.8 | 6 → 10 | 37.0 → 41.6 | -1.15 | +2.1 |
+| `MasterLevel` | 59.67 (59.67 / 59.67) | 59.60 | -0.07 | +0.0 / +3.5 | 16 → 20 | 34.5 → 33.1 | -0.42 | +4.8 |
+| `TutorialLevel` | 59.84 (59.84 / 59.84) | 59.84 | -0.00 | +0.0 / +0.0 | 6 → 6 | 45.4 → 45.4 | -0.31 | +2.2 |
+| `Map` | 59.94 (59.94 / 59.94) | 59.94 | +0.00 | +0.0 / -0.0 | 0 → 0 | 59.6 → 59.6 | -0.05 | +2.2 |
+| `TitleMenu` | 59.94 (59.94 / 59.94) | 59.94 | +0.00 | -0.0 / -0.0 | 0 → 0 | 59.7 → 59.6 | -0.13 | +2.1 |
+| `CultLevel` | 59.89 (59.99 / 59.79) | 59.93 | +0.03 | -0.0 / +0.3 | 4 → 2 | 45.1 → 45.9 | +0.18 | +0.7 |
+| `QueenLevel` | 59.91 (59.94 / 59.87) | 59.94 | +0.03 | +0.0 / -0.9 | 2 → 0 | 38.6 → 50.6 | -0.13 | +3.3 |
+| `NamelessChurch` | 59.93 (59.94 / 59.91) | 59.97 | +0.05 | -0.0 / +0.0 | 0 → 0 | 55.2 → 56.6 | -0.58 | +2.5 |
+| `GuardianLevel` | 59.83 (59.72 / 59.94) | 59.91 | +0.08 | +0.9 / +0.1 | 6 → 2 | 38.3 → 41.5 | -0.55 | +4.6 |
+| `BeastLevel` | 59.73 (59.53 / 59.94) | 59.84 | +0.10 | -0.0 / -0.6 | 12 → 6 | 33.6 → 37.4 | +0.52 | +2.0 |
+| `GhostLevel` | 59.77 (59.81 / 59.74) | 59.93 | +0.15 | +0.0 / +0.9 | 10 → 0 | 37.8 → 44.1 | -0.52 | +3.0 |
+| `WitchLevel` | 59.47 (59.26 / 59.67) | 59.73 | +0.26 | +0.1 / -1.6 | 28 → 12 | 24.9 → 34.4 | -0.60 | +3.1 |
+| `PlagueLevel` | 58.83 (59.85 / 57.80) | 59.91 | **+1.08** | -0.7 / -3.9 | 68 → 2 | 36.6 → 43.8 | +0.35 | +2.3 |
+| `EyesTreeLevel` | 57.75 (58.28 / 57.23) | 58.88 | **+1.13** | -0.3 / -2.2 | 133 → 66 | 21.2 → 32.9 | +0.10 | +0.7 |
+| `DarkRubyLevel` | 55.43 (54.93 / 55.94) | 59.51 | **+4.08** | -1.0 / -11.3 | 269 → 24 | 25.1 → 37.4 | -0.65 | +0.7 |
+
+- **`DarkRubyLevel` stopped stuttering:** `55.43 → 59.51 fps`, 269 → 24 dropped frames a minute, and 108 → 3 frames over 33 ms. That is port `#146` (AllIn1's fade at rest) and `#149` (the slice screen's water), which took GPU work out of the arena's scene. No GPU profile this time.
+- **`EyesTreeLevel` and `PlagueLevel` gained about 1 fps.** `EyesTreeLevel` drops half as many frames (133 → 66 a minute), `PlagueLevel` 2 a minute instead of 68. Bench #5's runs of both disagreed by 1–2 fps, so part of that is bench #5's spread.
+- **13 of the 14 fights run at `>= 58.2 fps`, 12 at `>= 58.8`.** `PlagueRootLevel` (56.1) is the one under 58.
+- **`gpu_wait` p50 fell in 12 of the 18 scenes**, by 0.1–1.2 ms: the main thread does a little more each frame, and the display queue absorbs it where a scene has slack.
+- **Three scenes lost more than their runs' spread:** `GuardianLevel2` (`-0.78 fps`, dropped frames doubled), `NestlingLevel` (`-0.36`) and `PlagueRootLevel` (`-0.32`, with fewer dropped frames). The A/B below says which of those is the code.
+
+#### The three regressions: same-console A/B
+
+A = bench #5's VPK (`radical` `2d0f5dc` + port `ddbbee0`), B = this bench's VPK, both on this bench's staged data, run A B B A in one session, one process per run, no screenshots. Bench #5's engine reads the first-use list's object and texture lines and skips the shader-variant and bank lines it doesn't know.
+
+| Scene | A fps (r1 / r2) | B fps (r1 / r2) | Δ fps | `work_ms` p90 / p99, A → B | Dropped / min, A → B | `gpu_wait` p50, A → B | Peak C heap, A → B (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `GuardianLevel2` | 59.01 (58.94 / 59.09) | 57.32 (57.51 / 57.13) | **-1.69** | 18.7 / 23.0 → 20.5 / 28.5 | 56 → 154 | 3.71 → 1.17 | 72.7 → 77.6 |
+| `PlagueRootLevel` | 56.86 (56.80 / 56.91) | 56.28 (56.62 / 55.93) | **-0.58** | 19.3 / 23.5 → 20.0 / 24.5 | 245 → 233 | 0.03 → 0.03 | 94.2 → 94.6 |
+| `NestlingLevel` | 58.73 (59.06 / 58.41) | 59.09 (59.09 / 59.09) | +0.36 | 18.3 / 23.8 → 17.9 / 24.0 | 70 → 48 | 3.48 → 3.57 | 61.0 → 62.6 |
+
+- **`NestlingLevel` is not the code.** Bench #5's VPK runs it at 58.4–59.1 fps on today's console and data, the same as bench #6. Its drop against bench #5 is run-to-run spread.
+- **`GuardianLevel2` is the code.** `tools/spikes.py --ms 33` over the four runs: A has 22 over-budget frames (139 ms over the median) and 2 unexplained; B has 55 (429 ms) and 9. It's steady frames running a few ms over the vblank more often, not a new burst.
+- **`PlagueRootLevel` is the code too, by less.**
+
+CPU profiles, one run per VPK and scene (`RADICAL_PROFILE=1 RADICAL_PROFILE_SLOW_MS=25`, windows `300–1000` and `550–1250`, 701 frames each), plus one more `GuardianLevel2` pair with `RADICAL_PROFILE_ICALLS=1`:
+- **`GuardianLevel2`:** the main thread does `+0.34 ms` a frame in all, and `render: present` waits `1.0 ms` less. The cost is spread over many zones. Script calls are the same (169 → 172 a frame) and each costs more: script self time `3.71 → 4.25 ms` a frame (`+15%`), in 65 scripts slower in both pairs against 43 faster. The ones that grew in both pairs:
+  - `FMODUnity.RuntimeManager.Update` `+0.08–0.11 ms` and `RubFmod.FmodHost.LateUpdate` `+0.06–0.08 ms`: the port's FMOD runtime, which `#155` (reverbs and sends) and `#148` (banks opened at the load) changed.
+  - `Cinemachine.CinemachineBrain.LateUpdate` `+0.04–0.08 ms`.
+  - The icalls `Behaviour.get_enabled` (31 a frame, `1.7 → 4.4 µs` a call) and `Behaviour.get_isActiveAndEnabled` (22 a frame, `1.9 → 4.0 µs`): `+0.13 ms` a frame. Since `radical#491` both first ask `object_cast<Placeholder>(self)`, and `Placeholder` has no `ObjectCastTraits`, so that is a full `dynamic_cast` on every call (`runtime/bindings/core.cpp`, `behaviour_placeholder`).
+  - `anim: animators` `+0.08–0.16 ms`.
+- **`PlagueRootLevel`:** `physics2d: fixed_update` is `1.0 ms` a frame cheaper (`#488`, `#496`), and Update and LateUpdate cost `0.6 ms` more (`FrameCallbackHub/Runner.LateUpdate` `+0.17 ms`, which `#532` now runs last for its `[DefaultExecutionOrder(32000)]`; `FMODUnity.RuntimeManager.Update` `+0.05`). The frame interval still rose (`frame_ms` p50 `16.77 → 16.9`), so the scoreboard loses `0.3–0.6 fps`.
+
+What's left:
+- `Behaviour.enabled`'s placeholder check wants a `class_id` cast (`RADICAL_OBJECT_CAST_CLASS_ID(Placeholder, ClassID::Placeholder)`) instead of RTTI. That's `0.13 ms` a frame in `GuardianLevel2`, and every script that reads `enabled` pays it.
+- The port's FMOD runtime costs `0.15–0.19 ms` a frame more in `GuardianLevel2`. An A/B of `#155`'s sends against `cfebfc3^` would say whether it's the sends or the banks.
+- The rest (`+0.1–0.2 ms` a frame over many scripts) needs a per-commit bisect on the console.
+
+#### The C heap
+
+The peak is `+0.7` to `+4.8 MiB` higher in every scene, `TitleMenu` included (`51.6 → 53.7`). The A/B puts it on the code: B against A on the same data is `+4.9 MiB` in `GuardianLevel2`, `+1.6` in `NestlingLevel` and `+0.4` in `PlagueRootLevel`. In `GuardianLevel2`'s end-of-run breakdown:
+- Objects take `+0.96 MiB`: the same 187k blocks, 204 bytes each instead of 195. Per-object state grew since bench #5.
+- The banks `#148` opens are `9.6 KiB` of header tables. They aren't it.
+- The rest isn't in the breakdown. The heap Radical doesn't account for goes from `-2.9` to `+4.4 MiB`. A follow-up should account the new tables (the `GameObject.Find` name index, the first-use shader variants) so the breakdown names them.
+
+Kernel user memory free is the same as bench #5's (`>= 117 MiB` in every run).
+
+#### TitleMenu load
+
+From the two `TitleMenu` runs (empty sandbox, no input; `work_ms`, as bench #5). The load is one frame later than bench #5's (`radical#486`: Unity's first frame).
+
+| | run 1 | run 2 | bench #5 |
+|---|---:|---:|---:|
+| Frame before the transition (f682) | 801 ms | 831 ms | 778 / 774 ms |
+| SceneTransition frame (f683) | 1,900 ms | 1,902 ms | 1,926 / 1,927 ms |
+| TitleMenu load frame (f684) | **8,212 ms** | **8,279 ms** | 8,184 / 8,246 ms |
+| Whole load (f682–685) | **10.94 s** | **11.04 s** | 10.91 / 10.97 s |
+
+The load is unchanged. Nothing after the title appears takes longer than `30 ms`.
+
 ### Batched bench #5: all 18 scenes, with stutter (`radical` `2d0f5dc` + `rubinite-radical` `ddbbee0`, 2026-12-11)
 
 Covers what merged since bench #4:
