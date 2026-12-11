@@ -217,16 +217,22 @@ namespace RubFmod
             dynamicBusPoolExhaustedLogged = false;
             busDspAvailable = DetectBusDsp();
             if (!busDspAvailable) return;
-            // Radical decides what a reverb costs (RADICAL_AUDIO_REVERB=full|half|off, per platform by default); a reverb
+            // Radical decides what a reverb costs (RADICAL_AUDIO_REVERB=full|off, off on the Vita by default); a reverb
             // it turns off keeps its dry level.
             reverbAvailable = true;
+            string reverbMode = Environment.GetEnvironmentVariable("RADICAL_AUDIO_REVERB");
+            ReverbsOff = reverbMode == "off" || (isVita && reverbMode != "full");
+            Lean = Environment.GetEnvironmentVariable("RADICAL_GAME_FMOD_LEAN") != "0";
+            // With the reverbs off a send only feeds a return whose reverb has nothing wet to give (the returns' dry
+            // level is -80 dB): the lean mixer leaves the sends and the returns out.
+            bool noSends = ReverbsOff && Lean;
             for (int i = 0; i < Buses.Length; i++)
             {
                 FmodBusData d = Buses[i].Data;
                 Buses[i].Reverb = new float[d.reverbs.Length];
                 Array.Copy(d.reverbs, Buses[i].Reverb, d.reverbs.Length);
                 Buses[i].ReverbApplied = new float[d.reverbs.Length];
-                int sends = d.sends.Length / FmodBusData.SendStride;
+                int sends = noSends ? 0 : d.sends.Length / FmodBusData.SendStride;
                 Buses[i].SendDb = new float[sends];
                 Buses[i].SendApplied = new float[sends];
                 for (int k = 0; k < sends; k++)
@@ -249,7 +255,7 @@ namespace RubFmod
                 FmodBus b = Buses[i];
                 bool needsNative = HasActiveDynamics(b.Data.dynamics) || b.Data.sidechainSender ||
                                    (HasActiveReverb(b.Data) && (reached[i] || b.SendTarget)) ||
-                                   (b.Data.sends.Length > 0 && reached[i]) || b.SendTarget;
+                                   (b.SendDb.Length > 0 && reached[i]) || b.SendTarget;
                 if (needsNative && nextId <= MaxNativeBusId) b.MixerBusId = nextId++;
                 else if (needsNative) Debug.LogWarning("RUB_FMOD no mixer bus left for " + b.Data.path);
                 if (b.Parent != null)
@@ -264,18 +270,31 @@ namespace RubFmod
                 }
             }
             for (int id = MaxNativeBusId; id >= nextId; id--) freeDynamicBuses.Push(id);
+            var fx = new List<FmodBus>();
             for (int i = 0; i < Buses.Length; i++)
             {
                 FmodBus b = Buses[i];
-                if (b.MixerBusId <= 0) continue;
+                if (b.MixerBusId <= 0)
+                {
+                    // Nothing renders its reverb: the snapshots' writes to it would go nowhere.
+                    b.Reverb = b.ReverbApplied = new float[0];
+                    continue;
+                }
+                if (b.Reverb.Length > 0 || b.SendDb.Length > 0) fx.Add(b);
                 // A reverb return gets its reverb (and its delay lines) when a send first reaches it.
                 if (b.SendTarget && HasActiveReverb(b.Data) && !HasActiveDynamics(b.Data.dynamics))
                     Radical.Audio.ClearBusEffects(b.MixerBusId, true);
                 else ApplyBusEffects(b, false);
             }
+            fxBuses = fx.ToArray();
         }
 
         static bool reverbAvailable;
+        // RADICAL_AUDIO_REVERB's mode as Radical's mixer reads it, and RADICAL_GAME_FMOD_LEAN (default on; 0 for A/Bs):
+        // with the reverbs off no sends or returns, and the buses updated only when a snapshot, fader or VCA changed.
+        internal static bool ReverbsOff, Lean = true;
+        // The mixer buses with reverbs or sends: the only ones UpdateBuses resets and UpdateEffects visits.
+        static FmodBus[] fxBuses = new FmodBus[0];
 
         static bool HasActiveReverb(FmodBusData d)
         {
@@ -336,10 +355,9 @@ namespace RubFmod
         static void UpdateEffects()
         {
             if (!busDspAvailable) return;
-            for (int i = 0; i < Buses.Length; i++)
+            for (int i = 0; i < fxBuses.Length; i++)
             {
-                FmodBus b = Buses[i];
-                if (b.MixerBusId <= 0) continue;
+                FmodBus b = fxBuses[i];
                 if (b.EffectsLive && b.Reverb.Length > 0)
                 {
                     bool changed = false;
@@ -813,6 +831,10 @@ namespace RubFmod
                 FmodBus b = Buses[i];
                 b.SnapshotDb = b.Data.volume;
                 b.Vca = 1f;
+            }
+            for (int i = 0; i < fxBuses.Length; i++)
+            {
+                FmodBus b = fxBuses[i];
                 if (b.Reverb.Length == b.Data.reverbs.Length) Array.Copy(b.Data.reverbs, b.Reverb, b.Reverb.Length);
                 for (int k = 0; k < b.SendDb.Length; k++) b.SendDb[k] = b.Data.sends[k * FmodBusData.SendStride + 2];
             }
@@ -948,7 +970,7 @@ namespace RubFmod
         {
             if (Data == null || Quitting || lastUpdateFrame == Time.frameCount) return;
             lastUpdateFrame = Time.frameCount;
-            if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || Snapshots.Count > 0)
+            if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
             if (OnTick != null) OnTick();
             double now = AudioSettings.dspTime;
@@ -970,7 +992,7 @@ namespace RubFmod
                 Update();
                 return;
             }
-            if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || Snapshots.Count > 0)
+            if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
             if (OnTick != null) OnTick();
             double now = AudioSettings.dspTime;

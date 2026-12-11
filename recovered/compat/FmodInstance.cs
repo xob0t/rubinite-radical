@@ -1039,7 +1039,9 @@ namespace RubFmod
                     intensity *= Mathf.Clamp01(Evaluate(curve, curve.parameter < 0 ? (float)cursor : Parameter(curve.parameter)));
                 }
                 if (fading) intensity *= Mathf.Clamp01((float)((fadeEnd - AudioSettings.dspTime) / Math.Max(1e-4, fadeEnd - fadeStart)));
+                if (use.Intensity == intensity) continue;
                 use.Intensity = intensity;
+                FmodRuntime.BusesDirty = true;  // the lean mixer updates the buses only when something changed
             }
         }
 
