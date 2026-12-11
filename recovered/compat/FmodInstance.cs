@@ -16,6 +16,7 @@ namespace RubFmod
         const double MinVoice = Rate / 50; // 20 ms
         const float MinRelease = 0.03f;
         const float StoppingLimit = 120f;
+        const float MonoCentreDb = 3.0103f;
 
         internal FmodEvent Event;
         internal int Generation, Slot = -1;
@@ -288,6 +289,7 @@ namespace RubFmod
             float time = Time.realtimeSinceStartup;
             if (data.cooldown > 0f && time - Event.LastStart < data.cooldown)
             {
+                if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " cooldown " + data.path);
                 Finish();
                 return false;
             }
@@ -298,6 +300,7 @@ namespace RubFmod
                 {
                     FmodInstance oldest = Event.Playing[i];
                     if (oldest == this) { i++; continue; }
+                    if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " steal " + data.path);
                     oldest.Stop(true);
                     Event.Playing.Remove(oldest);
                 }
@@ -1159,6 +1162,9 @@ namespace RubFmod
             AudioClip clip = FmodRuntime.Clip(leaf.clip);
             if (clip == null) return;
             FmodClipData clipData = data.clips[leaf.clip];
+            // FMOD pans a mono sound into stereo at constant power: at the centre each side gets 0.707 (-3 dB). The
+            // mixer (as Unity does) plays a centred mono source at full level on both sides.
+            if (clipData.channels == 1) db -= MonoCentreDb;
             float ratio = Mathf.Pow(2f, (semitones + randomPitch + Event.Data.pitch) / 12f) * Pitch;
             long frames = clipData.samples > 0 ? clipData.samples : clip.samples;
             int freq = clipData.rate > 0 ? clipData.rate : clip.frequency;

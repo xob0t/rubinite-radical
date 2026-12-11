@@ -11,6 +11,10 @@
 //   dumprt <name>...                   diagnostics: RenderTextures saved beside every shot
 //   hide <path suffix>                 diagnostics: Renderers kept disabled (one per line; may hold spaces)
 //   probe <path suffix>|camera:<name> diagnostics: Renderers logged at every shot (one per line)
+//   wav <path>                         diagnostics: FMOD's WAVWRITER output to <path> (an absolute path) instead of
+//                                      NOSOUND; the mix isn't muted then (no device is opened either way)
+//   fmodtrace <0|1>                    diagnostics: every EventInstance.start to <out>/fmod-events.log (RUB_FMOD_EV)
+//   fmoddry <0|1>                      diagnostics: the game's reverbs off (FmodTrace.Dry)
 //   pulses <tsv>                       diagnostics: AnimationClip activation pulses to watch (PulseWatch.cs);
 //                                      per-frame log in <out>/pulses.log
 //   perf <frames>                      diagnostics: at every shot, the process's memory and the last <frames> frames'
@@ -86,6 +90,12 @@ namespace RefCapture
         public int OverlapFrom = -1, OverlapTo = -1;
         // Diagnostics: the pulse list PulseWatch watches (clip, path, attribute, start, end, value per line), or null.
         public string Pulses;
+        // Diagnostics: FMOD's WAVWRITER output to this file instead of NOSOUND (null: NOSOUND).
+        public string Wav;
+        // Diagnostics: every EventInstance.start logged to <out>/fmod-events.log.
+        public bool FmodTrace;
+        // Diagnostics: the game's reverbs off (reverb return buses muted, SFX reverb DSPs bypassed).
+        public bool FmodDry;
 
         public static Config Load(string path)
         {
@@ -118,6 +128,9 @@ namespace RefCapture
                     case "fixeddt": Need(t, 2, n); c.FixedDtAtStart = float.Parse(t[1], CultureInfo.InvariantCulture); break;
                     case "seed": Need(t, 3, n); c.SeedScene = t[1]; c.SeedValue = Int(t, 2, n); break;
                     case "pulses": c.Pulses = Rest(line); break;
+                    case "wav": c.Wav = Rest(line); break;
+                    case "fmodtrace": c.FmodTrace = Int(t, 1, n) != 0; break;
+                    case "fmoddry": c.FmodDry = Int(t, 1, n) != 0; break;
                     case "key":
                         Need(t, 5, n);
                         c.Keys.Add(new Anchored { Anchor = t[1], Offset = Int(t, 2, n), Verb = t[3], Key = t[4], Line = n });

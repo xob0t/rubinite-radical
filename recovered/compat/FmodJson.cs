@@ -39,6 +39,7 @@ namespace RubFmod
     [Serializable] public class FmodDynamicsData
     {
         public int kind; // 0 compressor, 1 limiter
+        public int order; // its place in the bus's effect chain
         public bool preFader;
         public bool bypass;
         public float threshold;
@@ -63,9 +64,14 @@ namespace RubFmod
         public int[] guid;
         public int parent;
         public float volume;
-        public float dryGainDb;
+        public int fader; // how many of its effects come before its fader
         public FmodDynamicsData[] dynamics;
+        // SFX reverbs, ReverbStride floats each: [order, bypass, FMOD's 13 SFX reverb parameters].
+        public float[] reverbs;
+        // Sends, SendStride floats each: [order, target bus, level dB].
+        public float[] sends;
         public bool sidechainSender;
+        public const int ReverbStride = 15, SendStride = 3;
     }
 
     [Serializable] public class FmodVcaData { public string path; public int[] guid; public float volume; public int[] buses; }
@@ -309,6 +315,8 @@ namespace RubFmod
                 if (b.dynamics == null) b.dynamics = new FmodDynamicsData[0];
                 for (int j = 0; j < b.dynamics.Length; j++)
                     if (b.dynamics[j] == null) b.dynamics[j] = new FmodDynamicsData();
+                if (b.reverbs == null || b.reverbs.Length % FmodBusData.ReverbStride != 0) b.reverbs = new float[0];
+                if (b.sends == null || b.sends.Length % FmodBusData.SendStride != 0) b.sends = new float[0];
             }
             for (int i = 0; i < d.vcas.Length; i++)
             {
@@ -449,8 +457,10 @@ namespace RubFmod
                     case "guid": b.guid = ReadIntArray(ref r); break;
                     case "parent": b.parent = r.ReadInt(); break;
                     case "volume": b.volume = r.ReadFloat(); break;
-                    case "dryGainDb": b.dryGainDb = r.ReadFloat(); break;
+                    case "fader": b.fader = r.ReadInt(); break;
                     case "dynamics": b.dynamics = ReadDynamicsArray(ref r); break;
+                    case "reverbs": b.reverbs = ReadFloatArray(ref r); break;
+                    case "sends": b.sends = ReadFloatArray(ref r); break;
                     case "sidechainSender": b.sidechainSender = r.ReadBool(); break;
                     default: r.SkipValue(); break;
                 }
@@ -488,6 +498,7 @@ namespace RubFmod
                 switch (key)
                 {
                     case "kind": d.kind = r.ReadInt(); break;
+                    case "order": d.order = r.ReadInt(); break;
                     case "preFader": d.preFader = r.ReadBool(); break;
                     case "bypass": d.bypass = r.ReadBool(); break;
                     case "threshold": d.threshold = r.ReadFloat(); break;

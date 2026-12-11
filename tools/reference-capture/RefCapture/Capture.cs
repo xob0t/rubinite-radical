@@ -101,6 +101,8 @@ namespace RefCapture
             n += Prefix(h, AccessTools.Method(typeof(DataSaver), "ApplyResolution"), nameof(ApplyResolutionPrefix));
             Log("patched " + n + " of 7 methods at boot");
             if (n != 7) throw new Exception("not every patch applied");
+            if (Plan.Wav != null && Prefix(h, AccessTools.Method(typeof(FMOD.Studio.System), "initialize"), nameof(StudioInitializePrefix)) != 1)
+                throw new Exception("wav: FMOD.Studio.System.initialize not patched");
         }
 
         // Input patches wait for the first scene: UnityKeyboardProvider.AnyKeyIsPressed calls Input.anyKey, and Harmony
@@ -134,8 +136,22 @@ namespace RefCapture
 
         static void SetOutputPrefix(ref FMOD.OUTPUTTYPE output)
         {
-            Log("FMOD setOutput " + output + " -> NOSOUND");
-            output = FMOD.OUTPUTTYPE.NOSOUND;
+            // wav: FMOD's WAVWRITER mixes in real time (its own thread, like a device) into Plan.Wav, which
+            // StudioInitializePrefix hands to System::init. No device is opened either way.
+            FMOD.OUTPUTTYPE to = Plan.Wav != null ? FMOD.OUTPUTTYPE.WAVWRITER : FMOD.OUTPUTTYPE.NOSOUND;
+            Log("FMOD setOutput " + output + " -> " + to);
+            output = to;
+        }
+
+        static IntPtr wavPath;
+
+        // WAVWRITER takes its file name as System::init's extradriverdata (a char*); without one it writes
+        // fmodoutput.wav into the working directory, which is the game's folder.
+        static void StudioInitializePrefix(ref IntPtr extradriverdata)
+        {
+            if (wavPath == IntPtr.Zero) wavPath = System.Runtime.InteropServices.Marshal.StringToHGlobalAnsi(Plan.Wav);
+            extradriverdata = wavPath;
+            Log("FMOD init: WAVWRITER to " + Plan.Wav);
         }
 
         static void SteamAwakePrefix(SteamManager __instance)
@@ -217,6 +233,11 @@ namespace RefCapture
                 {
                     try { ExactTrace.PatchOverlap(new Harmony("rubinite.refcap.overlap")); }
                     catch (Exception e) { Log("overlaplog failed: " + e); }
+                }
+                if (Plan.FmodTrace)
+                {
+                    try { FmodTrace.Patch(new Harmony("rubinite.refcap.fmodtrace"), Plan.Out); }
+                    catch (Exception e) { Log("fmodtrace failed: " + e); }
                 }
                 if (Plan.Pulses != null)
                 {
@@ -407,7 +428,8 @@ namespace RefCapture
             Capture.UpdateKeys(f);
             Capture.TakeBases(f);
             DrainWriteErrors();
-            if (f != lastFrame && f % 60 == 0) MuteFmod(f % 1200 == 0);
+            if (f != lastFrame && f % 60 == 0 && Capture.Plan.Wav == null) MuteFmod(f % 1200 == 0);
+            if (f != lastFrame && f % 60 == 0 && Capture.Plan.FmodDry) FmodTrace.Dry(f % 600 == 0);
             // Time.captureFramerate fixes deltaTime only: unscaledDeltaTime and realtimeSinceStartup follow the wall
             // clock, which --pace holds near the capture rate. The log shows how near.
             if (f != lastFrame && f % 250 == 0)

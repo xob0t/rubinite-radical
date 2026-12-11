@@ -76,9 +76,10 @@ def has_boot_confirmation(*paths):
 
 
 def has_mute_confirmation(*paths):
-    """True once RefCapture has logged FMOD NOSOUND or master-muted confirmation."""
+    """True once RefCapture has logged FMOD NOSOUND (or, with --wav, WAVWRITER: a file, no device) or master-muted
+    confirmation."""
     text = _read_logs(*paths)
-    return ("FMOD setOutput" in text and "-> NOSOUND" in text) or "master muted" in text
+    return ("FMOD setOutput" in text and ("-> NOSOUND" in text or "-> WAVWRITER" in text)) or "master muted" in text
 
 
 def allocate_run_dir(out_dir, stamp):
@@ -318,6 +319,9 @@ def make_plan(args, run_dir, sandbox):
         *([f"overlaplog {args.overlap_log.replace('-', ' ')}"] if getattr(args, "overlap_log", None) else []),
         *([f"seed {' '.join(args.seed_on_load.rsplit(':', 1))}"] if getattr(args, "seed_on_load", None) else []),
         *([f"pulses {Path(args.pulses).resolve()}"] if getattr(args, "pulses", None) else []),
+        *([f"wav {(Path(run_dir) / 'fmod.wav').resolve()}"] if getattr(args, "wav", False) else []),
+        *(["fmodtrace 1"] if getattr(args, "fmod_trace", False) else []),
+        *(["fmoddry 1"] if getattr(args, "fmod_dry", False) else []),
         f"max_frames {args.max_frames}",
     ]
     for f, verb, key in events:
@@ -551,6 +555,14 @@ def main():
                     "m_IsActive|m_Enabled, start s, end s, value[, clip length]) to watch: <run>/pulses.log logs, after the Animators ran, "
                     "each watched layer's state and its targets' active/enabled flags every frame a pulse clip plays, the "
                     "targets' OnEnable/OnDisable with their caller, and FMOD emitter plays and AttackTrigger hits on them")
+    ap.add_argument("--wav", action="store_true", help="diagnostics: FMOD mixes to <run>/fmod.wav (its WAVWRITER "
+                    "output, no audio device; the game is still silent) instead of NOSOUND, to compare with Radical's "
+                    "RADICAL_AUDIO=wav:<path>")
+    ap.add_argument("--fmod-trace", action="store_true", help="diagnostics: every event the game starts (frame, path, "
+                    "volume, parameters, instances) to <run>/fmod-events.log, the fields of the port's "
+                    "RUBINITE_FMOD_TRACE=1 RUB_FMOD_EV lines")
+    ap.add_argument("--fmod-dry", action="store_true", help="diagnostics: the game's reverbs off (reverb return "
+                    "buses muted, SFX reverb DSPs bypassed), to hear what they add")
     ap.add_argument("--quit-after", help="end the run at <scene>#<n>+<frames> (e.g. BeastLevel#1+2500) instead of after "
                     "the last shot")
     ap.add_argument("--width", type=int, default=1920)

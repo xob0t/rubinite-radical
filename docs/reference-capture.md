@@ -109,6 +109,14 @@ python -I tools/reference-capture/compare.py --radical-shots <probe dir> --label
   first boss fight, captured with `--calls`): each key at the real game's offset after a scene load, placed after Radical's own loads. Older route
   files timed for `RADICAL_FIXED_DT=1` put the Prologue walk ~970 frames late at `=50` (the Prologue then lasts ~6970
   frames instead of ~6000), which looks like an engine regression and isn't.
+- Audio: `--wav` makes FMOD mix into `<run>/fmod.wav` (FMOD's `WAVWRITER` output, in real time, still no device and
+  nothing heard) instead of `NOSOUND`. Compare it with a Radical run's `RADICAL_AUDIO=wav:<path>`. `--fmod-trace` logs
+  every event the game starts to `<run>/fmod-events.log`: frame, path, volume, parameters, instances, and FMOD's
+  channel counts. A Radical run with `RUBINITE_FMOD_TRACE=1` logs the same fields (`RUB_FMOD_EV` lines in its log),
+  plus cooldown skips, instance steals and voices stolen or dropped. `--fmod-dry` turns the game's reverbs off (reverb
+  return buses muted, SFX reverb DSPs bypassed), to hear what they add. Bypassing `SFX_ExceptUI`'s reverb also drops
+  its -4.5 dB dry level. `routes/church-slash.txt` (with `church-slash-calls.txt`) slashes at the church's pews, its bed
+  and its fire pit.
 - The game comes from `--game`, else `RUBINITE_GAME`, else the game pack's `game.install`. The .NET SDK comes from
   `--dotnet`, else `RADICAL_DOTNET`, else vita-port-kit's `dotnet-*`, else `PATH`.
 - The reference folder defaults to `%LOCALAPPDATA%\radical\reference\rubinite`, outside every checkout, so all

@@ -978,8 +978,34 @@ namespace RubFmod
         {
             FmodInstance instance = InstanceOf(_event);
             if (instance == null) return ERR_INVALID_HANDLE;
+            if (Tracing) TraceStart(instance);
             instance.Start();
             return OK;
+        }
+
+        // RUBINITE_FMOD_TRACE=1: a RUB_FMOD_EV line for every game-started event (frame, path, volume, its parameters,
+        // instances playing), the same fields the reference capture's `fmodtrace` logs from the real FMOD.
+        static int tracing = -1;
+        internal static bool Tracing
+        {
+            get
+            {
+                if (tracing < 0) tracing = Environment.GetEnvironmentVariable("RUBINITE_FMOD_TRACE") == "1" ? 1 : 0;
+                return tracing == 1;
+            }
+        }
+
+        static void TraceStart(FmodInstance instance)
+        {
+            var sb = new System.Text.StringBuilder(160);
+            sb.Append("RUB_FMOD_EV f=").Append(Time.frameCount).Append(" start ").Append(instance.Event.Data.path);
+            sb.Append(" vol=").Append(instance.Volume.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+            int[] ps = instance.Event.Data.parameters;
+            for (int i = 0; i < ps.Length; i++)
+                sb.Append(' ').Append(FmodRuntime.Data.parameters[ps[i]].name).Append('=')
+                  .Append(instance.Parameter(i).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+            sb.Append(" playing=").Append(instance.Event.Playing.Count).Append(" voices=").Append(FmodRuntime.BusyVoices);
+            Debug.Log(sb.ToString());
         }
 
         public static int FMOD_Studio_EventInstance_Stop(IntPtr _event, int mode)
