@@ -69,17 +69,23 @@ uniform half _Alpha;
 
 half4 main(float4 texcoord : TEXCOORD0, float3 world : TEXCOORD1) : COLOR {
     half4 tile = half4(tex2D(_MainTex, texcoord.xy));
-    float2 ps = float2(world.x, world.y * _CausticSquashAmount);
-    float moveScale = _CausticMovementScale * 0.5;
-    float tCaust = frac(_Time.y * (_CausticSpeed * moveScale));
-    half2 w = abs(half2(frac(ps * moveScale + tCaust)) - half(0.5));
-    float n = float(w.x + w.y);
-    float2 cuv = ps * _CausticScale - n * _CausticMovementAmount;
-    half4 caust = half4(tex2D(_CausticTexture, cuv)) * _CausticColour;
-    half4 hl = half4(tex2D(_CausticHighlightTexture, cuv));
-    caust = lerp(caust, hl * _CausticHighlightColour, hl.a * _CausticHighlightColour.a);
-    half caustMix = saturate(caust.a - _CausticFaderMultiplier * half(world.z));
-    half3 rgb = lerp(_MainColour.rgb, caust.rgb, caustMix);
+    half3 rgb = _MainColour.rgb;
+    // With both caustic colours' alpha at 0 the caustics change nothing (caust.a and the highlight's weight are 0, so
+    // caustMix is 0): skip their two dependent reads and the wave then (a branch on uniforms, so every pixel of a draw
+    // takes the same side). The Low preset's "slice-water" part draws the slice screen's water so (VitaLowSlice.cs).
+    if (_CausticColour.a + _CausticHighlightColour.a > half(0.0)) {
+        float2 ps = float2(world.x, world.y * _CausticSquashAmount);
+        float moveScale = _CausticMovementScale * 0.5;
+        float tCaust = frac(_Time.y * (_CausticSpeed * moveScale));
+        half2 w = abs(half2(frac(ps * moveScale + tCaust)) - half(0.5));
+        float n = float(w.x + w.y);
+        float2 cuv = ps * _CausticScale - n * _CausticMovementAmount;
+        half4 caust = half4(tex2D(_CausticTexture, cuv)) * _CausticColour;
+        half4 hl = half4(tex2D(_CausticHighlightTexture, cuv));
+        caust = lerp(caust, hl * _CausticHighlightColour, hl.a * _CausticHighlightColour.a);
+        half caustMix = saturate(caust.a - _CausticFaderMultiplier * half(world.z));
+        rgb = lerp(rgb, caust.rgb, caustMix);
+    }
     half edge = tile.a * tile.r;
     rgb = lerp(rgb, _FoamColour.rgb, edge);
     half a = tile.a * _MainColour.a * _Alpha;

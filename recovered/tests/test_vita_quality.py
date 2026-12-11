@@ -312,6 +312,11 @@ static class VitaQualityUnitDriver
         Assert(VitaQuality.ResolveQualityOverride(true, "save") == -1, "Vita env=save -> -1");
         Assert(VitaQuality.ResolveQualityOverride(false, null) == -1, "PC with no env must read save (-1)");
         Assert(VitaQuality.ResolveQualityOverride(false, "low") == 2, "PC env=low -> 2");
+        Assert(VitaQuality.ResolveSliceScale(true, null) == 1f, "slice texture full size by default (Vita)");
+        Assert(VitaQuality.ResolveSliceScale(false, null) == 1f, "slice texture full size by default (PC)");
+        Assert(VitaQuality.ResolveSliceScale(true, "0.75") == 0.75f, "slice texture scale 0.75");
+        Assert(VitaQuality.ResolveSliceScale(true, "0.1") == 1f, "slice texture scale below 0.25 ignored");
+        Assert(VitaQuality.ResolveSliceScale(true, "2") == 1f, "slice texture scale above 1 ignored");
         Assert(VitaQuality.ResolveHidePcSettings(true, null), "Vita hides PC settings + GraphicQuality by default");
         Assert(!VitaQuality.ResolveHidePcSettings(true, "1"), "Vita env PC_SETTINGS=1 shows rows");
         Assert(!VitaQuality.ResolveHidePcSettings(false, null), "PC shows all settings rows by default");

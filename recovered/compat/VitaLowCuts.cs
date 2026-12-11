@@ -8,7 +8,8 @@
 // PC defaults are all OFF (zero hooks, zero tracking, zero runner).
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
-//   RUBINITE_LOW_PRESET         = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui,particles,bursts,distort); PC: "off"
+//   RUBINITE_LOW_PRESET         = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui,particles,bursts,distort,
+//                                                 slice-water); PC: "off"
 //                                                 Independently switchable parts:
 //                                                   glow, ambient (cosmetic env emitters + undrawable Vita distortion shaders),
 //                                                   particles (decorative allowlist density + NoiseModule off),
@@ -17,6 +18,8 @@
 //                                                   aim-ui (replace AimingEffectCore MaskCamera + AmplifyColor with UICamera overlay),
 //                                                   distort / static-distort (large AllIn1 DISTORT_ON scene overlays draw
 //                                                   without the distortion; VitaLowDistort.cs),
+//                                                   slice-water (the slice screen's second render draws water without
+//                                                   caustics; VitaLowSlice.cs),
 //                                                   light-flat / lighting-flat / lighting (opt-in global flat LUT + LightMask off),
 //                                                   light-off (opt-in global), ui / ui-fold (opt-in), aim (opt-in full-off),
 //                                                   masks / shadows (opt-in), grass (opt-in),
@@ -26,7 +29,8 @@
 //   RUBINITE_LOW_BURST_SHARE    = 0.1..1          Particle max/emission/burst multiplier for pooled burst/wake allowlist (default 0.4)
 //   RUBINITE_LOW_DUMP_GLOW      = 1|0             Log full hierarchy path of every hidden glow renderer and static-distort swap (default 0)
 //   RUBINITE_LOW_DUMP_PARTICLES = 1|0             Diagnostic: sample active ParticleSystems and log per-system counts (default 0)
-//   RUBINITE_LOW_DUMP_DRAWS     = <frame>,...     Diagnostic: log what covers the main camera's view on those frames (default off)
+//   RUBINITE_LOW_DUMP_DRAWS     = <frame>,...     Diagnostic: log what covers the main camera's view, and that of the
+//                                                 orthographic cameras drawing into textures, on those frames (default off)
 //   RUBINITE_COSMETIC_OFF       = 1|0             Park purely cosmetic EyeMoveController / MoveOnWaterFX (opt-in; default 0)
 //   RUBINITE_LOW_AB             = <mode>:<secs>   Optional in-session A-B-B-A toggler (all, low, cosmetic, or part list; default 10s/seg)
 //   RUBINITE_LOW_WARP           = <SceneName>     Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
@@ -715,6 +719,7 @@ namespace RubCompat
             for (int i = s_MaskTargets.Count - 1; i >= 0; i--)
                 if (s_MaskTargets[i] == null) s_MaskTargets.RemoveAt(i);
             PruneDistortSwaps();
+            PruneSliceWater();
             if (s_AimMaskAnim == null)
             {
                 s_AimSrcLeft = null;
@@ -769,7 +774,8 @@ namespace RubCompat
             RelinquishGameReenabled();
             ClearScanState();
 
-            bool needRend = s_Config.Grass || s_Config.Glow || s_Config.Distort || s_MaskTargets.Count > 0;
+            bool needRend = s_Config.Grass || s_Config.Glow || s_Config.Distort || s_Config.SliceWater ||
+                            s_MaskTargets.Count > 0;
             if (s_Config.Distort)
                 PrepareDistortScan();
             bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
@@ -967,6 +973,8 @@ namespace RubCompat
 
             if (s_Config.Distort)
                 TryStaticDistort(r, id, m, shader);
+            if (s_Config.SliceWater)
+                TrackSliceWater(m, shader);
 
             if (s_Config.Glow)
             {
@@ -1673,6 +1681,7 @@ namespace RubCompat
 
             s_MaskTargets.Clear();
             RevertDistort();
+            RevertSliceWater();
             DestroyAimUiOverlay();
             ClearScanState();
             RefreshCameraKeepWork();

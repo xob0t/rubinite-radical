@@ -33,6 +33,9 @@ namespace RubCompat
         static bool s_HidePcSettings;
         static bool s_RtCap;
         static bool s_HalfMasks;
+        // SliceScreenTexture's size against what the game asks for (RUBINITE_SLICE_RT_SCALE).
+        const string SliceScreenName = "SliceScreenTexture";
+        static float s_SliceScale = 1f;
         static int s_QualityOverride = -1; // -1 = use save file; 0 = High, 1 = Medium, 2 = Low
 
         // A/B and scoreboard harness state (off unless RUBINITE_QUALITY_AB / RUBINITE_WARP_SCENE is set).
@@ -103,6 +106,16 @@ namespace RubCompat
             return fallback;
         }
 
+        // RUBINITE_SLICE_RT_SCALE = <0.25..1>: the slice screen's texture at that share of its size on each side.
+        public static float ResolveSliceScale(bool isVita, string raw)
+        {
+            float v;
+            if (!string.IsNullOrEmpty(raw) &&
+                float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 0.25f && v <= 1f)
+                return v;
+            return 1f;
+        }
+
         public static int ResolveDefaultGraphicQuality(bool isVita)
         {
             return isVita ? 2 : 0;
@@ -144,6 +157,7 @@ namespace RubCompat
             s_RtCap = ParseBool(GetEnv("RUBINITE_RT_CAP", "RADICAL_GAME_RT_CAP"), s_IsVita);
             s_HalfMasks = ParseBool(GetEnv("RUBINITE_RT_HALF", "RADICAL_GAME_RT_HALF"), s_IsVita);
             s_RtDump = ParseBool(GetEnv("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP"), false);
+            s_SliceScale = ResolveSliceScale(s_IsVita, GetEnv("RUBINITE_SLICE_RT_SCALE", "RADICAL_GAME_SLICE_RT_SCALE"));
 
             bool benchEnabled = ParseBool(GetEnv("RUBINITE_QUALITY_BENCH", "RADICAL_GAME_QUALITY_BENCH"), false);
             if (benchEnabled)
@@ -248,6 +262,13 @@ namespace RubCompat
         public static float MaskScale(float scale, RenderTexture rt)
         {
             EnsureInit();
+            float s = MaskScaleOf(scale, rt);
+            if (s_SliceScale < 1f && rt != null && rt.name == SliceScreenName) s *= s_SliceScale;
+            return s;
+        }
+
+        static float MaskScaleOf(float scale, RenderTexture rt)
+        {
             if (!s_RtCap && s_AbMode == "rt-cap" && Screen.width == 960 && Screen.height == 544)
                 return scale * 2.0f; // Faithfully emulate pre-PR 1920x1080 SetResolution target during rt-cap A-side.
             if (!s_HalfMasks || rt == null || scale <= 0.5f) return scale;

@@ -8,8 +8,10 @@
 // original material back on any renderer still showing our copy.
 //
 // RUBINITE_LOW_DUMP_DRAWS=<frame>[,<frame>...] (or RADICAL_GAME_LOW_DUMP_DRAWS): on those frames, log every enabled
-// renderer the main camera can see whose bounds cover at least 2% of its view: share of the view, renderer type,
-// path, material, shader, keywords, sorting layer and order. Diagnostic only, off by default.
+// renderer the main camera, or an orthographic camera drawing into a texture (the slice screen's), can see whose
+// bounds cover at least 2% of its view: share of the view, renderer type, path, material, shader, keywords, sorting
+// layer and order, and for a sprite its texture and how far it is minified (texels per target pixel). Diagnostic
+// only, off by default.
 
 using System;
 using System.Collections.Generic;
@@ -142,20 +144,32 @@ namespace RubCompat
                 if (frames[i] == frame) { due = true; break; }
             if (!due) return;
 
-            Camera cam = Camera.main;
-            if (cam == null || !cam.orthographic)
-            {
+            Camera main = Camera.main;
+            if (main == null || !main.orthographic)
                 Debug.Log("RUB_DRAWS f=" + frame + " no orthographic main camera");
-                return;
+            Camera[] cams = Camera.allCameras;
+            Renderer[] all = UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            for (int ci = 0; ci < cams.Length; ci++)
+            {
+                Camera cam = cams[ci];
+                // The main camera and every orthographic camera that draws into a texture (the slice screen's).
+                if (cam == null || !cam.orthographic || (cam != main && cam.targetTexture == null)) continue;
+                DumpCameraDraws(frame, cam, all);
             }
+        }
+
+        static void DumpCameraDraws(int frame, Camera cam, Renderer[] all)
+        {
             CultureInfo inv = CultureInfo.InvariantCulture;
             float h = cam.orthographicSize * 2f;
             float w = h * cam.aspect;
             Vector3 c = cam.transform.position;
             float vx0 = c.x - w * 0.5f, vx1 = c.x + w * 0.5f, vy0 = c.y - h * 0.5f, vy1 = c.y + h * 0.5f;
             float view = w * h;
+            // Pixels of the camera's target per world unit: a sprite's texels per unit over this is how much it is
+            // minified (above 1) or magnified.
+            float pxPerUnit = cam.pixelHeight / h;
             int mask = cam.cullingMask;
-            Renderer[] all = UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
             double total = 0;
             int listed = 0;
             var sb = new StringBuilder(256);
@@ -174,6 +188,7 @@ namespace RubCompat
                 Material m = r.sharedMaterial;
                 sb.Length = 0;
                 sb.Append("RUB_DRAWS f=").Append(frame)
+                  .Append(" cam=").Append(cam.name)
                   .Append(" share=").Append(share.ToString("0.00", inv))
                   .Append(" type=").Append(r.GetType().Name)
                   .Append(" path=").Append(FullPath(r.transform))
@@ -190,13 +205,23 @@ namespace RubCompat
                 if (sr != null)
                 {
                     sb.Append(" maskint=").Append((int)sr.maskInteraction);
-                    if (sr.sprite != null && sr.sprite.texture != null)
-                        sb.Append(" tex=").Append(sr.sprite.texture.width).Append('x').Append(sr.sprite.texture.height);
+                    Sprite sp = sr.sprite;
+                    if (sp != null && sp.texture != null)
+                    {
+                        Vector3 s = sr.transform.lossyScale;
+                        float scale = Mathf.Max(1e-6f, Mathf.Min(Mathf.Abs(s.x), Mathf.Abs(s.y)));
+                        sb.Append(" tex=").Append(sp.texture.name).Append(' ')
+                          .Append(sp.texture.width).Append('x').Append(sp.texture.height)
+                          .Append(" minify=").Append((sp.pixelsPerUnit / scale / pxPerUnit).ToString("0.00", inv));
+                    }
                 }
                 Debug.Log(sb.ToString());
             }
             Debug.Log("RUB_DRAWS f=" + frame + " scene=" + CurrentSceneName() + " listed=" + listed +
-                      " covered_views=" + total.ToString("0.00", inv) + " cam=" + cam.name);
+                      " covered_views=" + total.ToString("0.00", inv) + " cam=" + cam.name +
+                      " px_per_unit=" + pxPerUnit.ToString("0.0", inv) + " target=" +
+                      (cam.targetTexture != null ? cam.targetTexture.name + " " + cam.pixelWidth + "x" + cam.pixelHeight
+                                                 : "screen"));
         }
     }
 }
