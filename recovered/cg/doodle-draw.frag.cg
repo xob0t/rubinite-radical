@@ -26,11 +26,11 @@ uniform float _LerpUV_Fade_1;
 #else
 #define _LerpUV_Fade_1 0.445
 #endif
-float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float f = floor(DoodleUV_Frame_1 * _Time.x * 20.0);
     float2 p = frac(((texcoord * DoodleUV_Size_1 + f) * 4.0) * 0.15915494) * 6.2831853;
     float2 off = float2(sin(p.x), cos(p.y)) * (DoodleUV_Size_1 * 0.0005);
-    float4 c = tex2D(_MainTex, texcoord + _LerpUV_Fade_1 * off);
-    c.a *= _SpriteFade;
+    half4 c = (half4)tex2D(_MainTex, texcoord + _LerpUV_Fade_1 * off);
+    c.a *= (half)_SpriteFade;
     return c * color;
 }

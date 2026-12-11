@@ -62,7 +62,7 @@ uniform float TimeOffset;
 #else
 #define TimeOffset 0.0
 #endif
-float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float t = frac((_Time.x * 10.0 * _Speed) * 0.15915494) * 6.2831853;
     float p1 = texcoord.x * 18.0 + texcoord.y * 12.0 + t;
     float p2 = texcoord.x * 11.0 - texcoord.y * 21.0 - t * 1.3;
@@ -71,8 +71,8 @@ float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
     float2 scroll = float2(XOffset + TimeOffset * XScroll, YOffset + TimeOffset * YScroll);
     float2 warped = texcoord + scroll + float2(wx, wy) * 0.025;
     float2 uv = lerp(texcoord, warped, EValue);
-    float spec = 1.0 + max(wx * wy, 0.0) * Light * 0.35;
-    float4 c = tex2D(_MainTex, uv) * spec * color * _Color;
-    c.a *= (1.0 - _Alpha);
+    half spec = (half)(1.0 + max(wx * wy, 0.0) * Light * 0.35);
+    half4 c = (half4)tex2D(_MainTex, uv) * spec * color * (half4)_Color;
+    c.a *= (half)(1.0 - _Alpha);
     return c;
 }

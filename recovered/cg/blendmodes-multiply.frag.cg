@@ -7,9 +7,9 @@ uniform float4 _Color;
 #else
 #define _Color float4(1.0, 1.0, 1.0, 1.0)
 #endif
-float4 main(float4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
-    float4 c = tex2D(_MainTex, texcoord) * color * _Color;
-    if (c.a - 0.01 < 0.0) discard;
-    float lum = dot(c.rgb, float3(0.299, 0.587, 0.114));
-    return float4(0.0, 0.0, 0.0, c.a * saturate(1.0 - lum));
+half4 main(half4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, texcoord) * color * (half4)_Color;
+    if (c.a - half(0.01) < half(0.0)) discard;
+    half lum = dot(c.rgb, half3(0.299, 0.587, 0.114));
+    return half4(0.0, 0.0, 0.0, c.a * saturate(half(1.0) - lum));
 }

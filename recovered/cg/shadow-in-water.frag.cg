@@ -8,9 +8,9 @@ uniform float4 _Color;
 uniform sampler2D _Tex;
 uniform sampler2D _MaskTex;
 
-float4 main(float4 uv : TEXCOORD0) : COLOR {
-    float4 m = tex2D(_MaskTex, uv.xy);
-    float4 t = tex2D(_Tex, uv.xy);
-    float4 tc = t * _Color;
-    return float4(tc.rgb, m.r * t.a * tc.a);
+half4 main(float4 uv : TEXCOORD0) : COLOR {
+    half m = (half)tex2D(_MaskTex, uv.xy).r;
+    half4 t = (half4)tex2D(_Tex, uv.xy);
+    half4 tc = t * (half4)_Color;
+    return half4(tc.rgb, m * t.a * tc.a);
 }

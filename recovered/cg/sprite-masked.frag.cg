@@ -48,20 +48,20 @@ DECL_CC_SLOT(9, _ColorChangeTarget9, _ColorChangeNewCol9, _ColorChangeTolerance9
 DECL_CC_SLOT(10, _ColorChangeTarget10, _ColorChangeNewCol10, _ColorChangeTolerance10)
 #endif
 
-float3 apply_cc(float3 rgb, float3 satRgb, float lum, float4 target, float4 newCol, float tol) {
-    float3 d = abs(satRgb - target.rgb);
-    float m = (1.0 - min(d.r + d.g + d.b, 1.0)) - tol;
-    return (m > 0.0) ? (lum * newCol.rgb) : rgb;
+half3 apply_cc(half3 rgb, half3 satRgb, half lum, float4 target, float4 newCol, float tol) {
+    half3 d = abs(satRgb - (half3)target.rgb);
+    half m = (half(1.0) - min(d.r + d.g + d.b, half(1.0))) - (half)tol;
+    return (m > half(0.0)) ? (lum * (half3)newCol.rgb) : rgb;
 }
 #endif
 
-float4 main(float2 uv : TEXCOORD0, float4 color : COLOR0) : COLOR {
-    float4 c = tex2D(_MainTex, uv) * color;
+half4 main(float2 uv : TEXCOORD0, half4 color : COLOR0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv) * color;
 #ifdef CHANGECOLOR_ON
-    float3 tintDiv = lerp(float3(1.0, 1.0, 1.0), max(color.rgb, float3(0.0001, 0.0001, 0.0001)), _ChangeColorBeforeTint);
-    float3 rgb = c.rgb / tintDiv;
-    float3 satRgb = saturate(rgb);
-    float lum = saturate(dot(satRgb, float3(0.30, 0.59, 0.11)) + _ColorChangeLuminosity);
+    half3 tintDiv = lerp(half3(1.0, 1.0, 1.0), max(color.rgb, half3(0.0001, 0.0001, 0.0001)), (half)_ChangeColorBeforeTint);
+    half3 rgb = c.rgb / tintDiv;
+    half3 satRgb = saturate(rgb);
+    half lum = saturate(dot(satRgb, half3(0.30, 0.59, 0.11)) + (half)_ColorChangeLuminosity);
 #if defined(CHANGECOLOR1_ON) && defined(HAS__ColorChangeTarget)
     rgb = apply_cc(rgb, satRgb, lum, _ColorChangeTarget, _ColorChangeNewCol, _ColorChangeTolerance);
 #endif
@@ -94,5 +94,5 @@ float4 main(float2 uv : TEXCOORD0, float4 color : COLOR0) : COLOR {
 #endif
     c.rgb = rgb * tintDiv;
 #endif
-    return float4(c.rgb * c.a, c.a);
+    return half4(c.rgb * c.a, c.a);
 }

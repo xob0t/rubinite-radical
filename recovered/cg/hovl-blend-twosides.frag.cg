@@ -89,14 +89,14 @@ uniform sampler2D _MainTex;
 uniform sampler2D _Mask;
 uniform sampler2D _Noise;
 
-float4 main(float2 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, float3 normal : TEXCOORD2,
-            float3 wpos : TEXCOORD3, float4 color : COLOR0) : COLOR {
+half4 main(float2 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, float3 normal : TEXCOORD2,
+            float3 wpos : TEXCOORD3, half4 color : COLOR0) : COLOR {
     float2 uvNoise = uv1.xy * _Noise_ST.xy + _Noise_ST.zw + _SpeedMainTexUVNoiseZW.zw * _Time.y + uv1.w;
-    float noiseR = tex2D(_Noise, uvNoise).r;
+    half noiseR = (half)tex2D(_Noise, uvNoise).r;
     float2 uvMask = uv0 * _Mask_ST.xy + _Mask_ST.zw;
-    float maskR = tex2D(_Mask, uvMask).r;
-    float customMul = 1.0 + _UseCustomData * (uv1.z - 1.0);
-    if (noiseR * maskR * customMul - _Cutoff < 0.0) discard;
+    half maskR = (half)tex2D(_Mask, uvMask).r;
+    half customMul = (half)(1.0 + _UseCustomData * (uv1.z - 1.0));
+    if (noiseR * maskR * customMul - (half)_Cutoff < half(0.0)) discard;
 
     float3 viewDir = normalize(_WorldSpaceCameraPos - wpos);
     float ndv = dot(normal, viewDir);
@@ -105,12 +105,13 @@ float4 main(float2 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, float3 normal : TEXC
 
     float3 frontFres = _FrontFacesColor.rgb * (1.0 - fresnel) + _FresnelColor.rgb * _FresnelEmission * fresnel;
     float3 frontCol = lerp(_FrontFacesColor.rgb, frontFres, _UseFresnel);
-    float3 sideCol = lerp(frontCol, _BackFacesColor.rgb, isBack);
+    half3 sideCol = (half3)lerp(frontCol, _BackFacesColor.rgb, isBack);
 
     float2 uvMain = uv0 * _MainTex_ST.xy + _MainTex_ST.zw + _SpeedMainTexUVNoiseZW.xy * _Time.y;
-    float3 mainRgb = tex2D(_MainTex, uvMain).rgb;
+    half3 mainRgb = (half3)tex2D(_MainTex, uvMain).rgb;
 
-    float3 baseOut = mainRgb * sideCol * _Emission * color.rgb * color.a;
-    float3 sepOut = (mainRgb * _FresnelColor.rgb * _SeparateEmission + sideCol) * _Emission * color.rgb * color.a;
-    return float4(lerp(baseOut, sepOut, _SeparateFresnel), 1.0);
+    half3 tint = (half)_Emission * color.rgb * color.a;
+    half3 baseOut = mainRgb * sideCol * tint;
+    half3 sepOut = (mainRgb * (half3)(_FresnelColor.rgb * _SeparateEmission) + sideCol) * tint;
+    return half4(lerp(baseOut, sepOut, (half)_SeparateFresnel), 1.0);
 }

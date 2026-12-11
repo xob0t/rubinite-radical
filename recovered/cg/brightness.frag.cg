@@ -11,9 +11,9 @@ uniform float _Brightness_Fade_1;
 #else
 #define _Brightness_Fade_1 0.5
 #endif
-float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
-    float4 c = tex2D(_MainTex, texcoord);
-    c.rgb += _Brightness_Fade_1;
-    c.a *= _SpriteFade;
+half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, texcoord);
+    c.rgb += (half)_Brightness_Fade_1;
+    c.a *= (half)_SpriteFade;
     return c * color;
 }

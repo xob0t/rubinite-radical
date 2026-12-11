@@ -266,7 +266,7 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), single-tap Mobile LUT in half precision (passes 0/2 routed to Mobile, matching passes 18/20) |
 | `Hidden/X-PostProcessing/RapidVignetteV2` passes 0, 1 | exact translation of X-PostProcessing's ClassicMode and ColorMode vignette (`PlagueRootLevel` opening and corridor/memory scenes), with signed `_RenderViewportScaleFactor` Y-flip for zero-copy direct-to-backbuffer output; PPv2's `Hidden/PostProcessing/Uber` `VIGNETTE` subset comes generically from Radical's built-in Cg registry. On Vita, `RubCompat.PostFx` runs in lightweight vignette-only mode (`Vignette,RapidVignetteV2`, no dithering, `OnRenderImage` disabled on frames/cameras with no active vignette, final pass drawn directly into `dst` with zero temp RT and zero trailing blit), skipping expensive passes (`Bloom`, `ColorGrading`, `Grain`, `LensDistortion`, `EdgeDetectionRoberts`, `ColorReplace`, `Glitch*`); set `RUBINITE_POSTFX=0` to disable |
 
-Thirteen Vita fragment shaders (`water`, `fire`, `sprite-blur`, `second-mask-emission`, `sprite`, `color-only`, `particles-unlit`, `allin1-base`, `allin1-distort`, and the four `amplify-{base,blend,mask,maskblend}-lut` Mobile shaders, with passes 0/2 routed to the Mobile LUTs and the four redundant `amplify-*-lut-std` files removed) use `half` colour/blend arithmetic and SGX543MP4+-friendly tap/ALU counts (`1,105` unique pre-compiled GXP jobs, down from `1,113` on `main`, all verified with `SceShaccCg`, 0 errors).
+Every fragment program that does colour arithmetic does it in `half`, by the rule in Radical's `docs/vita-shaders.md` ("Precision", radical#476): texture results as `(half4)tex2D(...)`, vertex colours as `half4 COLOR0`, and what is computed from them, while texture coordinates, pixel and world distances, `_Time`, procedural noise and the LUT coordinates stay `float` and uniforms are converted where used. The compiler's `fastprecision` option is not a substitute (it also lowers UV, time and world math), and casting a `float4` result through `half4` is dropped by the compiler, so the source itself computes in half. Only the procedural programs whose colour is a uniform times an ALU result (`water-caustic`, `ui-water-caustic`, `dotted-line`, `fire-baked-noise`, `ui-fire`, `saveslot-fire`), the Amplify LUT blend cache (1024x32) and copy, and the two BlendModes discards stay `float`. Earlier, thirteen of them (`water`, `fire`, `sprite-blur`, `second-mask-emission`, `sprite`, `color-only`, `particles-unlit`, `allin1-base`, `allin1-distort`, and the four `amplify-{base,blend,mask,maskblend}-lut` Mobile shaders, with passes 0/2 routed to the Mobile LUTs and the four redundant `amplify-*-lut-std` files removed) had gone half together with SGX543MP4+-friendly tap/ALU counts. On the console see "Half-precision colour" below.
 
 Real PS Vita A-B-B-A (`RADICAL_CG_PROGRAMS` switching between `main` `3278399` and these shaders on the same VPK binary, `radical` `036251a`, `Low` quality, pre-compiled `app0:shader-cache.bin`, 181 steady frames per run):
 - `TutorialSpecialAttackLevel` (full-screen `WaterShader` + campfire `Fire` + `ShadowBlurMaster` + `AllIn1` + `Amplify Color`, A-B-B-A): `work_ms` p50 **`35.42 → 30.48 ms` (`-4.95 ms`, `-14.0%`)**, p95 **`49.76 → 45.06 ms` (`-9.4%`)**, `gpu_wait_ms` p50 **`1.60 → 0.03 ms`**, wall **`47.34 → 42.16 ms` (`21.1 → 23.7 fps`, `+12.3%`)**, 0 errors.
@@ -485,6 +485,34 @@ With the GPU at 14.6 ms the fight is CPU-bound again (`work_ms` p50 16.5). What 
 water `SpriteMask` stencil writes (about 1.8 ms each), and Amplify Color's light mask pass (about 2.8 ms). They show the
 player's and the worm's shadows, the poison hazard, the water region the worm draws in and the level's lighting, so
 they stay; they are plain one- and two-texture full-screen passes, the engine's general full-screen cost.
+
+### Half-precision colour on the real PS Vita (2026-12-11)
+
+The port's programs went half by radical#476's rule (above, "Shaders"); in PlagueRootLevel that covers the
+`ShadowInWater`/`ShadowInPlatform` and `PoisonGround` composites, `2DxFX_Extra_Shaders/Brightness`, `RapidVignetteV2`
+and the `BlendModes` normal/multiply stand-ins (the water `SpriteMask` writes are Radical's built-in `Sprites/Mask`,
+half since radical#476). Radical `b761bf0` + this port, two VPKs with the same eboot (A: `main`'s programs, B: half),
+`--precompile-shaders` (1,116 GXPs each, 0 runtime compiles), `RubFightBench`, `RADICAL_FIXED_DT=50`, sandboxed saves
+cleared, separate processes on one console. GPU ms from an A B B A set with `RADICAL_GPU_PROFILE=gpu`
+(`RADICAL_GPU_PROFILE_WINDOW=600-1200`), fps and frame times from a B A A B set without profiling.
+
+| | PlagueRoot A | PlagueRoot B | EyesTree A | EyesTree B | DarkRuby A | DarkRuby B |
+|---|---:|---:|---:|---:|---:|---:|
+| GPU frame ms p50 | 14.30 / 14.25 | **13.57 / 13.55** | 13.82 / 11.35 | 11.61 / 13.94 | 14.57 / 14.60 | 14.55 / 14.56 |
+| Main Camera scene ms p50 | 10.30 / 10.26 | **9.58 / 9.55** | 9.68 / 7.23 | 7.52 / 9.83 | 11.7 | 11.7 |
+| fps (`RUB_PERF_SEG`) | 56.76 / 56.94 | 56.88 / 56.81 | 57.52 / 57.30 | 57.12 / 57.69 | 54.95 / 54.09 | 54.48 / 54.28 |
+| `work_ms` p50 / p90 | 16.5 / 19.4 | 16.5 / 19.5 | 16.5 / 19.8 | 16.5 / 19.7 | 16.5 / 21.0 | 16.5 / 20.6 |
+| longest frame | 72.4 / 73.1 | 69.6 / 71.5 | 67.3 / 64.8 | 64.2 / 71.6 | 85.2 / 74.2 | 74.1 / 75.2 |
+
+- PlagueRoot's GPU frame drops 0.7 ms, all of it in the main camera. The fight was already paced at 60 Hz
+  (`work_ms` p50 16.5 ms in both), so fps and frame times don't move; the GPU has the 0.7 ms more headroom.
+- EyesTree's profiled window falls on two phases of the fight (one pair of runs around 13.9 ms, the other around
+  11.5); within each phase A and B are level. DarkRuby's main camera is AllIn1, WaterShader and Sprites/Default
+  (already half) plus four ColorGradient quads, and doesn't change.
+- The look: shots at frames 150, 300, 450 and 600 of PlagueRoot (the corridor walk-in, with the vignette), EyesTree
+  and DarkRuby are byte-identical between A and B (EyesTree within 2/255). TitleMenu differs in 0.1% of its pixels by
+  at most 6/255 (the ColorGradient light shafts). Fight frames later on differ between any two runs, A or B, by
+  timing; DarkRuby's dark gradients, stretched, band the same in both (the bands come from Amplify Color's LUT).
 
 ## Vita Render cuts (`ShareGrass`)
 

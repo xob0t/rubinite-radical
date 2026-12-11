@@ -9,6 +9,11 @@
 # the base sprite + gradient for AllIn1SpriteShader effects, a normal blend for BlendModes modes, the source copied
 # for unused Amplify Color tonemapping/linear passes; the Vita log names the program each variant compiles with.
 #
+# Fragment programs do their colour arithmetic in half (texture results as (half4)tex2D(...), vertex colours as
+# half4 COLOR0, and what is computed from them), as Unity's fixed4/half4 sources did on its PS Vita compiler; texture
+# coordinates, pixel and world distances, _Time, noise and the LUT coordinates stay float, and uniforms stay float and
+# are converted where used (Radical docs/vita-shaders.md, "Precision"). Keep new programs to the same rule.
+#
 # program<TAB>shader<TAB>pass<TAB>keywords (- for any variant)<TAB>vertex file<TAB>fragment file
 radical-cg-programs 1
 program	Sprites/SpriteHDR	0	-	sprite.vert.cg	sprite.frag.cg

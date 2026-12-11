@@ -61,9 +61,9 @@ uniform sampler2D _Noise;
 uniform sampler2D _Flow;
 uniform sampler2D _Mask;
 
-float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
+half4 main(half4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
     float2 uvNoise = uv.xy * _Noise_ST.xy + _Noise_ST.zw + _Time.y * _SpeedMainTexUVNoiseZW.zw;
-    float4 noise = tex2D(_Noise, uvNoise);
+    half4 noise = (half4)tex2D(_Noise, uvNoise);
 
     float2 uvFlow = uv.xy * _Flow_ST.xy + _Flow_ST.zw + _Time.y * _DistortionSpeedXYPowerZ.xy;
     float4 flow = tex2D(_Flow, uvFlow);
@@ -73,10 +73,11 @@ float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
 
     float2 uvMain = uv.xy * _MainTex_ST.xy + _MainTex_ST.zw + _Time.y * _SpeedMainTexUVNoiseZW.xy;
     uvMain -= (flow.xy * mask.xy) * _DistortionSpeedXYPowerZ.z;
-    float4 mainCol = tex2D(_MainTex, uvMain);
+    half4 mainCol = (half4)tex2D(_MainTex, uvMain);
 
-    float4 c = noise * mainCol * _Color * color;
-    float3 cg = saturate((mask.rgb - (1.0 - uv.z)) * mask.rgb);
-    c.rgb = lerp(c.rgb, c.rgb * cg, _Usecenterglow);
-    return float4(c.rgb * _Emission, c.a * _Opacity);
+    half4 c = noise * mainCol * (half4)_Color * color;
+    half3 hmask = (half3)mask.rgb;
+    half3 cg = saturate((hmask - (half(1.0) - (half)uv.z)) * hmask);
+    c.rgb = lerp(c.rgb, c.rgb * cg, (half)_Usecenterglow);
+    return half4(c.rgb * (half)_Emission, c.a * (half)_Opacity);
 }

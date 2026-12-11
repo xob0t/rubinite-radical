@@ -31,18 +31,18 @@ uniform float _Enabled;
 #else
 #define _Enabled 0.0
 #endif
-float4 main(float4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
-    float4 c = tex2D(_MainTex, uv.xy);
-    float a = c.a * color.a;
-    float3 rgb = saturate(c.rgb + _IsThisText) * color.rgb;
+half4 main(half4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv.xy);
+    half a = c.a * color.a;
+    half3 rgb = saturate(c.rgb + (half)_IsThisText) * color.rgb;
     if (_Enabled > 0.0) {
         float2 muv = uv.zw;
         float lo = _ClampBorder;
         float hi = 1.0 - _ClampBorder;
         if (_ClampHoriz != 0.0) muv.x = clamp(muv.x, lo, hi);
         if (_ClampVert != 0.0) muv.y = clamp(muv.y, lo, hi);
-        float4 m = tex2D(_AlphaTex, muv);
+        half4 m = (half4)tex2D(_AlphaTex, muv);
         a *= (_UseAlphaChannel != 0.0) ? m.a : m.r;
     }
-    return float4(rgb * a, a);
+    return half4(rgb * a, a);
 }

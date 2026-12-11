@@ -41,15 +41,15 @@ uniform float Roar_Intensity;
 #else
 #define Roar_Intensity 0.022
 #endif
-float4 main(float2 texcoord : TEXCOORD0, float4 color : COLOR0) : COLOR {
+half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float2 d = float2(PosX, PosY) - texcoord;
     float angle = atan2(d.x, d.y);
     float r = sqrt(length(d) * max(Size, 0.0));
     float ph = frac(((r - angle * LineSize * 0.02 - Speed * _Time.x * 2.4) * 100.0) * 0.15915494) * 6.2831853;
     float w = max(sin(ph), 0.0);
     float off = w * w * Roar_Intensity;
-    float4 c = tex2D(_MainTex, texcoord + float2(off, 0.0));
-    c.a *= _SpriteFade;
+    half4 c = (half4)tex2D(_MainTex, texcoord + float2(off, 0.0));
+    c.a *= (half)_SpriteFade;
     c *= color;
-    return float4(c.rgb * c.a, saturate(c.a));
+    return half4(c.rgb * c.a, saturate(c.a));
 }

@@ -41,8 +41,8 @@ float2 tri_wave(float2 x) {
     return f * f * (3.0 - 2.0 * f);
 }
 
-float4 main(float4 uv : TEXCOORD0) : COLOR {
-    float4 c = tex2D(_MainTex, uv.xy);
+half4 main(float4 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv.xy);
     float pa = max(_PixelAmount, 1.0);
     float2 p = (floor(uv.xy * pa) / pa) * _PixelScale * 5.0;
     float2 g = floor(p);
@@ -66,6 +66,6 @@ float4 main(float4 uv : TEXCOORD0) : COLOR {
     }
 
     float rad = length(uv.xy - float2(0.25, 0.85)) * _SphereMaskRadius * 6.283185;
-    float mask = min(max(rad, cellVal * 2.0), 1.0);
-    return float4(c.rgb, c.a * mask);
+    half mask = (half)min(max(rad, cellVal * 2.0), 1.0);
+    return half4(c.rgb, c.a * mask);
 }

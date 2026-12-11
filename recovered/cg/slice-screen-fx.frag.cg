@@ -23,9 +23,9 @@ float3 lin_to_srgb(float3 c) {
     return lerp(lo, hi, step(float3(0.003131, 0.003131, 0.003131), c));
 }
 
-float4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
+half4 main(float4 texcoord : TEXCOORD0, float4 color : TEXCOORD1) : COLOR {
     float2 invS = 1.0 / max(abs(_Scale), float2(1e-4, 1e-4)) * float2(_Scale.x < 0.0 ? -1.0 : 1.0, _Scale.y < 0.0 ? -1.0 : 1.0);
     float2 uv = texcoord.xy * invS + (invS - 1.0) * -0.5 + _Offset;
-    float4 t = tex2D(_MainTex, uv);
-    return float4(lin_to_srgb(_Color.rgb) * t.rgb, t.a);
+    half4 t = (half4)tex2D(_MainTex, uv);
+    return half4((half3)lin_to_srgb(_Color.rgb) * t.rgb, t.a);
 }

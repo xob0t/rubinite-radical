@@ -3,8 +3,8 @@
 uniform sampler2D _Tex;
 uniform sampler2D _MaskTex;
 
-float4 main(float4 uv : TEXCOORD0) : COLOR {
-    float4 m = tex2D(_MaskTex, uv.xy);
-    float4 t = tex2D(_Tex, uv.xy);
-    return float4(t.rgb, (1.0 - m.r) * t.a);
+half4 main(float4 uv : TEXCOORD0) : COLOR {
+    half m = (half)tex2D(_MaskTex, uv.xy).r;
+    half4 t = (half4)tex2D(_Tex, uv.xy);
+    return half4(t.rgb, (half(1.0) - m) * t.a);
 }
