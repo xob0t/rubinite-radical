@@ -24,7 +24,7 @@ in `tools/reference-capture/routes/` that ends the fight; its boss death frame i
 | `EyesTreeLevel` (20) | `EyesTreeCore`, `EyesTreeKernalCore` | Map point, or from `WitchRoom` → `NamelessChurch` or `WitchRoom` | on its own | `eyes-tree-win` (2970) |
 | `MasterLevel` (21) | `MasterCore` | Map point → `MasterMemoryAndExecution` or `DarkRubyLevel` | pad: `bench/MasterLevel.txt` | `master-win` (6513) |
 | `NestlingLevel` (22) | `NestlingCore` (+ 12 `ShellCore`) | Map point → `KingdomDoor` | on its own | `nestling-win` (6540) |
-| `PlagueRootLevel` (23) | `PlagueRootCore` (5 worms) | Map point → `KingdomDoor` | pad: `bench/PlagueRootLevel.txt` | `plague-root-win` (5592) |
+| `PlagueRootLevel` (23) | `PlagueRootCore` (5 worms) | Map point → `KingdomDoor` | pad: `bench/PlagueRootLevel.txt` | `plague-root-win` (6375) |
 | `CultLevel` (24) | `PriestCore` (the level boss; `ApostleCore` mirrors its HP) | Map point → `KingdomDoor` | bench walk-in | `cult-win` (5955) |
 | `GuardianLevel2` (25) | `GuardianCore` (+ `ShieldCore`, `GuardianWeaponCore`) | Map point → `NamelessChurch` | on its own | `guardian2-win` (7146) |
 | `QueenLevel` (26) | `QueenCore`, `KingCore` (+ 2 `KingArmCore`) | Map point → `BloodSea` | pad: `bench/QueenLevel.txt` | `queen-win` (6192) |
