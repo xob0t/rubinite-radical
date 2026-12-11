@@ -356,6 +356,10 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("distort", out dcfg) && dcfg.Distort && dcfg.PartsText == "distort", "Parse distort");
         Assert(VitaLowCuts.TryParsePreset("static-distort", out dcfg) && dcfg.Distort, "Parse static-distort alias");
         Assert(VitaLowCuts.TryParsePreset("glow,ambient", out dcfg) && !dcfg.Distort, "glow,ambient keeps distortion");
+        Assert(VitaLowCuts.TryParsePreset("slice-water", out dcfg) && dcfg.SliceWater && dcfg.PartsText == "slice-water",
+            "Parse slice-water");
+        Assert(VitaLowCuts.TryParsePreset("on", out dcfg) && dcfg.SliceWater && dcfg.Distort, "on has slice-water");
+        Assert(VitaLowCuts.TryParsePreset("glow,ambient", out dcfg) && !dcfg.SliceWater, "glow,ambient keeps slice water");
         const float view = 143f;
         Assert(VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
             "PlagueRootLevel_Underwater", "PlagueRootLevel_Art/PlagueRootLevel_Underwater", 0, false, true),

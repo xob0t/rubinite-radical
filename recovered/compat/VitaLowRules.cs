@@ -10,7 +10,7 @@ namespace RubCompat
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
         public const string FlatLightDefaultScene = "NestlingLevel";
-        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort";
+        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -35,6 +35,7 @@ namespace RubCompat
             public bool AimUi;
             public bool MaskCams;
             public bool Distort;
+            public bool SliceWater;
             public string Light; // game | flat | flat-nestling | off
             public string PartsText;
         }
@@ -157,12 +158,14 @@ namespace RubCompat
                         case "shadows": cfg.MaskCams = true; break;
                         case "distort":
                         case "static-distort": cfg.Distort = true; break;
+                        case "slice-water": cfg.SliceWater = true; break;
                         default: return false;
                     }
                 }
             }
             bool any = cfg.Grass || cfg.Glow || cfg.Ambient || cfg.Particles || cfg.Bursts ||
-                       cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Distort || cfg.Light != "game";
+                       cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Distort || cfg.SliceWater ||
+                       cfg.Light != "game";
             cfg.PartsText = (!any || text == "game" || text == "off") ? "off" : raw;
             return true;
         }

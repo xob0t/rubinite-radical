@@ -569,6 +569,72 @@ camera's (on PC as on the Vita). That scene costs 11.6 ms. Most of it is the wat
 GPU frames in those bursts are 18-20 ms, and they cause most of B's dropped frames (14 of 22 spikes over 33 ms
 are present waits, `tools/spikes.py`).
 
+### The slice screen's water (DarkRubyLevel, 2026-12-11)
+
+The slice screen's second render (above) was the water's caustics. Measured on the second console with
+`RADICAL_GPU_PROFILE=gpu` over the fight (`RubFightBench`, `RADICAL_FIXED_DT=50`, frames 2600-3550), one run per
+variant, each a VPK with `--precompile-shaders` (0 shaders compiled at run time). The first four rows ran on `radical`
+`b33ebcc` + port `549f7a0`, the last two on `radical` `86c9a74` + port `31c98f6`; the fight's state differs between runs:
+
+| Variant (temporary test builds, except the last) | `EnemyRendererCamera` scene (ms) | `Main Camera` scene (ms) | GPU frame on slice frames (ms) |
+|---|---:|---:|---:|
+| as on main | 12.11 | 9.37 | 20.3 |
+| `SliceScreenTexture` at 0.75 of its size (720x408, `RUBINITE_SLICE_RT_SCALE=0.75`) | 7.52 | 9.18 | 15.7 |
+| `SliceScreenTexture` at 0.5 (480x272) | 4.66 | 9.14 | 12.8 |
+| water without caustics everywhere | 6.67 | 7.58 | 14.8 |
+| caustic coordinates from the vertex stage (non-dependent reads, no wave per pixel; static) | 9.62 | 8.64 | 17.8 |
+| **`slice-water`: only the slice screen's water without caustics (this change)** | **7.96** | 9.21 | **16.1** |
+
+- **What it costs.** The pass is fill-bound: a smaller texture cuts it in proportion. Most of its fill is
+  `Shader Graphs/WaterShader` on the water tilemap around the island, and most of that is the caustics: two dependent
+  reads of `CausticTexture`/`CausticTextureHighlights` (stored 512x512 DXT5) and the wave arithmetic, per pixel. Moving
+  the coordinates to the vertex stage takes 2.5 ms off the pass, but a port's vertex program can't read `_Time` or the
+  material's constants (the game's vertex stage doesn't reflect them), so it can't animate them there.
+- **Not mips.** The slice camera (orthographic size 10 against the main camera's 5.5, into a 960x544 texture) draws
+  the caustics at about 1.5:1 to 2:1 and the large background sprite (`Roy_MemoryScene_GrassGround_Separated`, DXT1) at
+  about 1.4:1; the water tile atlas (`Water_Tile`, 24 texels to the unit) is magnified. Radical's GPU bench
+  (`docs/vita-engine.md`, "When a chain pays") measures no cost for DXT without mips up to 3.8:1, so a chain would buy
+  these nothing and cost a third more memory. `RUBINITE_LOW_DUMP_DRAWS` now prints each sprite's texture and texels per
+  target pixel (`minify=`) for the main camera and for the cameras drawing into textures.
+- **Not a smaller texture by default.** During the split the screen shows `SliceScreenTexture` magnified about 1.5
+  times; at 0.75 the pixel art goes soft and at 0.5 blocky. `RUBINITE_SLICE_RT_SCALE` (0.25-1, default 1) stays for
+  A/B runs. One run at 0.875 had a 200 ms frame at a slice, so it isn't a default either.
+- **What this change does.** The water program skips the caustics when both caustic colours' alpha are 0, where they
+  change nothing (an exact no-op, a branch on uniforms). The Low preset's new `slice-water` part (on by default on the
+  Vita, off on PC; `recovered/compat/VitaLowSlice.cs`) sets those alphas to 0 on the scene's `WaterShader` materials
+  while a camera draws into `SliceScreenTexture` (`Camera.onPreRender`) and puts them back after it
+  (`Camera.onPostRender`). The main camera's water keeps its caustics. The caustics are a 4-18% brightening of the grey
+  water, and the split screen shows them for a second: screenshots of `SliceScreenTexture` with and without them look
+  the same. Gameplay is untouched.
+
+Real PS Vita (second console), `radical` `86c9a74` (main, with radical#493) + port `31c98f6` (main, A) and this
+branch (B), one VPK each with `--precompile-shaders` (0 runtime compiles in every run), `RubFightBench` warp,
+`RADICAL_FIXED_DT=50`, sandboxed saves, separate processes, A B B A, window = `RUB_PERF_SEG`:
+
+| | A (main) | B (`slice-water`) |
+|---|---:|---:|
+| wall fps | 58.92 / 59.34 | **59.45 / 59.65** |
+| dropped frames a minute | 59.9 / 36.0 | **28.0 / 16.0** |
+| 1% low (fps, `frame_ms`) | 26.6 / 28.9 | **29.7 / 33.0** |
+| frames over 33 ms | 9 / 4 | 2 / 2 |
+| `work_ms` p99 | 27.30 / 20.84 | 21.49 / 21.56 |
+| slice frames in the window (draws >= 150) | 115 / 61 | 89 / 57 |
+| dropped frames within 2 of a slice frame | 11 / 7 | 5 / 3 |
+| peak CDRAM / LPDDR (MiB), texture spill | 32.2 / 16.7, 0 | 32.2 / 16.7, 0 |
+| kernel free user / CDRAM at exit (MiB) | 119 / 42 | 119 / 42 |
+
+No memory changes: nothing new is allocated. The slices themselves still drop a few frames: the slice frames' GPU
+time is 16.1 ms on average, up to 17.6 ms.
+
+What's left in DarkRubyLevel:
+- **The slice pass is 8 ms.** Beyond the water: the veins (`GroundVain`, AllIn1), the background sprite, the water
+  shadow tilemap and the masks, each 1-1.5 ms in it. Caustics computed in the vertex stage would need an engine hook
+  letting a port's vertex program read the constants the game's fragment stage has (`_Time`, the material's); measured
+  above at 2.5 ms of the slice pass and 0.7 ms of the main camera, here and in every scene with `WaterShader`.
+- **A burst at the fight's start.** For about 15 frames from f2758 the main camera's scene runs 16-18.5 ms, falling
+  back to 13 ms. It isn't the slice; `RADICAL_GPU_PROFILE=gpu-split` doesn't split the main camera's scene, so what it
+  is still needs a per-draw split.
+
 ## Vita Render cuts (`ShareGrass`)
 
 `recovered/passes/VitaRenderCuts.cs` and `recovered/compat/VitaRenderCuts.cs` port `ShareGrass` from `xob0t/rubinite-vita`'s `Render.cs` (MIT, attributed in `THIRD_PARTY_NOTICES`; `RUBINITE_GRASS_SHARE=static` on Vita, `0` on PC):
@@ -623,6 +689,7 @@ Profiled window on game build 26734516 (`RADICAL_PROFILE_WINDOW=400-1000`, `RADI
   - **`ambient` (default on Vita):** stops decorative ambient dust/cloud/light `ParticleSystem`s (`stopAction == None`, non-fire); measured **`-4.46 ms`** in `EyesTreeLevel`.
   - **`light-nestling` (default on Vita):** applies flat darkness LUT (`0.5`) and disables `LightMaskCamera` **only in `NestlingLevel`** (where it saves **`-3.75 ms`** and `-114` draws), while every other scene keeps the game's real lighting (`LightMaskCamera` + `LightingMap` LUT). Leaving `NestlingLevel` (via `OnSceneUnloaded` / `OnSceneLoaded` / `TitleMenu` revert) immediately restores `AmplifyColor_Dark.MaskTexture`, re-enables `LightMaskCamera`, and clears `VitaSwitchCuts.LowForceLightMaskOff`. `RUBINITE_LOW_PRESET` overrides in both directions (`off` or `glow,ambient` disables Nestling flat lighting; `light-flat` / `glow,ambient,light-flat` enables flat lighting globally).
   - **`distort` (default on Vita; `recovered/compat/VitaLowDistort.cs`):** an `AllIn1SpriteShader` sprite with `DISTORT_ON` that covers at least 10% of the main camera's view draws without the distortion: the renderer gets a copy of its material with `DISTORT_ON` off (one copy per material). On the Vita GPU the distortion is a second texture fetch plus a dependent read of the sprite texture for every pixel, and these sprites are full-screen water layers and large overlays. The sprites stop wobbling; nothing else changes. Actors, pooled effects, colliders, UI, telegraph/warning names, masks and sprites only a mask camera draws keep their material; leaving for `TitleMenu` puts the originals back. It touches `PlagueRootLevel` (27: the underwater floor, the submerged platform and its darkening, the 14 dark blurs under platforms, pillar bases and lights), `MasterLevel` and `MasterSceneCamp` (15 each: the blood-sea water and waves, the submerged pillars), `QueenLevel` (10 mist covers), `WitchLevel` (3 mist covers), `EndingSea` (6 sky reflections) and `DarkRubyLevel` (1 mist cover); no other fight scene has such a sprite. The stripped materials select the game's own variants without `DISTORT_ON` (`<none>`, `WAVEUV_ON`), so they run `allin1-base` from the pre-compiled cache. `RUBINITE_LOW_DUMP_DRAWS=<frame>,...` logs what covers the main camera's view on those frames (share of the view, renderer, material, shader, keywords, sorting), to find the next full-screen costs.
+  - **`slice-water` (default on Vita; `recovered/compat/VitaLowSlice.cs`):** while a camera draws into `SliceScreenTexture` (the slice screen's second render of the arena), the scene's `Shader Graphs/WaterShader` materials have their caustic colours' alpha at 0, which the port's water program skips as a no-op; the values are put back after that camera, so the main camera's water keeps its caustics. Measured in "The slice screen's water" above.
   - **Opt-in parts (off by default on Vita and PC; code and switches kept):** `particles` (decorative allowlist only; measured `+1.39 ms` in `BeastLevel`), `shadows`/`masks` (water/platform shadow mask cameras & `PoisonGroundMaskCamera` interval 6; within noise), `light-flat`/`lighting-flat`/`lighting` (global flat LUT; breaks `DarkRuby`/`Witch` lighting), `light-off`, `ui`/`ui-fold` (no win; grades HUD), `aim` (no win; removes FocusAiming spotlight), and `grass` (renderer-only; `#91` `ShareGrass` owns grass on Vita).
   - Actors, attacks, hazards/telegraphs, hit FX, HUD, and `TitleMenu` stay untouched; renderers re-enabled by the game are relinquished rather than re-hidden; zero runner or hooks when off.
 - **`RUBINITE_COSMETIC_OFF=0` (opt-in on Vita and PC):** parks purely cosmetic `EyeMoveController` (11 instances in `EyesTreeLevel`) and `MoveOnWaterFX` (14 instances) scripts on first `Update()` after verifying zero `Collider2D`s under the moved transforms. Kept opt-in because real-console measurements showed no gain over noise (`+0.12 / +0.95 / +0.07 ms`).
