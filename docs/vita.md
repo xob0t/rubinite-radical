@@ -289,14 +289,34 @@ and effects the first time they play, each fight's object pool. On the console e
 frame. Radical loads them during the scene's own load instead (its docs/first-use.md), from `recovered/first-use.txt`,
 which the stager ships as `Data/radical-first-use.txt`.
 
-The list is generated, never edited by hand. `tools/first_use_list.py` runs the fourteen fights' win routes ([fights.md](fights.md)), `story-tutorial`
-and `savemenu-open` (the SaveMenu's first open with the save the story route wrote) on PC, hidden and silent at
-`RADICAL_FIXED_DT=50` with `RADICAL_FIRST_USE_TRACE`, and merges the traces with Radical's `tools/first_use.py`:
+The list is generated, never edited by hand. `tools/first_use_list.py` runs the fourteen fights' win routes ([fights.md](fights.md)), `story-tutorial`,
+`savemenu-open` (the SaveMenu's first open with the save the story route wrote) and the fourteen fights as
+`RubFightBench` starts them (the warp the console's scoreboard measures) on PC, hidden and silent at
+`RADICAL_FIXED_DT=50` with `RADICAL_FIRST_USE_TRACE`, and merges the traces with Radical's `tools/first_use.py`,
+together with traces recorded on the Vita (`--device-traces`):
 
 ```
+# on the console, one bench run per fight with the trace on (run.py game ... --env
+# RADICAL_FIRST_USE_TRACE=ux0:data/radical-game/RUBI00001/first-use-trace.tsv); each run's folder gets the trace
 RADICAL_ROOT=<radical> RUBINITE_FMOD_EVENTS=<events.json> python -I tools/first_use_list.py \
-    --radical <radical.exe> --schemas <radical main checkout>/work/typetrees
+    --radical <radical.exe> --schemas <radical main checkout>/work/typetrees --device-traces <the 14 traces>
 ```
+
+The list names shader variants too (`var` lines, Radical's docs/first-use.md): the Vita reads a variant's part of
+its shader's program blob from the card the first time the variant is drawn, and the scene's shader warm-up only
+makes the variants of the materials loaded by then. The hit-stop's first frame drew `Particles/Standard Surface` pass
+2 (the hit overlay's distortion, which has no Vita Cg program and draws nothing) and the post-process `Uber` with
+`VIGNETTE`: 8–27 ms of reads on that frame in all thirteen fights that had a hit-stop in the bench. The device traces
+carry what only the Vita does: the Low preset's `distort` copies of AllIn1 materials draw `WAVEUV_ON`-only variants
+(PlagueRoot's worms, 33 ms of reads at their creation), and textures the Vita's scene prewarm leaves to their first
+draw for its fast-memory budget.
+
+Audit (2026-12-11, `radical` first-use variants PR + this list, one profiled bench run per fight on the console with
+the trace on, `first_use.py lazy`): the storage reads in the game's frames went from 20–133 a fight (old list) to
+1–19, and the hit-stop's first frame from 80–101 ms of work with 8–27 ms of reads to 16–45 ms with none. What's left:
+the FMOD banks' first open (7 small reads, about 4.5 ms, for each of a fight's banks: `io` rows; the banks aren't
+Unity objects, so the list can't name them), the game's ScriptableObjects (`S`, never loaded ahead:
+their loads run game code), and a few textures the fast-memory budget left to their first draw.
 
 Run it again when the routes, the game's data or what this port changes in the game (passes, compat) change. The same
 routes give the same list. The stager stages it with the data (`--first-use` for another file). It replaces the
@@ -304,7 +324,7 @@ hand-written `RADICAL_PRELOAD_RESOURCES` the pack's `vita.env` had. That one loa
 at TitleMenu's load, which changed the warp routes: an overview's `OnEnable` saw the game's state at another moment.
 The list only reads such objects' bytes ahead.
 
-The list in the repo is from Steam build `27284952`, recorded on Windows (D3D11, hidden window) from the fourteen fights' win routes, `story-tutorial` and `savemenu-open`: 16538 lines, 2823 of them textures (`tex`: 2247 read ahead during the scene's own load, `LP`, and 576 loaded ahead after it, `L`). Record it on a device that draws. The null renderer (a device-less Linux or Colab run) never reads texels, so its traces have no texture lines. The first list for this build was made that way: 13840 lines, all objects. Every texture a fight first drew in play, such as the hit-stop overlay `BreakFrame_Distortion` (20–45 ms on the console, the first frame of each fight's first hit-stop), was then read and decoded on a visible frame. It also listed objects the scene's own load reaches through its texture prewarm, which doesn't run without a device; a device run loads those during the load. Radical's `tools/first_use.py make` now refuses such traces. The engine checks every line against the data.
+The list in the repo is from Steam build `27284952`, recorded on Windows (D3D11, hidden window) from the fourteen fights' win routes, `story-tutorial`, `savemenu-open` and the fourteen benches, merged with one bench run per fight on the console: 20014 lines, 3295 of them textures (2483 `LP`, 812 `L`) and 689 shader variants (`var`). Record it on a device that draws. The null renderer (a device-less Linux or Colab run) never reads texels, so its traces have no texture lines. The first list for this build was made that way: 13840 lines, all objects. Every texture a fight first drew in play, such as the hit-stop overlay `BreakFrame_Distortion` (20–45 ms on the console, the first frame of each fight's first hit-stop), was then read and decoded on a visible frame. It also listed objects the scene's own load reaches through its texture prewarm, which doesn't run without a device; a device run loads those during the load. Radical's `tools/first_use.py make` now refuses such traces. The engine checks every line against the data.
 
 ## Memory
 
