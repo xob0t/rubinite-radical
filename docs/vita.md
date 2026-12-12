@@ -282,7 +282,7 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Shader Graphs/WaterCaustic`, `UI_WaterCaustic` pass 0 | loop-free 2-layer counter-scrolled cellular caustics over `_Color` (SGX543 simplification: replaces Unity's 9-cell Voronoi loop with `min()` of two rotated cell grids, zero loops/trig/`sqrt`, 4096 s time wrap) |
 | `Shader Graphs/WaterReflection` pass 0 | horizontally rippled `_MainTex` reflection over `_MaskTex` / `_WaveTex` (SGX543 simplification: 3-octave periodic pure-ALU value noise instead of Unity's integer-XOR noise) |
 | `Shader Graphs/ShadowInWaterShader`, `PoisonGroundShader`, `FogShader 1` pass 0 | `_Tex` masked by `_MaskTex.r` (`* _Tex.a`, `* _Tex.b`, or `1 - _MaskTex.r`) |
-| `Shader Graphs/Fire`, `Fire_BakedNoise` pass 0 | procedural pixel-art campfire flame (`Fire`: 2-octave periodic pure-ALU value noise, fixed-width SDF mask AA without `ddx`/`ddy`, branchless `lin_to_srgb` gamma hoisted on uniform `_Color`, half-precision output; `Fire_BakedNoise`: `_NoiseTex` lookup) |
+| `Shader Graphs/Fire`, `Fire_BakedNoise` pass 0 | procedural pixel-art campfire flame (`Fire`: 2-octave periodic pure-ALU value noise, fixed-width SDF mask AA without `ddx`/`ddy`, branchless `lin_to_srgb` gamma hoisted on uniform `_Color`, half-precision output; `Fire_BakedNoise`: `_NoiseTex` lookup, hard squared-distance flame and circle masks without `ddx`/`ddy` or `sqrt`, half-precision colour: the Witch's FlameCircle draws ~1,100 of these flames at once, "The Witch's fire" below) |
 | `Shader Graphs/SaveSlot_FrameEffect_NGPlus` pass 0 | NG+ save-slot frame flame with 2-octave periodic pure-ALU value noise, alpha clip at 0.5, optional `UNITY_UI_CLIP_RECT`, and premultiplied UI output |
 | `Shader Graphs/TrailShader` pass 0 | animated noise-dissolved weapon/dash trail (SGX543 simplification: 3-octave periodic pure-ALU value noise replacing integer-XOR noise) |
 | `Shader Graphs/SpriteDissolve` pass 0 | noise-driven dissolve with glowing edge (SGX543 simplification: 3-octave periodic pure-ALU value noise) |
@@ -304,7 +304,7 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), single-tap Mobile LUT in half precision (passes 0/2 routed to Mobile, matching passes 18/20) |
 | `Hidden/X-PostProcessing/RapidVignetteV2` passes 0, 1 | exact translation of X-PostProcessing's ClassicMode and ColorMode vignette (`PlagueRootLevel` opening and corridor/memory scenes), with signed `_RenderViewportScaleFactor` Y-flip for zero-copy direct-to-backbuffer output; PPv2's `Hidden/PostProcessing/Uber` `VIGNETTE` subset comes generically from Radical's built-in Cg registry. On Vita, `RubCompat.PostFx` runs in lightweight vignette-only mode (`Vignette,RapidVignetteV2`, no dithering, `OnRenderImage` disabled on frames/cameras with no active vignette, final pass drawn directly into `dst` with zero temp RT and zero trailing blit), skipping expensive passes (`Bloom`, `ColorGrading`, `Grain`, `LensDistortion`, `EdgeDetectionRoberts`, `ColorReplace`, `Glitch*`); set `RUBINITE_POSTFX=0` to disable |
 
-Every fragment program that does colour arithmetic does it in `half`, by the rule in Radical's `docs/vita-shaders.md` ("Precision", radical#476): texture results as `(half4)tex2D(...)`, vertex colours as `half4 COLOR0`, and what is computed from them, while texture coordinates, pixel and world distances, `_Time`, procedural noise and the LUT coordinates stay `float` and uniforms are converted where used. The compiler's `fastprecision` option is not a substitute (it also lowers UV, time and world math), and casting a `float4` result through `half4` is dropped by the compiler, so the source itself computes in half. Only the procedural programs whose colour is a uniform times an ALU result (`water-caustic`, `ui-water-caustic`, `dotted-line`, `fire-baked-noise`, `ui-fire`, `saveslot-fire`), the Amplify LUT blend cache (1024x32) and copy, and the two BlendModes discards stay `float`. Earlier, thirteen of them (`water`, `fire`, `sprite-blur`, `second-mask-emission`, `sprite`, `color-only`, `particles-unlit`, `allin1-base`, `allin1-distort`, and the four `amplify-{base,blend,mask,maskblend}-lut` Mobile shaders, with passes 0/2 routed to the Mobile LUTs and the four redundant `amplify-*-lut-std` files removed) had gone half together with SGX543MP4+-friendly tap/ALU counts. On the console see "Half-precision colour" below.
+Every fragment program that does colour arithmetic does it in `half`, by the rule in Radical's `docs/vita-shaders.md` ("Precision", radical#476): texture results as `(half4)tex2D(...)`, vertex colours as `half4 COLOR0`, and what is computed from them, while texture coordinates, pixel and world distances, `_Time`, procedural noise and the LUT coordinates stay `float` and uniforms are converted where used. The compiler's `fastprecision` option is not a substitute (it also lowers UV, time and world math), and casting a `float4` result through `half4` is dropped by the compiler, so the source itself computes in half. Only the procedural programs whose colour is a uniform times an ALU result (`water-caustic`, `ui-water-caustic`, `dotted-line`, `ui-fire`, `saveslot-fire`), the Amplify LUT blend cache (1024x32) and copy, and the two BlendModes discards stay `float`. Earlier, thirteen of them (`water`, `fire`, `sprite-blur`, `second-mask-emission`, `sprite`, `color-only`, `particles-unlit`, `allin1-base`, `allin1-distort`, and the four `amplify-{base,blend,mask,maskblend}-lut` Mobile shaders, with passes 0/2 routed to the Mobile LUTs and the four redundant `amplify-*-lut-std` files removed) had gone half together with SGX543MP4+-friendly tap/ALU counts. On the console see "Half-precision colour" below.
 
 Real PS Vita A-B-B-A (`RADICAL_CG_PROGRAMS` switching between `main` `3278399` and these shaders on the same VPK binary, `radical` `036251a`, `Low` quality, pre-compiled `app0:shader-cache.bin`, 181 steady frames per run):
 - `TutorialSpecialAttackLevel` (full-screen `WaterShader` + campfire `Fire` + `ShadowBlurMaster` + `AllIn1` + `Amplify Color`, A-B-B-A): `work_ms` p50 **`35.42 → 30.48 ms` (`-4.95 ms`, `-14.0%`)**, p95 **`49.76 → 45.06 ms` (`-9.4%`)**, `gpu_wait_ms` p50 **`1.60 → 0.03 ms`**, wall **`47.34 → 42.16 ms` (`21.1 → 23.7 fps`, `+12.3%`)**, 0 errors.
@@ -1073,6 +1073,83 @@ come from the tool; the classes that matter):
   through shared prefabs and drawn in few of them.
 
 `Shader Graphs/Fire_BakedNoise` is drawn in the Witch's p2 window now.
+
+### The fire phases: cropped flame quads and baked fire (`radical#579` + this port, 2026-12-12)
+
+Bench #7's four GPU-bound phases (Witch p2, Witch first run p2, Nestling p2, Ghost p2) have one class of cause: flames
+drawn on big, mostly transparent quads with the flame shader graphs. Console GPU profiles
+(`RADICAL_GPU_PROFILE=gpu-split`, Radical's docs/vita-engine.md):
+- **`WitchLevel` p2.** Main Camera's scene took 146.9 ms of GPU at the fire's start. The cause is the Witch's
+  `FlameCircle`: its `FireRippleFX` particles (`GroundFire_BakedNoise`) emit ~1,630 a second for 1.2 s, each a 5-unit
+  billboard, and only ~8% of each quad holds the flame (u 0.43–0.58, v 0.48–1.0). At the ring's widest it draws ~1,100
+  of them at once.
+- **The Switch build's fix is in the data.** `FireRippleFX` (the `FlameCircle` and `FireRipple` prefabs, so the Witch's
+  ring and Nestling's ground fire) carries `SwitchParticleCroppedQuad`, whose mesh `FireRippleFlameQuad` is the
+  billboard cropped to the flame (vertices = UV − 0.5, UVs unchanged). The component's code is compiled out of the PC
+  build.
+- **The rest of the class:** `Shader Graphs/Fire` sprites in all four fights (the Witch's 7–12 `FireStick`s, Nestling's
+  69 `CandleFire`s and its `GroundFire` particles, Ghost's ~56 `FireOnGround`), two octaves of ALU value noise a pixel.
+
+What this port does on the Vita (each its own switch, both on by default on the Vita and off on PC,
+`recovered/compat/VitaSwitchCuts.cs`):
+- **`RUBINITE_CROPPED_QUAD`**: `SwitchParticleCroppedQuad.Awake` (added by the `VitaSwitchCuts` pass) sets its
+  renderer to Mesh mode with the component's own cropped quad. It needs Radical's Mesh render mode (`radical#579`).
+  The flames cover the same pixels, and the transparent rest of each quad isn't shaded.
+- **`RUBINITE_FIRE_BAKED`**: at every scene load, every loaded `Shader Graphs/Fire` material switches in place to its
+  twin `Shader Graphs/Fire_BakedNoise`, with `Resources/FireBakedNoiseTemplate`'s noise texture. That's the same flame
+  mask and bands, with the noise from one texture lookup. In place, so pool clones, material instances made later and
+  the burning debuff's overlay follow. This is the switch the game's Switch build made for its ground flames
+  (`FireBakedNoiseSwitch`), and the one `rubinite-vita` made for all flames (`-rub-fire baked`).
+- **`fire-baked-noise.frag.cg`**: the flame and circle masks are squared-distance tests, without the `length()` /
+  `|ddx|+|ddy|` edge AA. The flame is quantized to `_PixelateAmount` cells a few pixels wide, so its edges were hard
+  already. Colour math is in half precision.
+
+PC check (`RADICAL_FIXED_DT=50`, the D3D11 programs, so it checks the switches, not the Cg): the Witch's black-fire ring
+and flame field, Nestling's candles and ground-fire ring, and Ghost's violet ground fires draw the same with both
+switches on as off, at different moments of each fight (screenshots on the PR). Every flame still reads as a hazard.
+
+#### The real PS Vita, A B B A
+
+One VPK (`radical#579` on `feaea92` + this port, `--precompile-shaders`, 1,116 GXPs; 0 shaders compiled at run time
+in every run). `run.py ab`, one console under its lock, saves sandboxed; the real saves under `ux0:data/radical/`
+hashed the same in the first and last backup of the session. `RADICAL_FIXED_DT=50`, `RADICAL_GAME_BENCH_PHASES=30:5`
+(bench #7's settings), Ghost with its pad script. A: `RADICAL_GAME_CROPPED_QUAD=0 RADICAL_GAME_FIRE_BAKED=0`; B: both
+on (the default). Both A and B run the new `fire-baked-noise` program. Numbers from `tools/bench_phases.py summary`,
+each fight's worst phase, runs 1 and 4 (A) and 2 and 3 (B):
+
+| Fight, phase | fps A | fps B | Dropped / min A | Dropped / min B | `frame_ms` p99 A | p99 B | Longest A (ms) | Longest B (ms) | Verdict B |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `WitchLevel` p2, the fire | 14.07 / 14.57 | **44.27 / 44.89** | 2,752 / 2,722 | 940 / 903 | 383.7 / 434.2 | 66.7 / 50.1 | 400.9 / 483.9 | 151.7 / 81.1 | misses 60 |
+| `Witch_FirstRunLevel` p2, the fire | 16.05 / 6.94 | **45.42 / 44.53** | 2,634 / 3,180 | 872 / 925 | 383.7 / 517.1 | 66.7 / 66.8 | 417.4 / 533.9 | 68.7 / 67.0 | misses 60 |
+| `NestlingLevel` p2, `Final` | 20.48 / 20.37 | **59.92 / 49.84** | 2,368 / 2,374 | 0 / 606 | 250.3 / 250.2 | 19.7 / 44.6 | 267.0 / 266.9 | 26.0 / 57.6 | 60 / misses 60 |
+| `GhostLevel` p2, `Final` | 23.75 / 22.69 | **31.91 / 31.74** | 2,171 / 2,235 | 1,681 / 1,690 | 83.5 / 83.5 | 51.8 / 50.4 | 84.4 / 155.2 | 164.6 / 265.9 | misses 60 |
+
+The other phases didn't change (Witch p1 59.74–59.90, p3 52.7–53.4, p4 55.8–57.1; Nestling p1 59.5–59.6; Ghost p1
+59.7–59.8). Nestling's two B runs differ by whether the ground-fire ring was on screen for long.
+
+Before the four-fight set, two smaller A B B As on `WitchLevel`, real time (no `RADICAL_FIXED_DT`, the bench's 90 s
+window, the boss set to 70% HP so the whole window is the fire):
+- the cropped quad alone (`RADICAL_GAME_CROPPED_QUAD=0/1`): 35.9 / 27.9 → 50.3 / 48.6 fps, p99 250 / 450 → 67 / 66 ms,
+  longest frame 699 / 651 → 98 / 84 ms;
+- the `fire-baked-noise` program alone (two VPKs with the same eboot, cropped quad on): 47.9 / 45.2 → 53.2 / 49.0 fps,
+  p99 67 / 67 → 50 / 53 ms.
+
+Fewer flames (`EllipseParticleCountControl.particleAmont` halved) measured nothing beyond the noise on
+`Witch_FirstRunLevel` (density 1: 37.7 / 43.2 fps, 0.5: 36.8 / 44.6), so it isn't in.
+
+#### What's left in these phases
+
+GPU profiles of the B build over each phase (`gpu-split`, 1,500 frames):
+- **`Witch_FirstRunLevel` p2:** 18.8 ms of GPU a frame on average (Main Camera 10.1, max 50; PostProcess 3.6).
+  The own-work p50 is 13–16 ms. What's left is bursts plus CPU, not the flames.
+- **`GhostLevel` p2:** 38.9 ms a frame (Main Camera 25.2). In a frame mid-phase, Main Camera's 89 draws include 9–11
+  `BlendModes` grab-pass lights (`Grab`, `GrabShared0/1`, `UnifiedGrab`, most of them 1,021-triangle light meshes), and
+  the fires are small (`Fire_BakedNoise`, 2–30 triangles a draw). Own work p50 is 20–21 ms, so the phase is CPU-bound
+  too.
+- **Clear-only scenes** (both fights): a 960x544 RGBA8 target is cleared in a scene that draws nothing in it.
+  `LightMaskCamera` (whose mask itself is 240x136) costs 2.2–2.9 ms each time, plus `CharacterMaskCamera` and
+  `AmplifyColor_Dark`, which is 2.3 ms each. That's up to ~6 ms of GPU a frame in Ghost p2. This is a Radical/engine
+  follow-up.
 
 ### Batched bench #6: all 18 scenes (`radical` `a4586f6` + `rubinite-radical` `cfebfc3` + `#157`, 2026-12-11)
 
