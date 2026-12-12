@@ -18,7 +18,7 @@ Nothing is deployed yet: no Pages site, no release asset.
 | Textures | T2D's atlas repack (`texture-pack-f8`) | Texture substitution pack (`radical-textures/`, Radical's docs/texture-subst.md) | The very code `tools/textures/build_pack.py` runs (`tools/textures/texture_build.py`), in Pyodide |
 | Audio | Unity audio | FMOD banks + the port's events table | `tools/fmod/fmod_rules.py` (pure Python) makes `events.json` from the player's banks |
 | First-use list | none | `recovered/first-use.txt` | In the base (it is in this repo already) |
-| LiveArea | Steam art + in-game bubble | Steam's store images, pinned by SHA-256 (`recovered/livearea.json`) | Fetched from Steam's CDN (it sends `Access-Control-Allow-Origin: *`), checked against the pins, composed by `tools/rubinite_livearea.py` |
+| LiveArea | Steam art + in-game bubble | Steam's store images, pinned by SHA-256 (`recovered/livearea.json`) | The site's own copies (`web/base/store/`), downloaded and checked against the pins when the site is staged (below); composed by `tools/rubinite_livearea.py`. The page never asks Steam |
 | Trophies | 33, `TROPHY.TRP` | none yet | none |
 
 ### The data goes inside the VPK
@@ -70,13 +70,28 @@ numpy's default int").
   from the install by the port's own tools, each the same bytes as the command line's. These tools now write LF on
   every OS (they wrote CRLF on Windows), so the bytes are the same wherever they run.
 
-### Steam updates
+### One Steam build: the newest
 
-Steam updates Rubinite on its own (build 27284952, 2026-12-10, changed the code and all the data). The base is pinned to
-one build: the page checks the install's pinned files first and, on a mismatch, names the first differing file and
-says the builder needs a new release made from the new build. Every later check (each copied file, each texture's
-source, each cut copy) would stop the build too. A new game build needs: `build_pack.py`, `stage_data.py --local`,
-`recovered/build.py ... vpk` and `stage_web.py` on that build, and a new release of the site.
+Decided with the user (2026-12-12): the site supports exactly one Steam build of Rubinite, the newest the game pack
+pins. `recovered/game-pack.json` normally pins just that one (the port keeps no older builds); if it ever lists more,
+the last entry of `game.builds` is the newest, and `stage_web.py` stages only from an install of it. There is no
+per-build selection and no older site kept up: `plan.json`'s build is the only one the page accepts.
+
+The page checks the install's pinned files (`Rubinite.exe`, `UnityPlayer.dll`, `globalgamemanagers`, every managed
+DLL) against that build before anything else. On a mismatch it names the first differing file and tells the player
+to update Rubinite in Steam, or, if their copy is already up to date, that Steam has shipped a newer build than the
+site and to wait for the site to catch up. Every later check (each copied file, each texture's source, each cut
+copy) would stop the build too.
+
+When Steam ships a new build (Steam updates Rubinite on its own; build 27284952, 2026-12-10, changed the code and all
+the data):
+1. Move the port to it, as for any build: the new pins in `recovered/game-pack.json` replace the old ones, and the
+   passes, `readable_allowlist.json` and `first-use.txt` are rechecked on it (the PR that did this for 27284952: #135).
+2. On an install of the new build, run the command-line build and stage the site from it (below): `build_pack.py`,
+   `recovered/build.py ... vpk`, `stage_data.py --local`, `stage_web.py`.
+3. Deploy the new site over the old one. Until then the site still serves the old build, and players who have
+   updated get the "wait for the site to catch up" message; once it is deployed, players still on the old build get
+   the "update Rubinite in Steam" one.
 
 ## Staging the site
 
@@ -92,8 +107,25 @@ RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged work/stage-l
 ```
 
 `plan.json` holds names, sizes and SHA-256s, and the base holds the eboot (the port's dn2cpp build, with the game's
-code compiled in, as T2D's base does), the schema, the shader programs, the first-use list and the port's Python:
-nothing the game ships as a file.
+code compiled in, as T2D's base does), the schema, the shader programs, the first-use list, the port's Python and
+the four Steam store images below: nothing the game ships as a file.
+
+### The store images are the site's
+
+Decided with the user (2026-12-12). `stage_web.py` downloads the LiveArea art's sources, Steam's store images for app 1845250 (`recovered/livearea.json`:
+`capsule_616x353.jpg`, `library_600x900_2x.jpg`, `library_hero.jpg`, `logo_2x.png`), fresh each time it stages, and
+checks each against its SHA-256 pin. They go into the staged site, `web/base/store/<source name>`, listed in
+`base-manifest.json` with their sizes and SHA-256s like every base file; the page checks them against that manifest
+and `builder.py` against the pins again. The page never fetches from Steam: a change on Valve's side can't break a
+player's build. They live only in the staged site under `work/`, never in the repository.
+
+The pins are the deploy's check, done first, before the slow staging and before anything is written:
+- an image whose bytes no longer match its pin stops the staging with `STORE IMAGE CHANGED`, the URL, the new and
+  the pinned SHA-256 (exit status 1); the site already online stays as it was;
+- an image no CDN serves stops it with `STORE IMAGE MISSING` and each URL's error.
+The fix is to look at the new image, update its SHA-256 (and its crop, if the art moved) in `recovered/livearea.json`,
+check the LiveArea art with `tools/rubinite_livearea.py`, and stage again. `--store-images <folder>` takes the images
+from a folder instead (each named by its source or remote name), checked the same way: for staging offline.
 
 ## Measured (Steam build 27284952, 2026-12-12)
 
@@ -149,12 +181,11 @@ node scripts/vita/web_headless.mjs --site work/web-site --out work/web-headless/
   `plan.json` would check their count and sizes, not hashes).
 - **One worker.** The textures run on one Pyodide worker; several workers would divide the time.
 - **Release flow.** T2D publishes its base as a release asset and the Pages deploy fetches it (`base-release.txt`,
-  `stage_web.py --bundle`); this port has no release or deploy yet.
+  `stage_web.py --bundle`); this port has no release or deploy yet. Whatever it becomes, the step that assembles the
+  Pages site runs `stage_web.py`'s store-image check (or stages the store images with it), so a changed image fails
+  the deploy.
 - **Trophies**: none for Rubinite yet.
 
 ## Open questions for the user
 
 - Publishing the eboot: it is the port's code compiled together with the game's (as T2D's site does). Same policy?
-- If Valve changes the store images, the pinned hashes fail and the build stops. Stop (now), or build with the new
-  images and a warning?
-- Keep one site per Steam build (old releases stay up for players who don't update), or only the newest?

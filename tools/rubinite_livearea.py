@@ -235,10 +235,28 @@ def logo_gate(logo, size, scale, blur=GATE_SHADOW_BLUR):
     return livearea.indexed_transparent_png(canvas)
 
 
+class StoreImageError(RuntimeError):
+    """A pinned Steam store image couldn't be had: Steam serves other bytes (`changed`: [(url, sha256)]), or no CDN
+    served a valid image (`failed`: [(url, error)])."""
+
+    def __init__(self, local_name, remote_name, app_id, pinned, changed, failed):
+        self.local_name, self.remote_name, self.app_id, self.pinned = local_name, remote_name, app_id, pinned
+        self.changed, self.failed = list(changed), list(failed)
+        if self.changed:
+            url, got = self.changed[0]
+            why = (f"Steam's store image {remote_name} no longer matches its pin in recovered/livearea.json: {url} has "
+                   f"sha256 {got}, pinned {pinned}")
+        else:
+            why = (f"failed to fetch pinned Steam store image {local_name} ({remote_name} for app {app_id}): "
+                   + "; ".join(f"{url}: {err}" for url, err in self.failed))
+        super().__init__(why)
+
+
 def fetch_sources(config, cache_dir=DEFAULT_STORE_DIR, *, force=False, timeout=20, log=print, opener=None):
     """Downloads and SHA-256-verifies the pinned Steam store images into `cache_dir`.
 
-    Returns `{local_name: Path}` for every source in `config["sources"]`.
+    Returns `{local_name: Path}` for every source in `config["sources"]`. Raises StoreImageError when a source can't be
+    had with its pinned bytes (Steam changed it, or no CDN served it).
     """
     cache = Path(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
@@ -260,7 +278,8 @@ def fetch_sources(config, cache_dir=DEFAULT_STORE_DIR, *, force=False, timeout=2
                 dest.unlink(missing_ok=True)
 
         if data is None:
-            last_err = None
+            changed = []
+            failed = []
             for tmpl in STEAM_CDN_TEMPLATES:
                 url = tmpl.format(app_id=app_id) + remote_name
                 try:
@@ -268,17 +287,15 @@ def fetch_sources(config, cache_dir=DEFAULT_STORE_DIR, *, force=False, timeout=2
                     with url_open(req, timeout=timeout) as resp:
                         fetched = resp.read()
                 except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
-                    last_err = exc
+                    failed.append((url, exc))
                     continue
 
                 digest = hashlib.sha256(fetched).hexdigest()
                 if digest != expected_sha:
-                    last_err = ValueError(
-                        f"{url}: sha256 {digest} != pinned {expected_sha}"
-                    )
+                    changed.append((url, digest))
                     continue
                 if not _is_valid_image_bytes(fetched):
-                    last_err = ValueError(f"{url}: downloaded bytes are not a valid image")
+                    failed.append((url, "the pinned bytes are not a valid image"))
                     continue
 
                 tmp = cache / f".{local_name}.tmp-{secrets.token_hex(6)}"
@@ -294,9 +311,7 @@ def fetch_sources(config, cache_dir=DEFAULT_STORE_DIR, *, force=False, timeout=2
                 break
 
             if data is None:
-                raise RuntimeError(
-                    f"failed to fetch pinned Steam store image {local_name} ({remote_name} for app {app_id}): {last_err}"
-                )
+                raise StoreImageError(local_name, remote_name, app_id, expected_sha, changed, failed)
 
         paths[local_name] = dest
 

@@ -34,6 +34,7 @@ from pathlib import Path
 
 DATA_DIR = "Rubinite_Data"
 PLAN_FORMAT = 1
+STORE_DIR = "store"  # the site's copies of Steam's store images (base/store/<source name>), staged by stage_web.py
 OPTIONAL_HOWS = frozenset({"still"})  # what this builder can't make yet; the VPK goes without it
 
 
@@ -73,43 +74,35 @@ def load_plan(base_dir):
     return plan
 
 
-def inspect(game_dir, game_pack_path, plan_path=None):
-    """Checks the install against the game pack's pinned builds (Rubinite.exe, UnityPlayer.dll, globalgamemanagers and
-    every managed DLL, by SHA-256), as recovered/build.py's verify_build_pins does. {"ok": True, "build": name} or
+def inspect(game_dir, game_pack_path, plan_path):
+    """Checks the install against the one Steam build this site supports: plan.json's, the newest the game pack pins
+    (scripts/vita/stage_web.py). Its pinned files (Rubinite.exe, UnityPlayer.dll, globalgamemanagers and every managed
+    DLL) by SHA-256, as recovered/build.py's verify_build_pins does. {"ok": True, "build": name} or
     {"ok": False, "error": why}: the player sees `error`."""
     game = Path(game_dir)
     gp = json.loads(Path(game_pack_path).read_text(encoding="utf-8"))
-    plan_build = None
-    if plan_path and Path(plan_path).is_file():
-        plan_build = json.loads(Path(plan_path).read_text(encoding="utf-8")).get("build")
-    builds = gp["game"]["builds"]
-    first_mismatch = None
-    for build in builds:
-        expected = dict(build.get("files") or {})
-        expected[gp["game"]["binary"]] = build["binary"]
-        bad = []
-        # The small, telling files first: a Steam update changes Assembly-CSharp.dll and globalgamemanagers.
-        order = sorted(expected, key=lambda rel: (not rel.endswith(("Assembly-CSharp.dll", "globalgamemanagers")), rel))
-        for rel in order:
-            target = game / rel
-            if not target.is_file():
-                bad.append(f"{rel} is missing")
-                break
-            if sha256_file(target) != expected[rel]:
-                bad.append(f"{rel} differs")
-                break
-        if not bad:
-            if plan_build and plan_build != build["name"]:
-                return {"ok": False, "error": f"This site's Vita build was made for {plan_build}, and your copy is "
-                                              f"{build['name']}. Reload the page; if that doesn't help, the site needs "
-                                              "a new release."}
-            return {"ok": True, "build": build["name"]}
-        first_mismatch = first_mismatch or bad[0]
-    names = ", ".join(b["name"] for b in builds)
-    return {"ok": False, "error": (
-        f"This copy of Rubinite isn't the one this builder supports ({names}): {first_mismatch}. Steam updates the "
-        "game on its own; when it does, the builder needs a new release made from the new build. Until then, a "
-        "copy of the supported build is needed.")}
+    site = json.loads(Path(plan_path).read_text(encoding="utf-8")).get("build")
+    build = next((b for b in gp["game"]["builds"] if b["name"] == site), None)
+    if build is None:
+        return {"ok": False, "error": f"This site's files don't agree ({site} isn't in its game pack). Reload the page."}
+    expected = dict(build.get("files") or {})
+    expected[gp["game"]["binary"]] = build["binary"]
+    # The small, telling files first: a Steam update changes Assembly-CSharp.dll and globalgamemanagers.
+    order = sorted(expected, key=lambda rel: (not rel.endswith(("Assembly-CSharp.dll", "globalgamemanagers")), rel))
+    for rel in order:
+        target = game / rel
+        if not target.is_file():
+            why = f"{rel} is missing"
+        elif sha256_file(target) != expected[rel]:
+            why = f"{rel} differs"
+        else:
+            continue
+        return {"ok": False, "error": (
+            f"This builder supports one Steam build of Rubinite, the newest it knows: {site}. Your copy isn't it "
+            f"({why}). If Steam has an update for Rubinite, install it (Steam, Library, Rubinite) and select the "
+            "folder again. If your copy is already up to date, Steam has shipped a newer build than this site; "
+            "wait for the site to catch up.")}
+    return {"ok": True, "build": site}
 
 
 def _texture_records(plan):
@@ -184,11 +177,38 @@ def _write_checked(path, data, entry):
     path.write_bytes(data)
 
 
-def build(game_dir, base_dir, out_dir, log=print, progress=lambda f, t: None, livearea_sources=None,
-          only_textures=None):
+def make_livearea(base_dir, out_dir, log=print):
+    """The LiveArea art into out_dir/sce_sys/..., from Steam's store images as the site ships them
+    (base_dir/store/<source name>: stage_web.py downloaded them and checked them against recovered/livearea.json's pins
+    when it staged the site; checked against the pins again here). Returns its [vpk path, "out", path] entries."""
+    import livearea
+    import rubinite_livearea
+
+    base = Path(base_dir)
+    cfg = rubinite_livearea.load_config(base / "livearea.json")
+    sources = {}
+    for name, (_remote, sha) in cfg["sources"].items():
+        p = base / STORE_DIR / name
+        if not p.is_file():
+            raise Refused(f"the site has no {STORE_DIR}/{name}; reload the page")
+        blob = p.read_bytes()
+        if hashlib.sha256(blob).hexdigest() != sha:
+            raise Refused(f"the site's {STORE_DIR}/{name} isn't the pinned image; reload the page")
+        sources[name] = blob
+    entries = []
+    for name, data in rubinite_livearea.make_livearea_files(sources, cfg, log=log).items():
+        vpk_name = livearea.FLAT_LIVEAREA_MAP[name]
+        dst = Path(out_dir) / vpk_name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+        entries.append([vpk_name, "out", str(dst)])
+    return entries
+
+
+def build(game_dir, base_dir, out_dir, log=print, progress=lambda f, t: None, only_textures=None):
     """Makes everything the VPK needs that isn't the game's own file or the base's: out_dir/data/... (the files
-    plan.json says are made) and out_dir/sce_sys/... (LiveArea art, when `livearea_sources` gives Steam's store images
-    by source name). Returns {"entries": [[vpk path, "game"|"out", path], ...], "summary": {...}}."""
+    plan.json says are made) and out_dir/sce_sys/... (LiveArea art, from the site's copies of Steam's store images in
+    base_dir/store/). Returns {"entries": [[vpk path, "game"|"out", path], ...], "summary": {...}}."""
     import strip_inline
 
     t_start = time.time()
@@ -318,31 +338,11 @@ def build(game_dir, base_dir, out_dir, log=print, progress=lambda f, t: None, li
         log(f"not made yet: {len(skipped)} video still archives ({sum(e['size'] for e in skipped) / 2**20:.1f} MiB); "
             "the tutorial windows keep their timing and show no picture")
 
-    # 5. LiveArea art from Steam's store images (fetched by the page), as recovered/build.py makes it.
-    if livearea_sources is not None:
-        progress(0.97, "LiveArea art")
-        import rubinite_livearea
-
-        cfg = rubinite_livearea.load_config(base / "livearea.json")
-        sources = {}
-        for name, (remote, sha) in cfg["sources"].items():
-            blob = livearea_sources.get(name)
-            if blob is None:
-                raise Refused(f"Steam's store image {remote} couldn't be downloaded")
-            got = hashlib.sha256(blob).hexdigest()
-            if got != sha:
-                raise Refused(f"Steam's store image {remote} changed ({got[:12]}..., pinned {sha[:12]}...): the "
-                              "builder needs an update")
-            sources[name] = blob
-        files = rubinite_livearea.make_livearea_files(sources, cfg, log=log)
-        import livearea
-
-        for name, data in files.items():
-            vpk_name = livearea.FLAT_LIVEAREA_MAP[name]
-            dst = out / vpk_name
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(data)
-            vpk.append([vpk_name, "out", str(dst)])
+    # 5. LiveArea art, as recovered/build.py makes it, from the site's copies of Steam's store images.
+    progress(0.97, "LiveArea art")
+    vpk += make_livearea(base, out, log)
+    summary["livearea_sources"] = sorted(f"{STORE_DIR}/{name}" for name in json.loads(
+        (base / "livearea.json").read_text(encoding="utf-8"))["sources"])
 
     names = [v[0] for v in vpk]
     dup = [n for n, c in collections.Counter(n.lower() for n in names).items() if c > 1]
