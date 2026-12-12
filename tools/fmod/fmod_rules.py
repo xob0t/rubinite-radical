@@ -36,9 +36,16 @@ EXPECTED = {
 KIND = {"single": 0, "multi": 1, "scatterer": 2, "event": 3, "snapshot": 4, "command": 5}
 DYN_KIND = {fb.DSP_COMPRESSOR: 0, fb.DSP_LIMITER: 1}
 DSP_SFX_REVERB = 19
+DSP_GAIN = 7  # FMOD Studio's Gain effect (the fader DSP)
 # Snapshot properties on a bus beyond volume (0) and pitch (1): a send's level (SNAP_SEND + the send's target bus) and a
 # parameter of the bus's SFX reverb (SNAP_REVERB + FMOD's parameter index, 0..12).
 SNAP_REVERB, SNAP_SEND = 1000, 2000
+# FMOD's SFX Reverb on a 5.1 bus (Rubinite's SFX buses and its rooms' returns are 5.1; the events' own returns are
+# stereo) spreads its output over the six channels, and the stereo output's downmix gives 3.1 dB less than the same
+# reverb on a stereo bus (measured with the game's fmodstudio.dll: the DSP's channel format set to 5.1, 3.0-3.4 dB
+# over decays of 0.95-4.3 s). Radical's reverb is a stereo one, matched to FMOD's on a stereo bus.
+SPEAKERS_51, REVERB_51_DB = 6, -3.1
+REVERB_WET = 2 + 11  # the wet level's place in a reverb's [order, bypass, 13 parameters]
 PROP_USED = (fb.PROP_VOLUME, fb.PROP_PITCH, fb.PROP_INTENSITY, fb.PROP_FADE)
 PAN_PARAMS = {fb.DSP_PAN: (11, 12, 13, 23), fb.DSP_OBJECTPAN: (1, 2, 3, 10)}
 
@@ -68,6 +75,7 @@ class Builder:
         self.banks = [b.name for b in project.banks]
         self.notes = Counter()
         self._snapshot_cache = {}
+        self._event_buses = None
         self.sidechain_sources = {}
         for bus_guid, bus in project.buses.items():
             for effect_guid in bus.effects:
@@ -180,6 +188,55 @@ class Builder:
             found.append(entry)
         return found
 
+    def event_owned(self, guid):
+        """Whether a bus is one of an event's own (its master, input or a track), not the mixer's."""
+        if self._event_buses is None:
+            self._event_buses = {g for e in self.p.events.values() for g in (e.master_bus, e.input_bus, *e.tracks)}
+        return guid in self._event_buses
+
+    def bus_gains(self, guid):
+        """(total dB, [(effect index, dB)]) of an event bus's Gain effects (FMOD's fader DSP), bypassed ones left out."""
+        bus = self.p.buses.get(guid)
+        found = []
+        for idx, effect_guid in enumerate(bus.effects if bus else []):
+            effect = self.p.effects.get(effect_guid)
+            if effect and effect.kind == "dsp" and effect.dsp == DSP_GAIN and not effect.bypass and effect.params:
+                if isinstance(effect.params[0], (int, float)):
+                    found.append((idx, float(effect.params[0])))
+        return sum(g for _, g in found), found
+
+    def bus_sends(self, guid, fader_counts: bool):
+        """An event bus's sends to mixer buses: (effect index, target bus, level dB, dB after the send on this bus).
+
+        The dB after the send is the bus's Gain effects after it, and its fader when the send comes before the fader
+        (and the fader is in the placement's level: not when automation sets it)."""
+        bus = self.p.buses.get(guid)
+        if bus is None:
+            return []
+        _, gains = self.bus_gains(guid)
+        found = []
+        for idx, effect_guid in enumerate(bus.effects):
+            effect = self.p.effects.get(effect_guid)
+            if not effect or effect.kind != "send":
+                continue
+            if effect.bypass or effect.send_to not in self.p.buses:
+                self.notes["event send left out (no target bus, or bypassed)"] += 1
+                continue
+            if self.event_owned(self.p.buses[effect.send_to].parent):
+                # A return track inside the event (7 events, EyesTree's mostly): not a mixer bus to share.
+                self.notes["event send to the event's own return track left out"] += 1
+                continue
+            after = sum(g for i, g in gains if i > idx)
+            if idx < bus.prefader and fader_counts:
+                after += bus.volume
+            found.append((idx, effect.send_to, float(effect.level), after))
+        return found
+
+    def reverb_offset(self, bus_guid):
+        """dB to add to the wet level of an SFX reverb on this bus (see REVERB_51_DB)."""
+        bus = self.p.buses.get(bus_guid)
+        return REVERB_51_DB if bus is not None and bus.channels == SPEAKERS_51 else 0.0
+
     def mixer_bus(self, guid):
         if guid in self.bus_index:
             return self.bus_index[guid]
@@ -191,7 +248,8 @@ class Builder:
             if effect and effect.kind == "dsp" and effect.dsp == DSP_SFX_REVERB and len(effect.params) >= 13:
                 # [order, bypass, FMOD's 13 SFX reverb parameters in their order]
                 reverbs += [float(idx), 1.0 if effect.bypass else 0.0, *(float(v) for v in effect.params[:13])]
-            elif effect and effect.kind == "dsp" and effect.dsp not in (fb.DSP_PAN, fb.DSP_OBJECTPAN, 7, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
+                reverbs[-15 + REVERB_WET] += self.reverb_offset(guid)
+            elif effect and effect.kind == "dsp" and effect.dsp not in (fb.DSP_PAN, fb.DSP_OBJECTPAN, DSP_GAIN, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
                 self.notes[f"mixer effect left out: {fb.DSP_NAMES.get(effect.dsp, effect.dsp)}"] += 1
             elif effect and effect.kind == "send":
                 if effect.send_to in self.p.buses and not effect.bypass:
@@ -418,19 +476,24 @@ class Builder:
             bus = p.buses.get(bus_guid)
             for effect_guid in bus.effects if bus else []:
                 effect = p.effects.get(effect_guid)
-                if effect and effect.kind == "dsp" and effect.dsp not in (*PAN_PARAMS, 7, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
+                if effect and effect.kind == "dsp" and effect.dsp not in (*PAN_PARAMS, DSP_GAIN, fb.DSP_COMPRESSOR, fb.DSP_LIMITER):
                     self.notes[f"event effect left out: {fb.DSP_NAMES.get(effect.dsp, effect.dsp)}"] += 1
-                elif effect and effect.kind == "send":
-                    self.notes["event send left out"] += 1
             self.note_unread_modulators(bus_guid)
 
         event_dynamics = self.dynamics_for_bus(e.master_bus)
+        # Per-track buses an instance plays a placement through: a track's compressors or limiters, and the sends on
+        # the placement's tracks (keyed by both, so placements that share them share the bus).
         track_dynamics, track_dyn_index = [], {}
-        for tg in e.tracks:
-            td = self.dynamics_for_bus(tg)
-            if td:
-                track_dyn_index[tg] = len(track_dynamics)
-                track_dynamics.append({"dynamics": td})
+
+        def track_bus(dyn_track, sends):
+            key = (dyn_track, tuple(sends))
+            if key not in track_dyn_index:
+                track_dyn_index[key] = len(track_dynamics)
+                track_dynamics.append({
+                    "dynamics": self.dynamics_for_bus(dyn_track) if dyn_track is not None else [],
+                    "sends": list(sends),
+                })
+            return track_dyn_index[key]
 
         attack, release = self.envelope(e.master_bus)
         ctrl_sources = [(c, -1) for c in (timeline.controllers if timeline else [])]
@@ -468,6 +531,7 @@ class Builder:
                 continue
             tracks = self.chain(inst.bus, e.master_bus)
             track_db = sum(p.buses[t].volume for t in tracks if t not in automated_vol_targets)
+            track_db += sum(self.bus_gains(t)[0] for t in tracks)
             if inst_guid in automated_vol_targets:
                 track_db -= inst.volume
             if (
@@ -477,7 +541,18 @@ class Builder:
             ):
                 self.notes["instrument on a muted track left out"] += 1
                 continue
-            track_dyn = next((track_dyn_index[t] for t in tracks if t in track_dyn_index), -1)
+            dyn_track = next((t for t in tracks if self.dynamics_for_bus(t)), None)
+            # The tracks' sends, each as [target mixer bus, level dB relative to the placement's own level]: the
+            # placement's level (its tracks' faders and Gain effects) less what comes after the send on its way out.
+            sends = []
+            for k, t in enumerate(tracks):
+                for _, target, level_db, after_db in self.bus_sends(t, t not in automated_vol_targets):
+                    after_db += sum(
+                        (p.buses[u].volume if u not in automated_vol_targets else 0.0) + self.bus_gains(u)[0]
+                        for u in tracks[k + 1:]
+                    )
+                    sends += [self.mixer_bus(target), level_db - after_db]
+            track_dyn = track_bus(dyn_track, sends) if dyn_track is not None or sends else -1
             cparams, lows, highs, _ = self.conditions(inst.trigger, slots)
             placements.append({
                 "instrument": self.instrument(inst_guid),
@@ -571,10 +646,16 @@ class Builder:
 
         master_vol = 0.0 if e.master_bus in automated_vol_targets else (master.volume if master else 0.0)
         input_vol = 0.0 if e.input_bus in automated_vol_targets else (input_bus.volume if input_bus else 0.0)
+        master_gain, _ = self.bus_gains(e.master_bus)
+        # The master track's sends, relative to the instance's level (master and input faders, the master's Gain
+        # effects): less what comes after the send.
+        master_sends = []
+        for _, target, level_db, after_db in self.bus_sends(e.master_bus, e.master_bus not in automated_vol_targets):
+            master_sends += [self.mixer_bus(target), level_db - after_db - input_vol]
         return {
             "banks": [self.banks.index(b) for b in e.banks],
             "bus": self.mixer_bus(p.buses[e.input_bus].parent) if input_bus and input_bus.parent in p.buses else -1,
-            "volume": master_vol + input_vol,
+            "volume": master_vol + input_vol + master_gain,
             "pitch": master.pitch if master else 0.0,
             "volumeRandom": self.randomness(e.master_bus, fb.PROP_VOLUME),
             "pitchRandom": self.randomness(e.master_bus, fb.PROP_PITCH),
@@ -597,6 +678,7 @@ class Builder:
             "tempos": tempos,
             "automation": automation,
             "dynamics": event_dynamics,
+            "sends": master_sends,
             "trackDynamics": track_dynamics,
         }
 
@@ -620,7 +702,7 @@ class Builder:
             elif effect and owner and effect.kind == "dsp" and effect.dsp == DSP_SFX_REVERB and 0 <= prop - fb.PROP_EFFECT < 13:
                 buses.append(self.mixer_bus(owner))
                 props.append(SNAP_REVERB + prop - fb.PROP_EFFECT)
-                values.append(value)
+                values.append(value + (self.reverb_offset(owner) if prop - fb.PROP_EFFECT == 11 else 0.0))
             else:
                 self.notes["snapshot entry on another effect left out"] += 1
         index = len(self.snapshots)

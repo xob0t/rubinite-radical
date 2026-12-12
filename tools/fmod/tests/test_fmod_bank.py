@@ -146,6 +146,30 @@ class FmodBankExporterTest(unittest.TestCase):
             self.assertEqual(slash["trackDynamics"][0]["dynamics"][0]["kind"], 1)
             self.assertAlmostEqual(slash["trackDynamics"][0]["dynamics"][0]["ceiling"], -11.0, places=3)
             self.assertEqual([pl["trackDynamics"] for pl in slash["placements"]], [-1, -1, 0])
+            # The critical strike (VitalStrike): its tracks' Gain effects are in their placements' levels, and their
+            # sends go to the mixer's returns at their level relative to the placement's (the send comes before the
+            # Gain: a track at +10 dB with Gain -3.5 dB plays at +6.5 dB and sends at +3.5 dB above that).
+            vital = by_path["event:/2D/SoundEvents/Ruby/Attack/VitalStrike"]
+            self.assertEqual(vital["sends"], [])
+            vital_sends = {}
+            for pl in vital["placements"]:
+                td = vital["trackDynamics"][pl["trackDynamics"]] if pl["trackDynamics"] >= 0 else {"sends": []}
+                for k in range(0, len(td["sends"]), 2):
+                    vital_sends[parsed["buses"][int(td["sends"][k])]["path"].rsplit("/", 1)[1]] = (
+                        pl["volume"], td["sends"][k + 1])
+            self.assertEqual(vital_sends, {
+                "reverb_VitalStrike_Audio1Return": (6.5, 3.5),
+                "reverb_VitalStrike_Audio2Return": (2.5, 3.0),
+                "reverb_VitalStrike_Audio4Return": (-8.5, -5.5),
+                "reverb_VitalStrike_Audio5Return": (-9.5, 6.5),
+                "reverb_VitalStrike_Audio8Return": (-7.5, 3.0),
+            })
+            a1 = bus_by_path["bus:/SFX/SFX_ExceptUI/GamePlay/SkillHit/reverb_VitalStrike_Audio1Return"][1]
+            self.assertEqual(a1["parent"], sc_skill_idx)
+            self.assertAlmostEqual(a1["reverbs"][2], 4500.0, places=3)
+            # Every event send is exported, none left out.
+            self.assertEqual([k for k in notes if "send" in k], ["event send to the event's own return track left out"])
+            self.assertFalse(any("fader" in k for k in notes))
             pb_bypass = by_path["event:/2D/SoundEvents/Enemy/PlagueBird/PlagueBird_Item_PustuleBomb"]
             self.assertTrue(pb_bypass["dynamics"][0]["bypass"])
             pb_active = by_path["event:/2D/SoundEvents/Enemy/PlagueBird/PlagueBird_Item_PustuleBomb_1"]
@@ -354,7 +378,7 @@ static class FmodJsonTest
         Assert(busDyn == 4, "busDyn=" + busDyn);
         Assert(scSenders == 2, "scSenders=" + scSenders);
         Assert(evDyn == 11, "evDyn=" + evDyn);
-        Assert(trDyn == 6, "trDyn=" + trDyn);
+        Assert(trDyn == 5, "trDyn=" + trDyn);  // GP_Puppet_Attack_Bow's limited track plays nothing
         Console.WriteLine("FMOD_JSON_OK");
         return 0;
     }
