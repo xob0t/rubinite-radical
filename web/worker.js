@@ -3,7 +3,7 @@
 // tools/web-builder/worker_helpers.js (staged beside this file).
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { PACKAGES, fetchStoreArt, installBase, installPython, runBuild } from './pyrun.js';
+import { PACKAGES, installBase, installPython, runBuild } from './pyrun.js';
 
 const HINT = 'Stage the site with python -I scripts/vita/stage_web.py.';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -58,11 +58,8 @@ bindWorkerApi({
     if (!verified) throw new Error('Select and check the game folder first.');
     const py = await python();
     const log = (text) => self.postMessage({ event: 'line', text });
-    const livearea = JSON.parse(new TextDecoder().decode(py.FS.readFile('/base/livearea.json')));
-    const storeArt = await fetchStoreArt(livearea, fetch, log);
     const res = runBuild(py, {
       gameDir: '/game',
-      storeArt,
       log,
       progress: (fraction, text) => self.postMessage({ event: 'step', fraction, text }),
     });

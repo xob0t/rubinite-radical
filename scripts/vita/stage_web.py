@@ -4,6 +4,7 @@
     RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged <folder holding Rubinite_Data>
         [--vpk work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk] [--texture-pack work/textures/pack]
         [--schemas <radical>/work/typetrees] [--game <Rubinite>] [--out work/web-site] [--allow-stale-radical]
+        [--store-images <folder>]
 
 The inputs are the command-line build's own outputs for one Steam build, made from this PC's install:
 - the VPK of `recovered/build.py --arch armv7 ... vpk`: Radical's tools/web-builder/export_base.py checks its whole
@@ -18,6 +19,13 @@ Nothing the game ships goes into the site: plan.json holds names, sizes and hash
 port's code compiled with the game's, as T2D's site does), the schema, Radical's and the port's shader programs,
 recovered/first-use.txt (in this repo already) and the port's Python. The web page makes the rest from the player's
 own install.
+
+The site supports one Steam build: the newest the game pack pins (the last entry of game.builds), and the install
+must be that build. The LiveArea art's sources, Steam's store images (recovered/livearea.json), are downloaded here,
+once per staging, checked against their SHA-256 pins and shipped in the site (web/base/store/); the page reads only
+those copies. A store image that no longer matches its pin stops the staging before anything is written: the deploy
+fails, never the player's build. --store-images <folder> takes them from a folder instead of Steam's CDN (each
+file named by its source or its remote name), checked the same way.
 
 --allow-stale-radical exports a VPK built from other Radical sources than the checkout's (a test of the site; a
 published base must come from a VPK of the current sources). --serve PORT serves the site on 127.0.0.1 afterwards.
@@ -44,6 +52,9 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import locate  # noqa: E402
 
+sys.path.insert(0, str(REPO / "tools"))
+import rubinite_livearea  # noqa: E402
+
 DEFAULT_OUT = REPO / "work" / "web-site"
 SCHEMAS = ("6000.3.23f1",)
 PLAN_FORMAT = 1
@@ -69,6 +80,7 @@ RADICAL_PY = {
     "livearea.py": "tools/web-builder/livearea.py",
 }
 RADICAL_JS = ("zip_stream.js", "worker_helpers.js")
+STORE_DIR = "store"  # web/base/store/<source name>: Steam's store images, checked against recovered/livearea.json
 WEB_FILES = ("index.html", "app.js", "worker.js", "style.css", "pyrun.js", "vpk.js")
 # UnityPy's reader, pure Python (no UnityPyBoost), and what it imports that Pyodide doesn't ship.
 PY_PACKAGES = ("UnityPy", "tpk_ar")
@@ -90,6 +102,69 @@ def git_version():
     r = subprocess.run(["git", "-C", str(REPO), "describe", "--tags", "--always", "--dirty"], capture_output=True,
                        text=True, check=False)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "dev"
+
+
+class StoreImagesChanged(SystemExit):
+    pass
+
+
+def store_images(livearea_json, from_dir=None, cache_dir=None, opener=None, log=print):
+    """{source name: bytes} of the LiveArea art's sources (recovered/livearea.json), each checked against its pin.
+
+    From Steam's CDN (a fresh download each time, into cache_dir) or, with from_dir, from a folder holding each image
+    under its source or remote name. A missing image or one that doesn't match its pin raises StoreImagesChanged, a
+    SystemExit whose message says what to do."""
+    cfg = rubinite_livearea.load_config(livearea_json)
+    fix = ("Nothing was staged or deployed; the site already online is unchanged. Look at the new image, update its "
+           "SHA-256 in recovered/livearea.json (and its crop there, if the art moved), check the LiveArea art "
+           "(tools/rubinite_livearea.py) and stage again.")
+    out = {}
+    if from_dir is not None:
+        folder = Path(from_dir)
+        for name, (remote, pinned) in cfg["sources"].items():
+            path = next((folder / n for n in (name, remote) if (folder / n).is_file()), None)
+            if path is None:
+                raise StoreImagesChanged(f"STORE IMAGE MISSING: {folder} has no {name} (Steam's {remote}). {fix}")
+            data = path.read_bytes()
+            got = sha256_bytes(data)
+            if got != pinned:
+                raise StoreImagesChanged(f"STORE IMAGE CHANGED: {path} has SHA-256 {got}, recovered/livearea.json pins "
+                                         f"{pinned} for Steam's {remote}. {fix}")
+            out[name] = data
+        return out
+    if cache_dir is None:
+        raise ValueError("store_images needs cache_dir to download into")
+    try:
+        paths = rubinite_livearea.fetch_sources(cfg, cache_dir, force=True, log=log, opener=opener)
+    except rubinite_livearea.StoreImageError as e:
+        if e.changed:
+            url, got = e.changed[0]
+            raise StoreImagesChanged(f"STORE IMAGE CHANGED: Steam's {e.remote_name} ({url}) has SHA-256 {got}, "
+                                     f"recovered/livearea.json pins {e.pinned}. {fix}") from None
+        raise StoreImagesChanged(f"STORE IMAGE MISSING: no Steam CDN served {e.remote_name} for app {e.app_id} ("
+                                 + "; ".join(f"{url}: {err}" for url, err in e.failed)
+                                 + "). Nothing was staged or deployed; the site already online is unchanged. Try "
+                                 "again later, or check the store page if Steam renamed the image.") from None
+    for name, path in paths.items():
+        out[name] = Path(path).read_bytes()
+        if sha256_bytes(out[name]) != cfg["sources"][name][1]:  # fetch_sources checked it; a guard for the deploy
+            raise StoreImagesChanged(f"STORE IMAGE CHANGED: {path} isn't the pinned {name}. {fix}")
+    return out
+
+
+def site_build(install, manifest=None):
+    """The one Steam build the site supports: the newest the game pack pins (the last entry of game.builds). The
+    install must be that build; returns its name."""
+    mod = port_build()
+    manifest = mod.load_manifest() if manifest is None else manifest
+    newest = manifest["game"]["builds"][-1]
+    only = dict(manifest, game=dict(manifest["game"], builds=[newest]))
+    try:
+        name, _ = mod.verify_build_pins(install, only)
+    except ValueError as e:
+        raise SystemExit(f"the site is staged from the newest build the game pack pins, {newest['name']}, and {install} "
+                         f"isn't it (update Rubinite in Steam, or move the pack to the installed build first):\n{e}")
+    return name
 
 
 def port_build():
@@ -223,8 +298,8 @@ def stage_site(a):
     import subst
 
     game = Path(a.game) if a.game else locate.default_game()
-    build_name, _ = port_build().verify_build_pins(game)
-    print(f"build identity: {build_name} ({game})", flush=True)
+    build_name = site_build(game)
+    print(f"build identity: {build_name} ({game}), the newest the game pack pins", flush=True)
     vpk = Path(a.vpk)
     staged = Path(a.staged)
     if (staged / "Rubinite_Data").is_dir():
@@ -238,9 +313,14 @@ def stage_site(a):
     if p is not None:
         env["RUBINITE_PORT"] = str(p)
 
-    tmp_videos = REPO / "work" / "web-stage-tmp" / "video"
-    if tmp_videos.exists():
-        shutil.rmtree(tmp_videos)
+    stage_tmp = REPO / "work" / "web-stage-tmp"
+    if stage_tmp.exists():
+        shutil.rmtree(stage_tmp)
+    # First, before the slow part and before anything is written to the site: a store image that changed stops here.
+    art = store_images(REPO / "recovered" / "livearea.json", from_dir=a.store_images, cache_dir=stage_tmp / "store")
+    print(f"store images: {len(art)} checked against recovered/livearea.json "
+          f"({'from ' + str(a.store_images) if a.store_images else 'downloaded from Steam'})", flush=True)
+    tmp_videos = stage_tmp / "video"
     videos = videos_table_without_stills(game, tmp_videos)
     plan = make_plan(staged, game, pack_dir, build_name, subst, videos)
     bundle, versions = python_bundle()
@@ -278,6 +358,8 @@ def stage_site(a):
         record("first-use.txt", (REPO / "recovered" / "first-use.txt").read_bytes())
         record("livearea.json", (REPO / "recovered" / "livearea.json").read_bytes())
         record("game-pack.json", (REPO / "recovered" / "game-pack.json").read_bytes())
+        for name, data in sorted(art.items()):
+            record(f"{STORE_DIR}/{name}", data)
         manifest["web"] = {"version": version, "python": versions, "stale_radical": bool(a.allow_stale_radical)}
         (base / "base-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (tmp / "index.html").write_text('<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n',
@@ -328,6 +410,9 @@ def main(argv=None):
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--allow-stale-radical", action="store_true",
                     help="export a VPK built from other Radical sources (a test site only)")
+    ap.add_argument("--store-images", metavar="FOLDER",
+                    help="Steam's store images from this folder (by source or remote name) instead of Steam's CDN; "
+                         "checked against recovered/livearea.json all the same")
     ap.add_argument("--serve", type=int, metavar="PORT")
     a = ap.parse_args(argv)
     site = stage_site(a)

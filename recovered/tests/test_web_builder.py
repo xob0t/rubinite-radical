@@ -131,22 +131,245 @@ class Inspect(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def plan(self, build="Steam build 1"):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"build": build}), encoding="utf-8")
+        return plan
+
     def test_the_pinned_build(self):
-        self.assertEqual(self.builder.inspect(self.root, self.pack), {"ok": True, "build": "Steam build 1"})
+        self.assertEqual(self.builder.inspect(self.root, self.pack, self.plan()), {"ok": True, "build": "Steam build 1"})
 
     def test_a_steam_update_is_explained(self):
         (self.root / "Rubinite_Data" / "Managed" / "Assembly-CSharp.dll").write_bytes(b"updated")
-        v = self.builder.inspect(self.root, self.pack)
+        v = self.builder.inspect(self.root, self.pack, self.plan())
         self.assertFalse(v["ok"])
         self.assertIn("Assembly-CSharp.dll differs", v["error"])
-        self.assertIn("Steam updates the game", v["error"])
+        self.assertIn("one Steam build", v["error"])
+        self.assertIn("install it", v["error"])
+        self.assertIn("wait for the site to catch up", v["error"])
 
-    def test_a_plan_for_another_build(self):
-        plan = self.root / "plan.json"
-        plan.write_text(json.dumps({"build": "Steam build 2"}), encoding="utf-8")
-        v = self.builder.inspect(self.root, self.pack, plan)
+    def test_only_the_sites_build(self):
+        # Another build the pack pins (an older one) isn't accepted: the site supports plan.json's build alone.
+        gp = json.loads(self.pack.read_text(encoding="utf-8"))
+        newer = dict(gp["game"]["builds"][0], name="Steam build 2", binary="0" * 64)
+        gp["game"]["builds"].append(newer)
+        self.pack.write_text(json.dumps(gp), encoding="utf-8")
+        v = self.builder.inspect(self.root, self.pack, self.plan("Steam build 2"))
         self.assertFalse(v["ok"])
         self.assertIn("Steam build 2", v["error"])
+        self.assertIn("Rubinite.exe differs", v["error"])
+
+    def test_a_plan_for_another_build(self):
+        v = self.builder.inspect(self.root, self.pack, self.plan("Steam build 9"))
+        self.assertFalse(v["ok"])
+        self.assertIn("Steam build 9", v["error"])
+
+
+def _stage_web():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rubinite_stage_web", REPO / "scripts" / "vita" / "stage_web.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _Response:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self):
+        return self.data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class StoreImagesAtDeploy(unittest.TestCase):
+    """stage_web.py's store-image check: the pins in recovered/livearea.json are the deploy's check (synthetic images,
+    no network)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stage_web = _stage_web()
+
+    def setUp(self):
+        import io
+
+        from PIL import Image
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        cfg = json.loads((REPO / "recovered" / "livearea.json").read_text(encoding="utf-8"))
+        self.images = {}
+        self.remote = {}
+        for i, (name, (remote, _sha)) in enumerate(sorted(cfg["sources"].items())):
+            buf = io.BytesIO()
+            Image.new("RGB", (8, 8), (40 * i, 90, 200)).save(buf, format="PNG")
+            self.images[name] = buf.getvalue()
+            self.remote[remote] = buf.getvalue()
+            cfg["sources"][name] = [remote, hashlib.sha256(buf.getvalue()).hexdigest()]
+        self.cfg = self.root / "livearea.json"
+        self.cfg.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def folder(self, images):
+        d = self.root / "art"
+        d.mkdir(exist_ok=True)
+        for name, data in images.items():
+            (d / name).write_bytes(data)
+        return d
+
+    def opener(self, serve):
+        def open_(req, timeout=20):
+            data = serve(req.full_url)
+            if data is None:
+                raise OSError("HTTP 404")
+            return _Response(data)
+        return open_
+
+    def test_match(self):
+        self.assertEqual(self.stage_web.store_images(self.cfg, from_dir=self.folder(self.images)), self.images)
+        got = self.stage_web.store_images(self.cfg, cache_dir=self.root / "dl", log=None,
+                                          opener=self.opener(lambda url: self.remote[url.rsplit("/", 1)[1]]))
+        self.assertEqual(got, self.images)
+
+    def test_mismatch_fails_the_deploy(self):
+        name = sorted(self.images)[0]
+        changed = dict(self.images, **{name: self.images[name] + b"valve"})
+        with self.assertRaises(self.stage_web.StoreImagesChanged) as cm:
+            self.stage_web.store_images(self.cfg, from_dir=self.folder(changed))
+        self.assertIn("STORE IMAGE CHANGED", str(cm.exception))
+        self.assertIn(hashlib.sha256(changed[name]).hexdigest(), str(cm.exception))
+        self.assertIn("recovered/livearea.json", str(cm.exception))
+        self.assertNotEqual(cm.exception.code, 0)
+
+        # From Steam's CDN: every CDN serves the changed image.
+        remote = next(r for r, d in self.remote.items() if d == self.images[name])
+        serve = lambda url: (self.remote[remote] + b"valve" if url.endswith("/" + remote)
+                             else self.remote[url.rsplit("/", 1)[1]])
+        with self.assertRaises(self.stage_web.StoreImagesChanged) as cm:
+            self.stage_web.store_images(self.cfg, cache_dir=self.root / "dl", log=None, opener=self.opener(serve))
+        self.assertIn("STORE IMAGE CHANGED", str(cm.exception))
+        self.assertIn(remote, str(cm.exception))
+        self.assertIn("unchanged", str(cm.exception))
+
+    def test_missing_fails_the_deploy(self):
+        name = sorted(self.images)[-1]
+        with self.assertRaises(self.stage_web.StoreImagesChanged) as cm:
+            self.stage_web.store_images(self.cfg, from_dir=self.folder({k: v for k, v in self.images.items()
+                                                                         if k != name}))
+        self.assertIn("STORE IMAGE MISSING", str(cm.exception))
+        self.assertIn(name, str(cm.exception))
+
+        remote = next(r for r, d in self.remote.items() if d == self.images[name])
+        serve = lambda url: None if url.endswith("/" + remote) else self.remote[url.rsplit("/", 1)[1]]
+        with self.assertRaises(self.stage_web.StoreImagesChanged) as cm:
+            self.stage_web.store_images(self.cfg, cache_dir=self.root / "dl", log=None, opener=self.opener(serve))
+        self.assertIn("STORE IMAGE MISSING", str(cm.exception))
+        self.assertIn("HTTP 404", str(cm.exception))
+
+    def test_a_cached_download_is_not_trusted(self):
+        # Each staging downloads afresh: a copy left from an earlier staging doesn't hide a change on Steam's side.
+        dl = self.root / "dl"
+        self.stage_web.store_images(self.cfg, cache_dir=dl, log=None,
+                                    opener=self.opener(lambda url: self.remote[url.rsplit("/", 1)[1]]))
+        with self.assertRaises(self.stage_web.StoreImagesChanged):
+            self.stage_web.store_images(self.cfg, cache_dir=dl, log=None, opener=self.opener(lambda url: b"valve"))
+
+
+class LiveAreaFromTheSite(unittest.TestCase):
+    """builder.make_livearea: the page's LiveArea art comes only from the site's store/ copies, checked against the
+    pins (synthetic images, no network)."""
+
+    def setUp(self):
+        import io
+
+        from PIL import Image, ImageDraw
+
+        sys.path.insert(0, str(REPO / "scripts"))
+        sys.path.insert(0, str(REPO / "tools"))
+        import locate
+
+        locate.radical_tools("web-builder", exe=False, needs=("web_builder",))
+        import builder
+
+        self.builder = builder
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name) / "base"
+        (self.base / "store").mkdir(parents=True)
+        cfg = json.loads((REPO / "recovered" / "livearea.json").read_text(encoding="utf-8"))
+        sizes = {"capsule.jpg": (616, 353), "library.jpg": (600, 900), "hero.jpg": (1920, 620), "logo_2x.png": (1280, 720)}
+        for name, (remote, _sha) in cfg["sources"].items():
+            mode = "RGBA" if name.endswith(".png") else "RGB"
+            im = Image.new(mode, sizes[name], (0, 0, 0, 0) if mode == "RGBA" else (30, 60, 90))
+            ImageDraw.Draw(im).ellipse([40, 40, sizes[name][0] - 40, sizes[name][1] - 40], fill=(235, 130, 165, 255))
+            buf = io.BytesIO()
+            im.save(buf, format="PNG" if mode == "RGBA" else "JPEG")
+            (self.base / "store" / name).write_bytes(buf.getvalue())
+            cfg["sources"][name] = [remote, hashlib.sha256(buf.getvalue()).hexdigest()]
+        (self.base / "livearea.json").write_text(json.dumps(cfg), encoding="utf-8")
+        self.out = Path(self.tmp.name) / "out"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_made_from_the_sites_copies(self):
+        entries = self.builder.make_livearea(self.base, self.out, log=lambda *_: None)
+        names = sorted(e[0] for e in entries)
+        self.assertIn("sce_sys/icon0.png", names)
+        self.assertIn("sce_sys/livearea/contents/bg0.png", names)
+        for _, kind, path in entries:
+            self.assertEqual(kind, "out")
+            self.assertTrue(Path(path).is_file())
+
+    def test_a_changed_copy_is_refused(self):
+        (self.base / "store" / "hero.jpg").write_bytes((self.base / "store" / "hero.jpg").read_bytes() + b"x")
+        with self.assertRaises(self.builder.Refused) as cm:
+            self.builder.make_livearea(self.base, self.out, log=lambda *_: None)
+        self.assertIn("store/hero.jpg", str(cm.exception))
+
+    def test_a_missing_copy_is_refused(self):
+        (self.base / "store" / "logo_2x.png").unlink()
+        with self.assertRaises(self.builder.Refused) as cm:
+            self.builder.make_livearea(self.base, self.out, log=lambda *_: None)
+        self.assertIn("store/logo_2x.png", str(cm.exception))
+
+
+class SiteBuild(unittest.TestCase):
+    """stage_web.py stages only from the newest build the game pack pins (the last entry of game.builds)."""
+
+    def setUp(self):
+        self.stage_web = _stage_web()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "Rubinite_Data" / "Managed").mkdir(parents=True)
+        files = {"Rubinite.exe": b"exe", "Rubinite_Data/Managed/Assembly-CSharp.dll": b"asm"}
+        for rel, data in files.items():
+            (self.root / rel).write_bytes(data)
+        sha = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+        self.this = {"name": "Steam build 1", "binary": sha["Rubinite.exe"],
+                     "files": {"Rubinite_Data/Managed/Assembly-CSharp.dll": sha["Rubinite_Data/Managed/Assembly-CSharp.dll"]}}
+        self.other = {"name": "Steam build 2", "binary": "0" * 64, "files": dict(self.this["files"])}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def manifest(self, *builds):
+        return {"game": {"binary": "Rubinite.exe", "builds": list(builds)}}
+
+    def test_newest(self):
+        self.assertEqual(self.stage_web.site_build(self.root, self.manifest(self.other, self.this)), "Steam build 1")
+
+    def test_an_older_pinned_build_is_refused(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.stage_web.site_build(self.root, self.manifest(self.this, self.other))
+        self.assertIn("Steam build 2", str(cm.exception))
 
 
 if __name__ == "__main__":

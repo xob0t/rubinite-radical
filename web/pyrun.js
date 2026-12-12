@@ -3,12 +3,11 @@
 'use strict';
 
 export const PACKAGES = ['numpy', 'pillow', 'lz4', 'brotli', 'attrs', 'fsspec'];
-// The base files the Python side reads, each checked against the pinned base-manifest.json.
+// The base files the Python side reads, each checked against the pinned base-manifest.json; and every file under
+// store/: the site's copies of Steam's store images the LiveArea art is cut from (scripts/vita/stage_web.py downloads
+// them and checks them against recovered/livearea.json's pins when it stages the site; the page never asks Steam).
 export const PY_BASE_FILES = ['plan.json', 'first-use.txt', 'livearea.json', 'game-pack.json'];
-const STORE_CDNS = [
-  'https://cdn.akamai.steamstatic.com/steam/apps/{app}/',
-  'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app}/',
-];
+export const STORE_DIR = 'store/';
 
 export async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -47,43 +46,18 @@ export async function installPython(py, fetchBytes) {
 export async function installBase(py, fetchBytes, pinned) {
   py.FS.mkdirTree('/base');
   const files = Object.fromEntries((pinned.files || []).map((e) => [e.path, e]));
-  for (const rel of PY_BASE_FILES) {
+  const store = Object.keys(files).filter((rel) => rel.startsWith(STORE_DIR)).sort();
+  if (!store.length) throw new Error(`base-manifest.json lists no ${STORE_DIR} images; the site is incomplete.`);
+  py.FS.mkdirTree(`/base/${STORE_DIR}`);
+  for (const rel of [...PY_BASE_FILES, ...store]) {
     const spec = files[rel];
     if (!spec) throw new Error(`base-manifest.json doesn't list ${rel}; the site is incomplete.`);
     py.FS.writeFile(`/base/${rel}`, await checked(await fetchBytes(`base/${rel}`), spec, `base/${rel}`));
   }
 }
 
-// Steam's store images the LiveArea art is cut from (recovered/livearea.json pins each by SHA-256). Steam's CDNs send
-// Access-Control-Allow-Origin: *. Returns {source name: Uint8Array}; a missing one stops the build in builder.py.
-export async function fetchStoreArt(livearea, fetchFn = fetch, log = () => {}) {
-  const out = {};
-  for (const [name, [remote]] of Object.entries(livearea.sources)) {
-    for (const base of STORE_CDNS) {
-      const url = base.replace('{app}', String(livearea.steam_app_id)) + remote;
-      try {
-        const resp = await fetchFn(url, { mode: 'cors' });
-        if (resp.ok) {
-          out[name] = new Uint8Array(await resp.arrayBuffer());
-          break;
-        }
-      } catch {
-        // the next CDN
-      }
-    }
-    if (!out[name]) log(`could not download Steam's ${remote}`);
-  }
-  return out;
-}
-
 // builder.build() in Pyodide: returns {entries, summary}, entries [[vpk name, "game"|"out", path]].
-export function runBuild(py, { gameDir, storeArt, log, progress }) {
-  const builder = py.globals.get('builder');
-  const art = storeArt ? py.toPy(storeArt) : undefined;  // undefined reaches Python as None (null is JsNull)
-  try {
-    const res = builder.build(gameDir, '/base', '/out', log, progress, art);
-    return res.toJs({ dict_converter: Object.fromEntries });
-  } finally {
-    if (art) art.destroy();
-  }
+export function runBuild(py, { gameDir, log, progress }) {
+  const res = py.globals.get('builder').build(gameDir, '/base', '/out', log, progress);
+  return res.toJs({ dict_converter: Object.fromEntries });
 }

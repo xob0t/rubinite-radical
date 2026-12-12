@@ -5,10 +5,10 @@
 //
 //   npm install --prefix work/web-node pyodide@314.0.8          (once)
 //   node scripts/vita/web_headless.mjs --site work/web-site --game "<Rubinite>" --out work/web-headless/Rubinite.vpk
-//        [--pyodide work/web-node/node_modules/pyodide] [--store-art <folder of Steam's images by remote name>]
-//        [--only-textures sharedassets1.assets,...] [--no-vpk]
+//        [--pyodide work/web-node/node_modules/pyodide] [--only-textures sharedassets1.assets,...] [--no-vpk]
 //
-// Prints one JSON line at the end: the build's summary, the time of each phase and the VPK's size.
+// Like the page, it reads the LiveArea art's sources only from the site (base/store/, staged by stage_web.py) and asks
+// Steam for nothing. Prints one JSON line at the end: the build's summary, the time of each phase and the VPK's size.
 import { openAsBlob } from 'node:fs';
 import { open, readFile, mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -21,7 +21,6 @@ const { values: a } = parseArgs({
     game: { type: 'string', default: 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Rubinite' },
     out: { type: 'string', default: 'work/web-headless/Rubinite.vpk' },
     pyodide: { type: 'string', default: 'work/web-node/node_modules/pyodide' },
-    'store-art': { type: 'string' },
     'only-textures': { type: 'string' },
     'no-vpk': { type: 'boolean', default: false },
   },
@@ -33,7 +32,7 @@ const mark = (name, since) => { times[name] = +((Date.now() - since) / 1000).toF
 const log = (text) => console.log(text);
 
 const { loadPyodide } = await import(pathToFileURL(join(resolve(a.pyodide), 'pyodide.mjs')).href);
-const { PACKAGES, fetchStoreArt, installBase, installPython } = await import(pathToFileURL(join(web, 'pyrun.js')).href);
+const { PACKAGES, installBase, installPython } = await import(pathToFileURL(join(web, 'pyrun.js')).href);
 const { readBaseManifest, writeVpk } = await import(pathToFileURL(join(web, 'vpk.js')).href);
 const { ZipStreamWriter } = await import(pathToFileURL(join(web, 'zip_stream.js')).href);
 
@@ -59,25 +58,13 @@ if (!verdict.ok) {
 log(`checked: ${verdict.build}`);
 t = mark('identity_check', t);
 
-let storeArt = {};
-const livearea = JSON.parse(await readFile(join(web, 'base', 'livearea.json'), 'utf8'));
-if (a['store-art']) {
-  for (const [name, [remote]] of Object.entries(livearea.sources)) {
-    storeArt[name] = new Uint8Array(await readFile(join(a['store-art'], remote)));
-  }
-} else {
-  storeArt = await fetchStoreArt(livearea, fetch, log);
-}
-t = mark('store_art', t);
-
 let lastStep = '';
 const progress = (fraction, text) => {
   const line = `${Math.round(fraction * 100)}% ${text}`;
   if (text !== lastStep) { lastStep = text; if (!text.startsWith('Textures:')) log(line); }
 };
 const only = a['only-textures'] ? py.toPy(a['only-textures'].split(',')) : undefined;
-const art = py.toPy(storeArt);
-const res = builder.build('/game', '/base', '/out', log, progress, art, only).toJs({ dict_converter: Object.fromEntries });
+const res = builder.build('/game', '/base', '/out', log, progress, only).toJs({ dict_converter: Object.fromEntries });
 t = mark('build', t);
 
 const outputs = [];
