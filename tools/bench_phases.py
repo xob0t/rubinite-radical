@@ -44,6 +44,7 @@ import re
 import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -58,6 +59,15 @@ PAD_SCRIPTS = {"GhostLevel", "MasterLevel", "PlagueRootLevel", "QueenLevel"}
 RENDERERS = ("SpriteRenderer", "ParticleSystemRenderer", "MeshRenderer", "SkinnedMeshRenderer", "LineRenderer",
              "TrailRenderer", "TilemapRenderer", "SpriteShapeRenderer")
 SKIP_FILES = (".resS", ".resource", ".json", ".info", ".config")
+# The graph cache's format: a cached file of another version is scanned again.
+GRAPH_VERSION = 2
+# Animation binding attributes (CRC-32s of the property names) and the class IDs of the components a curve's typeID
+# names (UnityEngine's class IDs).
+ATTR_IS_ACTIVE = zlib.crc32(b"m_IsActive")
+ATTR_ENABLED = zlib.crc32(b"m_Enabled")
+CLASS_IDS = {"GameObject": 1, "Animator": 95, "MonoBehaviour": 114, "ParticleSystemRenderer": 199,
+             "SpriteRenderer": 212, "MeshRenderer": 23, "SkinnedMeshRenderer": 137, "LineRenderer": 120,
+             "TrailRenderer": 96, "TilemapRenderer": 483, "SpriteShapeRenderer": 1971}
 SEG_RE = re.compile(r"RUB_PERF_SEG (.*)")
 VBLANK_MS = 1000.0 / 59.94
 
@@ -300,13 +310,14 @@ class Graph:
         if cp.is_file():
             try:
                 d = json.loads(cp.read_text(encoding="utf-8"))
-                if d.get("size") == st.st_size and d.get("mtime") == int(st.st_mtime):
+                if (d.get("size") == st.st_size and d.get("mtime") == int(st.st_mtime)
+                        and d.get("v") == GRAPH_VERSION):
                     self.files[lname] = d
                     return d
             except ValueError:
                 pass
         d = self.scan(name)
-        d["size"], d["mtime"] = st.st_size, int(st.st_mtime)
+        d["size"], d["mtime"], d["v"] = st.st_size, int(st.st_mtime), GRAPH_VERSION
         cp.write_text(json.dumps(d, separators=(",", ":")), encoding="utf-8")
         self.files[lname] = d
         return d
@@ -333,6 +344,7 @@ class Graph:
                 if t == "GameObject":
                     d = o.read_typetree()
                     rec["n"] = d["m_Name"]
+                    rec["a"] = bool(d.get("m_IsActive", True))
                     for c in d["m_Component"]:
                         p = c.get("component", c) if isinstance(c, dict) else c
                         edges.append(ref(p["m_FileID"], p["m_PathID"]))
@@ -343,6 +355,7 @@ class Graph:
                 elif t in RENDERERS:
                     d = o.read_typetree()
                     rec["go"] = ref(d["m_GameObject"]["m_FileID"], d["m_GameObject"]["m_PathID"])
+                    rec["en"] = bool(d.get("m_Enabled", True))
                     rec["mats"] = [ref(m["m_FileID"], m["m_PathID"]) for m in d.get("m_Materials", [])]
                     edges += rec["mats"]
                     edges.append(rec["go"])
@@ -366,12 +379,23 @@ class Graph:
                         rec["n"] = d.get("m_Name", "")
                 elif t == "AnimationClip":
                     d = o.read_typetree()
+                    # The paths (CRC-32s, relative to the Animator) a curve turns GameObjects on or off on, and the
+                    # [path, class ID] of the components a curve enables or disables.
+                    act, ena = set(), set()
+                    for b in d.get("m_ClipBindingConstant", {}).get("genericBindings", []):
+                        if b.get("attribute") == ATTR_IS_ACTIVE and b.get("typeID") == 1:
+                            act.add(b["path"])
+                        elif b.get("attribute") == ATTR_ENABLED:
+                            ena.add((b["path"], b.get("typeID")))
+                    rec["act"] = sorted(act)
+                    rec["ena"] = sorted(list(x) for x in ena)
                     refs = []
                     _pptrs(d.get("m_ClipBindingConstant", {}).get("pptrCurveMapping", []), refs)
                     edges += [ref(f, p) for f, p in refs]
                 elif t == "MonoBehaviour":
                     raw = bytes(o.get_raw_data())
                     rec["go"] = ref(*struct.unpack_from("<iq", raw, 0))
+                    rec["en"] = bool(raw[12])
                     n = struct.unpack_from("<i", raw, 28)[0]
                     if 0 <= n < len(raw):
                         rec["n"] = raw[32:32 + n].decode("utf-8", "replace")
@@ -501,6 +525,203 @@ def hierarchy_path(g, k):
     return "/".join(reversed(names))
 
 
+def _go_key(g, k):
+    """The GameObject a scene object belongs to: itself, its Transform's or its component's."""
+    rec = g.get(k)
+    if not rec:
+        return None
+    if rec["t"] == "GameObject":
+        return k
+    if rec["t"] in ("Transform", "RectTransform"):
+        hierarchy_path(g, k)
+        return g.file(k[0])["_go_of"].get(k)
+    return tuple(rec["go"]) if rec.get("go") else None
+
+
+def _anim_curves(g, animator, cache):
+    """The curves an Animator's clips hold (its controller's, override controllers' included): the paths they turn
+    GameObjects on or off on (CRC-32s relative to the Animator) and the (path, class ID) of the components they enable
+    or disable."""
+    if animator in cache:
+        return cache[animator]
+    act, ena = set(), set()
+    seen = {animator}
+    queue = collections.deque([animator])
+    while queue:
+        k = queue.popleft()
+        rec = g.get(k) or {}
+        act.update(rec.get("act", []))
+        ena.update(tuple(x) for x in rec.get("ena", []))
+        for e in rec.get("e", []):
+            t = (e[0], int(e[1]))
+            if t not in seen and (g.get(t) or {}).get("t") in ("AnimatorController", "AnimatorOverrideController",
+                                                                "AnimationClip"):
+                seen.add(t)
+                queue.append(t)
+    cache[animator] = (act, ena)
+    return cache[animator]
+
+
+def _hierarchy(g, fname):
+    """A file's GameObject hierarchy for never_on: its objects, Transform parents, each GameObject's Transform and
+    components, and a depth-first order (a GameObject's subtree is the [enter, leave) range of its Transform)."""
+    f = g.file(fname)
+    if not f:
+        return None
+    if "_hier" in f:
+        return f["_hier"]
+    objs = {(fname, int(pid)): rec for pid, rec in f["obj"].items()}
+    trs = [k for k, r in objs.items() if r["t"] in ("Transform", "RectTransform")]
+    if trs:
+        hierarchy_path(g, trs[0])
+    up, tr_of, go_of = f.get("_up", {}), f.get("_tr_of", {}), f.get("_go_of", {})
+    kids = collections.defaultdict(list)
+    for c, p in up.items():
+        kids[p].append(c)
+    comps = {k: [(e[0], int(e[1])) for e in r.get("e", []) if (e[0], int(e[1])) != tr_of.get(k)]
+             for k, r in objs.items() if r["t"] == "GameObject"}
+    enter, leave, order = {}, {}, []
+    for root in (t for t in trs if t not in up):
+        stack = [(root, False)]
+        while stack:
+            t, done = stack.pop()
+            if done:
+                leave[t] = len(order)
+                continue
+            enter[t] = len(order)
+            order.append(t)
+            stack.append((t, True))
+            stack.extend((c, False) for c in reversed(kids.get(t, [])))
+    f["_hier"] = h = {"objs": objs, "up": up, "tr_of": tr_of, "go_of": go_of, "comps": comps, "enter": enter,
+                      "leave": leave, "order": order}
+    return h
+
+
+def never_on(inv):
+    """The objects the scene reaches (scene objects and the prefabs it can spawn) that the game's own data can never
+    show, with the reason key: `never-on` for a GameObject that is inactive (in the scene, or under its prefab's root),
+    that no curve of an Animator above it turns on and that nothing outside it references (no script field, Timeline
+    binding or particle system), with everything under it (unless something outside names a part of it), and for a
+    renderer that is disabled and that no curve or reference can enable; `disabled-script` for a MonoBehaviour that is
+    disabled with no curve or reference to enable it (its Update never runs, so what only it names, a prefab it would
+    spawn, is never made). A script can still find an object by name (Transform.Find, GameObject.Find) or walk to it
+    (GetChild, GetComponentsInChildren(true)), which this can't see; the real game confirms the bosses' attack signals
+    (docs/fights.md, "Effect coverage"). Cached on the inventory."""
+    if "never_on" in inv:
+        return inv["never_on"]
+    g, reached = inv["graph"], inv["parent"]
+    files = sorted({k[0] for k in reached})
+    hs = {fn: h for fn in files if (h := _hierarchy(g, fn)) and h["order"]}
+
+    # Who references each object: every reached component but Transforms (a GameObject's own edges are its components).
+    refs = collections.defaultdict(list)
+    for k in reached:
+        r = g.get(k)
+        if not r or r["t"] in ("Transform", "RectTransform", "GameObject"):
+            continue
+        for e in r.get("e", []):
+            t = (e[0], int(e[1]))
+            if t != k:
+                refs[t].append(k)
+
+    # The curves on each GameObject and component from the Animators above it (its own included).
+    curve_cache = {}
+    curve_on, curve_enable = set(), set()
+    for h in hs.values():
+        objs, up, go_of, comps = h["objs"], h["up"], h["go_of"], h["comps"]
+        for t in h["order"]:
+            go = go_of.get(t)
+            if go is None:
+                continue
+            names, a, anims = [], t, []
+            while a is not None:
+                ag = go_of.get(a)
+                for c in comps.get(ag, []):
+                    if (objs.get(c) or {}).get("t") == "Animator":
+                        anims.append(("/".join(reversed(names)), c))
+                names.append((objs.get(ag) or {}).get("n", "?"))
+                a = up.get(a)
+            for path, anim in anims:
+                act, ena = _anim_curves(g, anim, curve_cache)
+                hh = zlib.crc32(path.encode("utf-8"))
+                if hh in act:
+                    curve_on.add(go)
+                for c in comps.get(go, []):
+                    if (hh, CLASS_IDS.get((objs.get(c) or {}).get("t"), -1)) in ena:
+                        curve_enable.add(c)
+
+    def disabled(k):
+        r = g.get(k) or {}
+        return r.get("en") is False and k not in curve_enable
+
+    def inside(go, root_go):
+        h = hs.get(go[0]) if go and go[0] == root_go[0] else None
+        if not h:
+            return False
+        a, b = h["tr_of"].get(go), h["tr_of"].get(root_go)
+        return a in h["enter"] and b in h["enter"] and h["enter"][b] <= h["enter"][a] < h["leave"][b]
+
+    def parts(h, go):
+        return [go, h["tr_of"].get(go)] + h["comps"].get(go, [])
+
+    # A referrer counts when its GameObject can be on and, if it is a disabled script, something can enable it. Start
+    # with every referrer counting and drop the ones found never on, until nothing changes.
+    dormant = {}
+    while True:
+        dead_scripts = set()
+        for k in reached:
+            r = g.get(k)
+            if not r or r["t"] != "MonoBehaviour" or not disabled(k):
+                continue
+            own = tuple(r["go"]) if r.get("go") else None
+            if not any((sg := _go_key(g, s)) != own and sg not in dormant for s in refs.get(k, [])):
+                dead_scripts.add(k)
+
+        def live_refs(h, go, root):
+            for p in parts(h, go):
+                for s in refs.get(p, []):
+                    sg = _go_key(g, s)
+                    if s in dead_scripts or sg in dormant or (sg is not None and inside(sg, root)):
+                        continue
+                    return True
+            return False
+
+        new = {}
+        for h in hs.values():
+            objs, up, go_of = h["objs"], h["up"], h["go_of"]
+            for t in h["order"]:
+                go = go_of.get(t)
+                if go is None:
+                    continue
+                p = up.get(t)
+                root = new.get(go_of.get(p)) if p is not None else None
+                if root is not None and live_refs(h, go, root):
+                    root = None
+                if root is None and not objs[go].get("a", True) and go not in curve_on and not live_refs(h, go, go):
+                    root = go
+                if root is not None:
+                    new[go] = root
+        if new.keys() == dormant.keys():
+            break
+        dormant = new
+
+    out = {}
+    for go in dormant:
+        for p in parts(hs[go[0]], go):
+            if p is not None:
+                out[p] = "never-on"
+    for k in reached:
+        r = g.get(k)
+        if not r or k in out:
+            continue
+        if r["t"] in RENDERERS and disabled(k) and not any(_go_key(g, s) not in dormant for s in refs.get(k, [])):
+            out[k] = "never-on"
+        elif k in dead_scripts:
+            out[k] = "disabled-script"
+    inv["never_on"] = out
+    return out
+
+
 def why(inv, name, fight_only=False):
     """The chains of references from the scene to the objects called `name` (a material, a shader, a GameObject or a
     script's object): which prefab or script brings it in. fight_only: the shortest chains that don't go through a
@@ -546,8 +767,9 @@ def cmd_inventory(a):
 
 # ---- coverage --------------------------------------------------------------------------------------------------------
 
-# Content the bench doesn't measure on purpose. A hole is known-ignorable when every chain of references from the scene
-# to it (`inventory --why`) starts at a scene object whose hierarchy path matches one of PATH_RULES, or when its name
+# Content the bench doesn't measure on purpose, or that the game never shows. A hole is known-ignorable when every chain
+# of references from the scene to it (`inventory --why`) starts at a scene object whose hierarchy path matches one of
+# PATH_RULES (SCENE_PATH_RULES for its scene) or that the game's data can never show (never_on), or when its name
 # matches a NAME_RULES entry for the scene. Anything else stays a hole.
 PATH_RULES = [
     (r"(^\[Cutscene\]/[^/]*Appear|/[^/]*Appear[^/]*Cut[sS]cene(/|$))", "intro"),
@@ -556,6 +778,11 @@ PATH_RULES = [
     (r"SecondRun", "second-run"),
     (r"^(Test|OldThings)/", "test-objects"),
     (r"^\[LevelProcess\]/Execution/", "level-end"),
+    (r"/Pivot/Animator/Prototype(/|$)", "cube-mode"),
+]
+# (scene regex, path regex, reason key)
+SCENE_PATH_RULES = [
+    (r"^GuardianLevel$", r"^Guardian/Pivot/Animator/FXs/FallingAttackFX(/|$)", "unused-attack"),
 ]
 # (scene regex, kind: shader|material|particle, name regex, reason key)
 NAME_RULES = [
@@ -580,6 +807,19 @@ REASONS = {
                      "languages); the bench runs in English",
     "world-text": "TextMeshPro world text around the fight: the dialogue boxes (Cubic_11_1) and the intro's boss-name "
                   "title (Butler_Black); a fight's own dialogue is in its windows when it has one",
+    "cube-mode": "a boss's prototype art (<boss>/Pivot/Animator/Prototype: placeholder shapes, the grab signal's "
+                 "ReadyIcon in it) that only the boss's IsCubeModeChecker (a SceneConditionChecker) turns on; the "
+                 "fight draws the boss's Art",
+    "unused-attack": "an attack's effect whose only Animator state no node of this level's behaviour tree plays: "
+                     "GuardianLevel's FallingAttackFX is turned on by 0_FlowerAttack (state Attack10, GuardianNode."
+                     "FlowerAttack), and the first Guardian fight's tree has no FlowerAttack (Attack4 plays Attack00)",
+    "never-on": "never shown by the game's own data: inactive in the scene with no Animator curve that turns it on and "
+                "no reference from outside it (a script field, a Timeline binding, a particle system), or a renderer "
+                "disabled with nothing that enables it; the bosses' AttackWarningSignal / GrabAttackSignal outside the "
+                "fights whose clips turn them on, for one. The real game draws none of it either",
+    "disabled-script": "named only by a script disabled in the scene with nothing to enable it, so its Update never "
+                       "runs: MasterLevel's MasterStrikeAttackEffectFunc, which would spawn the strike's ready and "
+                       "execute particles (MasterStrikeAttackReadyEffect: StrikeAttack_FX, a2)",
     "outside": "reached only through scene objects the rules above set aside",
 }
 
@@ -588,9 +828,25 @@ def fmt_reasons():
     return "Known, not holes:\n" + "\n".join(f"- {k}: {v}" for k, v in REASONS.items()) + "\n"
 
 
+def set_aside(inv, k):
+    """Why the bench leaves scene object k out (a reason key), or None."""
+    g = inv["graph"]
+    path = hierarchy_path(g, k)
+    if path:
+        scene = inv.get("scene", "")
+        for rx, r in PATH_RULES:
+            if re.search(rx, path):
+                return r
+        for sc, rx, r in SCENE_PATH_RULES:
+            if re.search(sc, scene) and re.search(rx, path):
+                return r
+    return never_on(inv).get(k)
+
+
 def relevant_reach(inv):
-    """The objects the scene reaches without going through a scene object that PATH_RULES set aside (an intro
-    cutscene, the boss-name title): what the fight itself can draw. Cached on the inventory."""
+    """The objects the scene reaches without going through a scene object the bench sets aside (set_aside: an intro
+    cutscene, the boss-name title, an object the game never shows): what the fight itself can draw. Cached on the
+    inventory."""
     if "relevant" in inv:
         return inv["relevant"]
     g, parent = inv["graph"], inv["parent"]
@@ -598,11 +854,8 @@ def relevant_reach(inv):
     ignored = {}
 
     def ignore(k):
-        if k[0] != level:
-            return None
         if k not in ignored:
-            path = hierarchy_path(g, k)
-            ignored[k] = next((r for rx, r in PATH_RULES if path and re.search(rx, path)), None)
+            ignored[k] = set_aside(inv, k) if k[0] == level else never_on(inv).get(k)
         return ignored[k]
 
     rparent = {k: None for k in parent if k[0] == level and not ignore(k)}
@@ -636,19 +889,28 @@ def known_reason(inv, scene, kind, name, names_for_shader=None):
         return None
     g, parent = inv["graph"], inv["parent"]
     reach = relevant_reach(inv)
-    keys = [k for k in parent if (g.get(k) or {}).get("n") == name]
+    if kind == "particle":
+        # A particle system is drawn by its renderer: a disabled renderer on a GameObject that is on draws nothing.
+        keys = [k for k in parent if (g.get(k) or {}).get("t") == "ParticleSystemRenderer"
+                and (g.get(tuple(g.get(k)["go"])) or {}).get("n") == name]
+    else:
+        keys = [k for k in parent if (g.get(k) or {}).get("n") == name]
     if not keys or any(k in reach for k in keys):
         return None
-    # Set aside: name the rule on the shortest way to it.
+    # Set aside: name the first object set aside on the shortest way to it from the scene.
+    level = inv["level"]
     reasons = set()
     for k in keys:
-        c = k
-        while parent.get(c) is not None:
-            c = parent[c]
-        r = inv["ignored_reason"].get(c)
-        if r is None:
-            path = hierarchy_path(g, c)
-            r = next((rr for rx, rr in PATH_RULES if path and re.search(rx, path)), None)
+        chain = [k]
+        while parent.get(chain[-1]) is not None:
+            chain.append(parent[chain[-1]])
+        r = None
+        for c in reversed(chain):
+            r = inv["ignored_reason"].get(c)
+            if r is None:
+                r = set_aside(inv, c) if c[0] == level else never_on(inv).get(c)
+            if r:
+                break
         reasons.add(r or "outside")
     return "+".join(sorted(reasons))
 

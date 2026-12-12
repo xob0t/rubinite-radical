@@ -960,9 +960,15 @@ fight runs through all of its phases:
   when every chain of references to it starts at a scene object the rules set aside (`intro`: the boss's intro
   cutscene; `boss-name`; `cutscene`: the level's own `[Cutscene]/` copies of the boss and player; `second-run`:
   `*_SecondRun` objects; `test-objects`: `Test/`, `OldThings/`; `level-end`: `[LevelProcess]/Execution/`, after the
-  death segment), or its name matches a rule (`fire-default`: the Combustion debuff's `Fire_Normal`, swapped for the
-  fire type's material by the first fire; `font-fallback`: TextMeshPro fallback fonts for other languages;
-  `world-text`: the dialogue boxes' and the boss-name title's text). Anything else stays a hole. `python -I
+  death segment; `cube-mode`: a boss's `Pivot/Animator/Prototype` placeholder art, which only its
+  `IsCubeModeChecker` turns on), a scene's own path rule names it (`SCENE_PATH_RULES`; `unused-attack`: an effect
+  that only an Animator state no node of the level's behaviour tree plays turns on), the game's own data can never
+  show it (`never-on`: a GameObject inactive in the scene or under its prefab's root with no Animator curve that turns
+  it on and nothing outside it that names it, or a disabled renderer nothing enables; `disabled-script`: named only by
+  a script that is disabled with nothing to enable it), or its name matches a rule (`fire-default`: the Combustion
+  debuff's `Fire_Normal`, swapped for the fire type's material by the first fire; `font-fallback`: TextMeshPro
+  fallback fonts for other languages; `world-text`: the dialogue boxes' and the boss-name title's text). Anything else
+  stays a hole. `python -I
   tools/bench_phases.py inventory <scene> --why <name>` prints the chains of references from the scene to a hole,
   the ones through set-aside objects left out (`--all-chains` for all), so a hole can be traced to the prefab or script
   that brings it in.
@@ -1147,9 +1153,8 @@ Left (each with its reason; `inventory --why` gives the chain):
   `Shader Graphs/SpriteBlur` `ShadowBlurMaster`, `Particle_Scene_Smoke_Mat`; `Attack4` forced in both phases),
   `MasterLevel`'s strike attack's execute effects (`MasterStrikeAttackEffect`, `StrikeAttack_FX` `a2`; forced once in
   p2, only its charge drew), and the bosses' `AttackWarningSignal` / `GrabAttackSignal` (`ReadyIcon`) in every fight.
-  No script names these objects: the bosses' animation clips turn them on. Either the clips' activation doesn't reach
-  them in Radical or the frames that show them were missed; a Radical follow-up (an animation-activation probe),
-  not a bench gap.
+  Not a Radical gap and not a bench gap: the real game never shows them either ("The attack holes the game never
+  shows" below).
 - **Attacks whose conditions never held in a phase** (`RUB_BENCH_ATTACKS ... never_held`): the Master's knife throw
   (`ThrowingKnife`, `Hovl/Particles/Blend_TwoSides` `TwoSides9`), EyesTree's underground roots (`Attack3Condition`:
   only in `LazerTime` while no root is attacking; the `add` smoke, `EyesTree_Roots_UnderGround_*`), Nestling's shield-
@@ -1173,6 +1178,56 @@ Left (each with its reason; `inventory --why` gives the chain):
   (`FX_CutBeastHeadBlood`): not reached within the 30 s death segment (the execution's later prompts).
 - `CultLevel`'s `addtive` (`Mobile/Particles/Additive`) is drawn before the first window (the arena's ground splash at
   the walk-in).
+
+#### The attack holes the game never shows (2026-12-12)
+
+Bench #8's "attack ran but not drawn" holes were traced in the game's data (each boss's Animator clips'
+`m_IsActive` curves, every reference to the objects, the behaviour trees' nodes) and checked in the real game
+(`tools/reference-capture/capture.py --probe`, the `master-win` and `beast-fight` routes). Radical draws what the
+game shows; the report listed what the game's data never turns on:
+- **`AttackWarningSignal`** (the white sparkle over a boss before an attack): the clips of Master, Ghost (and its
+  puppet), Nestling and Plague turn it on, and Radical draws it in those fights (the Master's at frames 3509, 3789,
+  4191, 4552, ... of `master-win`; the real game shows it at the same moments, same place). In Beast, Guardian (both),
+  Cult (Apostle, Priest), Queen, Witch (both) and Dark Ruby nothing does: no clip curve, no script field, no Timeline
+  binding. The real game's Beast fight (40 probes, frames 2500-4450 of `beast-fight`, the boss attacking) never has it
+  on.
+- **`GrabAttackSignal` / `ReadyIcon`**: never turned on under `FXs/` in any fight; the clips that turn on a
+  `ReadyIcon` (Witch's `0_GrabAttack`, Priest's `0_Eat`, Nestling's `0_GripAttack`) turn on the one under the boss's
+  `Pivot/Animator/Prototype`, the cube-mode placeholder art, which is off in the fight. The real game's Master and
+  Beast fights never have one on.
+- **`GuardianLevel`'s `FallingAttackFX`**: only `0_FlowerAttack` (state `Attack10`, played by
+  `GuardianNode.FlowerAttack`) turns it on, and the first Guardian fight's behaviour tree has no `FlowerAttack`; the
+  bench's `Attack4` plays `Attack00` (`0_Attack4`).
+- **`MasterLevel`'s strike**: `FXs/MasterStrikeAttackEffect` is turned on by `0_StrikeAttack` and its parts
+  (`KnifeMarks`, `Master_Shadows`, `Feather`, `Dust`, `Wind_*`) draw in Radical; its own particle renderer is disabled
+  in the data.
+  The ready and execute particles (`MasterStrikeAttackReadyEffect`: `StrikeAttack_FX`, `a2`) would be spawned by
+  `MasterStrikeAttackEffectFunc`, which is disabled in the scene, so its `Update` never runs.
+
+The coverage report now sets these aside with their reasons (`never-on`, `disabled-script`, `cube-mode`,
+`unused-attack`; "Known, not holes" above). Of the 134-143 set-asides each of the bench #8 PC runs and three earlier
+PC batches add, none was drawn at any frame of any run. The same PC runs (bench #8's), holes before and after:
+
+| Fight | Shader holes | Material holes | Particle holes | Known, not holes |
+|---|---|---|---|---:|
+| `BeastLevel` | 0 → 0 | 4 → 2 | 21 → 14 | 13 → 22 |
+| `CultLevel` | 3 → 2 | 7 → 3 | 12 → 5 | 18 → 30 |
+| `DarkRubyLevel` | 1 → 1 | 10 → 5 | 13 → 4 | 15 → 29 |
+| `EyesTreeLevel` | 2 → 1 | 3 → 1 | 9 → 8 | 12 → 16 |
+| `GhostLevel` | 0 → 0 | 6 → 5 | 12 → 10 | 13 → 16 |
+| `GuardianLevel` | 2 → 1 | 11 → 6 | 20 → 14 | 7 → 19 |
+| `GuardianLevel2` | 2 → 2 | 7 → 4 | 16 → 11 | 8 → 16 |
+| `MasterLevel` | 2 → 1 | 19 → 15 | 48 → 28 | 58 → 83 |
+| `NestlingLevel` | 0 → 0 | 2 → 1 | 7 → 4 | 10 → 14 |
+| `PlagueLevel` | 0 → 0 | 3 → 3 | 10 → 5 | 10 → 15 |
+| `PlagueRootLevel` | 0 → 0 | 4 → 4 | 13 → 8 | 29 → 34 |
+| `QueenLevel` | 0 → 0 | 4 → 2 | 8 → 5 | 16 → 21 |
+| `Witch_FirstRunLevel` | 0 → 0 | 9 → 4 | 13 → 5 | 7 → 20 |
+| `WitchLevel` | 2 → 0 | 31 → 13 | 14 → 6 | 29 → 57 |
+| all 14 | 14 → 8 | 120 → 68 | 216 → 127 | 245 → 392 |
+
+`MasterLevel`'s `a2` is left: it is also reached through the challenge mode's execution Timeline
+(`ExecutionCutScene_Challenge`), which the bench doesn't play.
 
 ### Phase-complete bench #7: all 14 fights through every phase (`radical` #573 on `e552b2f` + this port's `bench/phase-complete`, 2026-12-12)
 

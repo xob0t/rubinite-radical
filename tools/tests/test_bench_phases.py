@@ -149,5 +149,86 @@ class Known(unittest.TestCase):
         self.assertIsNone(bp.known_reason(self.inv, "BeastLevel", "shader", "S", ["IntroOnly", "Shared"]))
 
 
+class NeverOn(unittest.TestCase):
+    """What the game's data can never show: an inactive object no curve turns on and nothing outside names, a disabled
+    renderer, what only a disabled script names. A curve or an outside reference keeps it a hole."""
+
+    def setUp(self):
+        import zlib
+
+        def comp(t, go, *edges, **kw):
+            return dict({"t": t, "go": ["level1", go], "e": [["level1", go]] + [list(e) for e in edges]}, **kw)
+
+        level = {
+            # Boss (Animator, a script naming Templ/Item and a disabled script naming a prefab)
+            "1": tr(10, [2, 3, 4, 5]), "10": go("Boss", 1, 11, 12, 13),
+            "11": comp("Animator", 10, ("res", 200)),
+            "12": comp("MonoBehaviour", 10, ("level1", 50), en=True),
+            "13": comp("MonoBehaviour", 10, ("res", 300), en=False),
+            # Boss/Warn: off, a clip turns it on
+            "2": tr(20, [7]), "20": dict(go("Warn", 2), a=False),
+            "7": tr(21), "21": go("Diamond", 7, 22),
+            "22": {"t": "SpriteRenderer", "go": ["level1", 21], "en": True, "mats": [["res", 101]],
+                   "e": [["res", 101], ["level1", 21]]},
+            # Boss/Dead: off, nothing turns it on
+            "3": tr(30, [8]), "30": dict(go("Dead", 3), a=False),
+            "8": tr(31), "31": go("Icon", 8, 32),
+            "32": {"t": "SpriteRenderer", "go": ["level1", 31], "en": True, "mats": [["res", 102]],
+                   "e": [["res", 102], ["level1", 31]]},
+            # Boss/Templ: off, but the script names Templ/Item
+            "4": tr(40, [9]), "40": dict(go("Templ", 4), a=False),
+            "9": tr(50), "50": go("Item", 9, 51),
+            "51": {"t": "SpriteRenderer", "go": ["level1", 50], "en": True, "mats": [["res", 103]],
+                   "e": [["res", 103], ["level1", 50]]},
+            # Boss/Off: on, its renderer disabled
+            "5": tr(60), "60": go("Off", 5, 61),
+            "61": {"t": "SpriteRenderer", "go": ["level1", 60], "en": False, "mats": [["res", 104]],
+                   "e": [["res", 104], ["level1", 60]]},
+        }
+        res = {
+            "200": {"t": "AnimatorController", "e": [["res", 201]]},
+            "201": {"t": "AnimationClip", "act": [zlib.crc32(b"Warn")], "ena": [], "e": []},
+            "300": {"t": "GameObject", "n": "SpawnedFx", "e": []},
+            "101": {"t": "Material", "n": "WarnMat", "e": []},
+            "102": {"t": "Material", "n": "DeadMat", "e": []},
+            "103": {"t": "Material", "n": "ItemMat", "e": []},
+            "104": {"t": "Material", "n": "OffMat", "e": []},
+        }
+        g = FakeGraph({"level1": {"obj": level}, "res": {"obj": res}})
+        parent = {("level1", int(k)): None for k in level}
+        for m, r in ((101, 22), (102, 32), (103, 51), (104, 61)):
+            parent[("res", m)] = ("level1", r)
+        parent[("res", 300)] = ("level1", 13)
+        parent[("res", 200)] = ("level1", 11)
+        parent[("res", 201)] = ("res", 200)
+        self.inv = {"graph": g, "parent": parent, "level": "level1", "scene": "BeastLevel"}
+
+    def test_never_on(self):
+        n = bp.never_on(self.inv)
+        self.assertEqual(n.get(("level1", 32)), "never-on")   # under Dead
+        self.assertEqual(n.get(("level1", 61)), "never-on")   # disabled renderer
+        self.assertEqual(n.get(("level1", 13)), "disabled-script")
+        self.assertNotIn(("level1", 22), n)                   # a clip turns Warn on
+        self.assertNotIn(("level1", 51), n)                   # the script names Item
+        self.assertNotIn(("level1", 12), n)
+
+    def test_known(self):
+        kr = bp.known_reason
+        self.assertEqual(kr(self.inv, "BeastLevel", "material", "DeadMat"), "never-on")
+        self.assertEqual(kr(self.inv, "BeastLevel", "material", "OffMat"), "never-on")
+        self.assertIsNone(kr(self.inv, "BeastLevel", "material", "WarnMat"))
+        self.assertIsNone(kr(self.inv, "BeastLevel", "material", "ItemMat"))
+        self.assertEqual(bp.set_aside(self.inv, ("level1", 13)), "disabled-script")
+
+    def test_cube_mode_path(self):
+        def rule(path):
+            return next((r for rx, r in bp.PATH_RULES if bp.re.search(rx, path)), None)
+        self.assertEqual(rule("[Battle]/WitchCore/Pivot/Animator/Prototype/GrabAttackSignal/ReadyIcon"), "cube-mode")
+        self.assertIsNone(rule("[Battle]/MasterCore/Pivot/Animator/FXs/AttackWarningSignal/Animator/Prototype/Isometric"
+                               " Diamond"))
+        for r in ("never-on", "disabled-script", "cube-mode", "unused-attack"):
+            self.assertIn(r, bp.REASONS)
+
+
 if __name__ == "__main__":
     unittest.main()
