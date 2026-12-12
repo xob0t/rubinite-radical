@@ -1025,7 +1025,13 @@ def console_args(a, events):
     if a.game:
         out += ["--game", str(Path(a.game).resolve())]
     out += ["--full"] if a.full else ["--texture-pack", str(Path(a.texture_pack).resolve())]
-    for flag, on in (("--dry-run", a.dry_run), ("--probe", a.probe), ("--force", a.force)):
+    for opt, val in (("--sprite-skins", a.sprite_skins), ("--first-use", a.first_use),
+                     ("--video-stills", a.video_stills)):
+        if val:
+            out += [opt, str(Path(val).resolve())]
+    out += ["--scene-cuts", str(Path(a.scene_cuts).resolve())]
+    for flag, on in (("--dry-run", a.dry_run), ("--probe", a.probe), ("--force", a.force),
+                     ("--no-scene-cuts", a.no_scene_cuts)):
         if on:
             out.append(flag)
     return out
