@@ -901,8 +901,9 @@ fight runs through all of its phases:
   minute, 1% low, `frame_ms` p99, the longest frame (`frame_ms` / on screen), `gpu_wait` p50 / p90 and the main
   thread's own work (`work_ms − gpu_wait_ms`) p50, from `frames.tsv` through Radical's `tools/frames.py`. **A fight's
   verdict is its worst phase** (most dropped frames a minute), not its average. A phase that drops over 30 frames a
-  minute while its own work fits the frame (p50 under 15 ms) and it waits for the display queue (`gpu_wait` p90 over
-  4 ms) is flagged GPU-bound.
+  minute and whose late frames (over 1.25 vblanks) wait for the display queue longer than they work (medians of
+  `gpu_wait_ms` and `work_ms − gpu_wait_ms` over those frames) is flagged GPU-bound. The phase's whole `gpu_wait`
+  doesn't say it: at 60 fps every frame waits out its slack.
 - **Effect coverage.** `python -I tools/bench_phases.py coverage <run folders>` lists, per fight, the shaders, materials
   and particle systems the scene can draw (from its data: everything the scene's file reaches through object references,
   the prefabs and ScriptableObjects its scripts name included) that the bench never drew in its windows, from the run's
@@ -911,6 +912,131 @@ fight runs through all of its phases:
   tools/bench_phases.py pc [<scene>...]` runs the same phase-complete benches for the 14 fights (hidden, silent,
   `RADICAL_FIXED_DT=50`, with the draw log) and prints the summary and the holes, no console needed. The draw log isn't
   turned on in console scoreboard runs.
+
+### Phase-complete bench #7: all 14 fights through every phase (`radical` #573 on `e552b2f` + this port's `bench/phase-complete`, 2026-12-12)
+
+The first bench with every boss phase in it ("Phase-complete fight bench" above). One run per fight on the second
+console (bench #5's and #6's), one process per run, under its lock.
+- Build: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, LiveArea injected), `1,116/1,116`
+  pre-compiled GXPs; `0` shaders compiled at run time in all 14 runs. Staged data `745a92f2` (as bench #6), Steam build
+  27284952.
+- Runtime: shipped Vita defaults, `RADICAL_FIXED_DT=50` (as bench #6), `RADICAL_GAME_BENCH_PHASES=30:5` (30 game
+  seconds a phase, 1,500 frames; 60 for a one-phase fight), no profiling, no draw log, no screenshots. `run.py`'s
+  defaults: screen-off black buffer, saves sandboxed and cleared. The four pad-script arenas take their
+  `routes/bench/` scripts as `--input`.
+- Every run logged only the known `ObjectPooler.Start` NRE at the warp. The real saves under `ux0:data/radical/` hashed
+  the same before the first run and after the last.
+- `run.py` reports each run as `FAIL: the icall report says N frames completed, not 40000`: the bench quits itself when
+  its last phase ends, before the `--frames` cap. The runs are complete.
+
+#### The scoreboard: each fight's worst phase
+
+| Fight | Phases | Worst phase (HP) | fps | Dropped / min | `frame_ms` p99 | Longest frame (ms) | `gpu_wait` p50 / p90 | Verdict | Bench #6 (first 30 s) |
+|---|---:|---|---:|---:|---:|---:|---|---|---:|
+| `WitchLevel` | 4 | p2 `Second`, the fire (490–250) | **11.30** | **2,918** | 517.1 | 550.6 | 6.82 / 201.35 | GPU-bound | 59.73 |
+| `Witch_FirstRunLevel` | 2 | p2 `Second`, the fire (270–0) | **11.94** | **2,880** | 549.4 | 550.6 | 4.68 / 184.48 | GPU-bound | 59.74 |
+| `NestlingLevel` | 2 | p2 `Final` (200–0) | **20.99** | **2,337** | 250.3 | 267.0 | 7.77 / 134.19 | GPU-bound | 59.06 |
+| `GhostLevel` | 2 | p2 `Final` (180–0) | **26.08** | **2,031** | 83.5 | 88.8 | 12.86 / 49.39 | misses 60 (CPU and GPU) | 59.93 |
+| `PlagueRootLevel` | 3 | p3, three stage-1 worms | **44.25** | **940** | 34.9 | 41.7 | 0.04 / 0.06 | misses 60 (CPU) | 56.12 |
+| `GuardianLevel2` | 3 | p2 `StageTwo` (230–150) | **52.95** | **419** | 39.2 | 55.5 | 0.10 / 6.58 | misses 60 (CPU) | 58.28 |
+| `EyesTreeLevel` | 3 | p2 `LazerTime` (180–90) | 58.31 | 98 | 26.9 | 40.1 | 1.50 / 4.62 | misses 60 | 58.88 |
+| `PlagueLevel` | 1 | p1 (300–0, 60 s) | 59.10 | 50 | 22.1 | 47.0 | 4.75 / 7.74 | misses 60 | 59.91 |
+| `MasterLevel` | 2 | p2 `Final` (250–0) | 59.50 | 29 | 22.4 | 36.4 | 4.63 / 6.58 | 60 | 59.60 |
+| `BeastLevel` | 2 | p2 `StageTwo` (100–0) | 59.77 | 10 | 21.1 | 29.1 | 5.26 / 7.47 | 60 | 59.84 |
+| `GuardianLevel` | 2 | p2 `StageTwo` (120–0) | 59.82 | 7 | 21.6 | 30.5 | 5.67 / 8.58 | 60 | 59.91 |
+| `CultLevel` | 2 | p1 alone (300–270) | 59.85 | 0 | 17.2 | 53.9 | 8.20 / 10.38 | 60 | 59.93 |
+| `DarkRubyLevel` | 1 | p1 (bench HP 300–0, 60 s) | 59.86 | 4 | 20.2 | 54.7 | 4.54 / 5.99 | 60 | 59.51 |
+| `QueenLevel` | 2 | p2 (210–0) | 59.93 | 0 | 17.0 | 23.7 | 8.12 / 9.94 | 60 | 59.94 |
+
+Each fight's first phase measures the part of the fight bench #6's window did, on newer code (`radical` `e552b2f`
+against `a4586f6`): within 0.9 fps of it in 13 fights (Witch p1 59.90 against 59.73, Nestling 59.62 against 59.06),
+and `PlagueRootLevel` 1.6 fps higher (57.73 against 56.12, `radical#552`/`#554` since). The difference is the later
+phases.
+
+#### Every phase
+
+| Fight | Phase | Boss state | HP | Frames | fps | Dropped / min | 1% low | `frame_ms` p99 | Longest (`frame_ms` / on screen) | `gpu_wait` p50 / p90 | Own work p50 | |
+|---|---|---|---|---|---:|---:|---:|---:|---|---|---:|---|
+| `WitchLevel` | p1 | First | 660-490 | 436–1936 | 59.90 | 2.4 | 44.0 | 19.4 | 33.8 / 33.4 | 5.50 / 7.39 | 10.88 |  |
+| `WitchLevel` | p2 (worst) | Second | 490-250 | 2187–3687 | 11.30 | 2918.2 | 1.9 | 517.1 | 550.6 / 550.5 | 6.82 / 201.35 | 12.18 | GPU-bound |
+| `WitchLevel` | p3 | Final | 250-200 | 6183–7683 | 52.88 | 425.2 | 22.8 | 33.4 | 63.2 / 66.7 | 0.03 / 2.64 | 16.92 | **misses 60** |
+| `WitchLevel` | p4 | Final | 200-0 | 7934–9434 | 56.09 | 228.8 | 25.0 | 32.9 | 57.1 / 50.0 | 0.04 / 5.44 | 14.94 | **misses 60** |
+| `Witch_FirstRunLevel` | p1 | First | 520-270 | 350–1850 | 59.86 | 4.8 | 41.5 | 20.8 | 51.1 / 33.4 | 3.93 / 6.23 | 12.44 |  |
+| `Witch_FirstRunLevel` | p2 (worst) | Second | 270-0 | 2101–3601 | 11.94 | 2879.8 | 1.8 | 549.4 | 550.6 / 550.5 | 4.68 / 184.48 | 14.28 | GPU-bound |
+| `NestlingLevel` | p1 | First | 400-200 | 406–1906 | 59.62 | 19.1 | 41.4 | 21.3 | 39.1 / 33.4 | 4.14 / 6.42 | 12.26 |  |
+| `NestlingLevel` | p2 (worst) | Final | 200-0 | 2157–3657 | 20.99 | 2336.9 | 4.0 | 250.3 | 267.0 / 266.9 | 7.77 / 134.19 | 9.74 | GPU-bound |
+| `GhostLevel` | p1 | First | 360-180 | 1318–2818 | 59.55 | 23.8 | 28.8 | 20.4 | 113.2 / 100.1 | 7.27 / 9.08 | 9.10 |  |
+| `GhostLevel` | p2 (worst) | Final | 180-0 | 3912–5412 | 26.08 | 2031.4 | 11.8 | 83.5 | 88.8 / 83.4 | 12.86 / 49.39 | 18.16 | **misses 60** |
+| `PlagueRootLevel` | p1 | s3 | stage3 | 754–2254 | 57.73 | 133.9 | 32.0 | 29.0 | 34.2 / 33.4 | 0.80 / 4.16 | 14.59 | **misses 60** |
+| `PlagueRootLevel` | p2 | s1+s2 | stage2 | 2505–4005 | 51.66 | 494.0 | 29.8 | 31.1 | 38.1 / 33.4 | 0.03 / 0.10 | 18.33 | **misses 60** |
+| `PlagueRootLevel` | p3 (worst) | s1+s1+s1 | stage1 | 4256–5756 | 44.25 | 940.3 | 27.1 | 34.9 | 41.7 / 50.0 | 0.04 / 0.06 | 21.48 | **misses 60** |
+| `GuardianLevel2` | p1 | StageOne | 460-230 | 344–1844 | 58.94 | 59.0 | 33.2 | 25.6 | 36.6 / 33.4 | 1.84 / 7.37 | 13.07 | **misses 60** |
+| `GuardianLevel2` | p2 (worst) | StageTwo | 230-150 | 2095–3595 | 52.95 | 419.4 | 23.3 | 39.2 | 55.5 / 50.0 | 0.10 / 6.58 | 14.78 | **misses 60** |
+| `GuardianLevel2` | p3 | StageTwo | 150-0 | 3846–5346 | 56.82 | 188.7 | 27.3 | 31.9 | 41.4 / 50.0 | 2.03 / 6.82 | 13.36 | **misses 60** |
+| `EyesTreeLevel` | p1 | First | 400-180 | 364–1864 | 59.64 | 19.1 | 36.9 | 22.4 | 55.3 / 50.0 | 2.72 / 5.31 | 13.48 |  |
+| `EyesTreeLevel` | p2 (worst) | LazerTime | 180-90 | 2115–3615 | 58.31 | 98.0 | 33.2 | 26.9 | 40.1 / 33.4 | 1.50 / 4.62 | 14.30 | **misses 60** |
+| `EyesTreeLevel` | p3 | Final | 90-0 | 3866–5366 | 58.27 | 95.6 | 26.7 | 24.6 | 159.4 / 150.2 | 0.20 / 4.07 | 15.01 | **misses 60** |
+| `PlagueLevel` | p1 (worst) | - | 300-0 | 348–3348 | 59.10 | 49.7 | 41.0 | 22.1 | 47.0 / 33.4 | 4.75 / 7.74 | 11.61 | **misses 60** |
+| `MasterLevel` | p1 | First | 500-250 | 1439–2939 | 59.62 | 19.1 | 32.2 | 22.3 | 59.1 / 66.7 | 5.90 / 9.05 | 10.48 |  |
+| `MasterLevel` | p2 (worst) | Final | 250-0 | 4238–5738 | 59.50 | 28.6 | 39.2 | 22.4 | 36.4 / 33.4 | 4.63 / 6.58 | 11.73 |  |
+| `BeastLevel` | p1 | StageOne | 200-100 | 346–1846 | 59.93 | 0.0 | 47.9 | 18.9 | 34.0 / 16.7 | 5.64 / 7.40 | 10.72 |  |
+| `BeastLevel` | p2 (worst) | StageTwo | 100-0 | 2097–3597 | 59.77 | 9.6 | 42.7 | 21.1 | 29.1 / 33.4 | 5.26 / 7.47 | 11.13 |  |
+| `GuardianLevel` | p1 | StageOne | 200-120 | 344–1844 | 59.95 | 0.0 | 45.6 | 21.3 | 23.1 / 16.7 | 6.51 / 9.33 | 9.87 |  |
+| `GuardianLevel` | p2 (worst) | StageTwo | 120-0 | 2095–3595 | 59.82 | 7.2 | 40.8 | 21.6 | 30.5 / 33.4 | 5.67 / 8.58 | 10.70 |  |
+| `DarkRubyLevel` | p1 (worst) | - | 300-0 | 2836–5836 | 59.86 | 3.6 | 43.4 | 20.2 | 54.7 / 50.0 | 4.54 / 5.99 | 11.85 |  |
+| `CultLevel` | p1 (worst) | Alone | 300-270 | 877–2377 | 59.85 | 0.0 | 44.0 | 17.2 | 53.9 / 16.7 | 8.20 / 10.38 | 8.24 |  |
+| `CultLevel` | p2 | Apostle | 270-0 | 2680–4180 | 59.96 | 0.0 | 48.5 | 18.7 | 26.2 / 16.7 | 6.00 / 9.03 | 10.38 |  |
+| `QueenLevel` | p1 | - | 420-210 | 1013–2513 | 59.94 | 0.0 | 54.6 | 17.0 | 21.7 / 16.7 | 8.48 / 10.29 | 7.93 |  |
+| `QueenLevel` | p2 (worst) | - | 210-0 | 2764–4264 | 59.93 | 0.0 | 53.3 | 17.0 | 23.7 / 16.7 | 8.12 / 9.94 | 8.27 |  |
+
+Transitions (the frames from setting a phase's HP until its trigger is in and the player can move again; not in the
+verdict) that drop over 300 frames a minute: the fire's start in `WitchLevel` (t2: 21.7 fps for 11.6 s) and
+`Witch_FirstRunLevel` (t2: 17.9 fps for 14.1 s), `GhostLevel`'s switch to `Final` (t2: 33.9 fps for 32.3 s, while
+the boss is under 180 HP and hasn't polled `IsFinalCondition` yet), the Witch's final-phase cutscene and first moments
+(t3: 50.5 fps for 49.4 s; t4: 49.2 fps), PlagueRoot's splits (t2: 235 ms longest frame; t3: 167 ms), `EyesTreeLevel`'s
+laser start and `GuardianLevel2`'s fight start.
+
+#### The phases under 60 fps: the next perf work
+
+What each slow phase draws that its fight's first phase doesn't, from the same phase benches on PC with Radical's draw
+log (`tools/bench_phases.py pc`):
+1. **The fire phases, GPU-bound: `WitchLevel` p2 (11.3 fps), `Witch_FirstRunLevel` p2 (11.9), `NestlingLevel` p2
+   (21.0), `GhostLevel` p2 (26.1).** All four light many `Shader Graphs/Fire` sprites at once, the procedural flame
+   (two octaves of ALU value noise a pixel): the Witch 7 `FireStick`s plus `GroundFire_BakedNoise` particles (12
+   `FireStick`s in the first run), Nestling 69 `CandleFire`s plus `GroundFire` particles, `Distortion_FireAir` and a grab
+   particle, Ghost about 15 fires and five `BlendModes` grab-pass lights. Frames of 85–550 ms wait on the GPU. One
+   class: a cheaper `Fire` on the Vita (baked noise, or the flame as a sprite sheet) would cover all four, and the
+   grab-pass lights with it.
+2. **`PlagueRootLevel` by worm stage, CPU-bound:** 57.7 fps with one worm, 51.7 with two, 44.3 with three (own work
+   14.6 → 18.3 → 21.5 ms a frame, `gpu_wait` 0). Each worm adds its bodies, under-water sprites and camera-rendered
+   shadows (`Shadow_AllWhiteForCamRender`), so the cost per worm is what to cut. Bench #6 only ever saw one worm.
+3. **`GuardianLevel2` p2 (`StageTwo`, 53.0 fps) and p3 (56.8), CPU:** own work 14.8 ms with frames to 55 ms. Its
+   stage-two attacks; not yet broken down.
+4. **The Witch's final phase, CPU:** p3 52.9 fps and p4 56.1 (own work 16.9 / 14.9 ms).
+5. Smaller: `EyesTreeLevel` p2/p3 (58.3, about 96 dropped a minute; a 159 ms frame in p3), `PlagueLevel` (59.1, 50
+   a minute over its 60 s).
+
+#### Effect coverage
+
+`tools/bench_phases.py pc` on the same build: what the 14 scenes can draw and the phase benches didn't (the full lists
+come from the tool; the classes that matter):
+- **The player's Blood Blade, in every fight**: `Shader Graphs/SecondMaskEmission` (`Ruby_BloodBlade_MaskEmission`)
+  and `Shader Graphs/TrailShader` (`BloodBlade_Trail`). The bench's bot never uses the special attack, so no bench has
+  measured it.
+- `GuardianLevel`: `Shader Graphs/SliceScreenFX` (`SliceLine`), `Shader Graphs/SpriteBlur` (`ShadowBlurMaster`), the
+  scene smoke (`Legacy Shaders/Particles/Additive (Soft)`), `Shader Graphs/ColorGradient` (`Sky`).
+- `MasterLevel`: `Hovl/Particles/Blend_TwoSides`, `Legacy Shaders/Particles/Alpha Blended` (`FollowSlash`,
+  `MasterTrail`), `Shader Graphs/MaskEmission`, `Custom/VignetteBlur`, `PuppetEye_Trail`; 17 of its 137 particle
+  systems drawn.
+- `CultLevel`: `Focus/Particles/Alpha Blended (Instanced)`, `Mobile/Particles/Alpha Blended`. `QueenLevel`: `Default-Line`;
+  4 of its 40 particle systems drawn. `WitchLevel`: `Shader Graphs/SpriteDissolve` (`EyeBarrier`),
+  `Hovl/Particles/AddTrail`. `DarkRubyLevel`: `Custom/VignetteBlur`. `EyesTreeLevel`: `Mobile/Particles/Additive`,
+  `Unlit/Transparent`.
+- Known noise: `TextMeshPro/Distance Field` is drawn only outside the windows (the boss-name intro); `Shader
+  Graphs/Fire`, `Game/Distortion` (`Distortion_FireAir`) and the campfire materials are reachable from most scenes
+  through shared prefabs and drawn in few of them.
+
+`Shader Graphs/Fire_BakedNoise` is drawn in the Witch's p2 window now.
 
 ### Batched bench #6: all 18 scenes (`radical` `a4586f6` + `rubinite-radical` `cfebfc3` + `#157`, 2026-12-11)
 

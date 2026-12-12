@@ -13,9 +13,10 @@ summary: one row per phase segment of RubFightBench's phase mode (RADICAL_GAME_B
 (frame_ms / on screen), the main thread's wait for the display queue (gpu_wait_ms p50 / p90) and its own work
 (work_ms - gpu_wait_ms, p50), all from frames.tsv through Radical's tools/frames.py. A fight's verdict is its worst
 phase (most dropped frames a minute; then lowest fps); transitions are listed but don't make the verdict. A phase that
-misses 60 fps (over 30 dropped frames a minute) while the main thread's own work fits the frame (p50 under 15 ms) and
-it waits for the display queue (gpu_wait p90 over 4 ms) is flagged GPU-bound: the frames are late because the GPU (or
-the display behind it) is.
+misses 60 fps (over 30 dropped frames a minute) and
+whose late frames (over 1.25 vblanks) wait for the display queue longer than they work (median gpu_wait_ms against
+median work_ms - gpu_wait_ms over those frames) is flagged GPU-bound: they are late because the GPU (or the display
+behind it) is. The whole phase's gpu_wait doesn't say it: at 60 fps every frame waits out its slack.
 
 inventory: what a scene can draw, from its data: every object the scene's file reaches through object references
 (GameObjects, their components and children, the prefabs, ScriptableObjects and materials its MonoBehaviours name,
@@ -136,7 +137,12 @@ def phase_metrics(fr, rows, lo, hi):
         "has_gpu": "gpu_wait_ms" in sel[0],
     }
     m["misses"] = m["dropped_per_min"] > 30.0
-    m["gpu_bound"] = m["misses"] and m["has_gpu"] and m["cpu_p50"] < 15.0 and m["gpu_p90"] > 4.0
+    # GPU-bound: the frames that missed the vblank spent more of their time waiting for the display queue than working.
+    # (At 60 fps every frame waits out its slack too, so the whole phase's gpu_wait says nothing.)
+    slow = [r for r in sel if r[col] > 1.25 * VBLANK_MS]
+    m["slow_gpu_p50"] = quantile([r.get("gpu_wait_ms", 0.0) for r in slow], 0.5)
+    m["slow_cpu_p50"] = quantile([max(0.0, r.get("work_ms", 0.0) - r.get("gpu_wait_ms", 0.0)) for r in slow], 0.5)
+    m["gpu_bound"] = bool(m["misses"] and m["has_gpu"] and slow and m["slow_gpu_p50"] >= m["slow_cpu_p50"])
     return m
 
 
