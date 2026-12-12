@@ -40,6 +40,11 @@ namespace RubCompat
         // The boss's own phase state now, from its fields (WitchCore.phase, GhostCore.levelType, ...): "-" when it
         // has none.
         public abstract string State();
+        // The death segment: kills the boss (its own Hurt, so its death and execution run as in the game). Called
+        // every frame of the segment until it returns true.
+        public abstract bool Kill();
+        // Where the player goes for the execution.
+        public abstract Transform Focus();
 
         public static FightPhaseDriver Create(EnemyCoreBase boss, float startHP)
         {
@@ -291,6 +296,24 @@ namespace RubCompat
             if (boss.HP < floor) SetHP(Lo(i) + w * 0.7f);
         }
 
+        public override bool Kill()
+        {
+            if (boss == null) return true;
+            if (boss.isDead) return true;
+            if (!boss.enableHurt) return false;
+            var queen = boss as QueenCore;
+            var king = boss as KingCore;
+            if (queen != null && queen.king != null) king = queen.king;
+            if (king != null && !king.isDead && king.enableHurt) king.Hurt(king.HP + 1f, Vector2.zero, 0f, null);
+            if (!boss.isDead) boss.Hurt(boss.HP + 1f, Vector2.zero, 0f, null);
+            return boss.isDead;
+        }
+
+        public override Transform Focus()
+        {
+            return boss != null ? boss.transform : null;
+        }
+
         // Sets the boss's HP, and the HP of the core it shares HP with. KingCore.Update takes what the King lost since
         // its last frame off the Queen too, so lowering the King's HP lowers both; a raise is written to both.
         void SetHP(float v)
@@ -396,6 +419,28 @@ namespace RubCompat
                 if (w.stage == stages[i]) any = true;
             }
             return any;
+        }
+
+        public override bool Kill()
+        {
+            bool all = true;
+            foreach (var w in worms)
+            {
+                if (w == null || w.isDead || !w.gameObject.activeInHierarchy) continue;
+                all = false;
+                if (!w.enableHurt) continue;
+                if (killRequested.Add(w))
+                    Debug.Log("RUB_BENCH_PHASE kill worm " + w.name + " stage=" + w.stage + " hp=" + F(w.HP) + " at f=" + Time.frameCount);
+                w.Hurt(w.HP + 1f, Vector2.zero, 0f, null);
+            }
+            return all;
+        }
+
+        public override Transform Focus()
+        {
+            foreach (var w in worms)
+                if (w != null && w.gameObject.activeInHierarchy) return w.transform;
+            return null;
         }
 
         public override void Hold(int i)

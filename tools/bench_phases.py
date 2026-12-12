@@ -181,7 +181,7 @@ def fmt_fight_table(fights):
         for p in f["phases"]:
             name = p["phase"] + (" (worst)" if p["phase"] == f.get("worst") else "")
             if p["kind"] != "phase":
-                name = p["phase"] + " (transition)"
+                name = p["phase"] + f" ({p['kind']})"
             shown = f" / {p['shown_max']:.1f}" if p["shown_max"] is not None else ""
             flag = "GPU-bound" if p["gpu_bound"] else ("misses 60" if p["misses"] else "")
             gpu = f"{p['gpu_p50']:.2f} / {p['gpu_p90']:.2f}" if p["has_gpu"] else "-"
@@ -412,20 +412,20 @@ def inventory(scene, game=None):
     level = f"level{names.index(scene)}"
     g = Graph(data, REPO / "work" / "bench-phases" / "graph")
     root = g.file(level)
-    seen = set()
-    stack = [(level, int(k)) for k in root["obj"]]
-    while stack:
-        k = stack.pop()
-        if k in seen:
-            continue
-        seen.add(k)
+    # Breadth first from the scene's own objects, so each object's parent is a shortest way to it (`--why`).
+    parent = {(level, int(k)): None for k in root["obj"]}
+    queue = collections.deque(parent)
+    while queue:
+        k = queue.popleft()
         rec = g.get(k)
         if not rec:
             continue
         for e in rec.get("e", []):
             t = (e[0], int(e[1]))
-            if t not in seen:
-                stack.append(t)
+            if t not in parent:
+                parent[t] = k
+                queue.append(t)
+    seen = set(parent)
     shaders, materials, particles = {}, {}, {}
     by_renderer = set()
     for k in seen:
@@ -456,11 +456,87 @@ def inventory(scene, game=None):
         s["materials"].add(mname)
         s["renderer"] |= k in by_renderer
     return {"scene": scene, "level": level, "objects": len(seen), "shaders": shaders, "materials": materials,
-            "particles": particles}
+            "particles": particles, "graph": g, "parent": parent}
+
+
+def label(g, k):
+    rec = g.get(k)
+    if not rec:
+        return f"{k[0]}:{k[1]}"
+    n = rec.get("n")
+    if not n and rec.get("go"):
+        go = g.get(tuple(rec["go"]))
+        n = go.get("n") if go else None
+    return f"{rec['t']} {n or '?'} ({k[0]})"
+
+
+def hierarchy_path(g, k):
+    """A scene object's place in the scene's hierarchy: its GameObject's path from the root (Transforms' children)."""
+    f = g.file(k[0])
+    if not f:
+        return None
+    if "_up" not in f:
+        up, tr_of = {}, {}
+        for pid, rec in f["obj"].items():
+            if rec["t"] in ("Transform", "RectTransform"):
+                es = [tuple(e) for e in rec.get("e", [])]
+                kids = [e for e in es if (g.get(e) or {}).get("t") in ("Transform", "RectTransform")]
+                gos = [e for e in es if (g.get(e) or {}).get("t") == "GameObject"]
+                for c in kids:
+                    up[c] = (k[0], int(pid))
+                if gos:
+                    tr_of[gos[0]] = (k[0], int(pid))
+        go_of = {v: kk for kk, v in tr_of.items()}
+        f["_up"], f["_tr_of"], f["_go_of"] = up, tr_of, go_of
+    rec = g.get(k)
+    go = tuple(rec["go"]) if rec and rec.get("go") else (k if rec and rec["t"] == "GameObject" else None)
+    if go is None:
+        return None
+    names = []
+    t = f["_tr_of"].get(go)
+    while t is not None and len(names) < 30:
+        gk = f["_go_of"].get(t)
+        names.append((g.get(gk) or {}).get("n", "?") if gk else "?")
+        t = f["_up"].get(t)
+    return "/".join(reversed(names))
+
+
+def why(inv, name, fight_only=False):
+    """The chains of references from the scene to the objects called `name` (a material, a shader, a GameObject or a
+    script's object): which prefab or script brings it in. fight_only: the shortest chains that don't go through a
+    scene object PATH_RULES set aside (an intro cutscene, a test object)."""
+    g, parent = inv["graph"], inv["parent"]
+    if fight_only:
+        relevant_reach(inv)
+        parent = inv["relevant_parent"]
+    out = []
+    for k in parent:
+        rec = g.get(k)
+        if not rec or rec.get("n") != name:
+            continue
+        chain = []
+        c = k
+        while c is not None and len(chain) < 40:
+            chain.append(label(g, c))
+            first = c
+            c = parent[c]
+        path = hierarchy_path(g, first)
+        if path:
+            chain.append(f"scene object {path}")
+        out.append(list(reversed(chain)))
+    return out
 
 
 def cmd_inventory(a):
     inv = inventory(a.scene, a.game)
+    if a.why:
+        chains = why(inv, a.why, fight_only=not a.all_chains)
+        if not chains:
+            print(f"{a.scene}: nothing called {a.why!r} reached")
+        for ch in chains[: a.max_chains]:
+            print("\n  -> ".join(ch))
+            print()
+        return 0
     print(f"{inv['scene']} ({inv['level']}): {inv['objects']} objects reached; {len(inv['shaders'])} shaders, "
           f"{len(inv['materials'])} materials, {len(inv['particles'])} particle systems")
     for s, v in sorted(inv["shaders"].items()):
@@ -470,12 +546,123 @@ def cmd_inventory(a):
 
 # ---- coverage --------------------------------------------------------------------------------------------------------
 
+# Content the bench doesn't measure on purpose. A hole is known-ignorable when every chain of references from the scene
+# to it (`inventory --why`) starts at a scene object whose hierarchy path matches one of PATH_RULES, or when its name
+# matches a NAME_RULES entry for the scene. Anything else stays a hole.
+PATH_RULES = [
+    (r"(^\[Cutscene\]/[^/]*Appear|/[^/]*Appear[^/]*Cut[sS]cene(/|$))", "intro"),
+    (r"/BossName(/|$)", "boss-name"),
+    (r"^\[Cutscene\]/", "cutscene"),
+    (r"SecondRun", "second-run"),
+    (r"^(Test|OldThings)/", "test-objects"),
+    (r"^\[LevelProcess\]/Execution/", "level-end"),
+]
+# (scene regex, kind: shader|material|particle, name regex, reason key)
+NAME_RULES = [
+    (r".", "material", r"^Fire(Screen)?_Normal$", "fire-default"),
+    (r".", "material", r"^(SILVER|NotJamOldStyle11|fusion-pixel-12px-monospaced-ko) SDF Material$", "font-fallback"),
+    (r".", "material", r"^(Cubic_11_1|Butler_Black SDF) Material$", "world-text"),
+]
+REASONS = {
+    "intro": "only in the boss's intro cutscene ([Cutscene]/*Appear*, <boss>/*Appear*Cutscene), which the bench skips "
+             "(it plays once, before the fight)",
+    "boss-name": "the boss-name title of the intro, drawn before the first window",
+    "cutscene": "only in the level's own cutscenes around the fight ([Cutscene]/: their dummy boss and player, the "
+                "intro, the exit after the boss's death)",
+    "second-run": "only in a second run (New Game+, *_SecondRun objects), which the bench doesn't play",
+    "test-objects": "the scene's test and leftover objects (Test/, OldThings/), not part of the fight",
+    "level-end": "the level's ending after the execution ([LevelProcess]/Execution/: the return point, the "
+                 "challenge-win point), after the death segment",
+    "fire-default": "the Combustion debuff's default material: the first fire that lands swaps in its fire type's "
+                    "material (Combustion_Debuff.AddCombusion), the same Shader Graphs/Fire; the bench's fire (the "
+                    "BloodFire talisman) draws Fire_Blood",
+    "font-fallback": "a TextMeshPro fallback font of Cubic_11_1: it draws only glyphs the dialogue font lacks (other "
+                     "languages); the bench runs in English",
+    "world-text": "TextMeshPro world text around the fight: the dialogue boxes (Cubic_11_1) and the intro's boss-name "
+                  "title (Butler_Black); a fight's own dialogue is in its windows when it has one",
+    "outside": "reached only through scene objects the rules above set aside",
+}
+
+
+def fmt_reasons():
+    return "Known, not holes:\n" + "\n".join(f"- {k}: {v}" for k, v in REASONS.items()) + "\n"
+
+
+def relevant_reach(inv):
+    """The objects the scene reaches without going through a scene object that PATH_RULES set aside (an intro
+    cutscene, the boss-name title): what the fight itself can draw. Cached on the inventory."""
+    if "relevant" in inv:
+        return inv["relevant"]
+    g, parent = inv["graph"], inv["parent"]
+    level = inv["level"]
+    ignored = {}
+
+    def ignore(k):
+        if k[0] != level:
+            return None
+        if k not in ignored:
+            path = hierarchy_path(g, k)
+            ignored[k] = next((r for rx, r in PATH_RULES if path and re.search(rx, path)), None)
+        return ignored[k]
+
+    rparent = {k: None for k in parent if k[0] == level and not ignore(k)}
+    queue = collections.deque(rparent)
+    while queue:
+        k = queue.popleft()
+        rec = g.get(k)
+        if not rec:
+            continue
+        for e in rec.get("e", []):
+            t = (e[0], int(e[1]))
+            if t in rparent or ignore(t):
+                continue
+            rparent[t] = k
+            queue.append(t)
+    seen = set(rparent)
+    inv["relevant"] = seen
+    inv["relevant_parent"] = rparent
+    inv["ignored_reason"] = ignored
+    return seen
+
+
+def known_reason(inv, scene, kind, name, names_for_shader=None):
+    for sc, k, rx, reason in NAME_RULES:
+        if k == kind and re.search(sc, scene) and re.search(rx, name):
+            return reason
+    if kind == "shader":
+        reasons = [known_reason(inv, scene, "material", m) for m in names_for_shader or []]
+        if reasons and all(reasons):
+            return "+".join(sorted(set("+".join(reasons).split("+"))))
+        return None
+    g, parent = inv["graph"], inv["parent"]
+    reach = relevant_reach(inv)
+    keys = [k for k in parent if (g.get(k) or {}).get("n") == name]
+    if not keys or any(k in reach for k in keys):
+        return None
+    # Set aside: name the rule on the shortest way to it.
+    reasons = set()
+    for k in keys:
+        c = k
+        while parent.get(c) is not None:
+            c = parent[c]
+        r = inv["ignored_reason"].get(c)
+        if r is None:
+            path = hierarchy_path(g, c)
+            r = next((rr for rx, rr in PATH_RULES if path and re.search(rx, path)), None)
+        reasons.add(r or "outside")
+    return "+".join(sorted(reasons))
+
+
 def clean_name(n):
+    """A renderer's or material's name without the " (Instance)" / "(Clone)" suffixes Unity adds to copies."""
     n = n.strip()
-    for suffix in (" (Instance)", " (Clone)"):
-        while n.endswith(suffix):
-            n = n[: -len(suffix)].strip()
-    return n
+    while True:
+        for suffix in ("(Instance)", "(Clone)"):
+            if n.endswith(suffix):
+                n = n[: -len(suffix)].strip()
+                break
+        else:
+            return n
 
 
 def read_draw_log(path):
@@ -524,7 +711,24 @@ def coverage(run, game=None, show_all=False):
                       if s not in d_shaders and not s.startswith("(") and (v["renderer"] or show_all))
     holes_mat = sorted(m for m, v in inv["materials"].items() if m not in d_mats and (v["renderer"] or show_all))
     holes_ps = sorted(p for p in inv["particles"] if clean_name(p) not in d_parts)
+    known = {}
+    for sname in holes_sh:
+        r = known_reason(inv, scene, "shader", sname, sorted(inv["shaders"][sname]["materials"]))
+        if r:
+            known[("shader", sname)] = r
+    for m in holes_mat:
+        r = known_reason(inv, scene, "material", m)
+        if r:
+            known[("material", m)] = r
+    for p in holes_ps:
+        r = known_reason(inv, scene, "particle", p)
+        if r:
+            known[("particle", p)] = r
+    holes_sh = [x for x in holes_sh if ("shader", x) not in known]
+    holes_mat = [x for x in holes_mat if ("material", x) not in known]
+    holes_ps = [x for x in holes_ps if ("particle", x) not in known]
     return {
+        "known": known,
         "scene": scene, "windows": windows, "inv": inv, "drawn_rows": len(drawn), "holes_shaders": holes_sh,
         "holes_materials": holes_mat, "holes_particles": holes_ps,
         "shader_counts": (len(inv["shaders"]), len([s for s in inv["shaders"] if s in d_shaders])),
@@ -551,6 +755,13 @@ def fmt_coverage(c):
         out.append(f"- materials never benched ({len(c['holes_materials'])}): " + ", ".join(c["holes_materials"]))
     if c["holes_particles"]:
         out.append(f"- particle systems never benched ({len(c['holes_particles'])}): " + ", ".join(c["holes_particles"]))
+    if c.get("known"):
+        by_reason = collections.defaultdict(list)
+        for (kind, name), reason in sorted(c["known"].items()):
+            by_reason[reason].append(f"{kind} {name}")
+        out.append(f"- known, not holes ({len(c['known'])}; reasons below):")
+        for reason, items in sorted(by_reason.items()):
+            out.append(f"  - {reason}: " + ", ".join(items))
     return "\n".join(out) + "\n"
 
 
@@ -561,10 +772,14 @@ def cmd_coverage(a):
         return 1
     results = [coverage(r, a.game, a.all) for r in runs]
     if a.json:
-        Path(a.json).write_text(json.dumps(results, indent=1, default=lambda o: sorted(o) if isinstance(o, set) else str(o)) + "\n",
+        dump = [dict(c, inv={k: v for k, v in c["inv"].items() if k not in ("graph", "parent", "relevant", "relevant_parent", "ignored_reason")},
+                     known=[[k[0], k[1], r] for k, r in sorted(c["known"].items())]) if "inv" in c else c
+                for c in results]
+        Path(a.json).write_text(json.dumps(dump, indent=1, default=lambda o: sorted(o) if isinstance(o, set) else str(o)) + "\n",
                                 encoding="utf-8")
     for c in results:
         print(fmt_coverage(c))
+    print(fmt_reasons())
     return 0
 
 
@@ -601,6 +816,9 @@ def cmd_pc(a):
         for k, v in staged.items():
             if v.exists():
                 env[k] = str(v)
+        for kv in a.env or []:
+            k, _, v = kv.partition("=")
+            env[k] = v
         if scene in PAD_SCRIPTS:
             src = REPO / "tools" / "reference-capture" / "routes" / "bench" / f"{scene}.txt"
             script = d / "input.txt"
@@ -621,6 +839,7 @@ def cmd_pc(a):
     print()
     for r in find_runs([out]):
         print(fmt_coverage(coverage(r, str(game))))
+    print(fmt_reasons())
     return 0
 
 
@@ -634,6 +853,10 @@ def main(argv=None):
     s = sub.add_parser("inventory")
     s.add_argument("scene")
     s.add_argument("--game")
+    s.add_argument("--why", help="print the chains of references from the scene to the objects of this name")
+    s.add_argument("--max-chains", type=int, default=3)
+    s.add_argument("--all-chains", action="store_true",
+                   help="--why through every scene object, the ones the known rules set aside too")
     s.set_defaults(fn=cmd_inventory)
     s = sub.add_parser("coverage")
     s.add_argument("runs", nargs="+")
@@ -649,6 +872,7 @@ def main(argv=None):
     s.add_argument("--transition", type=float, default=5.0)
     s.add_argument("--frames", type=int, default=30000)
     s.add_argument("--timeout", type=int, default=3600)
+    s.add_argument("--env", action="append", metavar="K=V", help="extra environment for the runs (repeatable)")
     s.add_argument("--radical-exe")
     s.add_argument("--game-assembly")
     s.add_argument("--schemas")

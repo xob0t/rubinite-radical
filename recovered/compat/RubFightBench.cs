@@ -17,6 +17,21 @@
 //                                            behind a transition segment of at least <trans> s (default 5) that
 //                                            ends once the phase's trigger is in and the player can move again (at
 //                                            most <cap> s, default 90). "1" takes the defaults.
+//   RUBINITE_BENCH_DEATH=<sec>               Phase mode: after the last phase, a death segment (kind=death) of at most
+//                                            <sec> game seconds (default 30; 0: none): the boss is killed through its
+//                                            own Hurt and the bot walks up and presses Triangle for its execution, so
+//                                            the death and the execution cutscene are measured. It ends early when the
+//                                            level leaves the scene.
+//   RUBINITE_BENCH_KIT=full|basic            Phase mode: the player's kit (RubFightKit.cs). full (the default): every
+//                                            skill granted and the all-in-one strike skill equipped; the bot cycles
+//                                            the special attack, the aimed critical strike (Blood Blade, Blood Needle,
+//                                            Detonate Blood) and the charged shot between its slashes. basic: the
+//                                            window mode's bot (slashes, dodges, an aim and strike every 6.5 s).
+//   RUBINITE_BENCH_TALISMANS=all|none|<names> Phase mode, full kit: the talismans equipped (default all, past the
+//                                            notch limit; names: a comma list matched in the prefab name or id).
+//   RUBINITE_BENCH_ATTACKS=cover|natural     Phase mode: cover (the default) gives the boss's judges, every other pick,
+//                                            an attack it hasn't made yet in the phase whose own condition holds
+//                                            (RubFightKit.cs, BossAttackCover); natural leaves the picks to the boss.
 
 using System;
 using System.Collections.Generic;
@@ -165,6 +180,36 @@ namespace RubCompat
         string lastBossState = "";
         readonly List<string> phaseSummary = new List<string>();
         readonly List<float> phaseAllMs = new List<float>(8192);
+        bool fullKit, coverAttacks, kitEffectForced, prereqDone;
+
+        // Attacks whose condition waits on a state the bot's fight rarely builds, given that state 10 s into a phase by
+        // the game's own calls, so the boss's own condition picks the attack: the Master's strike attack
+        // (StrikeAttackCondition: its own three marks on the player, in its Final state; its Focus attack adds them
+        // one at a time and the bot's dodges keep them from piling up).
+        void AttackPrerequisites(EnemyCoreBase boss)
+        {
+            var master = boss as MasterCore;
+            if (master != null && master.levelType == MasterCore.LevelType.Final && master.enemyFocusPlayerItem != null &&
+                master.enemyFocusPlayerItem.currentFocusCount < 3)
+            {
+                while (master.enemyFocusPlayerItem.currentFocusCount < 3) master.enemyFocusPlayerItem.AddMark();
+                Debug.Log("RUB_BENCH_ATTACK prerequisite: the Master's three marks on the player (its strike attack) at f=" + Time.frameCount);
+            }
+        }
+        float deathSeconds = 30f;
+        bool inDeath, deathKilled;
+        readonly PlayerKit kit = new PlayerKit();
+        readonly BossAttackCover cover = new BossAttackCover();
+
+        // The full kit's cycle (game seconds, unscaled), two rounds: (1) slashes, an aim held until the target has a
+        // mark, the critical strike (Blood Blade, Blood Needle, Detonate Blood), slashes and a special attack with the
+        // strike skills up; (2) slashes, the special attack (Square while aiming), a charged shot (Circle held until
+        // the charge is full, released, pressed again), 2.5 s backing off.
+        enum KitStep { Melee, Special, Aim, Strike, StrikeMelee, Charge, ChargeRelease, ChargeFire, Retreat }
+        KitStep kitStep = KitStep.Melee;
+        float kitClock, kitStepAt, kitAimAt;
+        int kitFrames, kitPress;
+        bool kitNextIsCharge;
 
         public static void Install(string sceneName)
         {
@@ -205,9 +250,15 @@ namespace RubCompat
                 if (parts.Length >= 2 && float.TryParse(parts[1], NumberStyles.Float, Inv, out v) && v >= 0f) transSeconds = v;
                 if (parts.Length >= 3 && float.TryParse(parts[2], NumberStyles.Float, Inv, out v) && v >= transSeconds) transCap = v;
                 abOrder = new[] { true };
+                fullKit = (VitaPerf.ReadEnv("RUBINITE_BENCH_KIT", "RADICAL_GAME_BENCH_KIT") ?? "full").Trim().ToLowerInvariant() != "basic";
+                string ds = VitaPerf.ReadEnv("RUBINITE_BENCH_DEATH", "RADICAL_GAME_BENCH_DEATH");
+                if (!string.IsNullOrEmpty(ds) && float.TryParse(ds, NumberStyles.Float, Inv, out v) && v >= 0f) deathSeconds = v;
+                kit.Talismans = VitaPerf.ReadEnv("RUBINITE_BENCH_TALISMANS", "RADICAL_GAME_BENCH_TALISMANS") ?? "all";
+                coverAttacks = (VitaPerf.ReadEnv("RUBINITE_BENCH_ATTACKS", "RADICAL_GAME_BENCH_ATTACKS") ?? "cover").Trim().ToLowerInvariant() != "natural";
                 Debug.Log("RUB_BENCH_FIGHT init scene=" + targetScene + " phases phase=" + phaseSeconds.ToString("F0", Inv) +
                           "s transition=" + transSeconds.ToString("F0", Inv) + "s cap=" + transCap.ToString("F0", Inv) +
-                          "s quit=" + (quitWhenDone ? "1" : "0"));
+                          "s quit=" + (quitWhenDone ? "1" : "0") + " kit=" + (fullKit ? "full" : "basic") +
+                          " talismans=" + (fullKit ? kit.Talismans : "none") + " attacks=" + (coverAttacks ? "cover" : "natural"));
                 return;
             }
 
@@ -451,6 +502,12 @@ namespace RubCompat
                 }
             }
 
+            if (phaseMode && inDeath && !phasesDone && scene != targetScene)
+            {
+                Debug.Log("RUB_BENCH_PHASE death: the level left for " + scene + " at f=" + Time.frameCount);
+                FinishDeath(null);
+                return;
+            }
             if (scene != targetScene) return;
             if (phaseMode)
             {
@@ -710,6 +767,7 @@ namespace RubCompat
                     segAllReal += realDt;
                 }
                 phaseSegGame += Time.unscaledDeltaTime;
+                kit.Track(player, Time.unscaledDeltaTime);
                 string st = phases.State();
                 if (st != lastBossState)
                 {
@@ -726,7 +784,7 @@ namespace RubCompat
             {
                 if (pad != null)
                 {
-                    bool skip = phaseIdx <= 0 || (phaseTransition && phaseSegGame > transCap * 0.8f);
+                    bool skip = !inDeath && (phaseIdx <= 0 || (phaseTransition && phaseSegGame > transCap * 0.8f));
                     if (skip)
                     {
                         pad.Start = skipHoldFrames % SkipHoldCycle >= SkipReleaseFrames;
@@ -737,11 +795,34 @@ namespace RubCompat
                         nextSkip = (float)nowSec + 0.5f;
                         pad.Cross = true;
                     }
+                    // The execution cutscene is a chain of button prompts (L1, then Square, ...): one of the four
+                    // buttons every 8 frames, each held 3.
+                    if (inDeath)
+                    {
+                        int k = (int)(phaseSegGame * 50f);
+                        if (k % 8 < 3)
+                        {
+                            switch ((k / 8) % 4)
+                            {
+                                case 0: pad.L1 = true; break;
+                                case 1: pad.Square = true; break;
+                                case 2: pad.Triangle = true; break;
+                                default: pad.Circle = true; break;
+                            }
+                        }
+                    }
                 }
-                if (phaseIdx >= 0) PhaseAdvance(boss, false);
+                if (inDeath) DeathAdvance();
+                else if (phaseIdx >= 0) PhaseAdvance(boss, false);
                 return;
             }
             skipHoldFrames = 0;
+            if (inDeath)
+            {
+                DriveExecution(player);
+                DeathAdvance();
+                return;
+            }
 
             Vector3[] walk;
             if (phaseIdx < 0 && player != null && pad != null && (boss == null || !boss.gameObject.activeInHierarchy) &&
@@ -768,6 +849,24 @@ namespace RubCompat
             if (target == null && player != null && !sensorWarped && nowSec - sceneLoadedAt > 1.5f)
                 WarpToSensor(player);
             bool inFight = player != null && target != null && target.gameObject.activeInHierarchy && !target.isDead;
+            if (inFight && fullKit)
+            {
+                kit.Ensure(gp, player);
+                if (phaseIdx >= 0 && !phaseTransition && phaseSegGame >= 12f && kit.Crits == 0 && !kitEffectForced)
+                {
+                    kitEffectForced = true;
+                    kit.ForceStrikeEffect(player, target);
+                }
+            }
+            if (phaseIdx >= 0)
+            {
+                cover.Update(coverAttacks && !phaseTransition && inFight);
+                if (coverAttacks && !phaseTransition && inFight && phaseSegGame >= 10f && !prereqDone)
+                {
+                    prereqDone = true;
+                    AttackPrerequisites(boss);
+                }
+            }
             if (inFight && pad != null)
                 DriveFight(player, target, (float)nowSec);
 
@@ -795,6 +894,10 @@ namespace RubCompat
             segAllReal = 0;
             segDmgStart = totalBossDmg;
             phaseSegCount++;
+            kit.ResetSegment();
+            kitEffectForced = false;
+            prereqDone = false;
+            if (!transition) cover.BeginPhase();
             if (transition)
                 Debug.Log("RUB_BENCH_PHASE enter p" + (idx + 1) + "/" + phases.Count + " " + phases.Label(idx) + " at f=" + Time.frameCount +
                           " state=" + phases.State());
@@ -833,6 +936,119 @@ namespace RubCompat
                 StartPhaseSegment(phaseIdx + 1, true);
                 return;
             }
+            if (deathSeconds > 0f)
+            {
+                StartDeath();
+                return;
+            }
+            EndPhases();
+        }
+
+        void StartDeath()
+        {
+            inDeath = true;
+            deathKilled = false;
+            phaseTransition = false;
+            phaseSegGame = 0f;
+            segStartFrame = Time.frameCount;
+            segFrameMs.Clear();
+            segAllReal = 0;
+            segDmgStart = totalBossDmg;
+            phaseSegCount++;
+            kit.ResetSegment();
+            Debug.Log("RUB_BENCH_PHASE death at f=" + Time.frameCount + " state=" + phases.State());
+        }
+
+        float deathBeat;
+
+        void DeathAdvance()
+        {
+            if (phaseSegGame >= deathBeat)
+            {
+                deathBeat = phaseSegGame + 2f;
+                GamePlayCore gp = null;
+                try { gp = GamePlayCore.Instance; } catch { }
+                PlayerCore pl = gp != null ? gp.player : null;
+                InteractItem sel = pl != null && pl.interactAction != null ? pl.interactAction.selection : null;
+                Debug.Log("RUB_BENCH_PHASE death beat t=" + phaseSegGame.ToString("F1", Inv) + " f=" + Time.frameCount +
+                          " player=" + (pl != null ? pl.state + "@" + pl.transform.position.ToString("F1") : "-") +
+                          " cutscene=" + (gp != null && gp.isCutSceneMode ? 1 : 0) + " move=" + (gp != null && gp.enablePlayerMovement ? 1 : 0) +
+                          " item=" + (execItem != null ? execItem.name + "@" + execItem.transform.position.ToString("F1") : "-") +
+                          " selection=" + (sel != null ? sel.name : "-"));
+            }
+            if (!deathKilled && phases.Kill())
+            {
+                deathKilled = true;
+                Debug.Log("RUB_BENCH_PHASE death: the boss is dead at f=" + Time.frameCount);
+            }
+            if (phaseSegGame >= deathSeconds) FinishDeath(phases.State());
+        }
+
+        // The execution: the dead boss turns on an InteractItem (BeastCore.executionChecker, Guardian's
+        // ExecutionInteractItem, ...). The player selects it with a 1-unit ray along its facing (InteractAction), so
+        // the bot walks onto the active InteractItem nearest the boss and presses Triangle (Interact) every half
+        // second. If the execution hasn't started 8 s after the item came on, the item's own Interact() is called.
+        InteractItem execItem;
+        float execSince;
+        bool execForced;
+
+        void DriveExecution(PlayerCore player)
+        {
+            if (pad == null || player == null || !deathKilled) return;
+            Transform boss = phases.Focus();
+            if (execItem == null || !execItem.isActiveAndEnabled)
+            {
+                execItem = null;
+                float best = float.MaxValue;
+                Vector3 from = boss != null ? boss.position : player.transform.position;
+                foreach (var it in FindObjectsByType<InteractItem>(FindObjectsSortMode.None))
+                {
+                    // Only the execution (a boss's ExecutionInteractItem / executionChecker): not a dialogue, a door or
+                    // a pick-up the level turns on after the fight.
+                    if (it == null || !it.isActiveAndEnabled || it.name.IndexOf("Execution", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    var col = it.GetComponent<Collider2D>();
+                    if (col == null || !col.enabled) continue;
+                    float d = (it.transform.position - from).sqrMagnitude;
+                    if (d < best) { best = d; execItem = it; }
+                }
+                if (execItem == null) return;
+                execSince = phaseSegGame;
+                Debug.Log("RUB_BENCH_PHASE death: execution item " + execItem.name + " at f=" + Time.frameCount);
+            }
+            var c = execItem.GetComponent<Collider2D>();
+            Vector3 target = c != null ? (Vector3)c.bounds.center : execItem.transform.position;
+            Vector3 pPos = player.center != null ? player.center.position : player.transform.position;
+            Vector2 dv = new Vector2(target.x - pPos.x, target.y - pPos.y);
+            if (dv.magnitude > 0.35f) pad.StickL = dv.normalized;
+            if ((int)(phaseSegGame * 50f) % 25 < 3) pad.Triangle = true;
+            if (!execForced && phaseSegGame - execSince > 8f && player.state != PlayerCore.State.Interact)
+            {
+                execForced = true;
+                Debug.Log("RUB_BENCH_PHASE death: " + execItem.name + ".Interact() at f=" + Time.frameCount +
+                          " (the pad didn't select it; player at " + pPos.ToString("F2") + ", item at " + target.ToString("F2") + ")");
+                execItem.Interact();
+            }
+        }
+
+        void FinishDeath(string state)
+        {
+            int n = segFrameMs.Count;
+            double fps = segAllReal > 0 ? n / segAllReal : 0;
+            float p99 = Percentile(segFrameMs, 0.99);
+            float max = 0f;
+            for (int i = 0; i < n; i++) if (segFrameMs[i] > max) max = segFrameMs[i];
+            Debug.Log("RUB_PERF_SEG seg=" + phaseSegCount + " scene=" + targetScene + " cut=phases kind=death phase=d of=" + phases.Count +
+                      " range=dead state=" + (state ?? "left").Replace(' ', '_') + " frames=" + segStartFrame + "-" + Time.frameCount +
+                      " n=" + n + " game_s=" + phaseSegGame.ToString("F1", Inv) + " fps=" + fps.ToString("F2", Inv) +
+                      " p50=" + Percentile(segFrameMs, 0.50).ToString("F2", Inv) + " p99=" + p99.ToString("F2", Inv) +
+                      " max=" + max.ToString("F1", Inv) + " killed=" + (deathKilled ? 1 : 0) + kit.Describe());
+            phaseAllMs.AddRange(segFrameMs);
+            inDeath = false;
+            EndPhases();
+        }
+
+        void EndPhases()
+        {
             phasesDone = true;
             var sb = new StringBuilder();
             sb.Append("RUB_PERF_PHASES scene=").Append(targetScene).Append(" phases=").Append(phases.Count)
@@ -868,7 +1084,9 @@ namespace RubCompat
                       " max=" + max.ToString("F1", Inv) +
                       " bossHP=" + (boss != null ? boss.HP.ToString("F1", Inv) : "-") +
                       " bossDmg=" + (totalBossDmg - segDmgStart).ToString("F1", Inv) +
-                      " attacks=" + attackPresses + " god=" + godRefills);
+                      " attacks=" + attackPresses + " god=" + godRefills + kit.Describe());
+            if (!phaseTransition)
+                Debug.Log(cover.Describe(name));
             if (!phaseTransition)
                 phaseSummary.Add(name + "(" + state.Replace(' ', '_') + ") fps=" + fps.ToString("F1", Inv) + " p99=" + p99.ToString("F1", Inv));
             phaseAllMs.AddRange(segFrameMs);
@@ -925,6 +1143,97 @@ namespace RubCompat
             return best ?? boss;
         }
 
+        void KitTo(KitStep step)
+        {
+            kitStep = step;
+            kitStepAt = kitClock;
+            kitFrames = 0;
+            kitPress = 0;
+        }
+
+        // The full kit (RUBINITE_BENCH_KIT=full, phase mode): returns true when it drove the buttons this frame, false to
+        // let the plain bot (slashes, dodges) run.
+        Vector2 aimDir = Vector2.right;
+
+        bool DriveKit(PlayerCore player, float dist)
+        {
+            kitClock += Time.unscaledDeltaTime;
+            float t = kitClock - kitStepAt;
+            kitFrames++;
+            FocusItem focus = player.currentFocusTarget;
+            switch (kitStep)
+            {
+                case KitStep.Melee:
+                    // Slashes and dodges for 2 s, then the aimed strike (or, every other cycle, the special attack and
+                    // the charged shot).
+                    if (t >= 2f) KitTo(kitNextIsCharge ? KitStep.Special : KitStep.Aim);
+                    return false;
+                case KitStep.Special:
+                    // The special attack: Square while the focus button is held, three times in 1.5 s.
+                    pad.R1 = true;
+                    if (kitFrames % 25 < 3) pad.Square = true;
+                    if (t >= 1.5f) KitTo(KitStep.Charge);
+                    return true;
+                case KitStep.Aim:
+                    // Aim at the boss until it has a mark (or 5 s), then strike. On a pad the game aims along the
+                    // left stick (AimingAction.CheckNewTarget: within 40 degrees, 120 inside 1.8 units), so the stick
+                    // points straight at the boss.
+                    pad.R1 = true;
+                    pad.StickL = aimDir;
+                    if (kitFrames == 1) kitAimAt = kitClock;
+                    if (t >= 5f || (focus != null && focus.currentFocusCount >= 1 && t >= 1f)) KitTo(KitStep.Strike);
+                    return true;
+                case KitStep.Strike:
+                    // The critical strike (L1) within reach of a marked target: Blood Blade, Blood Needle and Detonate
+                    // Blood start from it.
+                    if (kitPress == 0 && dist > 3f && t < 3f) return false;
+                    if (kitPress == 0)
+                        Debug.Log("RUB_BENCH_KIT strike at f=" + Time.frameCount + " marks=" + (focus != null ? focus.currentFocusCount : -1) +
+                                  " dist=" + dist.ToString("F1", Inv) + " state=" + player.state + " aimed_s=" + (kitStepAt - kitAimAt).ToString("F1", Inv));
+                    if (kitPress++ < 3) pad.L1 = true;
+                    if (kitPress >= 60) KitTo(KitStep.StrikeMelee);
+                    return true;
+                case KitStep.StrikeMelee:
+                    // Slashes with the strike skills up, and a special attack with Blood Blade's blade.
+                    if (t >= 4f)
+                    {
+                        kitNextIsCharge = !kitNextIsCharge;
+                        KitTo(KitStep.Melee);
+                        return false;
+                    }
+                    if (t >= 2.5f && t < 3.2f)
+                    {
+                        pad.R1 = true;
+                        if (kitFrames % 20 < 3) pad.Square = true;
+                        return true;
+                    }
+                    return false;
+                case KitStep.Charge:
+                    // The charged shot: Circle held past the charge time, let go, pressed again.
+                    pad.Circle = true;
+                    if ((player.shootAction != null && player.shootAction.holdingCharge) || t >= 3f) KitTo(KitStep.ChargeRelease);
+                    return true;
+                case KitStep.ChargeRelease:
+                    if (kitFrames >= 3) KitTo(KitStep.ChargeFire);
+                    return true;
+                case KitStep.ChargeFire:
+                    if (kitFrames <= 3) pad.Circle = true;
+                    if (t >= 1f) KitTo(KitStep.Retreat);
+                    return true;
+                case KitStep.Retreat:
+                    // Back off from the boss for 2.5 s, as a player does between attacks: the bosses' ranged attacks
+                    // (the Master's knife throws, ...) wait for a player who isn't up close.
+                    pad.StickL = -aimDir;
+                    if (t >= 2.5f)
+                    {
+                        kitNextIsCharge = !kitNextIsCharge;
+                        KitTo(KitStep.Melee);
+                    }
+                    return true;
+            }
+            return false;
+        }
+
         void DriveFight(PlayerCore player, EnemyCoreBase target, float now)
         {
             Vector3 pPos = player.center != null ? player.center.position : player.transform.position;
@@ -949,6 +1258,10 @@ namespace RubCompat
                 pad.StickL = new Vector2(-dir.y, dir.x) * 0.4f + dir * 0.6f;
             }
             pad.StickR = dir;
+
+            aimDir = dir;
+            if (phaseMode && fullKit && DriveKit(player, dist))
+                return;
 
             // Periodic dash/dodge every 2.5-3.5s
             if (now >= nextDodge)
