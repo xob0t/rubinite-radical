@@ -247,6 +247,23 @@ Steam build 27284952: 166,968 of 618,072 objects in 48 level files. `PlagueRootL
 unused segments: each PlagueRootBodyManager uses the few its `bodies` list names), the hub 64,153 to 47,501,
 `MirrorRoom` 53,332 to 33,283, `Garden` 29,134 to 22,891, `WitchLevel` 23,470 to 18,066.
 
+On the console (2026-12-12, one console, the VPK of docs/vs-unity.md, only the staged level files changed, two
+`RubFightBench` runs each, real time, 120 s fight window):
+
+| Scene | Objects | Load (s) | Fight fps | p99 (ms) | C heap peak (MiB) |
+|---|---:|---:|---:|---:|---:|
+| `PlagueRootLevel` before | 115,945 | 44.27 / 44.58 | 57.5 / 57.7 | 34.8 / 34.3 | 90.0 / 89.8 |
+| `PlagueRootLevel` after | 42,033 | **13.96 / 13.75** | 57.9 / 57.9 | 23.1 / 23.1 | 80.0 / 75.6 |
+| `WitchLevel` before | 23,470 | 16.32 / 16.27 | 47.9 / 53.7 | 133.4 / 66.8 | 74.7 / 69.4 |
+| `WitchLevel` after | 18,066 | 15.18 / 15.43 | 53.6 / 53.9 | 66.8 / 100.1 | 71.7 / 72.2 |
+| `BeastLevel` before | 10,405 | 11.27 / 10.94 | 59.8 / 59.8 | 20.6 / 20.1 | 65.2 / 63.0 |
+| `BeastLevel` after | 9,920 | 11.11 / 10.97 | 59.7 / 59.8 | 20.8 / 20.6 | 62.6 / 66.9 |
+
+Unity 2018.2's own port loads `PlagueRootLevel` in 28.8 s (docs/vs-unity.md). Witch's fps and p99 move with how far
+each run gets into the fire phase (docs/vs-unity.md), not with the cuts. The kernel's free user memory is the same
+(the C heap is reserved up front). The first-use list (recovered/first-use.txt) was recorded on whole scenes, so it
+still reads ahead textures only cut objects used; a new list on the cut data is a follow-up.
+
 ## Shaders
 
 Radical's built-in Cg covers `Sprites/Default`, `UI/Default` and the TMP SDF shaders. `recovered/cg/cg-programs.txt`
