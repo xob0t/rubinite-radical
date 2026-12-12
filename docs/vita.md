@@ -1229,6 +1229,77 @@ PC batches add, none was drawn at any frame of any run. The same PC runs (bench 
 `MasterLevel`'s `a2` is left: it is also reached through the challenge mode's execution Timeline
 (`ExecutionCutScene_Challenge`), which the bench doesn't play.
 
+### Bench #8's findings broken down: the kit's cost and the death segments (2026-12-12)
+
+One console (bench #8's), under its lock; VPKs with `--precompile-shaders` (0 shaders compiled at run time in every
+run), `RADICAL_FIXED_DT=50`, `RADICAL_GAME_BENCH_PHASES=30:5`, saves sandboxed (the real saves under
+`ux0:data/radical/` hashed the same in the first and last backup). Own work = `work_ms − gpu_wait_ms`, p50.
+
+#### The kit's cost: the talismans
+
+`BeastLevel` p1 (bench #8's worst phase there: 45.7 fps, own work 17.7 ms against 10.7 in bench #7), bench #8's VPK,
+one process per run, A B C D D C B A (`--frames 1900`: the window is p1, frames 346–1846):
+
+| Kit | fps | Dropped / min | Own work p50 (ms) |
+|---|---:|---:|---:|
+| Full kit, all 32 talismans (bench #8) | 57.51 / 44.92 | 145 / 904 | 15.29 / 17.69 |
+| Full kit, a 10-notch loadout (`BloodFire,BloodFly,WichiHat`: 4 + 3 + 3) | 59.27 / 54.13 | 38 / 349 | 14.01 / 15.41 |
+| Full kit, no talisman (`RADICAL_GAME_BENCH_TALISMANS=none`) | 59.90 / 59.66 | 2 / 17 | 11.49 / 11.81 |
+| Basic kit, no talisman (bench #7's bot) | 59.86 / 59.90 | 5 / 2 | 11.18 / 10.94 |
+
+- The skills, Blood Blade, Blood Needle, Detonate Blood, the special attack and the charged shot cost 0.3–0.6 ms. The
+  talismans cost the rest: 4–6 ms with all 32 equipped. The two runs of a state differ by up to 2.4 ms: the boss and
+  the bot don't do the same things in each.
+- A player can't equip all 32: the notch limit is 10 (`talismanNotchesMax`, which `ChallengeSave` sets to 10; each
+  talisman costs 1–6 notches, and the bench's log now prints each one's cost: `RUB_BENCH_KIT talismans ...`). The
+  loadout above is the one with the most effects a player can equip: BloodFire's fire, BloodFly's flies, the Wichihat.
+  It costs 2.5–4 ms.
+- Where the 5.3 ms of all 32 go (`RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0`, frames 400–1800, against the same run with
+  no talisman; ms a frame): the scene's sprites +0.95 (12,188 sprite passes against 6,733), the culls +0.56, particles
+  +0.97 (draw and update), `ColliderTrigger.Update` +0.79, the overlay and canvas passes +0.65, Physics2D's triggers
+  +0.57 (pairs and events), the animators +0.44, the FMOD shim +0.24, the trails +0.11, `BloodDust` +0.10. That's more
+  of everything rather than one hot spot, apart from one engine cost: `ColliderTrigger`'s `Collider2D.Overlap`
+  (`overlap_collider`) costs 188 µs a query on the console (3.2 a frame, 0.6 ms) against 5 µs on PC, a ratio twice
+  any other: a Radical follow-up.
+
+#### `QueenLevel`'s death: the WhiteLine strings (`RUBINITE_CHAIN_BONES`)
+
+The Queen's death segment ran at 29.9 fps, CPU-bound: own work 39 ms against 10.5 in her fight. The profile
+(`RADICAL_PROFILE=1`, frames 4400–5700) puts 2 × 2.7 ms in PinePie's `ChainBones.Update` and 2 × 1 ms in the port's
+`SpriteSkin.LateUpdate`: the Queen's WhiteLine strings, chains of 89 nested bones with a pinned end. Every world
+position, rotation and `localToWorldMatrix` the two ask for walks the bone's parents to the root, so a chain costs
+O(n²) parent steps a frame; Unity walks the same way, so this is the game's own hot spot on the Vita's CPU. The cut
+(`recovered/compat/VitaChainBones.cs`, `recovered/passes/VitaChainBones.cs`; on by default on the Vita only):
+- `ChainBones.UpdateRig` (the aim pass and the pinned end's FABRIK pass) works on the chain's local pose, read once,
+  with the world transforms carried down from bone to bone and only the bones that changed written back;
+- `SpriteSkin` carries a bone's matrix from its parent bone instead of asking each bone for `localToWorldMatrix`;
+- both compose `Matrix4x4.TRS` in managed code.
+The strings draw the same within float rounding (PC screenshots of the death, the cut off and on); no collider or script
+reads them.
+
+A B B A, A = `RADICAL_GAME_CHAIN_BONES=0`:
+
+| Segment | fps A | fps B | Dropped / min A | Dropped / min B | Own work p50 A | Own work p50 B |
+|---|---:|---:|---:|---:|---:|---:|
+| Death | 29.61 / 24.89 | **53.02 / 53.24** | 1820 / 2101 | 412 / 398 | 39.31 / 39.59 | **18.43 / 18.35** |
+| p1 (control) | 56.65 / 56.68 | 56.51 / 56.22 | 197 / 195 | 206 / 223 | 10.87 / 10.83 | 10.81 / 10.58 |
+| p2 (control) | 59.93 / 58.38 | 59.11 / 59.07 | 0 / 93 | 50 / 52 | 10.78 / 10.83 | 10.65 / 10.83 |
+
+#### The other death segments
+
+- **`MasterLevel` and `Witch_FirstRunLevel`'s 3.2–3.7 s frame** is the level change after the execution, behind the
+  transition mask; most of it is Radical's `Resources.UnloadUnusedAssets` (2.8 s on the console). Radical's
+  `assets/unload-unused-fast` makes the frame 2.5 s (Master) and 2.0 s (Witch's first run): its `docs/vita-engine.md`,
+  "`Resources.UnloadUnusedAssets` at a scene change". The same call at every level's load drops from 2.0–2.2 s to 1.1 s.
+- **`NestlingLevel`'s death** (bench #8: 31.5 fps, 11.6 fps for 6 s) was BloodFire's `Combustion` on the dying boss,
+  `Shader Graphs/Fire` over 2–3 million pixels a frame (the PC's GPU estimate, `RADICAL_GPU_COST`: 50–110 ms). #170's
+  `RUBINITE_FIRE_BAKED` switches that material too: on port `6694ce4` the death segment runs at 57.3 fps on the
+  console.
+- **`GhostLevel`'s death** is still GPU-bound, 24.4 fps (`gpu_wait` p50 19.5 ms). `RADICAL_GPU_PROFILE=gpu-split`: 37.7
+  ms of GPU a frame, Main Camera's scene 30.6 ms, the same as its `Final` phase (34.3 ms): the class bench #7's fire
+  work left, the `BlendModes` grab-pass lights in Main Camera ("The fire phases", "What's left in these phases"), plus
+  ~3 ms of clear-only scenes. Not changed here.
+
 ### Phase-complete bench #7: all 14 fights through every phase (`radical` #573 on `e552b2f` + this port's `bench/phase-complete`, 2026-12-12)
 
 The first bench with every boss phase in it ("Phase-complete fight bench" above). One run per fight on the second

@@ -95,9 +95,10 @@ namespace RubCompat
                 // (FocusItem.IsSpecialStrikeAngleEquipped). The bench's saves are sandboxed.
                 if (d.isEquipped != null && d.isEquipped.GetValue() <= 0) d.isEquipped.SetValue(n, "RubFightBench");
                 if (names.Length > 0) names.Append(',');
-                names.Append(d.prefab.name);
+                names.Append(d.prefab.name).Append(':').Append(d.expendNotche);
             }
-            Debug.Log("RUB_BENCH_KIT talismans " + n + ": " + names);
+            Debug.Log("RUB_BENCH_KIT talismans " + n + " (" + gp.talismanNotches + " notches, the save's limit " +
+                      (gp.talismanNotchesMax != null ? gp.talismanNotchesMax.GetValue().ToString(Inv) : "-") + "): " + names);
         }
 
         // Every frame in a fight: grants the skills once per player, equips the talismans once per scene, and keeps the

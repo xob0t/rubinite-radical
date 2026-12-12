@@ -286,7 +286,8 @@
         "VitaScriptCuts",
         "VitaRenderCuts",
         "VitaStaticCosmetics",
-        "VitaArenaScriptCuts"
+        "VitaArenaScriptCuts",
+        "VitaChainBones"
       ],
       "forbid_native": [
         "steam_api64",
