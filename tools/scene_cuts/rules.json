@@ -81,6 +81,7 @@
   "global RubCompat.VitaLowCuts": "PS Vita perf cuts: parks particle systems and cameras, inactive ones too; a cut one never plays or renders",
   "global RubCompat.VitaQuality": "PS Vita render textures, raw images, canvases and their resizers, inactive ones too: changes only what it finds",
   "global RubCompat.VitaStaticSprites": "PS Vita static sprite merging: a sprite under an inactive object stays out of a merged mesh; a cut one can't come back",
+  "global RubCompat.VitaSwitchCuts": "PS Vita fire cut (BakeFire): Resources.FindObjectsOfTypeAll<Material> switches the loaded fire materials' shader to the baked twin in place; materials, not scene objects, so it never activates or finds a GameObject",
   "sibling CreateItemMenu": "moves an item to the end of its siblings: the live siblings' order is the same with or without inactive ones",
   "sibling InControl.SingletonMonoBehavior`1": "sorts singleton instances by sibling index: the order is the same with or without other siblings",
   "sibling PlayerUI": "moves a bottle UI to the end of its siblings (as above)",
