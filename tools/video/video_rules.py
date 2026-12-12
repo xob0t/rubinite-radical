@@ -260,8 +260,11 @@ def tsv(table):
 
 def export(game, out, step=DEFAULT_STEP, width=DEFAULT_WIDTH, quality=DEFAULT_QUALITY, ffmpeg=None):
     """Writes out/videos.tsv, out/videos.json and the packed .rvid archives; returns the table (with a "summary").
-    Without ffmpeg (or for a clip ffmpeg fails on) the table is still written, with no stills for those clips."""
-    ffmpeg = ffmpeg or shutil.which("ffmpeg")
+    Without ffmpeg (or for a clip ffmpeg fails on) the table is still written, with no stills for those clips.
+    ffmpeg=None finds it on PATH; ffmpeg=False makes the table without stills (the browser builder, web/builder.py,
+    has no video decoder yet)."""
+    if ffmpeg is None:
+        ffmpeg = shutil.which("ffmpeg")
     data_dir = Path(game) / "Rubinite_Data"
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -294,8 +297,8 @@ def export(game, out, step=DEFAULT_STEP, width=DEFAULT_WIDTH, quality=DEFAULT_QU
             p["clip"] = clips[key]["name"]
         p["renderModeName"] = RENDER_MODES.get(p["renderMode"], str(p["renderMode"]))
         table["players"].append(p)
-    (out / "videos.json").write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
-    (out / "videos.tsv").write_text(tsv(table), encoding="utf-8")
+    (out / "videos.json").write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8", newline="\n")
+    (out / "videos.tsv").write_text(tsv(table), encoding="utf-8", newline="\n")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     kept_clips = {k for k, c in clips.items() if c["name"] not in SKIP_CLIP_NAMES}
     table["summary"] = {"clips": len(table["clips"]), "players": len(table["players"]),

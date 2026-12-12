@@ -80,6 +80,19 @@ Terminator 2D: NO FATE on Radical (https://github.com/xob0t/t2d-radical, MIT, (c
     tools/rubinite_livearea.py, recovered/build.py.
   (scripts/locate.py now loads Radical's shared tools/port_locate.py, and the IL repair engine is Radical's
   built-in tools/recovered/engine; neither is copied here.)
+  - The browser VPK builder's layout and flow (web/index.html, web/app.js, web/worker.js, web/builder.py,
+    scripts/vita/stage_web.py).
+==============================================================================
+etcpak (https://github.com/wolfpld/etcpak, BSD-3-Clause, (c) 2013-2023 Bartosz Taudul)
+  tools/textures/texture_codecs.py reimplements its scalar BC1/BC3 encoders (ProcessDxtc.cpp ProcessRGB,
+  ProcessAlpha; DivTable as a formula) in numpy, to give the same bytes where etcpak has no build (Pyodide).
+==============================================================================
+Radical (https://github.com/xob0t/radical, MIT, (c) 2026 xob0t)
+  tools/textures/texture_codecs.py's Unity crunch decoder is adapted from runtime/render/crunch.cpp.
+==============================================================================
+Shipped with the browser builder's site, not in this repo (scripts/vita/stage_web.py bundles them with their
+licence files): UnityPy (MIT, (c) K0lb3) without its native UnityPyBoost, and tpk_ar (MIT). The page loads
+Pyodide (MPL-2.0) and its NumPy, Pillow, python-lz4, brotli, attrs and fsspec packages from Pyodide's CDN.
 ==============================================================================
 
 MIT License

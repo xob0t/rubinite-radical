@@ -7,8 +7,9 @@ tools/textures/rules.py (rubinite-vita's measured rules), written with Radical's
 
 First the build identity check (recovered/build.py verify_build_pins): the pack is keyed by (build, asset file, path
 ID), so it is made only from a build the game pack lists, and named after it. Then, per serialized file in parallel:
-each Texture2D is read and decoded (UnityPy and texture2ddecoder: RGBA32, RGB24, Alpha8, DXT1/5, BC7, Crunch), its
-rows put bottom first as Unity keeps them, sized and encoded by the rules, with a full mip chain when the asset has
+each Texture2D is read and decoded (tools/textures/texture_build.py, shared with the browser builder: UnityPy's
+decoders, Pillow's BCn and texture2ddecoder's crunch, on the texel bytes read where they lie), its rows put bottom
+first as Unity keeps them, sized and encoded by the rules, with a full mip chain when the asset has
 mips. Each record keeps what the asset says (name, size, format, mip count, its stream or inline range) and the
 SHA-256 of its own texel bytes, so the engine reads the pack only for the very asset it was made from.
 
@@ -42,7 +43,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -57,13 +57,9 @@ import locate  # noqa: E402
 locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
 import subst  # noqa: E402  (Radical's tools/texture-subst/subst.py)
 
-import rules  # noqa: E402
 import strip_inline  # noqa: E402
-
-ALLOWLIST = HERE / "readable_allowlist.json"
-
-FORMATS = {"DXT1": subst.DXT1, "DXT1A": subst.DXT1A, "DXT5": subst.DXT5, "RGBA4444": subst.RGBA4444,
-           "RGBA8": subst.RGBA8, "A8": subst.A8, "R8": subst.R8}
+import texture_build  # noqa: E402  (the per-texture half, shared with the browser builder, web/builder.py)
+from texture_build import ALLOWLIST, FORMATS, build_file, load_allowlist, read_stream, substitutable  # noqa: E402,F401
 
 
 def port_build_module():
@@ -73,93 +69,6 @@ def port_build_module():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-def decode_rgba(tex):
-    """The texture's mip 0 as (h, w, 4) uint8, rows bottom first (Unity's order)."""
-    import numpy as np
-
-    image = tex.image  # UnityPy flips to rows top first
-    a = np.asarray(image.convert("RGBA"), dtype=np.uint8)
-    return np.ascontiguousarray(a[::-1])
-
-
-
-def load_allowlist(path=ALLOWLIST):
-    """{(file, path_id): name} of the readable textures the port approved (readable_allowlist.json "approved")."""
-    doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    out = {}
-    for e in doc["approved"]:
-        key = (e["file"], int(e["path_id"]))
-        if key in out:
-            raise ValueError(f"{path}: {key} listed twice")
-        out[key] = e["name"]
-    return out
-
-
-def substitutable(tex, key=None, approved=None):
-    """Whether a Texture2D goes in the pack: not a legacy Font's texture (0x0, made at run time), and not readable
-    unless the allowlist approves this very asset (its file, path ID and name): the game may read a readable
-    texture's pixels, and Radical substitutes one only when the pack marks it approved."""
-    if tex.m_Width <= 0 or tex.m_Height <= 0:
-        return False
-    if not tex.m_IsReadable:
-        return True
-    return approved is not None and key in approved and approved[key] == tex.m_Name
-
-
-def build_file(job):
-    """Every Texture2D of one serialized file: [(key, AssetInfo dict, format, w, h, mips, texels, decision)]."""
-    data_dir, name, only, path_ids, approved = job
-    import numpy as np
-    import UnityPy
-
-    env = UnityPy.load(str(Path(data_dir) / name))
-    out = []
-    for obj in env.objects:
-        if obj.assets_file.name != name or obj.type.name != "Texture2D":
-            continue
-        if path_ids is not None and obj.path_id not in path_ids:
-            continue
-        tex = obj.read()
-        if only and not re.search(only, tex.m_Name):
-            continue
-        if not substitutable(tex, (name, obj.path_id), approved):
-            continue
-        t0 = time.time()
-        raw = tex.image_data if tex.m_StreamData is None or not tex.m_StreamData.size else None
-        try:
-            rgba = decode_rgba(tex)
-        except Exception as e:  # noqa: BLE001
-            out.append(((name, obj.path_id), None, None, 0, 0, 0, None, {"name": tex.m_Name, "error": str(e)}))
-            continue
-        sha = hashlib.sha256(raw if raw is not None else read_stream(data_dir, tex)).digest()
-        info = subst.asset_info(tex, sha)
-        cache = {}
-
-        def at(w, h, rgba=rgba, cache=cache):
-            if (w, h) not in cache:
-                cache[(w, h)] = rules.resample(rgba, w, h)
-            return cache[(w, h)]
-
-        fmt, w, h, mips, why = rules.decide(tex.m_Name, tex.m_Width, tex.m_Height, int(tex.m_TextureFormat),
-                                            tex.m_MipCount, tex.m_TextureSettings.m_FilterMode, at, rgba)
-        level = at(w, h)
-        texels = subst.mip_chain(level, FORMATS[fmt], mips)
-        decision = {"name": tex.m_Name, "logical": [tex.m_Width, tex.m_Height], "source_format": int(tex.m_TextureFormat),
-                    "readable": bool(tex.m_IsReadable), "filter": tex.m_TextureSettings.m_FilterMode,
-                    "source_bytes": info.data_size, "stored": [w, h], "format": fmt, "mips": mips, "why": why,
-                    "texel_bytes": len(texels), "seconds": round(time.time() - t0, 3)}
-        out.append(((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision))
-        del rgba, cache
-    return out
-
-
-def read_stream(data_dir, tex):
-    sd = tex.m_StreamData
-    with open(Path(data_dir) / sd.path, "rb") as f:
-        f.seek(sd.offset)
-        return f.read(sd.size)
 
 
 def file_sha256(path):
@@ -251,23 +160,7 @@ def main(argv=None):
     inv = subst.inventory(data_dir)
     print(f"inventory: {len(inv['textures'])} textures, {len(inv['streams'])} streamed ranges "
           f"({time.time() - t0:.0f} s)", flush=True)
-    files = sorted({t["file"] for t in inv["textures"]})
-    # The biggest files first, so the pool's tail is short.
-    weight = {f: sum(t["info"]["data_size"] for t in inv["textures"] if t["file"] == f) for f in files}
-    jobs = []
-    for f in sorted(files, key=lambda f: -weight[f]):
-        ids = sorted(t["path_id"] for t in inv["textures"] if t["file"] == f)
-        # Split big files so one doesn't hold the pool: chunks of about 64 MiB of source texels.
-        chunk, size = [], 0
-        sizes = {t["path_id"]: t["info"]["data_size"] for t in inv["textures"] if t["file"] == f}
-        for pid in ids:
-            chunk.append(pid)
-            size += sizes[pid]
-            if size > 64 << 20:
-                jobs.append((str(data_dir), f, a.only, set(chunk), approved))
-                chunk, size = [], 0
-        if chunk:
-            jobs.append((str(data_dir), f, a.only, set(chunk), approved))
+    jobs = texture_build.plan_jobs(inv["textures"], data_dir, a.only, approved)
 
     writer = subst.Writer(build_name, lz4=not a.no_lz4)
     report, errors = [], []
@@ -297,7 +190,7 @@ def main(argv=None):
     files = data_files(data_dir)
     stripped = strip_files(data_dir, m, a.out / "stripped")
     trimmed = trim_streams(data_dir, inv, set(skippable) | set(video), a.out / "trimmed")
-    (a.out / subst.REQUIRED_NAME).write_text(digests[manifest.name] + "\n", encoding="ascii")
+    (a.out / subst.REQUIRED_NAME).write_text(digests[manifest.name] + "\n", encoding="ascii", newline="\n")
     stored = sum(s for _, s in m.containers)
     (a.out / "report.json").write_text(json.dumps({"build": build_name, "textures": report, "errors": errors}, indent=0))
     (a.out / "staging.json").write_text(json.dumps({"build": build_name, "manifest_sha256": digests[manifest.name],

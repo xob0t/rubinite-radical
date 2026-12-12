@@ -1,0 +1,31 @@
+:root {
+  --bg: #120a0d;
+  --fg: #f0e6e8;
+  --dim: #b39aa1;
+  --ruby: #d01848;
+  --ok: #6fd39a;
+  --err: #ff7d8f;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+}
+body { margin: 0; }
+main { max-width: 44rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+h1 { font-size: 2.6rem; margin: 0; letter-spacing: .04em; color: var(--ruby); }
+h2 { font-size: 1.2rem; margin: 2.2rem 0 .6rem; }
+a { color: #ff8aa6; }
+code { background: #2a161c; padding: 0 .25em; border-radius: 3px; }
+.dim { color: var(--dim); }
+.pick {
+  display: block; width: 100%; margin: 1rem 0; padding: 1rem; font-size: 1.15rem; cursor: pointer;
+  color: var(--fg); background: #2a0f18; border: 2px solid var(--ruby); border-radius: 8px;
+}
+.pick:hover:not(:disabled) { background: #3a1220; }
+.pick:disabled { opacity: .55; cursor: default; }
+.meter { display: flex; align-items: center; gap: .75rem; }
+.meter progress { flex: 0 0 12rem; accent-color: var(--ruby); }
+.msg { padding: .6rem .8rem; border-radius: 6px; background: #22151a; }
+.msg.ok { border-left: 4px solid var(--ok); }
+.msg.err { border-left: 4px solid var(--err); color: var(--err); }
+.log pre { max-height: 20rem; overflow: auto; font-size: .8rem; background: #1b1013; padding: .6rem; white-space: pre-wrap; }
+footer { margin-top: 3rem; font-size: .85rem; }

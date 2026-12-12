@@ -1,0 +1,340 @@
+# Layout after xob0t/t2d-radical's scripts/vita/stage_web.py (MIT, (c) 2026 xob0t).
+"""Stages Rubinite's browser VPK builder (web/) with its verified Vita base into work/web-site/ (docs/web-builder.md).
+
+    RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged <folder holding Rubinite_Data>
+        [--vpk work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk] [--texture-pack work/textures/pack]
+        [--schemas <radical>/work/typetrees] [--game <Rubinite>] [--out work/web-site] [--allow-stale-radical]
+
+The inputs are the command-line build's own outputs for one Steam build, made from this PC's install:
+- the VPK of `recovered/build.py --arch armv7 ... vpk`: Radical's tools/web-builder/export_base.py checks its whole
+  provenance chain and exports eboot.bin, param.sfo, cg/, shader-cache.bin, the 6000.3.23f1 schema and an app0:
+  radical-game.txt (data app0:/data, schemas app0:/typetrees) into web/base/;
+- the data folder `scripts/vita/stage_data.py --local <folder>` wrote (--staged): what the Vita gets. Every file of
+  it goes into web/base/plan.json with its size, SHA-256 and how the browser makes it (web/builder.py), so the
+  browser's data is checked file by file against this one;
+- the texture pack tools/textures/build_pack.py made (--texture-pack): plan.json records each texture's format, size,
+  mips and the SHA-256 of its texels, so the browser's pack is checked texture by texture.
+Nothing the game ships goes into the site: plan.json holds names, sizes and hashes; the base holds the eboot (the
+port's code compiled with the game's, as T2D's site does), the schema, Radical's and the port's shader programs,
+recovered/first-use.txt (in this repo already) and the port's Python. The web page makes the rest from the player's
+own install.
+
+--allow-stale-radical exports a VPK built from other Radical sources than the checkout's (a test of the site; a
+published base must come from a VPK of the current sources). --serve PORT serves the site on 127.0.0.1 afterwards.
+"""
+
+import argparse
+import functools
+import hashlib
+import http.server
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+
+import locate  # noqa: E402
+
+DEFAULT_OUT = REPO / "work" / "web-site"
+SCHEMAS = ("6000.3.23f1",)
+PLAN_FORMAT = 1
+TEXTURE_FIELDS = ["file", "path_id", "name", "format", "width", "height", "mips", "texels_sha256", "source_sha256",
+                  "data_size", "inline"]
+# The port's Python the worker runs (web/worker.js puts each in /py): site name -> this repo's file.
+PORT_PY = {
+    "builder.py": "web/builder.py",
+    "texture_build.py": "tools/textures/texture_build.py",
+    "texture_codecs.py": "tools/textures/texture_codecs.py",
+    "rules.py": "tools/textures/rules.py",
+    "strip_inline.py": "tools/textures/strip_inline.py",
+    "readable_allowlist.json": "tools/textures/readable_allowlist.json",
+    "fmod_bank.py": "tools/fmod/fmod_bank.py",
+    "fmod_rules.py": "tools/fmod/fmod_rules.py",
+    "skin_rules.py": "tools/spriteskin/skin_rules.py",
+    "video_rules.py": "tools/video/video_rules.py",
+    "rubinite_livearea.py": "tools/rubinite_livearea.py",
+}
+# Radical's (the checkout locate finds): site name -> Radical's file.
+RADICAL_PY = {
+    "subst.py": "tools/texture-subst/subst.py",
+    "livearea.py": "tools/web-builder/livearea.py",
+}
+RADICAL_JS = ("zip_stream.js", "worker_helpers.js")
+WEB_FILES = ("index.html", "app.js", "worker.js", "style.css", "pyrun.js", "vpk.js")
+# UnityPy's reader, pure Python (no UnityPyBoost), and what it imports that Pyodide doesn't ship.
+PY_PACKAGES = ("UnityPy", "tpk_ar")
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(4 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def git_version():
+    r = subprocess.run(["git", "-C", str(REPO), "describe", "--tags", "--always", "--dirty"], capture_output=True,
+                       text=True, check=False)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "dev"
+
+
+def port_build():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rubinite_port_build", REPO / "recovered" / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def texture_records(pack_dir, subst):
+    """plan.json's texture records from the command-line pack: TEXTURE_FIELDS, one list per texture."""
+    import lz4.block
+
+    m = subst.read_manifest((pack_dir / "manifest.bin").read_bytes())
+    containers = [(pack_dir / name).read_bytes() for name, _ in m.containers]
+    out = []
+    for r in m.textures:
+        stored = containers[r.container][r.offset:r.offset + r.stored_size]
+        texels = (lz4.block.decompress(stored, uncompressed_size=r.texel_bytes) if r.codec == subst.CODEC_LZ4
+                  else stored)
+        out.append([r.file, r.path_id, r.asset.name, subst.FORMAT_NAMES[r.fmt], r.width, r.height, r.mips,
+                    sha256_bytes(texels), r.asset.source_sha256.hex(), r.asset.data_size,
+                    r.asset.data_kind == subst.INLINE])
+    return m, out
+
+
+def make_plan(staged, game, pack_dir, build_name, subst, videos_without_stills):
+    """plan.json: every file of the staged data folder, how the browser makes it, its size and SHA-256."""
+    stage_data = _stage_data()
+    staging = json.loads((pack_dir / "staging.json").read_text(encoding="utf-8"))
+    if staging.get("build") != build_name:
+        raise SystemExit(f"the texture pack is for {staging.get('build')!r}, the install is {build_name!r}")
+    cut = {s["name"].lower(): ("stripped", s) for s in staging["stripped"]}
+    cut.update({s["name"].lower(): ("trimmed", s) for s in staging["trimmed"]})
+    special = {stage_data.FMOD_EVENTS_NAME.lower(): "events", stage_data.SPRITE_SKINS_NAME.lower(): "skins",
+               f"{stage_data.VIDEO_STILLS_NAME}/videos.tsv".lower(): "videos",
+               stage_data.FIRST_USE_NAME.lower(): "first-use", subst.REQUIRED_NAME.lower(): "required"}
+    data_dir = Path(game) / "Rubinite_Data"
+    entries = []
+    for p in sorted(Path(staged).rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(staged).as_posix()
+        low = rel.lower()
+        e = {"path": rel, "size": p.stat().st_size, "sha256": sha256_file(p)}
+        if low in cut:
+            how, s = cut[low]
+            e.update(how=how, source_size=s["size"], source_sha256=s["sha256"])
+            if (s["stripped_size"], s["stripped_sha256"]) != (e["size"], e["sha256"]):
+                raise SystemExit(f"{rel}: the staged copy isn't the pack builder's cut copy")
+        elif low.startswith(subst.DEFAULT_FOLDER + "/"):
+            e["how"] = "pack"
+        elif low in special:
+            e["how"] = special[low]
+            if e["how"] == "videos":
+                e["without_stills"] = videos_without_stills
+        elif low.startswith(stage_data.VIDEO_STILLS_NAME.lower() + "/") and low.endswith(".rvid"):
+            e["how"] = "still"
+        else:
+            src = data_dir / rel
+            if not src.is_file() or src.stat().st_size != e["size"] or sha256_file(src) != e["sha256"]:
+                raise SystemExit(f"{rel}: staged, but neither the game's file nor one this site knows how to make")
+            e["how"] = "game"
+        entries.append(e)
+    m, records = texture_records(pack_dir, subst)
+    manifest_sha = sha256_file(pack_dir / "manifest.bin")
+    if manifest_sha != staging["manifest_sha256"]:
+        raise SystemExit("the texture pack's staging.json is from another pack")
+    staged_manifest = next((e for e in entries if e["path"].lower() == f"{subst.DEFAULT_FOLDER}/manifest.bin"), None)
+    if staged_manifest is None or staged_manifest["sha256"] != manifest_sha:
+        raise SystemExit(f"{staged} doesn't hold the texture pack {pack_dir}")
+    return {
+        "format": PLAN_FORMAT,
+        "build": build_name,
+        "texture_pack": {"manifest_sha256": manifest_sha, "fields": TEXTURE_FIELDS, "records": records},
+        "data": entries,
+    }
+
+
+def _stage_data():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rubinite_stage_data", REPO / "scripts" / "vita" / "stage_data.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def videos_table_without_stills(game, tmp):
+    sys.path.insert(0, str(REPO / "tools" / "video"))
+    import video_rules
+
+    video_rules.export(Path(game), tmp, ffmpeg=False)
+    data = (Path(tmp) / "videos.tsv").read_bytes()
+    return {"size": len(data), "sha256": sha256_bytes(data)}
+
+
+def python_bundle():
+    """A zip of the pure-Python packages the worker needs and Pyodide doesn't ship (UnityPy without its native
+    UnityPyBoost, tpk_ar), with their licences; and their versions."""
+    import importlib
+    import importlib.metadata as md
+
+    buf = io.BytesIO()
+    versions = {}
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in PY_PACKAGES:
+            mod = importlib.import_module(name)
+            root = Path(mod.__file__).parent
+            for f in sorted(root.rglob("*")):
+                if f.is_dir() or "__pycache__" in f.parts or f.suffix in (".pyd", ".so", ".pyc", ".dll"):
+                    continue
+                info = zipfile.ZipInfo(f"{name}/{f.relative_to(root).as_posix()}", (1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, f.read_bytes())
+            dist = md.distribution(name)
+            versions[name] = dist.version
+            for lic in [p for p in (dist.files or []) if "LICENSE" in str(p).upper() or "COPYING" in str(p).upper()]:
+                info = zipfile.ZipInfo(f"licenses/{name}/{Path(str(lic)).name}", (1980, 1, 1, 0, 0, 0))
+                zf.writestr(info, Path(dist.locate_file(lic)).read_bytes())
+    return buf.getvalue(), versions
+
+
+def stage_site(a):
+    radical = locate.radical(needs=("pipeline", "vita_target", "texture_subst", "web_builder"), exe=False)
+    sys.path.insert(0, str(radical / "tools" / "web-builder"))
+    sys.path.insert(0, str(radical / "tools" / "texture-subst"))
+    import export_base
+    import subst
+
+    game = Path(a.game) if a.game else locate.default_game()
+    build_name, _ = port_build().verify_build_pins(game)
+    print(f"build identity: {build_name} ({game})", flush=True)
+    vpk = Path(a.vpk)
+    staged = Path(a.staged)
+    if (staged / "Rubinite_Data").is_dir():
+        staged = staged / "Rubinite_Data"
+    pack_dir = Path(a.texture_pack)
+    schemas = Path(a.schemas) if a.schemas else radical / "work" / "typetrees"
+    out = export_base.strict_inside_work(a.out, REPO / "work", forbidden_roots=[vpk.parent, staged, pack_dir, schemas])
+    version = git_version()
+    env = dict(os.environ)
+    p = locate.port(required=False)
+    if p is not None:
+        env["RUBINITE_PORT"] = str(p)
+
+    tmp_videos = REPO / "work" / "web-stage-tmp" / "video"
+    if tmp_videos.exists():
+        shutil.rmtree(tmp_videos)
+    videos = videos_table_without_stills(game, tmp_videos)
+    plan = make_plan(staged, game, pack_dir, build_name, subst, videos)
+    bundle, versions = python_bundle()
+
+    def populate(tmp):
+        web = tmp / "web"
+        web.mkdir(parents=True)
+        for name in WEB_FILES:
+            shutil.copy2(REPO / "web" / name, web / name)
+        for name in RADICAL_JS:
+            shutil.copy2(radical / "tools" / "web-builder" / name, web / name)
+        py = web / "py"
+        py.mkdir()
+        listing = []
+        for site, src in list(PORT_PY.items()) + [(k, None) for k in RADICAL_PY]:
+            data = (REPO / src).read_bytes() if src else (radical / RADICAL_PY[site]).read_bytes()
+            (py / site).write_bytes(data)
+            listing.append({"path": site, "size": len(data), "sha256": sha256_bytes(data)})
+        (py / "packages.zip").write_bytes(bundle)
+        listing.append({"path": "packages.zip", "size": len(bundle), "sha256": sha256_bytes(bundle)})
+        (py / "files.json").write_text(json.dumps({"files": listing, "packages": versions}, indent=1) + "\n",
+                                       encoding="utf-8")
+
+        base = web / "base"
+        manifest = export_base.export_web_base(
+            REPO / "recovered", vpk, build_name, schemas, SCHEMAS, base, radical_root=radical, version=version,
+            require_current_radical=not a.allow_stale_radical, layout="app0", env=env)
+
+        def record(rel, data):
+            (base / rel).parent.mkdir(parents=True, exist_ok=True)
+            (base / rel).write_bytes(data)
+            manifest["files"].append({"path": rel, "size": len(data), "sha256": sha256_bytes(data)})
+
+        record("plan.json", (json.dumps(plan, separators=(",", ":")) + "\n").encode("utf-8"))
+        record("first-use.txt", (REPO / "recovered" / "first-use.txt").read_bytes())
+        record("livearea.json", (REPO / "recovered" / "livearea.json").read_bytes())
+        record("game-pack.json", (REPO / "recovered" / "game-pack.json").read_bytes())
+        manifest["web"] = {"version": version, "python": versions, "stale_radical": bool(a.allow_stale_radical)}
+        (base / "base-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (tmp / "index.html").write_text('<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n',
+                                        encoding="utf-8")
+        (tmp / ".nojekyll").write_text("", encoding="utf-8")
+        return manifest
+
+    manifest = export_base.stage_into_temp_and_swap(out, populate)
+    shutil.rmtree(REPO / "work" / "web-stage-tmp", ignore_errors=True)
+    files = [f for f in out.rglob("*") if f.is_file()]
+    hows = {}
+    for e in plan["data"]:
+        hows.setdefault(e["how"], [0, 0])
+        hows[e["how"]][0] += 1
+        hows[e["how"]][1] += e["size"]
+    print(f"plan: {len(plan['data'])} data files, {sum(e['size'] for e in plan['data']) / 2**20:.1f} MiB: "
+          + ", ".join(f"{k} {n} ({b / 2**20:.1f} MiB)" for k, (n, b) in sorted(hows.items()))
+          + f"; {len(plan['texture_pack']['records'])} textures", flush=True)
+    print(f"staged {len(files)} files ({sum(f.stat().st_size for f in files) / 2**20:.1f} MiB) into {out} "
+          f"(title {manifest['title_id']}, backend {manifest.get('aot_backend')}, version {version}"
+          + (", STALE Radical sources: a test site" if a.allow_stale_radical else "") + ")", flush=True)
+    return out
+
+
+def serve(site, port_num):
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port_num), functools.partial(Handler, directory=str(site)))
+    print(f"serving {site} at http://127.0.0.1:{port_num}/web/ (Ctrl+C stops)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--vpk", default=str(locate.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_game.vpk"))
+    ap.add_argument("--staged", required=True, help="the folder stage_data.py --local wrote (holding Rubinite_Data)")
+    ap.add_argument("--texture-pack", default=str(locate.WORK / "textures" / "pack"))
+    ap.add_argument("--schemas", help="Radical's type-tree schemas (default <radical>/work/typetrees)")
+    ap.add_argument("--game", help="the Rubinite install (default: the Steam one)")
+    ap.add_argument("--out", default=str(DEFAULT_OUT))
+    ap.add_argument("--allow-stale-radical", action="store_true",
+                    help="export a VPK built from other Radical sources (a test site only)")
+    ap.add_argument("--serve", type=int, metavar="PORT")
+    a = ap.parse_args(argv)
+    site = stage_site(a)
+    if a.serve:
+        serve(site, a.serve)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
