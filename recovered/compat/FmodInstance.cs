@@ -632,7 +632,7 @@ namespace RubFmod
         void SyncDynamicBuses()
         {
             if (!FmodRuntime.BusDspAvailable) return;
-            if (Event.HasActiveDynamics)
+            if (Event.HasActiveDynamics || (Event.HasSends && FmodRuntime.EventSends))
             {
                 float pre = localGain;
                 float post = effectiveMixerBusId > 0
@@ -644,6 +644,7 @@ namespace RubFmod
                     {
                         eventBusTried = true;
                         eventBusId = FmodRuntime.AcquireDynamicBus(effectiveMixerBusId, pre, post, Event.Data.dynamics);
+                        FmodRuntime.ApplyInstanceSends(eventBusId, Event.Data.sends);
                         lastEventBusGain = pre;
                         lastEventBusPost = post;
                     }
@@ -679,7 +680,10 @@ namespace RubFmod
         {
             if (!FmodRuntime.BusDspAvailable) return 0;
             FmodTrackDynamicsData[] tds = Event.Data.trackDynamics;
-            if (tds == null || tdIdx < 0 || tdIdx >= tds.Length || !FmodRuntime.HasActiveDynamics(tds[tdIdx].dynamics)) return 0;
+            if (tds == null || tdIdx < 0 || tdIdx >= tds.Length) return 0;
+            if (!FmodRuntime.HasActiveDynamics(tds[tdIdx].dynamics) &&
+                !(FmodRuntime.EventSends && tds[tdIdx].sends != null && tds[tdIdx].sends.Length > 0))
+                return 0;
             if (trackBusIds == null || trackBusIds.Length != tds.Length)
             {
                 trackBusIds = new int[tds.Length];
@@ -695,6 +699,7 @@ namespace RubFmod
                         ? routedLocalGain
                         : (FmodRuntime.VoiceHeadroom > 0f ? gain / FmodRuntime.VoiceHeadroom : 0f));
                 trackBusIds[tdIdx] = FmodRuntime.AcquireDynamicBus(tParent, 1f, tPost, tds[tdIdx].dynamics);
+                FmodRuntime.ApplyInstanceSends(trackBusIds[tdIdx], tds[tdIdx].sends);
                 lastTrackBusPost[tdIdx] = tPost;
             }
             return trackBusIds[tdIdx];

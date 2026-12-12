@@ -97,6 +97,7 @@ namespace RubFmod
         internal float Gain;
         internal bool HasStopping;
         internal bool HasActiveDynamics;
+        internal bool HasSends;  // the master track sends to a mixer bus (a reverb return)
         internal bool Streams;
         internal int SampleRefs;
         internal int[] Clips;
@@ -226,6 +227,7 @@ namespace RubFmod
             // With the reverbs off a send only feeds a return whose reverb has nothing wet to give (the returns' dry
             // level is -80 dB): the lean mixer leaves the sends and the returns out.
             bool noSends = ReverbsOff && Lean;
+            EventSends = !noSends;
             for (int i = 0; i < Buses.Length; i++)
             {
                 FmodBusData d = Buses[i].Data;
@@ -243,8 +245,17 @@ namespace RubFmod
                 }
                 Buses[i].FaderAfterEffects = d.fader > 0 && (HasActiveDynamics(d.dynamics) || HasActiveReverb(d) || sends > 0);
             }
-            // Buses some event plays into, directly or below them; a reverb on a bus that nothing reaches (a return only
-            // events send to: the shim doesn't render event sends yet) gets no mixer bus and no delay lines.
+            // The returns the events' own tracks send to.
+            if (EventSends)
+                for (int e = 0; e < Data.events.Length; e++)
+                {
+                    FmodEventData ed = Data.events[e];
+                    MarkSendTargets(ed.sends);
+                    if (ed.trackDynamics != null)
+                        foreach (FmodTrackDynamicsData td in ed.trackDynamics) MarkSendTargets(td.sends);
+                }
+            // Buses some event plays into, directly or below them; a reverb on a bus that nothing reaches gets no mixer
+            // bus and no delay lines.
             var reached = new bool[Buses.Length];
             for (int e = 0; e < Data.events.Length; e++)
                 for (int b = Data.events[e].bus; b >= 0 && b < Buses.Length && !reached[b]; b = Buses[b].Data.parent)
@@ -289,10 +300,38 @@ namespace RubFmod
             fxBuses = fx.ToArray();
         }
 
+        static void MarkSendTargets(float[] sends)
+        {
+            if (sends == null) return;
+            for (int k = 0; k + FmodTrackDynamicsData.SendStride <= sends.Length; k += FmodTrackDynamicsData.SendStride)
+            {
+                int t = (int)sends[k];
+                if (t >= 0 && t < Buses.Length) Buses[t].SendTarget = true;
+            }
+        }
+
+        // An instance's sends from its own bus (its master track's, or a track bus's) to the mixer's returns, levels in
+        // dB relative to what the bus carries. A return gets its effect chain when a send first reaches it.
+        internal static void ApplyInstanceSends(int busId, float[] sends)
+        {
+            if (!busDspAvailable || !EventSends || !reverbAvailable || busId <= 0 || sends == null) return;
+            for (int k = 0; k + FmodTrackDynamicsData.SendStride <= sends.Length; k += FmodTrackDynamicsData.SendStride)
+            {
+                int t = (int)sends[k];
+                FmodBus target = t >= 0 && t < Buses.Length ? Buses[t] : null;
+                if (target == null || target.MixerBusId <= 0) continue;
+                if (!target.EffectsLive) ApplyBusEffects(target, false);
+                try { Radical.Audio.SetBusSend(busId, target.MixerBusId, Decibels(sends[k + 1])); }
+                catch (Exception) { reverbAvailable = false; return; }
+            }
+        }
+
         static bool reverbAvailable;
         // RADICAL_AUDIO_REVERB's mode as Radical's mixer reads it, and RADICAL_GAME_FMOD_LEAN (default on; 0 for A/Bs):
         // with the reverbs off no sends or returns, and the buses updated only when a snapshot, fader or VCA changed.
         internal static bool ReverbsOff, Lean = true;
+        // The events' own sends play (they don't with the lean mixer's reverbs off: their returns would be silent).
+        internal static bool EventSends;
         // The mixer buses with reverbs or sends: the only ones UpdateBuses resets and UpdateEffects visits.
         static FmodBus[] fxBuses = new FmodBus[0];
 
@@ -384,9 +423,13 @@ namespace RubFmod
             }
         }
 
+        // Buses kept free for compressors and limiters: an instance bus only for sends doesn't take them.
+        const int SendBusReserve = 8;
+
         internal static int AcquireDynamicBus(int parentBusId, float gain, float postGain, FmodDynamicsData[] dynamics)
         {
             if (!busDspAvailable) return 0;
+            if (!HasActiveDynamics(dynamics) && freeDynamicBuses.Count <= SendBusReserve) return 0;
             if (freeDynamicBuses.Count == 0)
             {
                 if (!dynamicBusPoolExhaustedLogged)
@@ -598,6 +641,8 @@ namespace RubFmod
             var ev = new FmodEvent { Data = data, Index = index, Gain = Decibels(data.volume) };
             ev.Bus = data.bus >= 0 && data.bus < Buses.Length ? Buses[data.bus] : null;
             ev.HasActiveDynamics = HasActiveDynamics(data.dynamics);
+            if (data.sends == null) data.sends = new float[0];
+            ev.HasSends = data.sends.Length > 0;
             foreach (FmodTransitionData t in data.transitions) ev.HasStopping |= t.stopping;
             return ev;
         }

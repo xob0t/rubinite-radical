@@ -53,9 +53,14 @@ namespace RubFmod
         public int sidechainBus = -1;
     }
 
+    // A bus an instance plays some of its placements through: a track's compressors and limiters, and the sends on
+    // the placements' tracks.
     [Serializable] public class FmodTrackDynamicsData
     {
         public FmodDynamicsData[] dynamics;
+        // Sends, SendStride floats each: [target mixer bus, level dB relative to the placement's own level].
+        public float[] sends;
+        public const int SendStride = 2;
     }
 
     [Serializable] public class FmodBusData
@@ -196,6 +201,9 @@ namespace RubFmod
         public FmodTempoData[] tempos;
         public FmodAutomationData[] automation;
         public FmodDynamicsData[] dynamics;
+        // The master track's sends, FmodTrackDynamicsData.SendStride floats each: [target mixer bus, level dB relative
+        // to the instance's level].
+        public float[] sends;
         public FmodTrackDynamicsData[] trackDynamics;
     }
 
@@ -292,11 +300,13 @@ namespace RubFmod
                 if (e.dynamics == null) e.dynamics = new FmodDynamicsData[0];
                 for (int j = 0; j < e.dynamics.Length; j++)
                     if (e.dynamics[j] == null) e.dynamics[j] = new FmodDynamicsData();
+                if (e.sends == null || e.sends.Length % FmodTrackDynamicsData.SendStride != 0) e.sends = new float[0];
                 if (e.trackDynamics == null) e.trackDynamics = new FmodTrackDynamicsData[0];
                 for (int j = 0; j < e.trackDynamics.Length; j++)
                 {
                     FmodTrackDynamicsData td = e.trackDynamics[j] ?? (e.trackDynamics[j] = new FmodTrackDynamicsData());
                     if (td.dynamics == null) td.dynamics = new FmodDynamicsData[0];
+                    if (td.sends == null || td.sends.Length % FmodTrackDynamicsData.SendStride != 0) td.sends = new float[0];
                     for (int k = 0; k < td.dynamics.Length; k++)
                         if (td.dynamics[k] == null) td.dynamics[k] = new FmodDynamicsData();
                 }
@@ -546,6 +556,7 @@ namespace RubFmod
                 switch (key)
                 {
                     case "dynamics": td.dynamics = ReadDynamicsArray(ref r); break;
+                    case "sends": td.sends = ReadFloatArray(ref r); break;
                     default: r.SkipValue(); break;
                 }
             }
@@ -794,6 +805,7 @@ namespace RubFmod
                     case "tempos": e.tempos = ReadTempoArray(ref r); break;
                     case "automation": e.automation = ReadAutomationArray(ref r); break;
                     case "dynamics": e.dynamics = ReadDynamicsArray(ref r); break;
+                    case "sends": e.sends = ReadFloatArray(ref r); break;
                     case "trackDynamics": e.trackDynamics = ReadTrackDynamicsArray(ref r); break;
                     default: r.SkipValue(); break;
                 }
