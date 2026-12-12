@@ -330,6 +330,21 @@ def main(argv=None):
                 print(f"  {problem}")
         except Exception as e:  # noqa: BLE001
             print(f"videos not exported ({type(e).__name__}: {e}): VideoPlayers will have no clip lengths and draw nothing")
+        # Scene cuts (tools/scene_cuts/cuts.py): a Radical without them leaves the level files whole; any other failure
+        # (a site of the IL scan the rules don't cover, a proof that doesn't read back) fails the build, with
+        # work/scene-cuts removed so nothing runs stale cuts.
+        sys.path.insert(0, str(HERE.parent / "tools" / "scene_cuts"))
+        import cuts as scene_cuts  # noqa: E402
+        try:
+            done = scene_cuts.export(_game_dir_from_args(args))
+            print(f"staged scene cuts: {locate.WORK / 'scene-cuts' / 'files'} ({sum(f['cut'] for f in done['files'])} "
+                  f"objects cut in {len(done['files'])} level files; pass RADICAL_DATA_OVERLAY="
+                  f"{locate.WORK / 'scene-cuts' / 'files'}; scripts/vita/stage_data.py stages them)")
+        except scene_cuts.Unavailable as e:
+            print(f"no scene cuts ({e}): runs and staging use the game's whole level files")
+        except (Exception, SystemExit) as e:  # noqa: BLE001  (SystemExit: LocateError)
+            print(f"SCENE CUTS FAILED ({type(e).__name__}: {e})")
+            rc = rc or 1
     sys.exit(rc)
 
 

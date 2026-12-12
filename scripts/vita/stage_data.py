@@ -138,6 +138,7 @@ port_build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(port_build)
 
 TEXTURE_PACK = REPO / "work" / "textures" / "pack"
+SCENE_CUTS = REPO / "work" / "scene-cuts"
 TEXTURES_DIR = subst.DEFAULT_FOLDER  # Data/radical-textures/manifest.bin: the folder Radical's host opens by default
 # The Vita host (an ssh destination) and its emulated ux0: (<root>/data/Vita3K/ux0) come from Radical's local config
 # (its tools/local_config.py and docs/local-config.md), read when first needed, so --help and --local need neither.
@@ -493,6 +494,45 @@ def slim(files, pack_dir, build_name):
     size = lambda lst: sum(f.stat().st_size for f, _ in lst)  # noqa: E731
     return out, {"before": size(files), "after": size(out), "left_out": left_out, "stripped": cut, "pack": size(pack),
                  "textures": len(m.textures)}
+
+
+def scene_cuts(files, cuts_dir, game):
+    """`files` with each level file tools/scene_cuts/cuts.py cut replaced by its cut copy (Radical's
+    docs/scene-cuts.md): (files, {"files", "objects", "cut", "saved"}). Every input of the proof (Radical's tool, the
+    rules, the IL scan, the game's serialized files, the built assemblies) must be the one the manifest records, the
+    game's file the one the cut was made from, and the copy the one it wrote; otherwise it stops. Only the files the
+    manifest lists are used."""
+    sys.path.insert(0, str(REPO / "tools" / "scene_cuts"))
+    import cuts  # noqa: E402
+
+    doc = json.loads((Path(cuts_dir) / "scene-cuts.json").read_text(encoding="utf-8"))
+    try:
+        sc = cuts.tool()
+        stale = sc.stale_inputs(doc, cuts.proof_inputs(game, sc, Path(cuts_dir) / "walkers.tsv"))
+    except (cuts.Unavailable, RuntimeError, OSError) as e:
+        sys.exit(f"can't check the scene cuts' proof inputs ({e}): run tools/scene_cuts/cuts.py again, or pass "
+                 "--no-scene-cuts")
+    if stale:
+        sys.exit(f"the scene cuts were proven from other inputs than these ({', '.join(stale[:5])}"
+                 f"{', ...' if len(stale) > 5 else ''}): run tools/scene_cuts/cuts.py again")
+    cuts = {e["name"].lower(): e for e in doc["files"]}
+    out, saved = [], 0
+    for f, name in files:
+        e = cuts.pop(name.lower(), None) if "/" not in name else None
+        if e is None:
+            out.append((f, name))
+            continue
+        if f.stat().st_size != e["size"] or file_sha256(f) != e["sha256"]:
+            sys.exit(f"{name} isn't the file the scene cuts were made from: run tools/scene_cuts/cuts.py again")
+        copy = Path(cuts_dir) / "files" / e["name"]
+        if not copy.is_file() or copy.stat().st_size != e["cut_size"] or file_sha256(copy) != e["cut_sha256"]:
+            sys.exit(f"{copy} isn't the copy tools/scene_cuts/cuts.py wrote: run it again")
+        saved += e["size"] - e["cut_size"]
+        out.append((copy.resolve(strict=True), name))
+    if cuts:
+        sys.exit(f"the data has none of {sorted(cuts)[:3]}, which the scene cuts name")
+    return out, {"files": len(doc["files"]), "objects": sum(e["objects"] for e in doc["files"]),
+                 "cut": sum(e["cut"] for e in doc["files"]), "saved": saved}
 
 
 def write_local(files, folder):
@@ -999,7 +1039,13 @@ def console_args(a, events):
     if a.game:
         out += ["--game", str(Path(a.game).resolve())]
     out += ["--full"] if a.full else ["--texture-pack", str(Path(a.texture_pack).resolve())]
-    for flag, on in (("--dry-run", a.dry_run), ("--probe", a.probe), ("--force", a.force)):
+    for opt, val in (("--sprite-skins", a.sprite_skins), ("--first-use", a.first_use),
+                     ("--video-stills", a.video_stills)):
+        if val:
+            out += [opt, str(Path(val).resolve())]
+    out += ["--scene-cuts", str(Path(a.scene_cuts).resolve())]
+    for flag, on in (("--dry-run", a.dry_run), ("--probe", a.probe), ("--force", a.force),
+                     ("--no-scene-cuts", a.no_scene_cuts)):
         if on:
             out.append(flag)
     return out
@@ -1069,6 +1115,10 @@ def main(argv=None):
     ap.add_argument("--texture-pack", type=Path, default=TEXTURE_PACK,
                     help="the texture substitution pack folder build_pack.py wrote (default work/textures/pack)")
     ap.add_argument("--full", action="store_true", help="the game's data as it is, without a texture pack")
+    ap.add_argument("--scene-cuts", type=Path, default=SCENE_CUTS,
+                    help="the level files without their dead subtrees, from tools/scene_cuts/cuts.py (default "
+                         "work/scene-cuts; recovered/build.py makes it)")
+    ap.add_argument("--no-scene-cuts", action="store_true", help="stage the game's whole level files")
     ap.add_argument("--local", type=Path, help="write the data into <folder>/Rubinite_Data (under work/), not to the Vita host")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true")
@@ -1116,6 +1166,15 @@ def main(argv=None):
               f"{mib(sizes['pack'])} ({sizes['textures']} textures) in")
         files, banks = unplayed_banks(files, events)
         print(f"{mib(banks)} of FMOD banks no clip plays left out: {mib(sum(f.stat().st_size for f, _ in files))}")
+
+    if files is not None and not a.no_scene_cuts:
+        if (a.scene_cuts / "scene-cuts.json").is_file():
+            files, cut = scene_cuts(files, a.scene_cuts, game)
+            print(f"scene cuts: {cut['cut']} of {cut['objects']} objects out of {cut['files']} level files, "
+                  f"{mib(cut['saved'])} smaller: {mib(sum(f.stat().st_size for f, _ in files))}")
+        else:
+            print(f"NO SCENE CUTS in {a.scene_cuts}: staging the game's whole level files (run tools/scene_cuts/cuts.py, "
+                  "or pass --no-scene-cuts to mean it)")
 
     if a.local:
         write_local(files, a.local)
