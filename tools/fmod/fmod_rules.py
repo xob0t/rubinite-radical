@@ -741,7 +741,7 @@ def write_events_json(banks_dir: Path, out_path: Path, indent: int | None = None
         text = json.dumps(data, separators=(",", ":"), sort_keys=True)
     else:
         text = json.dumps(data, indent=indent, sort_keys=True) + "\n"
-    out_path.write_text(text, encoding="utf-8")
+    out_path.write_text(text, encoding="utf-8", newline="\n")
     return data, notes, project
 
 

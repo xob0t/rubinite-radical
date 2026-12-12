@@ -140,7 +140,8 @@ def export(game, out):
         lines.append("\t".join(["sprite", s["name"], str(s["vertices"]), str(s["bones"]), fmt(s["positions"]),
                                 fmt(s["uvs"]), fmt(s["triangles"]), fmt(s["bindposes"]), fmt(s["weights"]),
                                 fmt(s["boneIndices"])]))
-    (out / "skins.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # LF on every OS: the same bytes wherever it runs (web/builder.py checks them against the command line's).
+    (out / "skins.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return {"sprites": len(skins), "bytes": (out / "skins.tsv").stat().st_size,
             "names": [f"{s['name']} ({s['vertices']} vertices, {s['bones']} bones)" for s in skins]}
 

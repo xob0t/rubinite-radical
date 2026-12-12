@@ -2,6 +2,8 @@
 
 The full game (`RUBI00001`, dn2cpp ARMv7) runs on both Vita3K and real PS Vita hardware across `TitleMenu`, tutorial scenes (`TutorialLevel`, `TutorialSpecialAttackLevel`), and boss arenas (`BeastLevel`, `NestlingLevel`, `PlagueRootLevel`, `EyesTreeLevel`) with precompiled Cg shaders (`app0:shader-cache.bin`), whole-texture substitution, native Vita pad input, and LiveArea. (First Vita3K TitleMenu boot: 2026-12-04, `shot-999-backbuffer.png`, `RESULT exit 0`.)
 
+Players build their own self-contained VPK (the data inside, in `app0:/data`) in the browser: [web-builder.md](web-builder.md).
+
 Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget per scene and the cuts ranked:
 [vita-memory-budget.md](vita-memory-budget.md).
 
