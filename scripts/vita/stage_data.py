@@ -496,11 +496,25 @@ def slim(files, pack_dir, build_name):
                  "textures": len(m.textures)}
 
 
-def scene_cuts(files, cuts_dir):
+def scene_cuts(files, cuts_dir, game):
     """`files` with each level file tools/scene_cuts/cuts.py cut replaced by its cut copy (Radical's
-    docs/scene-cuts.md): (files, {"files", "objects", "cut", "saved"}). The game's file must be the one the cut was
-    made from (its SHA-256), and the copy the one it wrote; otherwise it stops."""
+    docs/scene-cuts.md): (files, {"files", "objects", "cut", "saved"}). Every input of the proof (Radical's tool, the
+    rules, the IL scan, the game's serialized files, the built assemblies) must be the one the manifest records, the
+    game's file the one the cut was made from, and the copy the one it wrote; otherwise it stops. Only the files the
+    manifest lists are used."""
+    sys.path.insert(0, str(REPO / "tools" / "scene_cuts"))
+    import cuts  # noqa: E402
+
     doc = json.loads((Path(cuts_dir) / "scene-cuts.json").read_text(encoding="utf-8"))
+    try:
+        sc = cuts.tool()
+        stale = sc.stale_inputs(doc, cuts.proof_inputs(game, sc, Path(cuts_dir) / "walkers.tsv"))
+    except (cuts.Unavailable, RuntimeError, OSError) as e:
+        sys.exit(f"can't check the scene cuts' proof inputs ({e}): run tools/scene_cuts/cuts.py again, or pass "
+                 "--no-scene-cuts")
+    if stale:
+        sys.exit(f"the scene cuts were proven from other inputs than these ({', '.join(stale[:5])}"
+                 f"{', ...' if len(stale) > 5 else ''}): run tools/scene_cuts/cuts.py again")
     cuts = {e["name"].lower(): e for e in doc["files"]}
     out, saved = [], 0
     for f, name in files:
@@ -1155,7 +1169,7 @@ def main(argv=None):
 
     if files is not None and not a.no_scene_cuts:
         if (a.scene_cuts / "scene-cuts.json").is_file():
-            files, cut = scene_cuts(files, a.scene_cuts)
+            files, cut = scene_cuts(files, a.scene_cuts, game)
             print(f"scene cuts: {cut['cut']} of {cut['objects']} objects out of {cut['files']} level files, "
                   f"{mib(cut['saved'])} smaller: {mib(sum(f.stat().st_size for f, _ in files))}")
         else:
