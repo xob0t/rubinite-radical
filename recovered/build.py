@@ -187,6 +187,14 @@ def export_video_stills(game_dir):
     return video_rules.export(Path(game_dir), locate.WORK / "video")["summary"]
 
 
+def export_scene_cuts(game_dir):
+    """The level files without their dead subtrees into work/scene-cuts (tools/scene_cuts/cuts.py). On a failure
+    (a site of the IL scan the rules don't cover) work/scene-cuts is gone, so nothing uses stale cuts."""
+    sys.path.insert(0, str(HERE.parent / "tools" / "scene_cuts"))
+    import cuts  # noqa: E402
+    return cuts.export(Path(game_dir))
+
+
 def export_livearea(radical_root, out_dir=LIVEAREA_DIR, *, force=False):
     """Generates verified PS Vita LiveArea art in `out_dir` from recovered/livearea.json."""
     for p in (str(Path(radical_root) / "tools" / "web-builder"), str(HERE.parent / "tools")):
@@ -330,6 +338,13 @@ def main(argv=None):
                 print(f"  {problem}")
         except Exception as e:  # noqa: BLE001
             print(f"videos not exported ({type(e).__name__}: {e}): VideoPlayers will have no clip lengths and draw nothing")
+        try:
+            cuts = export_scene_cuts(_game_dir_from_args(args))
+            print(f"staged scene cuts: {locate.WORK / 'scene-cuts' / 'files'} ({sum(f['cut'] for f in cuts['files'])} "
+                  f"objects cut in {len(cuts['files'])} level files; pass RADICAL_DATA_OVERLAY="
+                  f"{locate.WORK / 'scene-cuts' / 'files'}; scripts/vita/stage_data.py stages them)")
+        except (Exception, SystemExit) as e:  # noqa: BLE001  (SystemExit: a Radical without scene_cuts, LocateError)
+            print(f"SCENE CUTS NOT EXPORTED ({type(e).__name__}: {e}): runs and staging use the game's whole level files")
     sys.exit(rc)
 
 

@@ -230,6 +230,23 @@ texels checked, 28 in 503 ms) draws the very same pixels as the slim data.
 Not done by substitution: rubinite-vita's fonts by language (a font asset's glyph table, not its atlas) and its
 half-size masks (render textures the game makes, not Texture2D assets).
 
+### Scene cuts
+
+Every level file goes without the inactive subtrees nothing can ever activate (Radical's `tools/scene-cuts`,
+docs/scene-cuts.md there): `recovered/build.py` runs `tools/scene_cuts/cuts.py` after a build, which scans the built
+assemblies' IL, checks that `tools/scene_cuts/rules.json` covers every site it lists, and writes the cut files to
+`work/scene-cuts/files/` with `work/scene-cuts/scene-cuts.json`. The stager sends them in place of the game's level
+files (each game file checked against the SHA-256 the cut was made from; `--no-scene-cuts` sends the whole files), and
+PC runs and the engine gate take them through `RADICAL_DATA_OVERLAY`. A failed export (a new walker site in a game
+update) removes `work/scene-cuts`, so nothing runs stale cuts.
+
+The rules started from the earlier Unity 2018.2 port's review (`rubinite-vita` `tools/downgrade/scene_rules.py`) and
+were checked against this build's IL; every site the scan lists is a walker there or has its reason under `reviewed`.
+
+Steam build 27284952: 166,968 of 618,072 objects in 48 level files. `PlagueRootLevel` 115,945 to 42,033 (its boss's
+unused segments: each PlagueRootBodyManager uses the few its `bodies` list names), the hub 64,153 to 47,501,
+`MirrorRoom` 53,332 to 33,283, `Garden` 29,134 to 22,891, `WitchLevel` 23,470 to 18,066.
+
 ## Shaders
 
 Radical's built-in Cg covers `Sprites/Default`, `UI/Default` and the TMP SDF shaders. `recovered/cg/cg-programs.txt`
