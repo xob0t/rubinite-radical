@@ -38,7 +38,7 @@ Decided with the user (2026-12-12): the player's VPK carries its data in `app0:/
   `StreamingAssets/Master.bank`, 110 MiB (then `radical-textures/textures.bin`, 90 MiB); the ZIP is 32-bit with
   stored entries (Radical's `zip_stream.js`: under 4 GiB and 65,535 entries; this one has 232).
 - Reading from `app0:` instead of `ux0:radical-data`: both are on the same memory card, through the same `sceIo*`
-  calls. Not measured on a console yet ("Not yet").
+  calls. On a console the load times and the fight's frame rate are the same (["On a PS Vita console"](#on-a-ps-vita-console)).
 
 ### The texture pack, in the browser
 
@@ -136,11 +136,56 @@ npm install --prefix work/web-node pyodide@314.0.8
 node scripts/vita/web_headless.mjs --site work/web-site --out work/web-headless/Rubinite.vpk
 ```
 
+## On a PS Vita console
+
+Measured on 2026-12-12 with Steam build 27284952, port `7ebdb97` and Radical `be3f53a` plus radical#570, which lets
+`tools/vita-console/run.py` run a self-contained VPK.
+
+**Browser VPK.** Built headlessly from this PC's install (`stage_web.py`, then `web_headless.mjs`): 598,252,871 bytes,
+232 files. The command-line VPK of the same commits has an identical `eboot.bin` (SHA-256 `2641d479…`).
+
+**Normal build.** The command-line VPK, reading the data staged in `ux0:radical-data/rubinite`. All 154 staged files
+match `stage_data.py --local` of this build, except three small tables (`skins.tsv`, `videos.tsv`,
+`radical-textures.required`): the staged copies have CRLF line endings, from before the tools wrote LF.
+
+**How it ran.** `run.py game` on one console, sandboxed saves, real time (no `RADICAL_FIXED_DT`), screen off. The
+runs went in this order: the browser VPK's title and fight run twice, then the normal build's.
+- **Title run:** 1,200 frames.
+  - *Boot to frame 0* is the log's `start-up: frame 0`, which includes `GameStartup`'s load.
+  - *Boot to TitleMenu* is frame 0's time plus every frame up to the one that loaded `TitleMenu`. It includes about
+    13 s of the game's own splash.
+  - *TitleMenu load* is the scene's own load, from the first-use line.
+- **Fight run:** the `RubFightBench` warp to `BeastLevel` (`RADICAL_GAME_BENCH_AB=none:60:1`, `WARMUP=3`, `QUIT=1`).
+  The bench goes from `GameStartup` straight to the fight, not through the title.
+  - *Boot to fight* is the wall time up to the first frame of the `RUB_PERF_SEG` window.
+  - *BeastLevel load* is the scene's own load.
+  - The fps and p99 come from the `RUB_PERF_SEG` segment, about 3,430 frames (57 s).
+
+| | Browser VPK (`app0:/data`), run 1 / 2 | Normal (`ux0:radical-data`), run 1 / 2 |
+|---|---|---|
+| Boot to frame 0 | 17.97 / 18.07 s | 18.34 / 17.79 s |
+| GameStartup load | 14.87 / 15.14 s | 15.22 / 14.83 s |
+| Boot to TitleMenu on screen | 41.25 / 41.58 s | 41.56 / 41.22 s |
+| TitleMenu load | 6.34 / 6.56 s | 6.34 / 6.52 s |
+| Boot to the fight (bench run) | 35.34 / 33.55 s | 33.11 / 33.87 s |
+| BeastLevel load | 5.21 / 4.91 s | 5.20 / 5.22 s |
+| Fight fps | 59.89 / 59.90 | 59.82 / 59.70 |
+| Fight frame p50 / p99 | 16.66 / 20.01, 16.67 / 20.79 ms | 16.66 / 20.22, 16.67 / 21.07 ms |
+
+Where the data lives makes no difference: every pair is within the run-to-run spread. The screenshots
+(`RADICAL_RENDER_SHOT`) show the same title screen and the same Beast fight. Only the logo's animation phase differs,
+since these are real-time runs.
+
+**Installing.** The full install of the 598 MB VPK over vitacompanion took 297 s, sending at about 2 MiB/s. The
+browser player installs through VitaShell instead. `run.py` checked that `ux0:` had room first (1.83 GiB free; it asks
+for 1.18 GiB). Afterwards it checked the installed app's file set, sizes and key files in about 4 s. Comparing every
+installed file by SHA-256 over FTP (`--deploy auto` or `--no-install`) took 212-229 s at about 2.4 MiB/s.
+
+**Nothing broken found** in what these runs covered: boot, title, the bench's warp and the Beast fight. They didn't
+reach the tutorial windows, whose stills the browser VPK lacks ("Not yet").
+
 ## Not yet
 
-- **A console run.** Not done: the console tools' `run.py game` requires the data staged in `ux0:radical-data` and
-  refuses a self-contained VPK (a generic change in Radical's `tools/vita-console/run.py`), and the free console was
-  busy. So `app0:` load times against `ux0:` are not measured either.
 - **A browser run.** Only headless under Node so far.
 
 - **The tutorial videos' stills** (13 `.rvid` archives, 7.3 MiB). The command line decodes the game's VP8 clips with
