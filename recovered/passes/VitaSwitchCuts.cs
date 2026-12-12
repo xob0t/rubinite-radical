@@ -2,7 +2,8 @@
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/rewriter/Perf.cs  (RouteLightMaskThrottle)
 //   - tools/downgrade/rewriter/Perf4.cs (RestoreSwitchCuts)
-// Plus restores SwitchAnimatorHalfRate.Apply and PlagueRootCausticDisable.Start, all reflection-free.
+// Plus restores SwitchAnimatorHalfRate.Apply, PlagueRootCausticDisable.Start and SwitchParticleCroppedQuad, all
+// reflection-free.
 //
 // Targets Assembly-CSharp.dll:
 //   1. ApplicationCore.Awake:                     prepend RubCompat.VitaSwitchCuts.Install()
@@ -12,6 +13,7 @@
 //   5. SwitchAnimatorHalfRate.Apply + LateUpdate: replace compiled-out false with WantAnimatorHalfRate(animator, switchUpdateInterval)
 //   6. PlagueRootMaskCameraThrottle.LateUpdate:   reflection-free loop over maskCameras calling HasContent + MaskThrottleEntry
 //   7. PlagueRootCausticDisable.Start:            call Rescan() + SetVisible(false) when DisableCaustics(hideOnSwitch)
+//   8. SwitchParticleCroppedQuad.Awake (added):   call CroppedQuad(this, this.croppedQuad)
 
 using System;
 using System.Collections.Generic;
@@ -49,6 +51,7 @@ static class VitaSwitchCuts
         sites += PatchAnimatorHalfRate(module, compatTypeRef, log, errors);
         sites += PatchPlagueRootMaskThrottle(module, compatTypeRef, log, errors);
         sites += PatchPlagueRootCaustics(module, compatTypeRef, log, errors);
+        sites += PatchParticleCroppedQuad(module, compatTypeRef, log, errors);
         return sites;
     }
 
@@ -473,6 +476,37 @@ static class VitaSwitchCuts
             Instruction.Create(OpCodes.Call, setVisible),
             retIns);
         log.Add("VITASWITCH: PlagueRootCausticDisable.Start restored");
+        return 1;
+    }
+
+    static int PatchParticleCroppedQuad(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
+    {
+        TypeDefinition t = module.GetType("SwitchParticleCroppedQuad");
+        if (t == null) { errors.Add("VitaSwitchCuts: SwitchParticleCroppedQuad not found"); return 0; }
+        FieldDefinition croppedQuad = t.Fields.FirstOrDefault(f => f.Name == "croppedQuad");
+        if (croppedQuad == null)
+        {
+            errors.Add("VitaSwitchCuts: SwitchParticleCroppedQuad.croppedQuad not found");
+            return 0;
+        }
+        MethodDefinition awake = t.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters);
+        if (awake != null)
+        {
+            if (HasCallTo(awake, CompatType, "CroppedQuad")) return 0;
+            errors.Add("VitaSwitchCuts: SwitchParticleCroppedQuad already has an Awake");
+            return 0;
+        }
+        MethodReference call = MakeCompatCall(module, compatTypeRef, "CroppedQuad", module.TypeSystem.Void, t,
+            croppedQuad.FieldType);
+        awake = new MethodDefinition("Awake", MethodAttributes.Private | MethodAttributes.HideBySig, module.TypeSystem.Void);
+        ILProcessor il = awake.Body.GetILProcessor();
+        il.Append(il.Create(OpCodes.Ldarg_0));
+        il.Append(il.Create(OpCodes.Ldarg_0));
+        il.Append(il.Create(OpCodes.Ldfld, croppedQuad));
+        il.Append(il.Create(OpCodes.Call, call));
+        il.Append(il.Create(OpCodes.Ret));
+        t.Methods.Add(awake);
+        log.Add("VITASWITCH: SwitchParticleCroppedQuad.Awake added");
         return 1;
     }
 }

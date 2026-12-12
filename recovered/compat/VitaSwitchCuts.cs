@@ -2,7 +2,9 @@
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/compat/FrameCosts.cs (LightMaskThrottled, MainCamera cache)
 //   - tools/downgrade/compat/Perf4.cs      (SwitchCuts: FocusThrottle, IdleSleep, MaskThrottle)
-// Plus restores the game's own compiled-out SwitchAnimatorHalfRate and PlagueRootCausticDisable cuts.
+// Plus restores the game's own compiled-out SwitchAnimatorHalfRate, PlagueRootCausticDisable,
+// SwitchParticleCroppedQuad and baked-noise fire (FireBakedNoiseSwitch) cuts. The baked fire follows
+// xob0t/rubinite-vita's tools/downgrade/compat/Perf3.cs (MIT, (c) 2026 xob0t), "-rub-fire baked".
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_LIGHTMASK_EVERY = 1|N        LightMaskCamera interval (Vita default 2, PC default 1)
@@ -13,6 +15,12 @@
 //   RUBINITE_ANIM_HALFRATE   = 1|0        SwitchAnimatorHalfRate (Vita default 1, PC default 0)
 //   RUBINITE_MASK_THROTTLE   = off|switch|N  PlagueRootMaskCameraThrottle (Vita default switch, PC default off)
 //   RUBINITE_CAUSTIC_DISABLE = 1|0        PlagueRootCausticDisable (Vita default 1, PC default 0)
+//   RUBINITE_CROPPED_QUAD    = 1|0        SwitchParticleCroppedQuad: the particles draw the component's cropped quad
+//                                         mesh instead of full billboards (Vita default 1, PC default 0)
+//   RUBINITE_FIRE_BAKED      = 1|0        Every Shader Graphs/Fire material (candles, fire sticks, ground fires, the burning
+//                                         overlay and particles) draws with its twin Shader Graphs/Fire_BakedNoise, one
+//                                         noise-texture lookup instead of procedural noise, as the Switch build's ground
+//                                         flames did (Vita default 1, PC default 0)
 //   RUBINITE_SWITCH_AB       = <mode>:<secs> Optional in-session A-B-B-A toggler (all, lightmask, focus, idlesleep, halfrate, maskcam)
 //   RUBINITE_SWITCH_WARP     = <SceneName>   Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
 
@@ -37,6 +45,12 @@ namespace RubCompat
         static bool s_AnimHalfRate;
         static int s_MaskEvery; // 0 = off, -1 = component's switchUpdateInterval, >0 = every N frames
         static bool s_DisableCaustics;
+        static bool s_CroppedQuad;
+        static int s_CroppedQuadCount;
+        static bool s_FireBaked;
+        static Shader s_BakedFireShader;
+        static Texture s_BakedFireNoise;
+        static bool s_BakedFireTried;
 
         // Cached main camera per frame (used by LightMaskThrottled).
         static Camera s_MainCam;
@@ -151,6 +165,8 @@ namespace RubCompat
             s_AnimHalfRate = ParseBool(GetEnv("RUBINITE_ANIM_HALFRATE", "RADICAL_GAME_ANIM_HALFRATE"), s_IsVita);
             s_MaskEvery = ParseMaskMode(GetEnv("RUBINITE_MASK_THROTTLE", "RADICAL_GAME_MASK_THROTTLE"), s_IsVita ? -1 : 0);
             s_DisableCaustics = ParseBool(GetEnv("RUBINITE_CAUSTIC_DISABLE", "RADICAL_GAME_CAUSTIC_DISABLE"), s_IsVita);
+            s_CroppedQuad = ParseBool(GetEnv("RUBINITE_CROPPED_QUAD", "RADICAL_GAME_CROPPED_QUAD"), s_IsVita);
+            s_FireBaked = ParseBool(GetEnv("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED"), s_IsVita);
 
             string ab = GetEnv("RUBINITE_SWITCH_AB", "RADICAL_GAME_SWITCH_AB");
             if (!string.IsNullOrEmpty(ab))
@@ -190,6 +206,8 @@ namespace RubCompat
                 " anim_halfrate=" + (s_AnimHalfRate ? "1" : "0") +
                 " mask_throttle=" + (s_MaskEvery == 0 ? "off" : (s_MaskEvery < 0 ? "switch" : s_MaskEvery.ToString(CultureInfo.InvariantCulture))) +
                 " caustic_disable=" + (s_DisableCaustics ? "1" : "0") +
+                " cropped_quad=" + (s_CroppedQuad ? "1" : "0") +
+                " fire_baked=" + (s_FireBaked ? "1" : "0") +
                 (string.IsNullOrEmpty(s_AbMode) ? "" : " ab=" + s_AbMode + ":" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
         }
 
@@ -205,6 +223,42 @@ namespace RubCompat
             s_LightMaskStates.Clear();
             s_MaskCamKinds.Clear();
             s_MaskLoggedId = -1;
+            if (s_FireBaked) BakeFire(scene.name);
+        }
+
+        // RUBINITE_FIRE_BAKED: the procedural flame (Shader Graphs/Fire: two octaves of ALU value noise a pixel) on
+        // every loaded material that has it, switched in place to the game's own baked twin, Shader Graphs/Fire_BakedNoise
+        // (the same flame mask and bands, the noise from one lookup in FireNoise_Baked), with the template material's
+        // noise texture (Resources/FireBakedNoiseTemplate). In place, so every renderer, pool clone, material instance made
+        // later and the burning debuff's material fields follow. Run at every scene load: the scene's own materials, its
+        // object pools' prefabs and GamePlayCore's (the burning overlay) are loaded by then.
+        static void BakeFire(string sceneName)
+        {
+            if (!s_BakedFireTried)
+            {
+                s_BakedFireTried = true;
+                var template = Resources.Load<Material>("FireBakedNoiseTemplate");
+                if (template != null)
+                {
+                    s_BakedFireShader = template.shader;
+                    if (template.HasProperty("_NoiseTex")) s_BakedFireNoise = template.GetTexture("_NoiseTex");
+                }
+                Debug.Log("RubCompat.VitaSwitchCuts: baked fire template " + (template != null) + ", shader " +
+                          (s_BakedFireShader != null ? s_BakedFireShader.name : "none") + ", noise " +
+                          (s_BakedFireNoise != null ? s_BakedFireNoise.name : "none"));
+            }
+            if (s_BakedFireShader == null || s_BakedFireNoise == null) return;
+            int n = 0;
+            foreach (Material m in Resources.FindObjectsOfTypeAll<Material>())
+            {
+                if (m == null || m.shader == null || m.shader.name != "Shader Graphs/Fire") continue;
+                int queue = m.renderQueue;
+                m.shader = s_BakedFireShader;
+                m.renderQueue = queue;
+                m.SetTexture("_NoiseTex", s_BakedFireNoise);
+                n++;
+            }
+            if (n > 0) Debug.Log("RubCompat.VitaSwitchCuts: " + sceneName + ": " + n + " fire materials baked");
         }
 
         static Camera MainCamera()
@@ -434,6 +488,24 @@ namespace RubCompat
         {
             EnsureInit();
             return s_DisableCaustics && hideOnSwitch;
+        }
+
+        // Called by SwitchParticleCroppedQuad.Awake (added by the pass; the component's code is compiled out of the PC
+        // build). The Switch build drew these particles (the Witch's FlameCircle and FireRipple fire, ~2,000 flames of
+        // 5 units on Shader Graphs/Fire_BakedNoise) as the component's mesh: a quad cropped to the flame's part of the
+        // billboard (vertices = UV - 0.5, UVs unchanged), 8% of its area, so the same pixels are drawn and the
+        // fully transparent rest isn't shaded.
+        public static void CroppedQuad(SwitchParticleCroppedQuad self, Mesh croppedQuad)
+        {
+            EnsureInit();
+            if (!s_CroppedQuad || self == null || croppedQuad == null) return;
+            var r = self.GetComponent<ParticleSystemRenderer>();
+            if (r == null) return;
+            r.mesh = croppedQuad;
+            r.renderMode = ParticleSystemRenderMode.Mesh;
+
+            if (s_CroppedQuadCount++ < 4)
+                Debug.Log("RubCompat.VitaSwitchCuts: cropped quad " + croppedQuad.name + " on " + self.gameObject.name);
         }
 
         sealed class AbRunner : MonoBehaviour

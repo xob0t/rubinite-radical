@@ -58,6 +58,8 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
     (tools/downgrade/compat/Menus.cs, tools/downgrade/rewriter/Menus.cs, tools/downgrade/compat/FrameCosts.cs,
     tools/downgrade/rewriter/Perf.cs, tools/downgrade/perf_rules.py):
       recovered/passes/VitaQuality.cs and recovered/compat/VitaQuality.cs;
+  - Baked-noise twins for the Shader Graphs/Fire materials (tools/downgrade/compat/Perf3.cs, "-rub-fire baked"):
+      recovered/compat/VitaSwitchCuts.cs (RUBINITE_FIRE_BAKED);
   Planned MIT reuse in later milestones:
   - InControl Vita pad device (`compat/Input.cs`, `rewriter/Input.cs`);
   - Vita menu & perf presets (`BlendModesVita`, `Fire_BakedNoise`, `WaterCaustic`,
