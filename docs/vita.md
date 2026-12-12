@@ -878,6 +878,40 @@ A/Bs on the console (one VPK, one process per run, A B B A):
   - The display repeats around it drop from 4 to 2.
   - The window's dropped frames (44, 47 vs 48, 46) are the fight's frame rate, not this.
 
+### Phase-complete fight bench (from bench #7 on)
+
+Benches #1–#6 measured one window from the start of each fight (`RADICAL_GAME_BENCH_AB=none:30:1`: 3 s of warm-up,
+then 30 s), and their bot takes 2–4 minutes to bring a boss through its HP. So a phase later in a fight was never
+measured. `WitchLevel`'s fire phase (under 490 of 660 HP, `Shader Graphs/Fire_BakedNoise`) drops the console to
+8–12 fps for long stretches ([vs-unity.md](vs-unity.md)), and the scoreboard said 59.7 fps. From bench #7 on, every
+fight runs through all of its phases:
+
+- **`RADICAL_GAME_BENCH_PHASES=<seconds>[:<transition>[:<cap>]]`** (with `RADICAL_GAME_BENCH_SCENE`; `1` for the
+  defaults `30:5:90`) replaces the A/B windows. When the fight starts, the bench reads the boss's phases from its own
+  code and data and drives it through each one: [fights.md](fights.md), "The bosses' phases", has how and the phases
+  of all 14 fights. Each phase gets a transition segment (from setting its HP until its trigger is in and the player
+  can move again, at least `<transition>` game seconds, at most `<cap>`) and a phase segment of `<seconds>` game
+  seconds (unscaled time: frames × 0.02 s at `RADICAL_FIXED_DT=50`); a one-phase fight gets twice that. A boss intro
+  before the first phase is skipped as before; a phase's own cutscene (the Witch's final phase) plays, with its
+  dialogue paged. Every frame of a segment counts, cutscenes included.
+- **The log.** `RUB_BENCH_PHASE plan` gives the HP cuts and where each came from; `RUB_BENCH_PHASE state` each change
+  of the boss's own state; one `RUB_PERF_SEG ... cut=phases kind=transition|phase phase=p<n> range=hp<hi>-<lo>
+  state=<boss state> frames=<lo>-<hi>` line per segment; `RUB_PERF_PHASES` when done.
+- **The report.** `python -I tools/bench_phases.py summary <run folders>` gives, per phase, the fps, dropped frames a
+  minute, 1% low, `frame_ms` p99, the longest frame (`frame_ms` / on screen), `gpu_wait` p50 / p90 and the main
+  thread's own work (`work_ms − gpu_wait_ms`) p50, from `frames.tsv` through Radical's `tools/frames.py`. **A fight's
+  verdict is its worst phase** (most dropped frames a minute), not its average. A phase that drops over 30 frames a
+  minute while its own work fits the frame (p50 under 15 ms) and it waits for the display queue (`gpu_wait` p90 over
+  4 ms) is flagged GPU-bound.
+- **Effect coverage.** `python -I tools/bench_phases.py coverage <run folders>` lists, per fight, the shaders, materials
+  and particle systems the scene can draw (from its data: everything the scene's file reaches through object references,
+  the prefabs and ScriptableObjects its scripts name included) that the bench never drew in its windows, from the run's
+  `draw-log.tsv` (Radical's `RADICAL_DRAW_LOG=1`: every renderer and material a camera drew, with the frames). A
+  fire phase the bench misses shows up as `shader Shader Graphs/Fire_BakedNoise: never benched`. On PC, `python -I
+  tools/bench_phases.py pc [<scene>...]` runs the same phase-complete benches for the 14 fights (hidden, silent,
+  `RADICAL_FIXED_DT=50`, with the draw log) and prints the summary and the holes, no console needed. The draw log isn't
+  turned on in console scoreboard runs.
+
 ### Batched bench #6: all 18 scenes (`radical` `a4586f6` + `rubinite-radical` `cfebfc3` + `#157`, 2026-12-11)
 
 Covers what merged since bench #5:

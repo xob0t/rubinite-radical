@@ -55,6 +55,55 @@ gives their protocol.
 used, rebuilt from their description in `docs/vita.md` (the scripts themselves weren't kept). The console takes them
 as `--input`. On PC, add `frame -1 connect joystick1 "PS Vita"` first.
 
+## The bosses' phases
+
+Benches #1–#6 measured a window from the start of each fight, so a phase later in a fight was never measured:
+`WitchLevel`'s fire phase (under 490 of 660 HP) runs at 8–12 fps on the console for long stretches and the
+scoreboard said 59.7 fps. The phase-complete bench (`RADICAL_GAME_BENCH_PHASES`, `recovered/compat/RubFightPhases.cs`;
+[vita.md](vita.md), "Phase-complete fight bench") drives every fight through all of its phases.
+
+A boss's phases are what its own code switches on, read from the running boss when its fight starts, so a game update
+that moves a threshold moves the bench with it:
+- The HP thresholds its behaviour tree's conditions compare against: `CompareHp`, `CompareHpAndRandom`, the Witch's
+  `PhaseCondition`, the Priest's `SummonApostleCondition`, EyesTree's `LevelCompare` (its `LevelType` values are HP),
+  Guardian's `StageTwoCondition` (60% of its HP in the first battle, 50% in the second). Sub-trees are followed.
+- The constants condition classes hold in code: Beast's `AngryCondition` (half its HP), Ghost's `IsFinalCondition`
+  (180) and `IntoPuppetCondition` (190), Nestling's `ToFinalCondition` (200), Master's `MaskOutCondition` (its second HP
+  bar; `MasterCore.Hurt` holds the HP there until the mask is out), EyesTree's kernel (180).
+- The HP bar's segments (`EnemyAttr.hpBarMaxValue`).
+
+The HP between two thresholds is one phase (thresholds closer than 3% of the HP are one). For each phase in turn the
+bench sets the boss's HP just under its upper threshold (the game's conditions poll HP, as they do after a hit) and
+holds it inside the phase with a floor while its bot fights. A threshold from a condition that switches the boss's own
+state (`*` below) ends its transition only when the state has switched: Ghost polls `IsFinalCondition` only between
+attacks, about 30 s after its HP is under 180 in the PC runs. Queen and King share their HP (`KingCore.Update` takes
+the King's loss off the Queen), so both are set.
+
+`PlagueRootLevel` has no HP phases: its phases are the worms. The big worm (stage 3) splits into a stage-2 worm and a
+stage-1 one when it dies (`SpawnChildren_3`), the stage-2 worm into two more stage-1 ones (`SpawnChildren_2`). The bench
+kills the worms of the stage it leaves (their own `Hurt`, so the game's death and split run) and holds the rest above
+30% of their HP.
+
+A fight with one phase runs it for twice the phase time, so its attacks on timers and dice come round
+(`PlagueBirdCore`'s shadows, lunges and third attack each wait 5 s and then a 30% roll).
+
+| Fight | Phases (HP cuts; `*`: the boss's state switches) | The boss's state in each phase |
+|---|---|---|
+| `BeastLevel` | 200 > 100\* > 0 | `StageOne`, `StageTwo` (angry) |
+| `GuardianLevel` | 200 > 120\* > 0 | `StageOne`, `StageTwo` |
+| `PlagueLevel` | 300 > 0 (one phase, 60 s) | - |
+| `GhostLevel` | 360 > 180\* > 0 | `First`, `Final` |
+| `EyesTreeLevel` | 400 > 180\* > 90\* > 0 | `First`, `LazerTime`, `Final` |
+| `MasterLevel` | 500 > 250\* > 0 | `First`, `Final` (mask out) |
+| `NestlingLevel` | 400 > 200\* > 0 | `First`, `Final` |
+| `PlagueRootLevel` | worm stages 3 > 2 > 1 | one worm (s3), two (s2 + s1), three (s1 ×3) |
+| `CultLevel` | 300 > 270\* > 0 | the Priest alone, with the Apostle |
+| `GuardianLevel2` | 460 > 230\* > 150 > 0 | `StageOne`, `StageTwo`, `StageTwo` under 150 (`CompareHpAndRandom`) |
+| `QueenLevel` | 420 > 210 > 0 (the King's HP bar) | - (`QueenCore.phase` is never set) |
+| `WitchLevel` | 660 > 490\* > 250\* > 200 > 0 | `First`, `Second` (the fire), `Final`, `Final` under 200 (`CompareHp`) |
+| `Witch_FirstRunLevel` | 520 > 270\* > 0 | `First`, `Second` |
+| `DarkRubyLevel` | 300 > 0 (the bench's duel HP; one phase, 60 s) | - |
+
 ## Scenes that aren't fights
 
 - **`Witch2Level` (28)** has `WitchCore` and a `BeastCore`, but the game never loads it: no `LevelData` names it, and no

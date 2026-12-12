@@ -12,6 +12,11 @@
 //       cycles=2 -> 4 segments (off, on, on, off); cycles=1 -> 2 segments (off, on) or 1 for "none"
 //   RUBINITE_BENCH_WARMUP=<sec>              Warmup settle seconds after each toggle (default: 3)
 //   RUBINITE_BENCH_QUIT=<1|0>                Quit cleanly via Application.Quit(0) when done (default: 1)
+//   RUBINITE_BENCH_PHASES=<sec>[:<trans>[:<cap>]]  Phase-complete mode (RubFightPhases.cs; replaces the A/B windows): every
+//                                            phase of the boss gets a <sec> s segment (game time, default 30), each
+//                                            behind a transition segment of at least <trans> s (default 5) that
+//                                            ends once the phase's trigger is in and the player can move again (at
+//                                            most <cap> s, default 90). "1" takes the defaults.
 
 using System;
 using System.Collections.Generic;
@@ -147,6 +152,20 @@ namespace RubCompat
         double offGame1, offReal1, onGame1, onReal1;
         int offSteps1, onSteps1;
 
+        // Phase-complete mode (RUBINITE_BENCH_PHASES)
+        bool phaseMode;
+        float phaseSeconds = 30f, transSeconds = 5f, transCap = 90f;
+        FightPhaseDriver phases;
+        int phaseIdx = -1;          // the phase being entered or run
+        bool phaseTransition;       // in phase phaseIdx's transition segment (else its phase segment)
+        bool phasesDone;
+        float phaseSegGame;         // game seconds (unscaled) in the current segment
+        int phaseSegCount;
+        string phaseState = "";
+        string lastBossState = "";
+        readonly List<string> phaseSummary = new List<string>();
+        readonly List<float> phaseAllMs = new List<float>(8192);
+
         public static void Install(string sceneName)
         {
             if (s_Instance != null || string.IsNullOrEmpty(sceneName)) return;
@@ -175,6 +194,22 @@ namespace RubCompat
             if (!string.IsNullOrEmpty(warm) && float.TryParse(warm, NumberStyles.Float, Inv, out w) && w >= 0f) warmupSeconds = w;
             string q = VitaPerf.ReadEnv("RUBINITE_BENCH_QUIT", "RADICAL_GAME_BENCH_QUIT");
             if (q == "0") quitWhenDone = false;
+            string ph = VitaPerf.ReadEnv("RUBINITE_BENCH_PHASES", "RADICAL_GAME_BENCH_PHASES");
+            if (!string.IsNullOrEmpty(ph) && ph != "0")
+            {
+                phaseMode = true;
+                abCut = "phases";
+                string[] parts = ph.Split(':');
+                float v;
+                if (parts.Length >= 1 && parts[0] != "1" && float.TryParse(parts[0], NumberStyles.Float, Inv, out v) && v >= 5f) phaseSeconds = v;
+                if (parts.Length >= 2 && float.TryParse(parts[1], NumberStyles.Float, Inv, out v) && v >= 0f) transSeconds = v;
+                if (parts.Length >= 3 && float.TryParse(parts[2], NumberStyles.Float, Inv, out v) && v >= transSeconds) transCap = v;
+                abOrder = new[] { true };
+                Debug.Log("RUB_BENCH_FIGHT init scene=" + targetScene + " phases phase=" + phaseSeconds.ToString("F0", Inv) +
+                          "s transition=" + transSeconds.ToString("F0", Inv) + "s cap=" + transCap.ToString("F0", Inv) +
+                          "s quit=" + (quitWhenDone ? "1" : "0"));
+                return;
+            }
 
             if (abCut == "none")
             {
@@ -417,6 +452,12 @@ namespace RubCompat
             }
 
             if (scene != targetScene) return;
+            if (phaseMode)
+            {
+                PhaseUpdate(nowSec, realDt);
+                lastTimeScale = Time.timeScale;
+                return;
+            }
             if (segIndex >= abOrder.Length) return;
 
             GamePlayCore gp = null;
@@ -616,6 +657,221 @@ namespace RubCompat
             }
 
             lastTimeScale = Time.timeScale;
+        }
+
+        // ---- Phase-complete mode -------------------------------------------------------------------------------
+
+        void PhaseUpdate(double nowSec, double realDt)
+        {
+            if (phasesDone) return;
+            GamePlayCore gp = null;
+            try { gp = GamePlayCore.Instance; } catch { }
+            PlayerCore player = gp != null ? gp.player : null;
+            LevelManager level = gp != null ? gp.levelManager : null;
+            EnemyCoreBase boss = level != null ? level.boss : null;
+            bool cutscene = gp != null && gp.isCutSceneMode;
+            bool canMove = gp == null || gp.enablePlayerMovement;
+
+            if (level != null && level.enableDead != null && level.enableDead.activeSelf)
+                level.enableDead.SetActive(false);
+            if (player != null && player.Attr != null)
+            {
+                float maxHp = player.Attr.maxHP;
+                if (maxHp > 0f && player.state != PlayerCore.State.Dead && player.HP < maxHp * 0.5f)
+                {
+                    player.HP = maxHp;
+                    godRefills++;
+                }
+            }
+            if (boss != null && boss.gameObject.activeInHierarchy && !boss.isDead && phases == null)
+            {
+                float hp = boss.HP;
+                if (bossStartHP <= 0f && hp > 0f && hp <= 1f)
+                {
+                    boss.HP = BenchDuelHP;
+                    hp = boss.HP;
+                    Debug.Log("RUB_BENCH_FIGHT one-hit boss " + boss.name + ": bench HP " + BenchDuelHP.ToString("F0", Inv));
+                }
+                if (bossStartHP <= 0f && hp > 1f) bossStartHP = hp;
+            }
+            if (boss != null && boss.gameObject.activeInHierarchy && !boss.isDead)
+            {
+                float hp = boss.HP;
+                if (lastBossHP > 0f && hp < lastBossHP) totalBossDmg += (lastBossHP - hp);
+                lastBossHP = hp;
+            }
+
+            // Measure every frame of a running segment, cutscenes included.
+            if (phaseIdx >= 0)
+            {
+                if (realDt > 0 && realDt <= 1.0)
+                {
+                    segFrameMs.Add((float)(realDt * 1000.0));
+                    segAllReal += realDt;
+                }
+                phaseSegGame += Time.unscaledDeltaTime;
+                string st = phases.State();
+                if (st != lastBossState)
+                {
+                    Debug.Log("RUB_BENCH_PHASE state " + lastBossState + " -> " + st + " at f=" + Time.frameCount +
+                              " hp=" + (boss != null ? boss.HP.ToString("F1", Inv) : "-"));
+                    lastBossState = st;
+                }
+            }
+
+            // Cutscenes: before the fight and in its first transition (a boss intro), page and skip them as the window
+            // mode does; later (a phase's own cutscene) page the dialogue only and let it play, skipping only one that
+            // outlasts the transition cap.
+            if (cutscene || !canMove)
+            {
+                if (pad != null)
+                {
+                    bool skip = phaseIdx <= 0 || (phaseTransition && phaseSegGame > transCap * 0.8f);
+                    if (skip)
+                    {
+                        pad.Start = skipHoldFrames % SkipHoldCycle >= SkipReleaseFrames;
+                        skipHoldFrames++;
+                    }
+                    if (nowSec >= nextSkip)
+                    {
+                        nextSkip = (float)nowSec + 0.5f;
+                        pad.Cross = true;
+                    }
+                }
+                if (phaseIdx >= 0) PhaseAdvance(boss, false);
+                return;
+            }
+            skipHoldFrames = 0;
+
+            Vector3[] walk;
+            if (phaseIdx < 0 && player != null && pad != null && (boss == null || !boss.gameObject.activeInHierarchy) &&
+                WalkIns.TryGetValue(targetScene, out walk) && walkStep < walk.Length)
+            {
+                if (!walkLogged)
+                {
+                    walkLogged = true;
+                    Debug.Log("RUB_BENCH_FIGHT walk-in starts at f=" + Time.frameCount + " from " + player.transform.position.ToString("F2"));
+                }
+                pad.StickL = new Vector2(walk[walkStep].x, walk[walkStep].y);
+                walkStepTime += Time.deltaTime;
+                if (walkStepTime >= walk[walkStep].z)
+                {
+                    walkStep++;
+                    walkStepTime = 0f;
+                    Debug.Log("RUB_BENCH_FIGHT walk-in step " + walkStep + "/" + walk.Length + " done at f=" + Time.frameCount +
+                              " at " + player.transform.position.ToString("F2"));
+                }
+                return;
+            }
+
+            EnemyCoreBase target = PickTarget(player, boss, level);
+            if (target == null && player != null && !sensorWarped && nowSec - sceneLoadedAt > 1.5f)
+                WarpToSensor(player);
+            bool inFight = player != null && target != null && target.gameObject.activeInHierarchy && !target.isDead;
+            if (inFight && pad != null)
+                DriveFight(player, target, (float)nowSec);
+
+            if (phaseIdx < 0)
+            {
+                // The fight starts: the plan is read from the boss as it is now.
+                if (!inFight || boss == null || bossStartHP <= 0f && !(boss is PlagueRootCore)) return;
+                phases = FightPhaseDriver.Create(boss, bossStartHP);
+                if (phases == null || phases.Count == 0) return;
+                Debug.Log("RUB_BENCH_PHASE plan scene=" + targetScene + " " + phases.Describe() + " at f=" + Time.frameCount);
+                lastBossState = phases.State();
+                StartPhaseSegment(0, true);
+                return;
+            }
+            PhaseAdvance(boss, inFight);
+        }
+
+        void StartPhaseSegment(int idx, bool transition)
+        {
+            phaseIdx = idx;
+            phaseTransition = transition;
+            phaseSegGame = 0f;
+            segStartFrame = Time.frameCount;
+            segFrameMs.Clear();
+            segAllReal = 0;
+            segDmgStart = totalBossDmg;
+            phaseSegCount++;
+            if (transition)
+                Debug.Log("RUB_BENCH_PHASE enter p" + (idx + 1) + "/" + phases.Count + " " + phases.Label(idx) + " at f=" + Time.frameCount +
+                          " state=" + phases.State());
+            else
+            {
+                phaseState = phases.State();
+                Debug.Log("RUB_BENCH_PHASE run p" + (idx + 1) + "/" + phases.Count + " " + phases.Label(idx) + " at f=" + Time.frameCount +
+                          " state=" + phaseState);
+            }
+        }
+
+        void PhaseAdvance(EnemyCoreBase boss, bool inFight)
+        {
+            if (phaseTransition && phaseIdx > 0 && !phases.Entered(phaseIdx))
+                phases.Enter(phaseIdx);
+            phases.Hold(phaseIdx);
+
+            if (phaseTransition)
+            {
+                bool ready = phaseSegGame >= transSeconds && phases.Entered(phaseIdx) && inFight;
+                bool capped = phaseSegGame >= transCap;
+                if (!ready && !capped) return;
+                if (capped && !ready)
+                    Debug.Log("RUB_BENCH_PHASE transition p" + (phaseIdx + 1) + " hit its " + transCap.ToString("F0", Inv) +
+                              " s cap at f=" + Time.frameCount + " entered=" + (phases.Entered(phaseIdx) ? 1 : 0) + " inFight=" + (inFight ? 1 : 0));
+                FinishPhaseSegment(boss);
+                StartPhaseSegment(phaseIdx, false);
+                return;
+            }
+            // A fight with one phase (PlagueLevel: its shadows and lunges come from timers and dice, not HP) runs it twice
+            // as long, so its slower attacks come round.
+            if (phaseSegGame < (phases.Count == 1 ? phaseSeconds * 2f : phaseSeconds)) return;
+            FinishPhaseSegment(boss);
+            if (phaseIdx + 1 < phases.Count)
+            {
+                StartPhaseSegment(phaseIdx + 1, true);
+                return;
+            }
+            phasesDone = true;
+            var sb = new StringBuilder();
+            sb.Append("RUB_PERF_PHASES scene=").Append(targetScene).Append(" phases=").Append(phases.Count)
+              .Append(" segments=").Append(phaseSegCount)
+              .Append(" n=").Append(phaseAllMs.Count)
+              .Append(" p99=").Append(Percentile(phaseAllMs, 0.99).ToString("F2", Inv))
+              .Append(" god=").Append(godRefills).Append(" | ").Append(string.Join(" | ", phaseSummary.ToArray()));
+            Debug.Log(sb.ToString());
+            if (quitWhenDone)
+            {
+                Debug.Log("RUB_BENCH_FIGHT done, calling Application.Quit(0)");
+                Application.Quit(0);
+            }
+        }
+
+        void FinishPhaseSegment(EnemyCoreBase boss)
+        {
+            int n = segFrameMs.Count;
+            double fps = segAllReal > 0 ? n / segAllReal : 0;
+            float p99 = Percentile(segFrameMs, 0.99);
+            float max = 0f;
+            for (int i = 0; i < n; i++) if (segFrameMs[i] > max) max = segFrameMs[i];
+            string kind = phaseTransition ? "transition" : "phase";
+            string name = (phaseTransition ? "t" : "p") + (phaseIdx + 1);
+            string state = phaseTransition ? phases.State() : phaseState;
+            Debug.Log("RUB_PERF_SEG seg=" + phaseSegCount + " scene=" + targetScene + " cut=phases kind=" + kind +
+                      " phase=" + name + " of=" + phases.Count + " range=" + phases.Label(phaseIdx) + " state=" + state.Replace(' ', '_') +
+                      " frames=" + segStartFrame + "-" + Time.frameCount + " n=" + n +
+                      " game_s=" + phaseSegGame.ToString("F1", Inv) +
+                      " fps=" + fps.ToString("F2", Inv) +
+                      " p50=" + Percentile(segFrameMs, 0.50).ToString("F2", Inv) +
+                      " p99=" + p99.ToString("F2", Inv) +
+                      " max=" + max.ToString("F1", Inv) +
+                      " bossHP=" + (boss != null ? boss.HP.ToString("F1", Inv) : "-") +
+                      " bossDmg=" + (totalBossDmg - segDmgStart).ToString("F1", Inv) +
+                      " attacks=" + attackPresses + " god=" + godRefills);
+            if (!phaseTransition)
+                phaseSummary.Add(name + "(" + state.Replace(' ', '_') + ") fps=" + fps.ToString("F1", Inv) + " p99=" + p99.ToString("F1", Inv));
+            phaseAllMs.AddRange(segFrameMs);
         }
 
         void WarpToSensor(PlayerCore player)
