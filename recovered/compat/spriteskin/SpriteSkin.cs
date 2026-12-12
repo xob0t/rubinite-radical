@@ -94,11 +94,19 @@ namespace UnityEngine.U2D.Animation
             int bones = m_Skin.bones;
             Matrix4x4 toLocal = transform.worldToLocalMatrix;
             bool changed = !m_HasPose;
+            bool carry = CarryChain();
+            Matrix4x4 world = Matrix4x4.identity;
             for (int b = 0; b < bones; b++)
             {
                 Transform bone = m_BoneTransforms[b];
                 if (bone == null) { Unbind(); return; }
-                m_Pose[b] = toLocal * bone.localToWorldMatrix * m_Skin.bindPoses[b];
+                // A bone whose parent is the bone before it: its world matrix is that one's times its local TRS, not
+                // another walk to the root (the chain's bones are nested 89 deep). Same matrix within float rounding.
+                if (carry && b > 0 && bone.parent == m_BoneTransforms[b - 1])
+                    world = world * Trs(bone.localPosition, bone.localRotation, bone.localScale);
+                else
+                    world = bone.localToWorldMatrix;
+                m_Pose[b] = toLocal * world * m_Skin.bindPoses[b];
                 if (!changed && m_Pose[b] != m_LastPose[b]) changed = true;
             }
             if (!changed)
@@ -125,6 +133,44 @@ namespace UnityEngine.U2D.Animation
             m_Mesh.vertices = m_Deformed;
             m_Mesh.RecalculateBounds();
             Mirror(sprite);
+        }
+
+        // Matrix4x4.TRS in managed code (Unity's is an engine call): translation, then rotation, then scale.
+        static Matrix4x4 Trs(Vector3 t, Quaternion q, Vector3 s)
+        {
+            float x2 = q.x + q.x, y2 = q.y + q.y, z2 = q.z + q.z;
+            float xx = q.x * x2, yy = q.y * y2, zz = q.z * z2;
+            float xy = q.x * y2, xz = q.x * z2, yz = q.y * z2;
+            float wx = q.w * x2, wy = q.w * y2, wz = q.w * z2;
+            Matrix4x4 m;
+            m.m00 = (1f - (yy + zz)) * s.x; m.m01 = (xy - wz) * s.y; m.m02 = (xz + wy) * s.z; m.m03 = t.x;
+            m.m10 = (xy + wz) * s.x; m.m11 = (1f - (xx + zz)) * s.y; m.m12 = (yz - wx) * s.z; m.m13 = t.y;
+            m.m20 = (xz - wy) * s.x; m.m21 = (yz + wx) * s.y; m.m22 = (1f - (xx + yy)) * s.z; m.m23 = t.z;
+            m.m30 = 0f; m.m31 = 0f; m.m32 = 0f; m.m33 = 1f;
+            return m;
+        }
+
+        // RUBINITE_CHAIN_BONES (RADICAL_GAME_CHAIN_BONES), on by default on the Vita only, as RubCompat.VitaChainBones:
+        // the bone matrices carried down a chain of nested bones instead of one walk to the root per bone.
+        static int s_Carry;
+        static bool CarryChain()
+        {
+            if (s_Carry == 0)
+            {
+                bool on = false;
+                try { on = string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
+                catch { on = false; }
+                string v = Environment.GetEnvironmentVariable("RUBINITE_CHAIN_BONES");
+                if (string.IsNullOrEmpty(v)) v = Environment.GetEnvironmentVariable("RADICAL_GAME_CHAIN_BONES");
+                if (!string.IsNullOrEmpty(v))
+                {
+                    string t = v.Trim().ToLowerInvariant();
+                    if (t == "1" || t == "on" || t == "true" || t == "yes") on = true;
+                    else if (t == "0" || t == "off" || t == "false" || t == "no") on = false;
+                }
+                s_Carry = on ? 1 : 2;
+            }
+            return s_Carry == 1;
         }
 
         // Whether the last deformed mesh's bounds overlap the view of a camera that draws this layer.
@@ -297,5 +343,15 @@ namespace UnityEngine.U2D.Animation
                 return v;
             }
         }
+    }
+}
+
+namespace Radical
+{
+    // The engine's target ("vita", "pc", ...): Radical's icall, as RubCompat declares it.
+    static class Runtime
+    {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)]
+        public static extern string Target();
     }
 }
