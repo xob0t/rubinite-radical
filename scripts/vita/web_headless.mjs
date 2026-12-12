@@ -11,7 +11,7 @@
 // Like the page, it reads the LiveArea art's sources only from the site (base/store/, staged by stage_web.py) and asks
 // Steam for nothing. Prints one JSON line at the end: the build's summary, the time of each phase and the VPK's size.
 import { openAsBlob } from 'node:fs';
-import { open, readFile, mkdir } from 'node:fs/promises';
+import { open, readFile, mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -83,16 +83,29 @@ for (const [dst, kind, path] of res.entries) {
 }
 let vpkSize = null;
 if (!a['no-vpk']) {
-  await mkdir(dirname(resolve(a.out)), { recursive: true });
-  const fh = await open(resolve(a.out), 'w');
+  // Write next to the destination and rename only once the whole VPK is written, so a failure (a base file that
+  // doesn't decrypt or verify) never leaves a partial VPK or truncates an earlier output.
+  const dest = resolve(a.out);
+  const part = `${dest}.part`;
+  await mkdir(dirname(dest), { recursive: true });
+  const fh = await open(part, 'w');
+  let closed = false;
   const writable = {
     write: async (bytes) => { await fh.write(bytes); },
-    close: async () => { await fh.close(); },
-    abort: async () => { await fh.close(); },
+    close: async () => { closed = true; await fh.close(); },
+    abort: async () => { if (!closed) { closed = true; await fh.close(); } },
   };
   const fetchBase = async (path) => new Uint8Array(await readFile(join(web, 'base', path)));
   const readBase = (rel) => readBaseChecked(fetchBase, base.files[rel], verdict.key);
-  vpkSize = await writeVpk(new ZipStreamWriter(writable), { base, readBase, outputs, gameFiles });
+  try {
+    vpkSize = await writeVpk(new ZipStreamWriter(writable), { base, readBase, outputs, gameFiles });
+  } catch (err) {
+    await writable.abort();
+    await rm(part, { force: true });
+    throw err;
+  }
+  if (!closed) { closed = true; await fh.close(); }
+  await rename(part, dest);
   t = mark('write_vpk', t);
 }
 times.total = +((Date.now() - t0) / 1000).toFixed(1);

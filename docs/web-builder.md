@@ -136,7 +136,7 @@ from a folder instead (each named by its source or remote name), checked the sam
 ## Encrypted base
 
 Decided with the user (2026-12-12): the site ships game-derived files only encrypted, with a key that comes from the
-player's own copy of the game. A visitor without that exact build gets bytes they can't use; a player with it
+player's own copy of the game. A visitor without that build's exact game code (its managed DLLs) gets bytes they can't use; a player with it
 decrypts in the browser, and nothing is uploaded.
 
 ### What the site holds
@@ -181,8 +181,9 @@ Radical's `tools/web-builder/base_crypto.py` (staging) and `base_crypto.js` (the
 - It doesn't keep them from anyone who has that build of the game. Every owner can derive the key, decrypt the eboot
   and share it. It is not DRM; it makes the site hold nothing usable without the game, as the VPK it builds needs the
   player's own data.
-- The key is tied to one build. A Steam update changes the DLLs and the key, so a site serves only the build it was
-  staged from (as before: its pins name one build).
+- The key is tied to the exact set of the pinned build's managed DLLs, not to the whole build. A Steam update that
+  changes any of those DLLs changes the key; a data-only update that keeps them identical keeps the key, and only the
+  pins (which name one build) refuse that install.
 - The pins, the port's code and the shader programs are public anyway (this repo).
 
 ### Checked (Steam build 27284952, 2026-12-12)
