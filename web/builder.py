@@ -74,14 +74,14 @@ def load_plan(base_dir):
     return plan
 
 
-def inspect(game_dir, game_pack_path, plan_path):
-    """Checks the install against the one Steam build this site supports: plan.json's, the newest the game pack pins
+def inspect(game_dir, game_pack_path, site):
+    """Checks the install against the one Steam build this site supports, `site` (base-manifest.json's build, the same
+    as plan.json's, which is encrypted until this check passes): the newest the game pack pins
     (scripts/vita/stage_web.py). Its pinned files (Rubinite.exe, UnityPlayer.dll, globalgamemanagers and every managed
     DLL) by SHA-256, as recovered/build.py's verify_build_pins does. {"ok": True, "build": name} or
     {"ok": False, "error": why}: the player sees `error`."""
     game = Path(game_dir)
     gp = json.loads(Path(game_pack_path).read_text(encoding="utf-8"))
-    site = json.loads(Path(plan_path).read_text(encoding="utf-8")).get("build")
     build = next((b for b in gp["game"]["builds"] if b["name"] == site), None)
     if build is None:
         return {"ok": False, "error": f"This site's files don't agree ({site} isn't in its game pack). Reload the page."}

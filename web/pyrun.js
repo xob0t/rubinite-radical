@@ -1,6 +1,7 @@
 // Rubinite browser builder: the Python side's setup, shared by web/worker.js (the page) and
 // scripts/vita/web_headless.mjs (the same build under Node, for checks). Nothing here touches the DOM.
 'use strict';
+import { BaseCryptoError, deriveBaseKey, readBaseFile } from './base_crypto.js';
 
 export const PACKAGES = ['numpy', 'pillow', 'lz4', 'brotli', 'attrs', 'fsspec'];
 // The base files the Python side reads, each checked against the pinned base-manifest.json; and every file under
@@ -42,18 +43,74 @@ export async function installPython(py, fetchBytes) {
   return listing.packages;
 }
 
-// pinned: base-manifest.json as the server has it (files: [{path, size, sha256}]).
-export async function installBase(py, fetchBytes, pinned) {
+// The base files the Python side reads before the key is known: the game pack's pins and the LiveArea config (both
+// in this repo). plan.json and first-use.txt are served encrypted (docs/web-builder.md, "Encrypted base").
+export const PY_PLAIN_BASE_FILES = ['game-pack.json', 'livearea.json'];
+
+// pinned: base-manifest.json as the server has it (files: [{path, size, sha256, encrypted?}]). Writes `names` into
+// /base, each checked (and decrypted with `master`, the key from deriveBaseKey, when the base serves it encrypted).
+// store: also every file under store/ (plain: Steam's store images are ours to serve).
+export async function installBase(py, fetchBytes, pinned, { names = PY_BASE_FILES, master = null, store = false } = {}) {
   py.FS.mkdirTree('/base');
   const files = Object.fromEntries((pinned.files || []).map((e) => [e.path, e]));
-  const store = Object.keys(files).filter((rel) => rel.startsWith(STORE_DIR)).sort();
-  if (!store.length) throw new Error(`base-manifest.json lists no ${STORE_DIR} images; the site is incomplete.`);
+  const storeFiles = store ? Object.keys(files).filter((rel) => rel.startsWith(STORE_DIR)).sort() : [];
+  if (store && !storeFiles.length) {
+    throw new Error(`base-manifest.json lists no ${STORE_DIR} images; the site is incomplete.`);
+  }
   py.FS.mkdirTree(`/base/${STORE_DIR}`);
-  for (const rel of [...PY_BASE_FILES, ...store]) {
+  for (const rel of [...names, ...storeFiles]) {
     const spec = files[rel];
     if (!spec) throw new Error(`base-manifest.json doesn't list ${rel}; the site is incomplete.`);
-    py.FS.writeFile(`/base/${rel}`, await checked(await fetchBytes(`base/${rel}`), spec, `base/${rel}`));
+    const bytes = spec.encrypted
+      ? await readBaseFile((p) => fetchBytes(`base/${p}`), spec, master)
+      : await checked(await fetchBytes(`base/${rel}`), spec, `base/${rel}`);
+    py.FS.writeFile(`/base/${rel}`, bytes);
   }
+}
+
+// Checks the install mounted at gameDir: first against the game pack's pins (builder.inspect names the first differing
+// file), then derives the base's key from the install's managed DLLs (base-manifest.json's encryption.key_files;
+// readKeyFile(rel) -> Uint8Array or null) and decrypts the base files Python reads into /base. Returns inspect's
+// verdict plus, when it is ok, `key` (the 32-byte key the rest of the base decrypts with); a refusal has `error`, the
+// message the player sees.
+export async function checkInstall(py, { fetchBytes, pinned, gameDir, readKeyFile }) {
+  await installBase(py, fetchBytes, pinned, { names: PY_PLAIN_BASE_FILES, store: true });
+  // The site's build from base-manifest.json (plan.json, which names it too, is encrypted until the key is known).
+  const verdict = py.globals.get('builder').inspect(gameDir, '/base/game-pack.json', pinned.build)
+    .toJs({ dict_converter: Object.fromEntries });
+  if (!verdict.ok) return verdict;
+  try {
+    const key = await deriveBaseKey(pinned.encryption, readKeyFile);
+    await installBase(py, fetchBytes, pinned, {
+      names: PY_BASE_FILES.filter((n) => !PY_PLAIN_BASE_FILES.includes(n)), master: key,
+    });
+    return { ...verdict, key };
+  } catch (e) {
+    if (e instanceof BaseCryptoError) return { ok: false, error: baseCryptoMessage(e) };
+    throw e;
+  }
+}
+
+// A base file as the VPK gets it (base_crypto.js readBaseFile), with the player's message on a decryption failure.
+export async function readBaseChecked(fetchBase, entry, key) {
+  try {
+    return await readBaseFile(fetchBase, entry, key);
+  } catch (e) {
+    if (e instanceof BaseCryptoError) throw new Error(baseCryptoMessage(e));
+    throw e;
+  }
+}
+
+// What the player sees when the base doesn't decrypt (err: a BaseCryptoError, or its kind).
+export function baseCryptoMessage(err) {
+  const kind = typeof err === 'string' ? err : err && err.kind;
+  if (kind === 'wrong-key') {
+    return 'This site needs the current Steam build of Rubinite: your copy\'s game code doesn\'t unlock its Vita '
+      + 'base (it is made from, and encrypted with, that build). Update the game in Steam, or wait for a site made '
+      + 'from your build.';
+  }
+  return `The site's Vita base didn't decrypt (${(err && err.message) || err}): a file changed or got damaged on the `
+    + 'server, or this site needs the current Steam build of Rubinite. Reload the page and try again.';
 }
 
 // builder.build() in Pyodide: returns {entries, summary}, entries [[vpk name, "game"|"out", path]].

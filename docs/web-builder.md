@@ -3,7 +3,9 @@
 A static web page (`web/`) where a player picks their own PC copy of Rubinite and the browser builds a complete,
 installable PS Vita VPK: one file, installed in VitaShell, nothing else to copy. Nothing is uploaded and no toolchain
 is needed. It follows Terminator 2D's builder (`xob0t/t2d-radical`, `web/`, live at its GitHub Pages site) and uses
-Radical's shared `tools/web-builder/` (`export_base.py`, `livearea.py`, `zip_stream.js`, `worker_helpers.js`).
+Radical's shared `tools/web-builder/` (`export_base.py`, `livearea.py`, `zip_stream.js`, `worker_helpers.js`,
+`base_crypto.py`/`base_crypto.js`). The base's game-derived files are served encrypted, with a key only the player's
+own copy of the game gives ("Encrypted base" below).
 
 Status: an MVP. The browser path builds and checks everything below except the tutorial videos' stills ("Not yet").
 Nothing is deployed yet: no Pages site, no release asset.
@@ -12,12 +14,12 @@ Nothing is deployed yet: no Pages site, no release asset.
 
 | | T2D | Rubinite | The browser |
 |---|---|---|---|
-| Game code | IL2CPP `GameAssembly.dll` | Mono DLLs, Unity `6000.3.23f1` | Nothing to do: the eboot is the port's dn2cpp build of the game's DLLs, prebuilt in the base like T2D's. The build check pins `Rubinite.exe`, `UnityPlayer.dll`, `globalgamemanagers` and every managed DLL by SHA-256 (`recovered/game-pack.json`) |
+| Game code | IL2CPP `GameAssembly.dll` | Mono DLLs, Unity `6000.3.23f1` | Nothing to do: the eboot is the port's dn2cpp build of the game's DLLs, prebuilt in the base like T2D's, but served encrypted with a key from the player's DLLs. The build check pins `Rubinite.exe`, `UnityPlayer.dll`, `globalgamemanagers` and every managed DLL by SHA-256 (`recovered/game-pack.json`) |
 | Schema | 6000.0.60f1, 6000.0.51f1 | 6000.3.23f1 | In the base, at `app0:/typetrees` |
 | Data | ~600 MB, copied as is | 3.9 GB, slimmed to 561 MiB | The same slimming as `scripts/vita/stage_data.py`, in the browser (below) |
 | Textures | T2D's atlas repack (`texture-pack-f8`) | Texture substitution pack (`radical-textures/`, Radical's docs/texture-subst.md) | The very code `tools/textures/build_pack.py` runs (`tools/textures/texture_build.py`), in Pyodide |
 | Audio | Unity audio | FMOD banks + the port's events table | `tools/fmod/fmod_rules.py` (pure Python) makes `events.json` from the player's banks |
-| First-use list | none | `recovered/first-use.txt` | In the base (it is in this repo already) |
+| First-use list | none | `recovered/first-use.txt` | In the base, encrypted |
 | LiveArea | Steam art + in-game bubble | Steam's store images, pinned by SHA-256 (`recovered/livearea.json`) | The site's own copies (`web/base/store/`), downloaded and checked against the pins when the site is staged (below); composed by `tools/rubinite_livearea.py`. The page never asks Steam |
 | Trophies | 33, `TROPHY.TRP` | none yet | none |
 
@@ -106,9 +108,13 @@ RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-l
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged work/stage-local [--serve 8080]
 ```
 
+Staging encrypts the base's game-derived files ("Encrypted base" below) and needs the Python package `cryptography`.
+
 `plan.json` holds names, sizes and SHA-256s, and the base holds the eboot (the port's dn2cpp build, with the game's
 code compiled in, as T2D's base does), the schema, the shader programs, the first-use list, the port's Python and
-the four Steam store images below: nothing the game ships as a file.
+the four Steam store images below: nothing the game ships as a file. The game-derived ones (the eboot, the shader
+cache, `plan.json`, the first-use list) are encrypted at staging ("Encrypted base" below says why each file is or
+isn't).
 
 ### The store images are the site's
 
@@ -126,6 +132,74 @@ The pins are the deploy's check, done first, before the slow staging and before 
 The fix is to look at the new image, update its SHA-256 (and its crop, if the art moved) in `recovered/livearea.json`,
 check the LiveArea art with `tools/rubinite_livearea.py`, and stage again. `--store-images <folder>` takes the images
 from a folder instead (each named by its source or remote name), checked the same way: for staging offline.
+
+## Encrypted base
+
+Decided with the user (2026-12-12): the site ships game-derived files only encrypted, with a key that comes from the
+player's own copy of the game. A visitor without that exact build gets bytes they can't use; a player with it
+decrypts in the browser, and nothing is uploaded.
+
+### What the site holds
+
+| Site file | Whose | Served | Why |
+|---|---|---|---|
+| `base/eboot.bin` | game-derived | encrypted | The port's dn2cpp build of the game's DLLs: the game's code, translated to C++ and compiled. Its compressed segments hold 6,549 of Assembly-CSharp's 6,814 identifiers of 12+ characters |
+| `base/shader-cache.bin` | mixed | encrypted | GXPs compiled from Radical's built-in Cg and the port's `recovered/cg` (no game shader code), but the set of variants is enumerated from the game's materials, and it is compiler output: encrypted to be safe |
+| `base/plan.json` | game-derived | encrypted | Every data file's name, size and SHA-256 and every texture's name, format and hashes, read from the install |
+| `base/first-use.txt` | game-derived | encrypted | The game's asset names and path IDs, recorded from runs of the game. The same list is `recovered/first-use.txt` in this public repo, so this protects the site, not the list |
+| `base/cg/*.cg`, `cg-programs.txt` | ours | plain | The port's own Cg programs (`recovered/cg`, in this repo) |
+| `base/typetrees/6000.3.23f1.bin` | Unity's layouts | plain | Field layouts of Unity's engine classes for that Unity version (Radical's `gen_schema.py` from UnityPy's type-tree package): the same for every game on that version, nothing of this game |
+| `base/param.sfo`, `radical-game.txt`, `version.txt` | ours | plain | Title, title ID, paths and options from the game pack |
+| `base/store/*` | ours to serve | plain | Steam's four store images the LiveArea art is cut from (decided with the user: ours to serve, "The store images are the site's" above) |
+| `base/game-pack.json`, `livearea.json` | ours | plain | This repo's game pack and LiveArea config. The page needs the pins (SHA-256s of whole files) to check the install before it has a key |
+| `base/base-manifest.json` | ours | plain | Each base file's path, size and SHA-256 (of the plaintext, and of what is served), the provenance chain, and the encryption section (the key files' paths and a key check) |
+| `web/*.js`, `web/index.html`, `web/style.css` | ours | plain | The page, and Radical's `zip_stream.js`, `worker_helpers.js`, `base_crypto.js` |
+| `web/py/*.py`, `readable_allowlist.json` | ours | plain | This repo's and Radical's build code, as in the repos (they name some of the game's classes and textures where a rule needs one) |
+| `web/py/packages.zip` | third party | plain | UnityPy's pure-Python reader and `tpk_ar`, with their licences |
+
+### The key and the cipher
+
+Radical's `tools/web-builder/base_crypto.py` (staging) and `base_crypto.js` (the page, WebCrypto) hold the format.
+- **Key files**: the pinned build's managed DLLs (`Rubinite_Data/Managed/*.dll`, 103 files, 38 MiB), the code dn2cpp
+  compiles into the eboot. `stage_web.py` takes them from the game pack's pins and names them in the manifest.
+- **Key**: an HMAC-SHA-256 of each whole file under a fixed label, then HKDF-SHA-256 over the paths and those
+  digests, with a fixed salt and info string. The game pack publishes plain SHA-256s of the same files, which give
+  nothing towards the key: it can only be computed from the files themselves.
+- **Cipher**: AES-256-GCM, each file under its own key (HKDF of the master key with a random per-file salt), in 1 MiB
+  chunks, each authenticated with the file's header, its index, a last-chunk flag and the file's path, so a chunk
+  can't be dropped, moved or swapped from another file.
+- **Checks**: the page checks the install's pins first (it names the first file that differs), then derives the key.
+  A published 16-byte key check (HKDF with another info string) tells a wrong key from a damaged file. A wrong key
+  says "This site needs the current Steam build of Rubinite..."; a file that fails authentication says the site's base
+  didn't decrypt and to reload. Neither writes a VPK: each base file is decrypted and checked whole before it goes
+  into the ZIP, and the VPK's own check is unchanged.
+
+### What it protects against, and what it doesn't
+
+- It keeps the game's code (and the lists made from the game) from anyone who visits the site, mirrors it or scrapes
+  it without the game: they get random-looking bytes.
+- It doesn't keep them from anyone who has that build of the game. Every owner can derive the key, decrypt the eboot
+  and share it. It is not DRM; it makes the site hold nothing usable without the game, as the VPK it builds needs the
+  player's own data.
+- The key is tied to one build. A Steam update changes the DLLs and the key, so a site serves only the build it was
+  staged from (as before: its pins name one build).
+- The pins, the port's code and the shader programs are public anyway (this repo).
+
+### Checked (Steam build 27284952, 2026-12-12)
+
+- **Same VPK**: the same inputs staged by `main` (unencrypted) and with encryption, each built by `web_headless.mjs`:
+  both VPKs are 598,252,871 bytes with the same SHA-256. Checking the install, deriving the key from the 103 DLLs and
+  decrypting `plan.json` and the first-use list took 0.5 s (0.4 s without encryption).
+- **Refusals**, each before the build starts, so nothing is written: a copy with one changed `Assembly-CSharp.dll` gets the
+  pins' message naming that file; a base encrypted under another key gets "This site needs the current Steam build of
+  Rubinite..."; a `plan.json.enc` with one bit flipped (and its listed SHA-256 matched to it) gets "The site's Vita
+  base didn't decrypt (plan.json: chunk 0 failed authentication)...". A tampered `eboot.bin.enc` fails the same way
+  when the VPK is written (chunk 4), and the page aborts the file.
+- **Nothing readable**: the four `.enc` files measure 8.0 bits per byte. The unencrypted site's eboot inflates to 43 MB holding
+  6,549 of Assembly-CSharp's 6,814 identifiers of 12+ characters; the encrypted site (every file, and anything that
+  inflates from one) holds 77 of them, plus 99 of the first-use list's 3,631 asset names. All 177 are also in this
+  repo's files, the type-tree schema or UnityPy: common Unity names (`AnimationClip`, `CanvasRenderer`...) and the
+  names the game pack and texture rules give.
 
 ## Measured (Steam build 27284952, 2026-12-12)
 
@@ -185,7 +259,3 @@ node scripts/vita/web_headless.mjs --site work/web-site --out work/web-headless/
   Pages site runs `stage_web.py`'s store-image check (or stages the store images with it), so a changed image fails
   the deploy.
 - **Trophies**: none for Rubinite yet.
-
-## Open questions for the user
-
-- Publishing the eboot: it is the port's code compiled together with the game's (as T2D's site does). Same policy?

@@ -15,10 +15,14 @@ The inputs are the command-line build's own outputs for one Steam build, made fr
   browser's data is checked file by file against this one;
 - the texture pack tools/textures/build_pack.py made (--texture-pack): plan.json records each texture's format, size,
   mips and the SHA-256 of its texels, so the browser's pack is checked texture by texture.
-Nothing the game ships goes into the site: plan.json holds names, sizes and hashes; the base holds the eboot (the
-port's code compiled with the game's, as T2D's site does), the schema, Radical's and the port's shader programs,
-recovered/first-use.txt (in this repo already) and the port's Python. The web page makes the rest from the player's
-own install.
+Nothing the game ships goes into the site, and nothing made from it goes in readable: the base's game-derived files
+(ENCRYPTED: the eboot, with the game's code compiled in; the shader cache, its variants chosen by the game's materials;
+plan.json, the game's file and texture names and hashes; the first-use list, the game's asset names) are encrypted
+with Radical's tools/web-builder/base_crypto.py, under a key derived from the install's own managed DLLs (the files
+dn2cpp compiles into the eboot). The page derives the same key from the player's copy (docs/web-builder.md,
+"Encrypted base"). The rest is ours: the schema, Radical's and the port's shader programs, param.sfo, radical-game.txt,
+the game pack and LiveArea config (both in this repo) and the port's Python. The web page makes the data from the
+player's own install.
 
 The site supports one Steam build: the newest the game pack pins (the last entry of game.builds), and the install
 must be that build. The LiveArea art's sources, Steam's store images (recovered/livearea.json), are downloaded here,
@@ -79,8 +83,12 @@ RADICAL_PY = {
     "subst.py": "tools/texture-subst/subst.py",
     "livearea.py": "tools/web-builder/livearea.py",
 }
-RADICAL_JS = ("zip_stream.js", "worker_helpers.js")
+RADICAL_JS = ("zip_stream.js", "worker_helpers.js", "base_crypto.js")
 STORE_DIR = "store"  # web/base/store/<source name>: Steam's store images, checked against recovered/livearea.json
+# The base's files made from the game, served encrypted (docs/web-builder.md, "Encrypted base"). The shader cache is
+# one file (shader-cache.bin) or a folder (shader-cache/...).
+ENCRYPTED = ("eboot.bin", "shader-cache.bin", "plan.json", "first-use.txt")
+ENCRYPTED_DIRS = ("shader-cache/",)
 WEB_FILES = ("index.html", "app.js", "worker.js", "style.css", "pyrun.js", "vpk.js")
 # UnityPy's reader, pure Python (no UnityPyBoost), and what it imports that Pyodide doesn't ship.
 PY_PACKAGES = ("UnityPy", "tpk_ar")
@@ -290,10 +298,41 @@ def python_bundle():
     return buf.getvalue(), versions
 
 
+def key_files(game_pack_path, build_name):
+    """The base key's files: the pinned build's managed DLLs (game.managed_dir), the code dn2cpp compiles into the
+    eboot, in sorted order."""
+    gp = json.loads(Path(game_pack_path).read_text(encoding="utf-8"))
+    build = next(b for b in gp["game"]["builds"] if b["name"] == build_name)
+    managed = gp["game"]["managed_dir"].rstrip("/") + "/"
+    files = sorted(rel for rel in build["files"] if rel.startswith(managed) and rel.lower().endswith(".dll"))
+    if not any(rel.endswith("/Assembly-CSharp.dll") for rel in files):
+        raise SystemExit(f"{game_pack_path}: build {build_name!r} pins no {managed}Assembly-CSharp.dll")
+    return files
+
+
+def encrypt_base(base, manifest, game, build_name, base_crypto):
+    """Encrypts the base's ENCRYPTED files in place with the key `game`'s managed DLLs give (verified by
+    verify_build_pins before), and checks the encrypted base decrypts to the same bytes."""
+    files = key_files(REPO / "recovered" / "game-pack.json", build_name)
+    master, check = base_crypto.derive_key_from_files(game, files)
+    paths = [e["path"] for e in manifest["files"]
+             if e["path"] in ENCRYPTED or e["path"].startswith(ENCRYPTED_DIRS)]
+    for must in ("eboot.bin", "plan.json", "first-use.txt"):
+        if must not in paths:
+            raise SystemExit(f"the base has no {must} to encrypt")
+    plain = {p: sha256_file(base / p) for p in paths}
+    base_crypto.encrypt_base(base, manifest, paths, master, check, files)
+    for p in paths:
+        if (base / p).exists() or sha256_bytes(base_crypto.decrypt_base_file(base, manifest, p, master)) != plain[p]:
+            raise SystemExit(f"base/{p}: the encrypted copy isn't right")
+    return paths
+
+
 def stage_site(a):
     radical = locate.radical(needs=("pipeline", "vita_target", "texture_subst", "web_builder"), exe=False)
     sys.path.insert(0, str(radical / "tools" / "web-builder"))
     sys.path.insert(0, str(radical / "tools" / "texture-subst"))
+    import base_crypto
     import export_base
     import subst
 
@@ -361,6 +400,9 @@ def stage_site(a):
         for name, data in sorted(art.items()):
             record(f"{STORE_DIR}/{name}", data)
         manifest["web"] = {"version": version, "python": versions, "stale_radical": bool(a.allow_stale_radical)}
+        encrypted = encrypt_base(base, manifest, game, build_name, base_crypto)
+        print(f"encrypted {len(encrypted)} base files ({', '.join(encrypted)}) with the key of "
+              f"{len(manifest['encryption']['key_files'])} managed DLLs", flush=True)
         (base / "base-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (tmp / "index.html").write_text('<!doctype html><meta http-equiv="refresh" content="0; url=web/">\n',
                                         encoding="utf-8")

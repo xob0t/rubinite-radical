@@ -12,18 +12,22 @@ const BASE_FIXED = [
 
 export function readBaseManifest(manifest) {
   const prov = manifest && manifest.provenance;
-  if (!manifest || manifest.format !== 1 || !prov || !prov.vpk_sha256 || !Array.isArray(manifest.files)) {
-    throw new Error('base/base-manifest.json is incomplete; the site needs staging again (scripts/vita/stage_web.py).');
+  if (!manifest || manifest.format !== 2 || !manifest.encryption || !prov || !prov.vpk_sha256
+    || !Array.isArray(manifest.files)) {
+    throw new Error('base/base-manifest.json is incomplete or not encrypted; the site needs staging again '
+      + '(scripts/vita/stage_web.py).');
   }
   if (manifest.aot_backend !== 'dn2cpp' || manifest.layout !== 'app0') {
     throw new Error('base/base-manifest.json is not a dn2cpp base with app0 data.');
   }
   const files = {};
   for (const e of manifest.files) {
-    if (!e || typeof e.path !== 'string' || typeof e.size !== 'number' || typeof e.sha256 !== 'string') {
+    const served = e && (e.encrypted || e);
+    if (!e || typeof e.path !== 'string' || typeof e.size !== 'number' || typeof e.sha256 !== 'string'
+      || typeof served.path !== 'string' || typeof served.size !== 'number' || typeof served.sha256 !== 'string') {
       throw new Error('base/base-manifest.json has a malformed file entry.');
     }
-    files[e.path] = { size: e.size, sha256: e.sha256 };
+    files[e.path] = e;
   }
   const extra = Object.keys(files)
     .filter((p) => p.startsWith('cg/') || p.startsWith('typetrees/') || p === 'shader-cache.bin'
@@ -34,6 +38,7 @@ export function readBaseManifest(manifest) {
   for (const [, rel] of vpkEntries) {
     if (!files[rel]) throw new Error(`base/base-manifest.json doesn't list ${rel}.`);
   }
+  if (!files['eboot.bin'].encrypted) throw new Error('the base serves eboot.bin unencrypted; it needs staging again.');
   if (!files['cg/cg-programs.txt']) throw new Error("the base has no cg/cg-programs.txt (Rubinite's shaders).");
   if (!Object.keys(files).some((p) => p.startsWith('typetrees/'))) throw new Error('the base has no type-tree schema.');
   return {
@@ -45,12 +50,13 @@ export function readBaseManifest(manifest) {
     stale: Boolean(manifest.web && manifest.web.stale_radical),
     vpkEntries,
     files,
+    encryption: manifest.encryption,
     raw: manifest,
   };
 }
 
 // Streams the VPK: the base's files, then what the build made, then the player's own game files.
-// readBase(rel) -> Uint8Array (checked against base.files), outputs: [[VPK name, Uint8Array]], gameFiles:
+// readBase(rel) -> Uint8Array (checked against base.files and decrypted), outputs: [[VPK name, Uint8Array]], gameFiles:
 // [[VPK name, Blob]]. onStep(fraction, text) reports progress.
 export async function writeVpk(zip, { base, readBase, outputs, gameFiles, onStep = () => {} }) {
   const total = base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0)

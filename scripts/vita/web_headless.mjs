@@ -1,7 +1,8 @@
 // Runs the browser builder's build under Node, headless: the staged site's own Python (web/builder.py in Pyodide,
 // the same Pyodide release the page loads), its own JS (web/pyrun.js, web/vpk.js) and Radical's zip_stream.js, on
-// the install folder read-only (NODEFS instead of the page's WORKERFS). For checks and timings without a browser
-// window (docs/web-builder.md, "Checking it").
+// the install folder read-only (NODEFS instead of the page's WORKERFS). The base's key comes from the install's
+// managed DLLs, as on the page (pyrun.js checkInstall). For checks and timings without a browser window
+// (docs/web-builder.md, "Checking it"). A refused install prints the player's message and exits 2.
 //
 //   npm install --prefix work/web-node pyodide@314.0.8          (once)
 //   node scripts/vita/web_headless.mjs --site work/web-site --game "<Rubinite>" --out work/web-headless/Rubinite.vpk
@@ -32,7 +33,8 @@ const mark = (name, since) => { times[name] = +((Date.now() - since) / 1000).toF
 const log = (text) => console.log(text);
 
 const { loadPyodide } = await import(pathToFileURL(join(resolve(a.pyodide), 'pyodide.mjs')).href);
-const { PACKAGES, installBase, installPython } = await import(pathToFileURL(join(web, 'pyrun.js')).href);
+const { PACKAGES, checkInstall, installPython, readBaseChecked } = await import(
+  pathToFileURL(join(web, 'pyrun.js')).href);
 const { readBaseManifest, writeVpk } = await import(pathToFileURL(join(web, 'vpk.js')).href);
 const { ZipStreamWriter } = await import(pathToFileURL(join(web, 'zip_stream.js')).href);
 
@@ -43,14 +45,20 @@ const fetchBytes = async (url) => new Uint8Array(await readFile(join(web, url)))
 const versions = await installPython(py, fetchBytes);
 const manifest = JSON.parse(await readFile(join(web, 'base', 'base-manifest.json'), 'utf8'));
 const base = readBaseManifest(manifest);
-await installBase(py, fetchBytes, manifest);
 py.FS.mkdirTree('/game');
 py.FS.mount(py.FS.filesystems.NODEFS, { root: resolve(a.game) }, '/game');
 py.FS.mkdirTree('/out');
 t = mark('pyodide_setup', t);
 
 const builder = py.globals.get('builder');
-const verdict = builder.inspect('/game', '/base/game-pack.json', '/base/plan.json').toJs({ dict_converter: Object.fromEntries });
+const verdict = await checkInstall(py, {
+  fetchBytes,
+  pinned: manifest,
+  gameDir: '/game',
+  readKeyFile: async (rel) => {
+    try { return new Uint8Array(await readFile(join(resolve(a.game), rel))); } catch { return null; }
+  },
+});
 if (!verdict.ok) {
   console.error(verdict.error);
   process.exit(2);
@@ -82,7 +90,8 @@ if (!a['no-vpk']) {
     close: async () => { await fh.close(); },
     abort: async () => { await fh.close(); },
   };
-  const readBase = async (rel) => new Uint8Array(await readFile(join(web, 'base', rel)));
+  const fetchBase = async (path) => new Uint8Array(await readFile(join(web, 'base', path)));
+  const readBase = (rel) => readBaseChecked(fetchBase, base.files[rel], verdict.key);
   vpkSize = await writeVpk(new ZipStreamWriter(writable), { base, readBase, outputs, gameFiles });
   t = mark('write_vpk', t);
 }

@@ -1,7 +1,7 @@
 // Rubinite PS Vita browser builder: the page. Flow after xob0t/t2d-radical's web/app.js (MIT, (c) 2026 xob0t).
 // Needs Chrome / Edge (File System Access API) to stream the ~600 MB VPK to disk.
 import { ZipStreamWriter } from './zip_stream.js';
-import { sha256Hex } from './pyrun.js';
+import { readBaseChecked } from './pyrun.js';
 import { readBaseManifest, writeVpk } from './vpk.js';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
@@ -18,6 +18,7 @@ const ui = {
   started: 0,
   stopped: 0,
   base: null,
+  key: null, // the base's key (Uint8Array), derived from the player's managed DLLs by the worker's check
   files: null, // {relPath -> File} of the selected Rubinite folder
   result: null, // {summary, outputs: [[name, ArrayBuffer]], game: [[name, relPath]]}
   log: [],
@@ -154,7 +155,7 @@ async function start(rootName, entries) {
   if (!entries || !entries.length || !accepting()) return;
   Object.assign(ui, {
     state: 'scanning', note: ['', `Checking "${rootName}". The first build also loads Pyodide (~30 MB).`],
-    step: [0, ''], files: null, result: null, log: [],
+    step: [0, ''], files: null, key: null, result: null, log: [],
   });
   render();
   let base;
@@ -181,6 +182,7 @@ async function start(rootName, entries) {
     return;
   }
   ui.base = base;
+  ui.key = new Uint8Array(verdict.key);
   ui.files = new Map(picked.map((e) => [e.relPath, e.file]));
   ui.log.push(`${verdict.build}: checked`);
   Object.assign(ui, {
@@ -209,16 +211,14 @@ async function start(rootName, entries) {
   }
 }
 
-async function readBase(rel) {
-  const spec = ui.base.files[rel];
-  const res = await fetch(`base/${rel}`, { cache: 'no-cache' });
-  if (!res.ok) throw new Error(`Could not download base/${rel} (HTTP ${res.status}).`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength !== spec.size || (await sha256Hex(bytes)) !== spec.sha256) {
-    throw new Error(`base/${rel} changed on the server. Reload the page and build again.`);
-  }
-  return bytes;
+async function fetchBase(path) {
+  const res = await fetch(`base/${path}`, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`Could not download base/${path} (HTTP ${res.status}).`);
+  return new Uint8Array(await res.arrayBuffer());
 }
+
+// A base file as the VPK gets it: checked, and decrypted with the key from the player's files when it is encrypted.
+const readBase = (rel) => readBaseChecked(fetchBase, ui.base.files[rel], ui.key);
 
 async function save() {
   if (!ui.result || ui.state === 'saving') return;

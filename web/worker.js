@@ -3,7 +3,7 @@
 // tools/web-builder/worker_helpers.js (staged beside this file).
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { PACKAGES, installBase, installPython, runBuild } from './pyrun.js';
+import { PACKAGES, checkInstall, installPython, runBuild } from './pyrun.js';
 
 const HINT = 'Stage the site with python -I scripts/vita/stage_web.py.';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -42,16 +42,26 @@ bindWorkerApi({
     return { ok: true };
   },
 
+  // pyrun.js checkInstall: the pins, then the base's key from the player's managed DLLs. The key goes back to the
+  // page, which decrypts the rest of the base with it when it writes the VPK.
   async check(files, pinned) {
     verified = null;
     const py = await python();
-    await installBase(py, fetchBytes, pinned);
     mountGame(py, files);
-    const verdict = py.globals.get('builder')
-      .inspect('/game', '/base/game-pack.json', '/base/plan.json')
-      .toJs({ dict_converter: Object.fromEntries });
-    if (verdict.ok) verified = verdict.build;
-    return verdict;
+    const byLower = new Map(files.map(({ relPath, file }) => [relPath.toLowerCase(), file]));
+    const verdict = await checkInstall(py, {
+      fetchBytes,
+      pinned,
+      gameDir: '/game',
+      readKeyFile: async (rel) => {
+        const file = byLower.get(rel.toLowerCase());
+        return file ? new Uint8Array(await file.arrayBuffer()) : null;
+      },
+    });
+    if (!verdict.ok) return verdict;
+    verified = verdict.build;
+    const key = verdict.key.slice().buffer;
+    return { ...verdict, key, transfer: [key] };
   },
 
   async build() {
