@@ -948,6 +948,231 @@ fight runs through all of its phases:
   tools/bench_phases.py pc [<scene>...]` runs the same phase-complete benches for the 14 fights (hidden, silent,
   `RADICAL_FIXED_DT=50`, with the draw log) and prints the summary and the holes, no console needed. The draw log isn't
   turned on in console scoreboard runs.
+- **The player's kit, the attack cover and the death segment (from bench #8 on).** The bot uses the player's whole kit
+  (every skill, the all-in-one strike skill, all 32 talismans: Blood Blade, Blood Needle, Detonate Blood, the special
+  attack, the charged shot, BloodFire's fire on the boss), the bosses' judges are given the attacks they haven't made
+  yet in a phase whenever the attack's own condition holds, and after the last phase a death segment (`kind=death`,
+  30 s) kills the boss and plays its execution: [fights.md](fights.md), "The bench's player and the bosses' attacks".
+  `RADICAL_GAME_BENCH_KIT=basic`, `RADICAL_GAME_BENCH_ATTACKS=natural` and `RADICAL_GAME_BENCH_DEATH=0` give bench
+  #7's bench back.
+- **Known, not holes.** The coverage report sets aside what the bench doesn't measure on purpose, each with a reason
+  key (`tools/bench_phases.py`, `PATH_RULES` and `NAME_RULES`; the reasons print after the report): a hole is known
+  when every chain of references to it starts at a scene object the rules set aside (`intro`: the boss's intro
+  cutscene; `boss-name`; `cutscene`: the level's own `[Cutscene]/` copies of the boss and player; `second-run`:
+  `*_SecondRun` objects; `test-objects`: `Test/`, `OldThings/`; `level-end`: `[LevelProcess]/Execution/`, after the
+  death segment), or its name matches a rule (`fire-default`: the Combustion debuff's `Fire_Normal`, swapped for the
+  fire type's material by the first fire; `font-fallback`: TextMeshPro fallback fonts for other languages;
+  `world-text`: the dialogue boxes' and the boss-name title's text). Anything else stays a hole. `python -I
+  tools/bench_phases.py inventory <scene> --why <name>` prints the chains of references from the scene to a hole,
+  the ones through set-aside objects left out (`--all-chains` for all), so a hole can be traced to the prefab or script
+  that brings it in.
+
+### Phase-complete bench #8: the player's full kit, the bosses' attack cover and a death segment (`radical` `b5d221d` + this port's `bench/coverage-holes` on `93801f4`, 2026-12-12)
+
+Bench #7's effect coverage report listed content no bench had drawn: Blood Blade in all 14 fights, attacks the bosses
+rarely pick, death-only effects. Bench #8 runs the phase bench with the player's full kit, the attack cover and the
+death segment ("Phase-complete fight bench" above; [fights.md](fights.md), "The bench's player and the bosses'
+attacks"). One run per fight on the second console (bench #7's), one process per run, under its lock, in two batches.
+- The port at `93801f4` (bench #7's), before #170's fire-phase cuts (below, "The fire phases"): the fire phases here
+  are bench #7's code.
+- Build: ARMv7 `dn2cpp` VPK (`--heap-mb 128 --trim-reflection --test-controls`, LiveArea injected), `dn2cpp` `1ecfcb0` +
+  Radical's patch, `1,116/1,116` pre-compiled GXPs; `0` shaders compiled at run time in all 14 runs. Staged data as
+  bench #7 (`745a92f2`), Steam build 27284952.
+- Runtime: shipped Vita defaults, `RADICAL_FIXED_DT=50`, `RADICAL_GAME_BENCH_PHASES=30:5` with the new defaults
+  (`KIT=full`, all 32 talismans, `ATTACKS=cover`, `DEATH=30`), no profiling, no draw log, no screenshots. `run.py`'s
+  defaults: screen-off black buffer, saves sandboxed and cleared. The four pad-script arenas take their
+  `routes/bench/` scripts as `--input`.
+- Every run logged only the known errors: the empty sandbox save and the `ObjectPooler.Start` NRE at the warp. The
+  real saves under `ux0:data/radical/` (44 files) hashed the same before the first run and after the last. `run.py`
+  reports each run as `FAIL: ... frames completed, not 40000`: the bench quits itself when its death segment ends.
+- **The kit is an upper bound**, not a player's loadout: every talisman at once (no player has more than the notch
+  limit), Blood Blade and Blood Needle up 4–20 s of each 30 s phase, BloodFire's fire on the boss. Bench #8 doesn't
+  replace bench #7's numbers for a plain player; it measures the heaviest the game can draw.
+
+#### The scoreboard: each fight's worst phase
+
+| Fight | Worst phase (HP) | fps | Dropped / min | `frame_ms` p99 | Longest frame (ms) | `gpu_wait` p50 / p90 | Own work p50 | Verdict | Bench #7's worst phase |
+|---|---|---:|---:|---:|---:|---|---:|---|---|
+| `Witch_FirstRunLevel` | p2 `Second` (270-0) | **8.50** | **3086** | 650.6 | 667.4 | 5.64 / 254.65 | 17.13 | GPU-bound | p2 Second: 11.94 fps, 2880 / min |
+| `WitchLevel` | p2 `Second` (490-250) | **11.27** | **2920** | 483.8 | 567.3 | 3.68 / 230.21 | 15.34 | GPU-bound | p2 Second: 11.30 fps, 2918 / min |
+| `GhostLevel` | p2 `Final` (180-0) | **24.93** | **2101** | 83.5 | 218.8 | 13.72 / 47.07 | 19.78 | misses 60 | p2 Final: 26.08 fps, 2031 / min |
+| `PlagueRootLevel` | p3 `s1+s1+s1` (stage1) | **41.52** | **1105** | 37.0 | 47.2 | 0.04 / 0.07 | 23.04 | misses 60 | p3 s1×3: 44.25 fps, 940 / min |
+| `GuardianLevel2` | p3 `StageTwo` (150-0) | **42.04** | **1073** | 46.2 | 89.5 | 0.04 / 0.13 | 21.35 | misses 60 | p2 StageTwo: 52.95 fps, 419 / min |
+| `BeastLevel` | p1 `StageOne` (200-100) | **45.73** | **853** | 39.9 | 128.3 | 0.04 / 4.60 | 17.68 | misses 60 | p2 StageTwo: 59.77 fps, 10 / min |
+| `PlagueLevel` | p1 `-` (300-0) | **48.26** | **701** | 38.4 | 61.6 | 0.04 / 2.86 | 18.78 | misses 60 | p1: 59.10 fps, 50 / min |
+| `DarkRubyLevel` | p1 `-` (300-0) | **48.60** | **681** | 39.1 | 117.4 | 0.30 / 7.14 | 15.62 | misses 60 | p1: 59.86 fps, 4 / min |
+| `MasterLevel` | p1 `First` (500-250) | **51.49** | **507** | 38.0 | 75.9 | 5.40 / 9.35 | 12.07 | misses 60 | p2 Final: 59.50 fps, 29 / min |
+| `NestlingLevel` | p1 `First` (400-200) | **54.97** | **301** | 34.7 | 49.5 | 1.43 / 6.17 | 14.32 | misses 60 | p2 Final: 20.99 fps, 2337 / min |
+| `CultLevel` | p1 `Alone` (300-270) | **55.27** | **283** | 36.0 | 95.5 | 4.17 / 7.73 | 12.17 | misses 60 | p1 Alone: 59.85 fps, 0 / min |
+| `EyesTreeLevel` | p3 `Final` (90-0) | **55.43** | **271** | 28.0 | 61.3 | 0.04 / 2.44 | 16.71 | misses 60 | p2 LazerTime: 58.31 fps, 98 / min |
+| `QueenLevel` | p1 `-` (420-210) | **55.53** | **264** | 34.9 | 126.5 | 5.92 / 8.24 | 10.55 | misses 60 | p2: 59.93 fps, 0 / min |
+| `GuardianLevel` | p2 `StageTwo` (120-0) | **57.97** | **118** | 27.1 | 51.7 | 6.13 / 8.69 | 10.34 | misses 60 | p2 StageTwo: 59.82 fps, 7 / min |
+
+What changed against bench #7:
+1. **The kit costs CPU in every fight.** The first phases that ran at 60 in bench #7 now miss it: `BeastLevel` p1 45.7
+   fps (own work 17.7 ms a frame, bench #7 10.7), `PlagueLevel` 48.3 (18.8 against 11.6), `DarkRubyLevel` 48.6, `Witch`
+   p1 48.9 and its first run's 52.9, `MasterLevel` p1 51.5, `CultLevel` 55.3, `QueenLevel` 55.5; `GuardianLevel2` p3
+   42.0 (21.4 ms own work). `gpu_wait` p50 stays near 0 in all of them: the main thread, not the GPU. Blood Blade's
+   effect itself doesn't stall the GPU at 60 fps. Which part of the kit costs what (the 32 talismans' `Process`,
+   Blood Blade's emission and trail, BloodFire's fires) isn't split yet: the next step is a same-console A/B with
+   `RADICAL_GAME_BENCH_TALISMANS=none` and `RADICAL_GAME_BENCH_KIT=basic`.
+2. **The fire phases are as slow as before:** `Witch_FirstRunLevel` p2 8.5 fps, `WitchLevel` p2 11.3, `GhostLevel` p2
+   24.9, GPU-bound.
+3. **`NestlingLevel`'s `Final` phase ran at 59.0** (bench #7: 21.0). The attack cover changed what Nestling does in
+   it (it forced its shield mode and roll attack), and its slowest stretch moved to the death segment: 11.6 fps for
+   about 6 s (frames 4200–4500) around the boss's death (the bench's kill landed at frame 4363, 10 s into the
+   segment, once the boss could be hurt). Which of its attacks made
+   bench #7's p2 slow needs a look (`RUB_BENCH_ATTACKS` in both runs' logs).
+4. **New, the death segments** (not in the verdict): `QueenLevel` 29.9 fps over 50 s, CPU-bound (own work 39 ms,
+   the Queen's death sequence); `GhostLevel` 30.2 and `NestlingLevel` 31.5, GPU-bound; `DarkRubyLevel` 54.0,
+   GPU-bound. `MasterLevel` and `Witch_FirstRunLevel` each have one 3.2–3.7 s frame when the level leaves the scene
+   after the boss's death (a scene load behind the transition mask, not a fight frame).
+
+#### Every phase and death segment
+
+| Fight | Segment | Boss state | HP | Frames | fps | Dropped / min | 1% low | `frame_ms` p99 | Longest (`frame_ms` / on screen) | `gpu_wait` p50 / p90 | Own work p50 | |
+|---|---|---|---|---|---:|---:|---:|---:|---|---|---:|---|
+| `BeastLevel` | p1 (worst) | StageOne | 200-100 | 346–1846 | 45.73 | 853.4 | 18.6 | 39.9 | 128.3 / 116.8 | 0.04 / 4.60 | 17.68 | **misses 60** |
+| `BeastLevel` | p2 | StageTwo | 100-0 | 2097–3597 | 58.24 | 104.8 | 35.2 | 24.3 | 38.7 / 33.4 | 1.50 / 5.04 | 14.15 | **misses 60** |
+| `BeastLevel` | d (death) | StageTwo | dead | 3597–5097 | 59.12 | 49.7 | 32.3 | 23.0 | 61.3 / 50.0 | 7.69 / 8.92 | 8.72 | **misses 60** |
+| `CultLevel` | p1 (worst) | Alone | 300-270 | 877–2377 | 55.27 | 282.9 | 22.1 | 36.0 | 95.5 / 116.8 | 4.17 / 7.73 | 12.17 | **misses 60** |
+| `CultLevel` | p2 | Apostle | 270-0 | 2733–4233 | 58.29 | 102.5 | 34.0 | 25.6 | 41.3 / 33.4 | 3.08 / 6.29 | 13.24 | **misses 60** |
+| `CultLevel` | d (death) | Alone | dead | 4233–5733 | 58.65 | 77.4 | 28.7 | 25.2 | 66.0 / 50.0 | 8.06 / 9.42 | 8.38 | **misses 60** |
+| `DarkRubyLevel` | p1 (worst) | - | 300-0 | 2837–5837 | 48.60 | 681.2 | 19.6 | 39.1 | 117.4 / 116.8 | 0.30 / 7.14 | 15.62 | **misses 60** |
+| `DarkRubyLevel` | d (death) | - | dead | 5837–7337 | 54.04 | 354.5 | 29.4 | 33.4 | 41.7 / 33.4 | 8.31 / 23.24 | 8.46 | GPU-bound |
+| `EyesTreeLevel` | p1 | First | 400-180 | 364–1864 | 55.45 | 270.5 | 23.8 | 30.1 | 80.5 / 66.7 | 0.03 / 2.44 | 16.48 | **misses 60** |
+| `EyesTreeLevel` | p2 | LazerTime | 180-90 | 2115–3615 | 55.82 | 249.9 | 33.1 | 27.3 | 38.1 / 33.4 | 0.04 / 3.51 | 16.11 | **misses 60** |
+| `EyesTreeLevel` | p3 (worst) | Final | 90-0 | 3866–5366 | 55.43 | 270.5 | 29.9 | 28.0 | 61.3 / 33.4 | 0.04 / 2.44 | 16.71 | **misses 60** |
+| `EyesTreeLevel` | d (death) | Final | dead | 5366–6866 | 58.22 | 102.5 | 23.9 | 24.9 | 114.6 / 100.1 | 7.82 / 8.75 | 8.63 | **misses 60** |
+| `GhostLevel` | p1 | First | 360-180 | 1318–2818 | 57.47 | 149.4 | 22.2 | 32.8 | 89.3 / 100.1 | 4.80 / 7.04 | 11.49 | **misses 60** |
+| `GhostLevel` | p2 (worst) | Final | 180-0 | 3965–5465 | 24.93 | 2100.8 | 10.5 | 83.5 | 218.8 / 233.6 | 13.72 / 47.07 | 19.78 | **misses 60** |
+| `GhostLevel` | d (death) | Final | dead | 5465–6965 | 30.16 | 1786.7 | 18.3 | 50.3 | 76.1 / 50.0 | 21.45 / 32.31 | 9.73 | GPU-bound |
+| `GuardianLevel` | p1 | StageOne | 200-120 | 344–1844 | 58.44 | 88.8 | 25.4 | 28.2 | 77.1 / 83.4 | 0.26 / 6.18 | 13.73 | **misses 60** |
+| `GuardianLevel` | p2 (worst) | StageTwo | 120-0 | 2095–3595 | 57.97 | 118.3 | 32.1 | 27.1 | 51.7 / 50.0 | 6.13 / 8.69 | 10.34 | **misses 60** |
+| `GuardianLevel` | d (death) | StageTwo | dead | 3595–5095 | 59.41 | 30.9 | 31.8 | 22.1 | 66.2 / 50.0 | 8.99 / 9.71 | 7.44 | **misses 60** |
+| `GuardianLevel2` | p1 | StageOne | 460-230 | 344–1844 | 52.29 | 460.0 | 19.6 | 41.4 | 88.5 / 100.1 | 0.04 / 5.19 | 15.54 | **misses 60** |
+| `GuardianLevel2` | p2 | StageTwo | 230-150 | 2095–3595 | 46.37 | 814.2 | 22.8 | 40.9 | 52.5 / 50.0 | 0.04 / 3.31 | 19.76 | **misses 60** |
+| `GuardianLevel2` | p3 (worst) | StageTwo | 150-0 | 3846–5346 | 42.04 | 1073.2 | 18.1 | 46.2 | 89.5 / 83.4 | 0.04 / 0.13 | 21.35 | **misses 60** |
+| `GuardianLevel2` | d (death) | StageTwo | dead | 5346–6846 | 58.14 | 111.6 | 28.4 | 26.6 | 64.7 / 66.7 | 7.53 / 9.64 | 8.88 | **misses 60** |
+| `MasterLevel` | p1 (worst) | First | 500-250 | 1439–2939 | 51.49 | 506.7 | 22.0 | 38.0 | 75.9 / 83.4 | 5.40 / 9.35 | 12.07 | **misses 60** |
+| `MasterLevel` | p2 | Final | 250-0 | 4238–5738 | 53.12 | 410.0 | 19.5 | 50.0 | 66.7 / 66.7 | 1.52 / 6.47 | 14.74 | **misses 60** |
+| `MasterLevel` | d (death) | left | dead | 5738–7081 | 48.83 | 661.6 | 2.9 | 33.4 | 3658.7 / 3620.3 | 8.19 / 9.22 | 8.24 | **misses 60** |
+| `NestlingLevel` | p1 (worst) | First | 400-200 | 406–1906 | 54.97 | 301.2 | 25.9 | 34.7 | 49.5 / 50.0 | 1.43 / 6.17 | 14.32 | **misses 60** |
+| `NestlingLevel` | p2 | Final | 200-0 | 2334–3834 | 59.00 | 56.6 | 39.5 | 23.6 | 29.7 / 33.4 | 1.76 / 5.01 | 14.30 | **misses 60** |
+| `NestlingLevel` | d (death) | Final | dead | 3834–5334 | 31.49 | 1706.9 | 4.4 | 216.8 | 233.7 / 233.6 | 6.49 / 59.59 | 10.28 | GPU-bound |
+| `PlagueLevel` | p1 (worst) | - | 300-0 | 348–3348 | 48.26 | 700.7 | 23.6 | 38.4 | 61.6 / 66.7 | 0.04 / 2.86 | 18.78 | **misses 60** |
+| `PlagueLevel` | d (death) | - | dead | 3348–4848 | 58.62 | 82.1 | 29.0 | 24.2 | 69.9 / 66.7 | 8.09 / 9.16 | 8.35 | **misses 60** |
+| `PlagueRootLevel` | p1 | s3 | stage3 | 754–2254 | 54.29 | 341.0 | 28.3 | 30.7 | 57.5 / 66.7 | 0.03 / 2.14 | 16.67 | **misses 60** |
+| `PlagueRootLevel` | p2 | s1+s2 | stage2 | 2505–4005 | 45.61 | 859.0 | 26.5 | 35.4 | 43.3 / 50.0 | 0.03 / 0.09 | 21.33 | **misses 60** |
+| `PlagueRootLevel` | p3 (worst) | s1+s1+s1 | stage1 | 4256–5756 | 41.52 | 1104.7 | 25.2 | 37.0 | 47.2 / 50.0 | 0.04 / 0.07 | 23.04 | **misses 60** |
+| `PlagueRootLevel` | d (death) | - | dead | 5756–7256 | 56.96 | 182.2 | 20.3 | 35.4 | 136.2 / 116.8 | 9.94 / 10.47 | 6.51 | **misses 60** |
+| `QueenLevel` | p1 (worst) | - | 420-210 | 1013–2513 | 55.53 | 264.3 | 20.9 | 34.9 | 126.5 / 116.8 | 5.92 / 8.24 | 10.55 | **misses 60** |
+| `QueenLevel` | p2 | - | 210-0 | 2764–4264 | 59.90 | 2.4 | 42.3 | 19.2 | 49.3 / 33.4 | 5.84 / 7.89 | 10.53 |  |
+| `QueenLevel` | d (death) | - | dead | 4264–5764 | 29.91 | 1801.8 | 13.9 | 59.1 | 132.2 / 133.5 | 0.04 / 11.05 | 39.33 | **misses 60** |
+| `WitchLevel` | p1 | First | 660-490 | 436–1936 | 48.86 | 666.5 | 22.9 | 39.0 | 80.2 / 83.4 | 0.11 / 5.14 | 15.68 | **misses 60** |
+| `WitchLevel` | p2 (worst) | Second | 490-250 | 2187–3687 | 11.27 | 2920.0 | 1.9 | 483.8 | 567.3 / 567.2 | 3.68 / 230.21 | 15.34 | GPU-bound |
+| `WitchLevel` | p3 | Final | 250-200 | 6285–7785 | 51.08 | 535.1 | 21.1 | 34.0 | 98.7 / 83.4 | 0.03 / 4.18 | 17.79 | **misses 60** |
+| `WitchLevel` | p4 | Final | 200-0 | 8036–9536 | 57.16 | 166.9 | 32.7 | 27.2 | 38.8 / 33.4 | 0.04 / 4.91 | 15.60 | **misses 60** |
+| `WitchLevel` | d (death) | Final | dead | 9536–11036 | 58.12 | 106.9 | 20.5 | 33.2 | 74.2 / 66.7 | 6.61 / 7.79 | 9.82 | **misses 60** |
+| `Witch_FirstRunLevel` | p1 | First | 520-270 | 350–1850 | 52.92 | 425.2 | 22.8 | 39.8 | 67.1 / 50.0 | 0.04 / 2.86 | 16.49 | **misses 60** |
+| `Witch_FirstRunLevel` | p2 (worst) | Second | 270-0 | 2101–3601 | 8.50 | 3086.2 | 1.5 | 650.6 | 667.4 / 667.3 | 5.64 / 254.65 | 17.13 | GPU-bound |
+| `Witch_FirstRunLevel` | d (death) | left | dead | 3601–4849 | 50.29 | 573.2 | 3.0 | 22.0 | 3193.9 / 3169.8 | 4.46 / 7.62 | 12.01 | **misses 60** |
+
+Transitions (not in the verdict) that drop over 300 frames a minute:
+- `BeastLevel` t1: 47.6 fps for 5.3 s, longest 91 ms
+- `CultLevel` t2: 48.1 fps for 7.4 s, longest 45 ms
+- `DarkRubyLevel` t1: 46.7 fps for 5.4 s, longest 118 ms
+- `EyesTreeLevel` t1: 44.7 fps for 5.6 s, longest 86 ms
+- `EyesTreeLevel` t2: 43.8 fps for 5.7 s, longest 85 ms
+- `GhostLevel` t2: 33.9 fps for 33.9 s, longest 216 ms
+- `GuardianLevel` t1: 53.1 fps for 4.7 s, longest 50 ms
+- `GuardianLevel` t2: 53.0 fps for 4.7 s, longest 78 ms
+- `GuardianLevel2` t1: 45.8 fps for 5.5 s, longest 63 ms
+- `GuardianLevel2` t2: 52.2 fps for 4.8 s, longest 110 ms
+- `GuardianLevel2` t3: 45.3 fps for 5.5 s, longest 45 ms
+- `NestlingLevel` t1: 56.1 fps for 4.5 s, longest 119 ms
+- `NestlingLevel` t2: 54.9 fps for 7.8 s, longest 70 ms
+- `PlagueLevel` t1: 46.3 fps for 5.4 s, longest 97 ms
+- `PlagueRootLevel` t1: 46.3 fps for 5.4 s, longest 66 ms
+- `PlagueRootLevel` t2: 42.7 fps for 5.9 s, longest 245 ms
+- `PlagueRootLevel` t3: 44.4 fps for 5.7 s, longest 165 ms
+- `WitchLevel` t1: 47.2 fps for 5.3 s, longest 89 ms
+- `WitchLevel` t2: 14.1 fps for 17.8 s, longest 250 ms
+- `WitchLevel` t3: 50.8 fps for 51.1 s, longest 56 ms
+- `WitchLevel` t4: 54.9 fps for 4.6 s, longest 35 ms
+- `Witch_FirstRunLevel` t1: 46.7 fps for 5.4 s, longest 106 ms
+- `Witch_FirstRunLevel` t2: 23.8 fps for 10.5 s, longest 117 ms
+
+#### Effect coverage: the holes closed and the ones left
+
+`tools/bench_phases.py pc` with the same build (the PC runs, `RADICAL_FIXED_DT=50`, the draw log; bench #7's PC run
+against bench #8's):
+
+| Fight | Shaders drawn | Materials drawn | Particle systems drawn | Shader holes | Material holes | Particle holes | Known, not holes |
+|---|---|---|---|---|---|---|---:|
+| `BeastLevel` | 6 → 11 of 19 | 8 → 16 of 46 | 22 → 34 of 61 | 6 → 0 | 17 → 4 | 39 → 21 | 13 |
+| `CultLevel` | 7 → 11 of 24 | 10 → 17 of 52 | 10 → 20 of 44 | 8 → 3 | 18 → 7 | 34 → 12 | 18 |
+| `DarkRubyLevel` | 7 → 10 of 21 | 20 → 25 of 62 | 10 → 13 of 31 | 5 → 1 | 22 → 10 | 21 → 13 | 15 |
+| `EyesTreeLevel` | 11 → 15 of 26 | 19 → 26 of 52 | 24 → 30 of 46 | 5 → 2 | 12 → 3 | 22 → 9 | 12 |
+| `GhostLevel` | 11 → 12 of 19 | 29 → 36 of 72 | 22 → 33 of 50 | 2 → 0 | 20 → 6 | 28 → 12 | 13 |
+| `GuardianLevel` | 8 → 16 of 25 | 12 → 24 of 60 | 7 → 14 of 38 | 9 → 2 | 24 → 11 | 31 → 20 | 7 |
+| `GuardianLevel2` | 13 → 16 of 24 | 19 → 27 of 59 | 12 → 18 of 39 | 5 → 2 | 18 → 7 | 27 → 16 | 8 |
+| `MasterLevel` | 15 → 19 of 31 | 24 → 41 of 107 | 17 → 51 of 137 | 8 → 2 | 54 → 19 | 120 → 48 | 58 |
+| `NestlingLevel` | 9 → 12 of 20 | 16 → 25 of 52 | 12 → 23 of 34 | 3 → 0 | 14 → 2 | 22 → 7 | 10 |
+| `PlagueLevel` | 8 → 12 of 19 | 15 → 22 of 49 | 27 → 40 of 54 | 5 → 0 | 14 → 3 | 27 → 10 | 10 |
+| `PlagueRootLevel` | 11 → 13 of 21 | 22 → 26 of 52 | 22 → 23 of 61 | 3 → 0 | 11 → 4 | 39 → 13 | 29 |
+| `QueenLevel` | 7 → 14 of 21 | 13 → 26 of 58 | 4 → 24 of 40 | 7 → 0 | 24 → 4 | 36 → 8 | 16 |
+| `WitchLevel` | 14 → 16 of 25 | 32 → 39 of 100 | 18 → 25 of 61 | 4 → 2 | 44 → 31 | 43 → 14 | 29 |
+| `Witch_FirstRunLevel` | 7 → 10 of 18 | 16 → 22 of 70 | 9 → 14 of 27 | 4 → 0 | 20 → 9 | 18 → 13 | 7 |
+
+Closed:
+- **Blood Blade in all 14 fights**: `Shader Graphs/SecondMaskEmission` (`Ruby_BloodBlade_MaskEmission`) and
+  `Shader Graphs/TrailShader` (`BloodBlade_Trail`), with Blood Needle, Detonate Blood, the special attack and the
+  charged shot.
+- **`Shader Graphs/Fire` and `Game/Distortion` in every fight**: BloodFire sets the boss on fire (its `Combustion`
+  debuff, `Fire_Blood`). That was the "known noise" of bench #7: it is reachable in every fight through a talisman.
+  It depends on the strikes' path length (`SpawnerByDistance`), so a run with only short strikes can miss it:
+  `GuardianLevel2` drew it in one of the last two PC runs.
+- `GuardianLevel`: the slice screen (`SliceScreenFX`, from the critical strike), the scene smoke. `MasterLevel`:
+  the vignette blur, `MaskEmission`, `Legacy Shaders/Particles/Alpha Blended` (`FollowSlash`, `MasterTrail`), 51 of 137
+  particle systems (bench #7: 17), the strike attack's charge (its prerequisite given). `QueenLevel`: 24 of 40 (4),
+  `Default-Line` (the Queen's dagger trail). `CultLevel`, `EyesTreeLevel`, `WitchLevel`: most of their particle holes.
+  `DarkRubyLevel`: the vignette blur. The execution cutscenes' blood (`FX_CutNeck_Blood`, `FX_CutLeg_Blood`, ...).
+- Set aside as known, with the reason key: the intro cutscenes and the boss-name text, the level's `[Cutscene]/`
+  copies, second-run and test objects, the level's ending, the Combustion's default `Fire_Normal`, TextMeshPro fallback
+  fonts and world text.
+
+Left (each with its reason; `inventory --why` gives the chain):
+- **Attacks whose effects don't draw although the attack ran**: `GuardianLevel`'s falling attack (`FallingAttackFX`:
+  `Shader Graphs/SpriteBlur` `ShadowBlurMaster`, `Particle_Scene_Smoke_Mat`; `Attack4` forced in both phases),
+  `MasterLevel`'s strike attack's execute effects (`MasterStrikeAttackEffect`, `StrikeAttack_FX` `a2`; forced once in
+  p2, only its charge drew), and the bosses' `AttackWarningSignal` / `GrabAttackSignal` (`ReadyIcon`) in every fight.
+  No script names these objects: the bosses' animation clips turn them on. Either the clips' activation doesn't reach
+  them in Radical or the frames that show them were missed; a Radical follow-up (an animation-activation probe),
+  not a bench gap.
+- **Attacks whose conditions never held in a phase** (`RUB_BENCH_ATTACKS ... never_held`): the Master's knife throw
+  (`ThrowingKnife`, `Hovl/Particles/Blend_TwoSides` `TwoSides9`), EyesTree's underground roots (`Attack3Condition`:
+  only in `LazerTime` while no root is attacking; the `add` smoke, `EyesTree_Roots_UnderGround_*`), Nestling's shield-
+  mode end and Ghost's in-puppet attack.
+- **`CultLevel`'s tornado** (`CultLevel_GamePlay/Tornado`: `Focus/Particles/Alpha Blended (Instanced)` `a1`,
+  `Mobile/Particles/Alpha Blended` `a2`, `LeafEffect`, `GroundEffect*`): no script names it, and the Priest's
+  `Inhalation` (picked twice in p2) doesn't turn it on; an animation or timeline probably does. Its trigger isn't
+  traced yet.
+- **Scenery and level events the fight doesn't reach** (their triggers aren't traced yet): `GuardianLevel`'s sky
+  (`GuardianLevel_Art/Sky`, `Shader Graphs/ColorGradient` `Sky`; `GuardianLevel2`'s `Sky_2` is drawn),
+  `WitchLevel`'s sanctuary set (`Witch1Level/Sanctuary_Art`: the eye barrier's dissolve, `Shader Graphs/SpriteDissolve`
+  `EyeBarrier`, the door barriers, the potion bottles), the campfires' going-out smoke (`Hovl/Particles/AddTrail`
+  `Campfire_NoFireSmoke`, `WitchLevel` and `DarkRubyLevel`; drawn before the first window in the latter),
+  `EyesTreeLevel`'s `BoleFX/Mask` (`Unlit/Transparent`).
+- **The kit's rarer pieces**: the focus ring at full marks (`RoundCircle`; the bot strikes at one mark), the
+  `SpecialStrikeAngle` talisman's success slash (`Particle System_Slash_X`), the critical strike's distance warning
+  (`Particle_Glow_White_VolumUp_2`), the Combustion's light particles (`Particle System Light` / `LightMask`; drawn in
+  `NestlingLevel` only).
+- **The execution's last part**: the dummy player's item pick-up in the execution cutscene (`GotItem`:
+  `Particle_Glow_White_Purple_*`, `Particle_Round`, `Effect`, `AttackEffect`) and `BeastLevel`'s head cut
+  (`FX_CutBeastHeadBlood`): not reached within the 30 s death segment (the execution's later prompts).
+- `CultLevel`'s `addtive` (`Mobile/Particles/Additive`) is drawn before the first window (the arena's ground splash at
+  the walk-in).
 
 ### Phase-complete bench #7: all 14 fights through every phase (`radical` #573 on `e552b2f` + this port's `bench/phase-complete`, 2026-12-12)
 
@@ -1073,6 +1298,9 @@ come from the tool; the classes that matter):
   through shared prefabs and drawn in few of them.
 
 `Shader Graphs/Fire_BakedNoise` is drawn in the Witch's p2 window now.
+
+Bench #8 (above) closed the Blood Blade holes and most of the attack ones, and found that the "noise" `Shader
+Graphs/Fire` isn't: the `BloodFire` talisman sets any boss on fire.
 
 ### The fire phases: cropped flame quads and baked fire (`radical#579` + this port, 2026-12-12)
 

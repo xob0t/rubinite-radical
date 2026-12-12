@@ -104,6 +104,43 @@ A fight with one phase runs it for twice the phase time, so its attacks on timer
 | `Witch_FirstRunLevel` | 520 > 270\* > 0 | `First`, `Second` |
 | `DarkRubyLevel` | 300 > 0 (the bench's duel HP; one phase, 60 s) | - |
 
+### The bench's player and the bosses' attacks (from bench #8 on)
+
+The phase bench's bot used to slash, dodge and aim; it never used the player's special attacks, so their effects were
+never measured (Blood Blade's `Shader Graphs/SecondMaskEmission` and `TrailShader` in all 14 fights), and each boss
+picked its attacks by its own dice, so an attack it rarely picks could miss a whole phase. Since bench #8
+(`recovered/compat/RubFightKit.cs`):
+
+- **The player's full kit** (`RADICAL_GAME_BENCH_KIT=full`, the default in phase mode; `basic` is the old bot). Every
+  skill the actions check is granted (shoot, special attack, critical strike, the strike skills), the strike skill is
+  the game's all-in-one (`AllInOneStrikeAction`, equipped through `PlayerCore.forcedStrikeSkillId` as the
+  `StrikeSkillMaster` talisman does), so every critical strike starts Blood Blade, Blood Needle and Detonate Blood, and
+  all 32 talismans are equipped past the notch limit (`RADICAL_GAME_BENCH_TALISMANS=all|none|<names>`;
+  `GamePlayCore.LoadTalisman(data, true)` and the save's `isEquipped` flag, in the bench's sandboxed save). No player
+  has every talisman at once: the kit is an upper bound. Among them `BloodFire` lays fire along each strike's path and
+  sets the boss on fire (its `Combustion` debuff draws `Shader Graphs/Fire`), in every fight.
+- **The bot's cycle**, in two rounds: slashes, an aim held along the left stick until the boss has a mark, the
+  critical strike (L1), slashes and a special attack with Blood Blade up; then slashes, the special attack (Square
+  while aiming), the charged shot (Circle held until the charge is full, let go, pressed again) and 2.5 s backing off
+  (the bosses' ranged attacks wait for a player who isn't up close). If no strike has landed 12 s into a phase (a boss
+  that dodges or shields them: Dark Ruby, Nestling; an aim that doesn't take: EyesTree), the bench runs the strike's
+  own effect (`CriticalStrikeAction.OnDoEffect` with the boss as its target), so Blood Blade is in every phase. Each
+  `RUB_PERF_SEG` line ends with `kit=strikes:<n>,charged:<n>,<player state>:<entries>,... blade_s=<s> needle_s=<s>`.
+- **The attack cover** (`RADICAL_GAME_BENCH_ATTACKS=cover`, the default; `natural` leaves the picks to the boss). A boss
+  picks its next attack in a `JudgeNode` of its behaviour tree: the first of its conditions, by priority, that holds.
+  In each phase segment, when a judge of the boss (or of an enemy it spawned) comes up to pick, the bench takes an
+  attack the boss hasn't made yet in this phase, asks that attack's own condition (up to six times: the dice), and if it
+  holds, enters it as the judge would; the next judge picks on its own. An attack whose condition never holds (a
+  distance, an HP band, a state) is left alone, so a boss never does what its own code wouldn't. One state the bot's
+  fight rarely builds is given by the game's own calls 10 s into a phase: the Master's three marks on the player in its
+  `Final` state (`EnemyFocusPlayerItem.AddMark`), which its strike attack waits for. `RUB_BENCH_ATTACKS phase=<p>` lists,
+  per phase, each attack (`Condition>Action>...`), how often the boss picked it and the bench forced it (`+f1`), and
+  `never_held/<probes>` for the ones whose condition never held.
+- **The death segment** (`RADICAL_GAME_BENCH_DEATH=<s>`, default 30; `kind=death phase=d`): after the last phase the
+  boss is killed through its own `Hurt`, so its death runs as in the game; the bot walks onto its execution item (an
+  `InteractItem` named `*Execution*`), presses Triangle, and answers the execution cutscene's button prompts (L1, then
+  Square, ...). Not in the verdict; listed with the transitions.
+
 ## Scenes that aren't fights
 
 - **`Witch2Level` (28)** has `WitchCore` and a `BeastCore`, but the game never loads it: no `LevelData` names it, and no
