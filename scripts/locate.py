@@ -24,7 +24,7 @@ DEFAULT_STEAM_INSTALL = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Rub
 
 # The Radical API versions this repo is written for (Radical's tools/api.json; docs/game-pack.md, "Versions").
 # port_helpers: this file loads tools/port_locate.py, and the pack takes Radical's repair engine (no toolchain.engine).
-API = {"pipeline": 4, "vita_target": 10, "texture_pack": 8, "web_builder": 5, "port_helpers": 1, "texture_subst": 2}
+API = {"pipeline": 4, "vita_target": 10, "texture_pack": 8, "web_builder": 6, "port_helpers": 1, "texture_subst": 2}
 
 
 def _radical_root():

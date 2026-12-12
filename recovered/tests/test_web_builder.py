@@ -132,9 +132,8 @@ class Inspect(unittest.TestCase):
         self.tmp.cleanup()
 
     def plan(self, build="Steam build 1"):
-        plan = self.root / "plan.json"
-        plan.write_text(json.dumps({"build": build}), encoding="utf-8")
-        return plan
+        # The site's build, as the page passes it: base-manifest.json's (plan.json is encrypted until this check).
+        return build
 
     def test_the_pinned_build(self):
         self.assertEqual(self.builder.inspect(self.root, self.pack, self.plan()), {"ok": True, "build": "Steam build 1"})
@@ -149,7 +148,7 @@ class Inspect(unittest.TestCase):
         self.assertIn("wait for the site to catch up", v["error"])
 
     def test_only_the_sites_build(self):
-        # Another build the pack pins (an older one) isn't accepted: the site supports plan.json's build alone.
+        # Another build the pack pins (an older one) isn't accepted: the site supports its own build alone.
         gp = json.loads(self.pack.read_text(encoding="utf-8"))
         newer = dict(gp["game"]["builds"][0], name="Steam build 2", binary="0" * 64)
         gp["game"]["builds"].append(newer)
@@ -370,6 +369,71 @@ class SiteBuild(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             self.stage_web.site_build(self.root, self.manifest(self.this, self.other))
         self.assertIn("Steam build 2", str(cm.exception))
+
+
+def _stage_web():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rubinite_stage_web", REPO / "scripts" / "vita" / "stage_web.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class EncryptedBase(unittest.TestCase):
+    """stage_web.py's encryption of the base (docs/web-builder.md, "Encrypted base"), with Radical's base_crypto.py."""
+
+    def setUp(self):
+        self.stage_web = _stage_web()
+        radical = self.stage_web.locate.radical(needs=("web_builder",), exe=False)
+        sys.path.insert(0, str(radical / "tools" / "web-builder"))
+        import base_crypto
+
+        self.bc = base_crypto
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_key_files_are_the_pinned_managed_dlls(self):
+        gp = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
+        build = gp["game"]["builds"][0]
+        files = self.stage_web.key_files(REPO / "recovered" / "game-pack.json", build["name"])
+        self.assertIn("Rubinite_Data/Managed/Assembly-CSharp.dll", files)
+        self.assertEqual(files, sorted(files))
+        self.assertTrue(all(f.startswith("Rubinite_Data/Managed/") and f.endswith(".dll") for f in files))
+        self.assertNotIn("Rubinite_Data/globalgamemanagers", files)
+
+    def test_the_game_derived_files_are_encrypted(self):
+        gp = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
+        build = gp["game"]["builds"][0]
+        game = self.root / "game"
+        for rel in self.stage_web.key_files(REPO / "recovered" / "game-pack.json", build["name"]):
+            (game / rel).parent.mkdir(parents=True, exist_ok=True)
+            (game / rel).write_bytes(rel.encode())
+        base = self.root / "base"
+        files = {"eboot.bin": b"code" * 1000, "shader-cache.bin": b"gxp", "plan.json": b"{}", "first-use.txt": b"x",
+                 "param.sfo": b"sfo", "cg/sprite.frag.cg": b"cg", "game-pack.json": b"{}"}
+        manifest = {"format": 1, "files": []}
+        for rel, data in files.items():
+            (base / rel).parent.mkdir(parents=True, exist_ok=True)
+            (base / rel).write_bytes(data)
+            manifest["files"].append({"path": rel, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        done = self.stage_web.encrypt_base(base, manifest, game, build["name"], self.bc)
+        self.assertEqual(sorted(done), ["eboot.bin", "first-use.txt", "plan.json", "shader-cache.bin"])
+        for rel in done:
+            self.assertFalse((base / rel).exists())
+            self.assertTrue((base / (rel + ".enc")).is_file())
+        for rel in ("param.sfo", "cg/sprite.frag.cg", "game-pack.json"):
+            self.assertTrue((base / rel).is_file())
+        master, check = self.bc.derive_key_from_files(game, manifest["encryption"]["key_files"])
+        self.bc.check_key(check, manifest["encryption"]["key_check"])
+        self.assertEqual(self.bc.decrypt_base_file(base, manifest, "eboot.bin", master), files["eboot.bin"])
+        (game / "Rubinite_Data/Managed/Assembly-CSharp.dll").write_bytes(b"another build")
+        _, wrong = self.bc.derive_key_from_files(game, manifest["encryption"]["key_files"])
+        with self.assertRaises(self.bc.CryptoError):
+            self.bc.check_key(wrong, manifest["encryption"]["key_check"])
 
 
 if __name__ == "__main__":
