@@ -1457,6 +1457,12 @@ What this port does on the Vita (each its own switch, both on by default on the 
 - **`fire-baked-noise.frag.cg`**: the flame and circle masks are squared-distance tests, without the `length()` /
   `|ddx|+|ddy|` edge AA. The flame is quantized to `_PixelateAmount` cells a few pixels wide, so its edges were hard
   already. Colour math is in half precision.
+- **`fire-baked-noise.vert.cg`** (2026-12-13): what the fragment program worked out at every pixel from uniforms alone
+  (`_Color`'s sRGB conversion, `_Angle`'s sine and cosine, `1 / _Size`, the UV scale and offset, the phase seed) comes
+  from the vertex program through the interpolators, and the screen phase is two coefficients times `wpos`: 98 cycles
+  a pixel down to 52 (`psp2shaderperf`), the same colour. The material's constants aren't in the game's vertex shader,
+  so the vertex program reads them through Radical's cross-stage uniforms (its docs/vita-shaders.md, "Constants only
+  the fragment stage has").
 
 PC check (`RADICAL_FIXED_DT=50`, the D3D11 programs, so it checks the switches, not the Cg): the Witch's black-fire ring
 and flame field, Nestling's candles and ground-fire ring, and Ghost's violet ground fires draw the same with both
@@ -1504,6 +1510,53 @@ GPU profiles of the B build over each phase (`gpu-split`, 1,500 frames):
   `LightMaskCamera` (whose mask itself is 240x136) costs 2.2–2.9 ms each time, plus `CharacterMaskCamera` and
   `AmplifyColor_Dark`, which is 2.3 ms each. That's up to ~6 ms of GPU a frame in Ghost p2. This is a Radical/engine
   follow-up.
+
+### The ring's bursts: its collider and the flame's per-draw values (`radical#586`, `#588` + this port, 2026-12-13)
+
+After #170, the fire phases ran at 60 outside the FlameCircle ring's bursts (about 3 s, once or twice a phase). In a
+burst the main thread came first, with own work 35–39 ms. Most of that was the Witch's `EllipsePolygonCollider`, which
+sets the ring's `PolygonCollider2D` every frame while it grows: Radical's convex decomposition merged its triangles in
+O(T² log T) (radical#586 makes it near-linear: 0.61 → 0.20 ms a frame on PC). Then came the GPU: `Fire_BakedNoise`
+over ~600 kpx a frame at 98 cycles a pixel, about 40 of them uniform-only maths. That maths now runs in
+`fire-baked-noise.vert.cg` through radical#588's cross-stage uniforms (52 cycles; "The fire phases" above).
+
+The real PS Vita, A B B A, one console under its own lock, one process per run, saves sandboxed (the real saves under
+`ux0:data/radical/`, 44 files, hashed the same before the first run and after the last). A = radical `7c61fc9` + this
+port's `34310cb`, B = radical `1f7929c` (#586 + #588) + this change (`c5b3116`, on `34310cb`). Both VPKs were built
+with `--precompile-shaders --dn2cpp-trim-reflection --vita-test-controls` (1,116 and 1,124 GXPs), and 0 shaders were
+compiled at run time in any run. Bench #7's settings: `RADICAL_FIXED_DT=50 RADICAL_GAME_BENCH_PHASES=30:5
+RADICAL_GAME_BENCH_KIT=basic RADICAL_GAME_BENCH_ATTACKS=natural RADICAL_GAME_BENCH_DEATH=0`, Ghost with its pad
+script. Runs 1 and 4 are A, runs 2 and 3 are B; own work is `work_ms − gpu_wait_ms`, p50:
+
+| Fight, phase | fps A | fps B | Dropped / min A | Dropped / min B | 1% low A | 1% low B | Own work A (ms) | Own work B (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Witch_FirstRunLevel` p2 (the fire) | 43.98 / 34.90 | **54.04 / 52.05** | 957 / 1,502 | 354 / 473 | 18.0 / 15.1 | 28.9 / 20.0 | 14.4 / 16.4 | 13.4 / 14.0 |
+| `WitchLevel` p2 (the fire) | 45.00 / 44.54 | **53.03 / 52.33** | 896 / 924 | 412 / 456 | 16.0 / 15.9 | 19.9 / 24.7 | 12.7 / 12.1 | 12.7 / 11.6 |
+| `WitchLevel` p3 (`Final`) | 51.17 / 52.43 | **55.75 / 54.00** | 528 / 451 | 254 / 359 | 25.5 / 26.7 | 29.8 / 24.9 | 18.3 / 17.5 | 15.4 / 16.2 |
+| `WitchLevel` p4 | 56.70 / 56.59 | **57.69 / 58.69** | 193 / 199 | 132 / 73 | 30.4 / 26.5 | 30.7 / 31.5 | 15.3 / 15.2 | 14.8 / 14.3 |
+| `GhostLevel` p2 (`Final`, its fires) | 31.47 / 34.21 | **39.05 / 39.77** | 1,708 / 1,544 | 1,251 / 1,209 | 13.8 / 18.3 | 15.0 / 15.1 | 20.6 / 17.2 | 20.7 / 18.4 |
+| controls: Witch first run p1, Witch p1, Ghost p1 | 59.86–59.94, 59.70–59.74, 59.66–59.70 | 59.93–59.94, 59.66–59.70, 59.73–59.78 | 0–17 | 0–17 | | | | |
+
+The bursts in 100-frame bins (`frames.tsv`), first run p2 f2301–2600 and Witch p2 f2387–2686:
+- A: 124–150 missed vblanks a bin, own work p50 35–39 ms, then a GPU tail (`gpu_wait` p90 31–39 ms).
+- B: 28–86 missed a bin, own work p50 21–27 ms, and a smaller GPU tail.
+
+Main Camera's GPU time over each p2 (`RADICAL_GPU_PROFILE=gpu-split`, one run per state, the window from run 1):
+
+| Fight, phase | Main Camera A: ms a frame (max) | Main Camera B: ms a frame (max) | All scenes A | All scenes B |
+|---|---|---|---:|---:|
+| `Witch_FirstRunLevel` p2 | 11.12 (46.65) | **8.12 (28.09)** | 17.92 | 14.59 |
+| `WitchLevel` p2 | 10.51 (48.99) | **8.04 (25.38)** | 17.97 | 14.63 |
+| `GhostLevel` p2 | 33.21 (65.10) | **18.73 (32.84)** | 46.77 | 29.91 |
+
+Nestling's candles (`CandleFire`, `_Color` (47.09, 0.426, 0), 5.20 in sRGB: the HDR colour reaches the flame through a
+float interpolator) draw the same yellow core and orange tip in a back-buffer read-back of each VPK at f650
+(`RADICAL_RENDER_SHOT=650`).
+
+What's left: the bursts' own work is still 21–27 ms. The ring's rebuild after #586 is mostly the decomposition and
+Box2D's fixture churn and wake queries; the rest of that time hasn't been split on the console yet
+(`RADICAL_PROFILE=1` over the burst is next). Ghost p2 is now 39–40 fps. Its own work is 18–21 ms and its Main
+Camera 18.7 ms, so it is CPU-bound and GPU-bound at once.
 
 ### BlendModes on the Vita: the lights draw with the blend unit (2026-12-13)
 

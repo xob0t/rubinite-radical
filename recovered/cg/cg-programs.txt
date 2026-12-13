@@ -22,7 +22,7 @@ program	Shader Graphs/ColorGradient	0	-	shadergraph-unlit.vert.cg	color-gradient
 program	Shader Graphs/SecondMaskEmission	0	-	shadergraph-unlit.vert.cg	second-mask-emission.frag.cg
 program	Shader Graphs/WaterShader	0	-	water.vert.cg	water.frag.cg
 program	Shader Graphs/Fire	0	-	fire.vert.cg	fire.frag.cg
-program	Shader Graphs/Fire_BakedNoise	0	-	fire.vert.cg	fire-baked-noise.frag.cg
+program	Shader Graphs/Fire_BakedNoise	0	-	fire-baked-noise.vert.cg	fire-baked-noise.frag.cg
 program	Shader Graphs/SpriteBlur	0	-	shadergraph-unlit.vert.cg	sprite-blur.frag.cg
 program	Shader Graphs/TrailShader	0	-	shadergraph-unlit.vert.cg	trail-shader.frag.cg
 program	Shader Graphs/AxisMove	0	-	shadergraph-unlit.vert.cg	axis-move.frag.cg

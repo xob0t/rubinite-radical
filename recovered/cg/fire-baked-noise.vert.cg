@@ -1,0 +1,46 @@
+// Shader Graphs/Fire_BakedNoise vertex program for the Vita: fire.vert.cg's transform, plus what the fragment
+// program would otherwise work out at every pixel from uniforms alone. Those are constant over a draw, so they are the
+// same at every vertex and reach the fragment program through the interpolators, at no instruction there:
+//   TEXCOORD0 = (uv0 scaled and offset by _Scale and _Offset, uv0.y, the phase seed uv1.z + _Seed + colour.r)
+//   TEXCOORD1 = (cos and sin of _Angle, 1 / _Size)
+//   TEXCOORD2 = _Color converted to sRGB (a float interpolator: HDR colours such as Nestling's candle, (47, 0.43, 0),
+//               reach 5.2 in sRGB, beyond what a COLOR interpolator may carry)
+// The phase seed is linear in the vertex inputs, so interpolating the sum is interpolating its parts.
+// The material's constants aren't in the game's vertex shader (its reflection data has the two matrices only), so
+// they aren't under HAS_ guards: Radical reads a vertex uniform its own stage lacks from the fragment program's
+// constants (Radical docs/vita-shaders.md, "Constants only the fragment stage has").
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+uniform float4 _Color;
+uniform float _Seed;
+uniform float _Angle;
+uniform float2 _Size;
+uniform float2 _Scale;
+uniform float2 _Offset;
+
+float3 lin_to_srgb(float3 c) {
+    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
+    float3 lo = c * 12.92321;
+    return lerp(lo, hi, step(float3(0.003131, 0.003131, 0.003131), c));
+}
+
+void main(float3 position : POSITION, float4 texcoord0 : TEXCOORD0, float4 texcoord1 : TEXCOORD1, float4 color : COLOR,
+          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_rot : TEXCOORD1,
+          out float4 o_color : COLOR0, out float4 o_srgb : TEXCOORD2) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+    o_position = c;
+    float2 invScale = 1.0 / max(_Scale, float2(0.0001, 0.0001));
+    float2 baseOff = (invScale - 1.0) * float2(-0.5, 2.0) + _Offset;
+    o_uv = float4(texcoord0.xy * invScale + baseOff, texcoord0.y, texcoord1.z + _Seed + color.x);
+    float rad = _Angle * 0.017444;
+    o_rot = float4(cos(rad), sin(rad), 1.0 / max(_Size, float2(0.0001, 0.0001)));
+    o_color = color;
+    o_srgb = float4(lin_to_srgb(_Color.rgb), 1.0);
+}

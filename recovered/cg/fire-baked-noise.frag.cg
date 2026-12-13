@@ -4,6 +4,11 @@
 // squared-distance tests instead of length()/(|ddx|+|ddy|) edge AA (the flame is quantized to _PixelateAmount cells
 // a few pixels wide, so its edges are hard already: the derivative only softened one pixel at some cell borders),
 // and the colour math is half precision. UVs, time and noise coordinates stay float.
+// What depends on uniforms alone is not worked out per pixel. psp2cgc's secondary program hoisted only part of it
+// and left _Color's sRGB conversion (three log/exp pairs), _Angle's sine and cosine and 1 / _Size in every pixel;
+// the vertex program (fire-baked-noise.vert.cg) works them out, with the UV scale and offset and the phase seed, and
+// the screen phase is two coefficients times wpos. 98 cycles a pixel down to 52 (psp2shaderperf), for the same
+// colour: the arithmetic is only regrouped.
 #ifdef HAS__Time
 uniform float4 _Time;
 #else
@@ -39,40 +44,10 @@ uniform float _YStretch;
 #else
 #define _YStretch 1.0
 #endif
-#ifdef HAS__Color
-uniform float4 _Color;
-#else
-#define _Color float4(1.0, 0.6115, 0.0, 0.0)
-#endif
-#ifdef HAS__Seed
-uniform float _Seed;
-#else
-#define _Seed 100.0
-#endif
 #ifdef HAS__PixelateAmount
 uniform float _PixelateAmount;
 #else
 #define _PixelateAmount 50.0
-#endif
-#ifdef HAS__Angle
-uniform float _Angle;
-#else
-#define _Angle 0.0
-#endif
-#ifdef HAS__Size
-uniform float2 _Size;
-#else
-#define _Size float2(0.55, 0.8)
-#endif
-#ifdef HAS__Scale
-uniform float2 _Scale;
-#else
-#define _Scale float2(1.0, 1.0)
-#endif
-#ifdef HAS__Offset
-uniform float2 _Offset;
-#else
-#define _Offset float2(0.0, 0.0)
 #endif
 #ifdef HAS__CircleMaskOffset
 uniform float2 _CircleMaskOffset;
@@ -86,28 +61,21 @@ uniform float _ColorAdd;
 #endif
 uniform sampler2D _NoiseTex;
 
-float3 lin_to_srgb(float3 c) {
-    float3 hi = pow(max(abs(c), float3(1e-6, 1e-6, 1e-6)), float3(0.416667, 0.416667, 0.416667)) * 1.055 - 0.055;
-    float3 lo = c * 12.92321;
-    return lerp(lo, hi, step(float3(0.003131, 0.003131, 0.003131), c));
-}
-
-half4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, half4 color : COLOR0) : COLOR {
-    float2 invScale = 1.0 / max(_Scale, float2(0.0001, 0.0001));
-    float2 baseOff = (invScale - 1.0) * float2(-0.5, 2.0) + _Offset;
-    float2 uv = uv0.xy * invScale + baseOff;
+half4 main(float4 wpos : WPOS, float4 uvp : TEXCOORD0, float4 rot : TEXCOORD1, half4 color : COLOR0,
+           float4 srgb : TEXCOORD2) : COLOR {
     float pix = max(_PixelateAmount, 1.0);
-    uv = floor(uv * pix) * (1.0 / pix);
+    float2 uv = floor(uvp.xy * pix) * (1.0 / pix);
     float2 c = uv - float2(0.5, 0.5);
-    float rad = _Angle * 0.017444;
-    float s = sin(rad);
-    float cs = cos(rad);
-    uv = float2(c.x * cs + c.y * s, -c.x * s + c.y * cs) + float2(0.5, 0.5);
+    uv = float2(c.x * rot.x + c.y * rot.y, -c.x * rot.y + c.y * rot.x) + float2(0.5, 0.5);
 
-    float sy = (_ProjectionParams.x < 0.0) ? (_ScreenParams.y - wpos.y) : wpos.y;
-    float2 sp = float2(wpos.x, sy) / max(_ScreenParams.xy, float2(1.0, 1.0));
-    float screenPhase = ((sp.x + (1.0 - sp.y)) * 1.111111 - 0.66) * 0.8;
-    float phase = screenPhase + uv1.z + _Seed + float(color.x);
+    // The screen phase, ((x + (1 - y)) * 1.111111 - 0.66) * 0.8 of the screen position (y flipped when the
+    // projection is), is affine in wpos: its coefficients come from uniforms only, worked out once per draw.
+    float2 invScreen = 1.0 / max(_ScreenParams.xy, float2(1.0, 1.0));
+    float flipped = (_ProjectionParams.x < 0.0) ? 1.0 : 0.0;
+    float ky = 0.888889 * invScreen.y * (flipped * 2.0 - 1.0);
+    float k0 = 0.360889 - flipped * 0.888889 * invScreen.y * _ScreenParams.y;
+    float screenPhase = wpos.x * (0.888889 * invScreen.x) + wpos.y * ky + k0;
+    float phase = screenPhase + uvp.w;
     float tx = frac(_Time.y * -0.5);
     float ty = phase * -0.5 + tx;
     float n = tex2D(_NoiseTex, uv * _NoiseScale + float2(tx, ty)).r;
@@ -119,16 +87,15 @@ half4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, h
     half band = floor((g2 + half(_ColorAdd)) * half(4.5)) * half(0.333333);
 
     // Inside the ellipse: |ed| < 1, i.e. dot(ed, ed) < 1 (no sqrt, no derivatives).
-    float2 ed = (float2(p.x, float(g2)) * 2.0 - 1.0) / max(_Size, float2(0.0001, 0.0001));
+    float2 ed = (float2(p.x, float(g2)) * 2.0 - 1.0) * rot.zw;
     half emask = (dot(ed, ed) < 1.0) ? half(1.0) : half(0.0);
 
     // Inside the circle: |cd * 0.5| < 1, i.e. dot(cd, cd) < 4.
     float2 cd = (uv + _CircleMaskOffset) * 2.0 - 1.0;
     half cmask = (dot(cd, cd) < 4.0) ? half(1.0) : half(0.0);
 
-    half uvy = half(uv0.y);
+    half uvy = half(uvp.z);
     half fadeTop = half(1.0) - uvy * uvy * uvy;
     half alpha = saturate(emask * cmask * fadeTop) * color.a;
-    half3 srgb = half3(lin_to_srgb(_Color.rgb));
-    return half4(srgb * band, alpha);
+    return half4(half3(srgb.rgb) * band, alpha);
 }
