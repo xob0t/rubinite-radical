@@ -1457,6 +1457,12 @@ What this port does on the Vita (each its own switch, both on by default on the 
 - **`fire-baked-noise.frag.cg`**: the flame and circle masks are squared-distance tests, without the `length()` /
   `|ddx|+|ddy|` edge AA. The flame is quantized to `_PixelateAmount` cells a few pixels wide, so its edges were hard
   already. Colour math is in half precision.
+- **`fire-baked-noise.vert.cg`** (2026-12-13): what the fragment program worked out at every pixel from uniforms alone
+  (`_Color`'s sRGB conversion, `_Angle`'s sine and cosine, `1 / _Size`, the UV scale and offset, the phase seed) comes
+  from the vertex program through the interpolators, and the screen phase is two coefficients times `wpos`: 98 cycles
+  a pixel down to 52 (`psp2shaderperf`), the same colour. The material's constants aren't in the game's vertex shader,
+  so the vertex program reads them through Radical's cross-stage uniforms (its docs/vita-shaders.md, "Constants only
+  the fragment stage has").
 
 PC check (`RADICAL_FIXED_DT=50`, the D3D11 programs, so it checks the switches, not the Cg): the Witch's black-fire ring
 and flame field, Nestling's candles and ground-fire ring, and Ghost's violet ground fires draw the same with both
