@@ -1729,7 +1729,36 @@ the wave (Vita Low preset above). PC check, the phase bench to f2010 with and wi
 - The mask (`LightingMap`): mean absolute difference 0.9-1.2 /255, max 10-14.
 - The screen: 0.5-0.8 /255, max 5-8. Side by side, no difference is visible.
 
-The console A/B is in the PR (xob0t/rubinite-radical, `vita/ghost-mask-wave`).
+**Real PS Vita A B B A.** The same VPK ran all four 5,500-frame passes (`radical` `93e4c3b`, Rubinite `a1963a4`).
+A used the Vita Low preset with `mask-wave` omitted. B used the full preset. The phase bench measured 1,500 frames
+per run in Ghost's final phase (p2). Values below follow run order within each state. Own work is
+`work_ms - gpu_wait_ms`.
+
+| Ghost p2 | A (wave on) | B (wave cut) |
+|---|---:|---:|
+| Wall fps | 35.17 / 32.86 | **38.46 / 44.89** |
+| Own work p50 (ms) | 20.60 / 22.30 | 21.53 / 19.12 |
+| GPU wait p90 (ms) | 15.29 / 16.04 | **8.89 / 8.49** |
+| Dropped frames/min | 1,487 / 1,623 | **1,288 / 903** |
+
+Mean p2 wall fps rose from 34.02 to 41.68 (+22.5%). The first B run had the longest frame, 246.8 ms.
+
+**Hardware GPU split** in separate A and B runs over p2 frames 3990–5460 (1,471 frames each).
+
+| GPU measurement | A (wave on) | B (wave cut) |
+|---|---:|---:|
+| `LightMaskCamera` (736 scenes, ms/scene) | 5.17 | **1.35** |
+| `LightMaskRendererCamera` (43 scenes, ms/scene) | 30.11 | **5.41** |
+| `Main Camera` (1,471 scenes, ms/scene) | 27.20 | 19.58 |
+| Hardware GPU total (ms/frame) | 41.109 | 30.264 |
+
+The two light-mask passes together saved 2.63 ms per profiled frame. `LightMaskRendererCamera` drew the same
+5,149 triangles per scene in both runs. Main Camera averaged 123.1 draws in A and 94.7 in B, so the scene workload
+also changed between the two profiles.
+
+All six runs completed with zero shader compilation or cache misses and logged `maskWave=0` in A and
+`maskWave=1` in B. The runs used sandboxed saves. All 44 real save files matched by path, size, and SHA-256 before
+and after. See [PR #177](https://github.com/xob0t/rubinite-radical/pull/177) for the run details.
 
 ### Batched bench #6: all 18 scenes (`radical` `a4586f6` + `rubinite-radical` `cfebfc3` + `#157`, 2026-12-11)
 
