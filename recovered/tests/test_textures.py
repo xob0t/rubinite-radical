@@ -29,6 +29,20 @@ audit = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(audit)
 
 
+def _many_colors(count, alpha=255, binary_zero=False):
+    """(64, 64, 4) uint8 RGBA image with `count` distinct opaque/alpha colors (1..4096)."""
+    arr = np.zeros((64, 64, 4), np.uint8)
+    n = min(count, 4096)
+    idx = np.arange(4096, dtype=np.uint32) % n
+    arr[..., 0] = (idx & 0x3F).reshape(64, 64) * 4
+    arr[..., 1] = ((idx >> 6) & 0x3F).reshape(64, 64) * 4
+    arr[..., 2] = 128
+    arr[..., 3] = alpha
+    if binary_zero:
+        arr[:8, :, 3] = 0
+    return arr
+
+
 class Rules(unittest.TestCase):
     def test_luts_are_stored_exactly(self):
         self.assertEqual(rules.decide("amp_light_red", 1024, 32, 3, 1, 0), ("RGBA8", 1024, 32, 1, "lut"))
@@ -43,24 +57,27 @@ class Rules(unittest.TestCase):
 
     def test_big_colour_textures_are_capped_and_dxt_at_powers_of_two(self):
         opaque = np.full((64, 64, 4), 255, np.uint8)
+        rich_opaque = _many_colors(2000, alpha=255)
         fmt, w, h, mips, why = rules.decide("bg", 3000, 1500, 4, 1, 1, source=opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 512, "cap"))
-        # Point-filtered pixel-art boss and execution sheets >= 2560 px keep up to 4096 on the longer side
-        # (never 4096x4096); sheets under 2560 px stay capped at 2048 to preserve CDRAM headroom.
-        fmt, w, h, mips, why = rules.decide("Beast_Execution", 3480, 1881, 4, 1, rules.POINT, source=opaque)
+        # Point-filtered sheets > 1024 colors (or > 4096 px) fall back to POT DXT: >= 2560 px keep up to 4096
+        # on the longer side (never 4096x4096); sheets under 2560 px stay capped at 2048.
+        fmt, w, h, mips, why = rules.decide("Beast_Execution", 3480, 1881, 4, 1, rules.POINT, source=rich_opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "pot"))
         fmt, w, h, mips, why = rules.decide("Beast_Attack4", 4860, 2630, 4, 1, rules.POINT, source=opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "cap"))
-        fmt, w, h, mips, why = rules.decide("Nestling_Execution", 3276, 2580, 4, 1, rules.POINT, source=opaque)
+        fmt, w, h, mips, why = rules.decide("Nestling_Execution", 3276, 2580, 4, 1, rules.POINT, source=rich_opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "pot"))
-        fmt, w, h, mips, why = rules.decide("Master_OpeningBattle_Master", 2928, 2336, 4, 1, rules.POINT, source=opaque)
+        fmt, w, h, mips, why = rules.decide("Master_OpeningBattle_Master", 2928, 2336, 4, 1, rules.POINT, source=rich_opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "pot"))
-        fmt, w, h, mips, why = rules.decide("Master_Execution_MasterOnly", 2471, 1785, 4, 1, rules.POINT, source=opaque)
+        fmt, w, h, mips, why = rules.decide("Master_Execution_MasterOnly", 2471, 1785, 4, 1, rules.POINT, source=rich_opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "cap"))
-        fmt, w, h, mips, why = rules.decide("DragonBreath_UpperJaw", 3168, 3552, 4, 1, rules.POINT, source=opaque)
+        fmt, w, h, mips, why = rules.decide("DragonBreath_UpperJaw", 3168, 3552, 4, 1, rules.POINT, source=rich_opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "pot"))
-        # Water-splash VFX frames stay capped at 1024.
+        # Water-splash VFX frames stay capped at 1024 (P4_ABGR when <= 16 colors, DXT when > 256).
         fmt, w, h, mips, why = rules.decide("T_Water_Splash_8_10", 1920, 828, 4, 1, rules.POINT, source=opaque)
+        self.assertEqual((fmt, w, h, mips, why), ("P4_ABGR", 1024, 442, 1, "water-splash"))
+        fmt, w, h, mips, why = rules.decide("T_Water_Splash_Rich", 1920, 828, 4, 1, rules.POINT, source=rich_opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 512, "water-splash"))
         binary = opaque.copy()
         binary[:8, :, 3] = 0
@@ -69,30 +86,73 @@ class Rules(unittest.TestCase):
         soft[..., 3] = 128
         self.assertEqual(rules.decide("s", 100, 60, 4, 1, 1, source=soft)[0], "DXT5")
 
-    def test_pixel_art_glyphs_icons_and_small_sprites_stay_lossless(self):
-        binary = np.full((64, 64, 4), 255, np.uint8)
-        binary[:8, :, 3] = 0
-        # Controller and UI icon glyph sheets stay lossless at exact native (non-POT) size.
-        self.assertEqual(rules.decide("PSControllerIcon", 123, 160, 4, 1, rules.POINT, source=binary),
-                         ("RGBA8", 123, 160, 1, "glyph-icon"))
-        self.assertEqual(rules.decide("XboxControllerIcon", 169, 295, 4, 1, rules.POINT, source=binary),
-                         ("RGBA8", 169, 295, 1, "glyph-icon"))
-        self.assertEqual(rules.decide("SkillsTreeIcon", 524, 156, 4, 1, rules.POINT, source=binary),
+    def test_point_pixel_art_uses_native_npot_paletted_formats(self):
+        c10 = _many_colors(10, binary_zero=True)   # 10 opaque + transparent = 11 <= 16
+        c60 = _many_colors(60, binary_zero=True)   # 61 <= 256
+        c450 = _many_colors(450, binary_zero=True) # 257..1024 -> p8-quant
+        c2000 = _many_colors(2000, binary_zero=True)
+        # Lossless P4_ABGR (<= 16 colors) at exact native NPOT dimensions, including glyph-icon & small-point.
+        self.assertEqual(rules.decide("PSControllerIcon", 123, 160, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 123, 160, 1, "p4"))
+        self.assertEqual(rules.decide("Ruby_Small", 88, 100, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 88, 100, 1, "p4"))
+        self.assertEqual(rules.decide("Ruby_Walk_B", 120, 120, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 120, 120, 1, "p4"))
+        # Lossless P8_ABGR (17..256 colors) at exact native NPOT dimensions (even large boss execution sheets <= 4096).
+        self.assertEqual(rules.decide("TalismansIcon", 344, 172, 4, 1, rules.POINT, source=c60),
+                         ("P8_ABGR", 344, 172, 1, "p8"))
+        self.assertEqual(rules.decide("Beast_Opening", 3740, 2290, 4, 1, rules.POINT, source=c60),
+                         ("P8_ABGR", 3740, 2290, 1, "p8"))
+        # Quantized P8_ABGR (257..1024 colors) at exact native NPOT dimensions.
+        self.assertEqual(rules.decide("IntroSheet_3", 1743, 1304, 4, 1, rules.POINT, source=c450),
+                         ("P8_ABGR", 1743, 1304, 1, "p8-quant"))
+        # Bilinear textures never use paletted formats.
+        self.assertEqual(rules.decide("Icon_Bilinear", 619, 469, 4, 1, 1, source=c10)[0], "DXT1A")
+        # Mipped Point textures stay POT DXT with mips (paletted formats require mips == 1).
+        fmt, w, h, mips, why = rules.decide("InkTexture", 650, 81, 4, 10, rules.POINT, source=c10)
+        self.assertEqual((fmt, w, h), ("DXT1A", 1024, 128))
+        self.assertGreater(mips, 1)
+        # > 1024 colors: icon/small-point fall back to lossless RGBA8; larger sheets fall back to biased POT DXT.
+        self.assertEqual(rules.decide("SkillsTreeIcon", 524, 156, 4, 1, rules.POINT, source=c2000),
                          ("RGBA8", 524, 156, 1, "glyph-icon"))
-        # Small point-filtered sprites (<= 96x96 px) stay lossless RGBA8; larger non-icon sprites compress to DXT.
-        self.assertEqual(rules.decide("Ruby_Small", 88, 100, 4, 1, rules.POINT, source=binary),
+        self.assertEqual(rules.decide("Ruby_Small", 88, 100, 4, 1, rules.POINT, source=c2000),
                          ("RGBA8", 88, 100, 1, "small-point"))
-        self.assertEqual(rules.decide("Ruby_Walk_B", 120, 120, 4, 1, rules.POINT, source=binary)[:3],
-                         ("DXT1A", 128, 128))
-        self.assertEqual(rules.decide("Icon_Bilinear", 619, 469, 4, 1, 1, source=binary)[0], "DXT1A")
-        # Medium point-filtered sheets (<=1024 px) bump up when an axis exceeds 1.25x lower POT (e.g. Beast_Idle
-        # 507x338 -> 512x512, King 856x684 -> 1024x1024), while sheets barely above a POT (258x260) stay at 256x256.
-        self.assertEqual(rules.decide("Beast_Idle", 507, 338, 4, 1, rules.POINT, source=binary),
+        self.assertEqual(rules.decide("Beast_Idle", 507, 338, 4, 1, rules.POINT, source=c2000),
                          ("DXT1A", 512, 512, 1, "pot"))
-        self.assertEqual(rules.decide("King", 856, 684, 4, 1, rules.POINT, source=binary),
+        self.assertEqual(rules.decide("King", 856, 684, 4, 1, rules.POINT, source=c2000),
                          ("DXT1A", 1024, 1024, 1, "pot"))
-        self.assertEqual(rules.decide("Ruby_Get_Thing", 258, 260, 4, 1, rules.POINT, source=binary),
+        self.assertEqual(rules.decide("Ruby_Get_Thing", 258, 260, 4, 1, rules.POINT, source=c2000),
                          ("DXT1A", 256, 256, 1, "pot"))
+
+    def test_repeat_wrap_avoids_linear_strided_clamp_layouts(self):
+        c10 = _many_colors(10, binary_zero=True)
+        c60 = _many_colors(60, binary_zero=True)
+        # NPOT Repeat textures (e.g. WaterShader caustics, AxisMove/Tentacle scrolling textures) must not emit
+        # NPOT P4/P8 or NPOT RGBA8 small-point, which GXM forces to Clamp wrap.
+        self.assertEqual(rules.decide("CausticTexture", 350, 350, 4, 1, rules.POINT, source=c60, wrap_repeat=True),
+                         ("DXT1A", 512, 512, 1, "pot"))
+        self.assertEqual(rules.decide("retrieveFocusLine_GlowOutLine", 144, 36, 4, 1, rules.POINT, source=c60, wrap_repeat=True),
+                         ("DXT1A", 128, 32, 1, "pot"))
+        self.assertEqual(rules.decide("Chain", 18, 110, 4, 1, rules.POINT, source=c10, wrap_repeat=True),
+                         ("DXT1A", 16, 128, 1, "pot"))
+        # POT < 8x8 with Repeat cannot use swizzled P8 on GXM -> falls back to POT DXT.
+        self.assertEqual(rules.decide("TinyTile", 4, 4, 4, 1, rules.POINT, source=c10, wrap_repeat=True),
+                         ("DXT1A", 4, 4, 1, None))
+        # POT >= 8x8 with Repeat uses swizzled P8_ABGR (even for <= 16 colors, since P4 is always linear-strided/Clamp).
+        self.assertEqual(rules.decide("Tile64", 64, 64, 4, 1, rules.POINT, source=c10, wrap_repeat=True),
+                         ("P8_ABGR", 64, 64, 1, "p8"))
+        self.assertEqual(rules.decide("Tile256", 256, 256, 4, 1, rules.POINT, source=c60, wrap_repeat=True),
+                         ("P8_ABGR", 256, 256, 1, "p8"))
+
+    def test_resample_uses_nearest_for_point_textures(self):
+        img = np.zeros((16, 16, 4), np.uint8)
+        img[:, :8] = (255, 0, 0, 255)
+        img[:, 8:] = (0, 255, 0, 255)
+        near = rules.resample(img, 10, 10, point=True)
+        # NEAREST preserves exact source colors with zero intermediate ringing colors.
+        self.assertEqual(rules.unique_colors(near), 2)
+        lanczos = rules.resample(img, 10, 10, point=False)
+        self.assertGreater(rules.unique_colors(lanczos), 2)
 
     def test_smooth_factor_2_does_not_clamp_pot_below_target(self):
         # Smooth factor 2 on a 436x477 texture halves to 218x238; POT rounding must clamp against the texture cap,
@@ -115,6 +175,35 @@ class Rules(unittest.TestCase):
                                             source=flat)
         # A flat 256x256 at an eighth is 32x32, not an eighth of the 1024 cap (128x128).
         self.assertEqual((fmt, w, h, why), ("RGBA8", 32, 32, "smooth/8"))
+
+    def test_paletted_formats_round_trip_through_subst(self):
+        self.assertEqual(build_pack.FORMATS["P4_ABGR"], subst.P4_ABGR)
+        self.assertEqual(build_pack.FORMATS["P8_ABGR"], subst.P8_ABGR)
+        c10 = _many_colors(10, binary_zero=True)[:15, :17]
+        c60 = _many_colors(60, binary_zero=True)[:19, :23]
+        c450 = _many_colors(450, binary_zero=True)[:37, :41]
+        p4 = subst.mip_chain(c10, build_pack.FORMATS["P4_ABGR"], 1)
+        p8 = subst.mip_chain(c60, build_pack.FORMATS["P8_ABGR"], 1)
+        p8q = subst.encode_paletted(c450, bits=8, quantize=True)
+        # Lossless P4/P8 decode bit-for-bit identical (with alpha==0 normalized).
+        c10_norm = c10.copy(); c10_norm[c10_norm[..., 3] == 0] = 0
+        c60_norm = c60.copy(); c60_norm[c60_norm[..., 3] == 0] = 0
+        self.assertTrue(np.array_equal(subst.decode_paletted(p4, 17, 15, subst.P4_ABGR), c10_norm))
+        self.assertTrue(np.array_equal(subst.decode_paletted(p8, 23, 19, subst.P8_ABGR), c60_norm))
+        self.assertEqual(len(p8q), subst.level_bytes(subst.P8_ABGR, 41, 37))
+        with tempfile.TemporaryDirectory() as d:
+            w = subst.Writer("Steam build 1", lz4=True)
+            for pid, (nm, img, fmt_id, raw) in enumerate((
+                ("p4", c10, subst.P4_ABGR, p4),
+                ("p8", c60, subst.P8_ABGR, p8),
+                ("p8q", c450, subst.P8_ABGR, p8q),
+            ), 1):
+                h, wd = img.shape[:2]
+                info = subst.AssetInfo(nm, wd, h, 4, 1, wd * h * 4, subst.INLINE, None, 0, wd * h * 4, b"\1" * 32)
+                w.add("level0", pid, info, fmt_id, wd, h, 1, raw)
+            manifest = w.write(Path(d))
+            m, _ = subst.verify_pack(manifest)
+            self.assertEqual([r.fmt for r in m.textures], [subst.P4_ABGR, subst.P8_ABGR, subst.P8_ABGR])
 
 
 class Choice(unittest.TestCase):

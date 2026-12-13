@@ -25,7 +25,8 @@ HERE = Path(__file__).resolve().parent
 ALLOWLIST = HERE / "readable_allowlist.json"
 
 FORMATS = {"DXT1": subst.DXT1, "DXT1A": subst.DXT1A, "DXT5": subst.DXT5, "RGBA4444": subst.RGBA4444,
-           "RGBA8": subst.RGBA8, "A8": subst.A8, "R8": subst.R8}
+           "RGBA8": subst.RGBA8, "A8": subst.A8, "R8": subst.R8,
+           "P4_ABGR": subst.P4_ABGR, "P8_ABGR": subst.P8_ABGR}
 
 
 def load_allowlist(path=ALLOWLIST):
@@ -85,6 +86,27 @@ def decode_rgba(tex, raw):
     return np.ascontiguousarray(a[::-1])
 
 
+def _sprite_texture_ids(env, file_name):
+    """Path IDs of Texture2Ds in `file_name` referenced by a same-file Sprite sub-asset. Unity imports sprite sheets
+    with default Wrap Mode = Repeat (0) even though SpriteRenderer UVs stay inside [0, 1] (including Tiled draw mode,
+    which emits repeated sub-quads); non-Sprite Repeat textures (caustics, scrolling VFX) genuinely need hardware
+    Repeat wrap, which GXM linear-strided P4/NPOT P8 textures clamp."""
+    ids = set()
+    for obj in env.objects:
+        if obj.assets_file.name != file_name or obj.type.name != "Sprite":
+            continue
+        try:
+            d = obj.parse_as_dict()
+        except Exception:  # noqa: BLE001
+            continue
+        tex = d.get("m_RD", {}).get("texture", {})
+        if tex.get("m_FileID", 0) == 0:
+            pid = tex.get("m_PathID", 0)
+            if pid:
+                ids.add(pid)
+    return ids
+
+
 def build_file(job):
     """Every Texture2D the pack takes of one serialized file: [(key, AssetInfo dict, format, w, h, mips, texels,
     decision)]. job: (data folder, file name, name regex or None, path IDs or None, approved readable allowlist)."""
@@ -92,6 +114,7 @@ def build_file(job):
     import UnityPy
 
     env = UnityPy.load(str(Path(data_dir) / name))
+    sprite_tex_ids = None
     out = []
     for obj in env.objects:
         if obj.assets_file.name != name or obj.type.name != "Texture2D":
@@ -112,21 +135,35 @@ def build_file(job):
             continue
         sha = hashlib.sha256(raw).digest()
         info = subst.asset_info(tex, sha)
+        ts = tex.m_TextureSettings
+        filter_mode = ts.m_FilterMode
+        wrap_u = getattr(ts, "m_WrapU", getattr(ts, "m_WrapMode", 1))
+        wrap_v = getattr(ts, "m_WrapV", wrap_u)
+        raw_repeat = (wrap_u == rules.WRAP_REPEAT) or (wrap_v == rules.WRAP_REPEAT)
+        wrap_repeat = False
+        if raw_repeat and filter_mode == rules.POINT:
+            if sprite_tex_ids is None:
+                sprite_tex_ids = _sprite_texture_ids(env, name)
+            wrap_repeat = obj.path_id not in sprite_tex_ids
         cache = {}
 
-        def at(w, h, rgba=rgba, cache=cache):
-            if (w, h) not in cache:
-                cache[(w, h)] = rules.resample(rgba, w, h)
-            return cache[(w, h)]
+        def at(w, h, point=False, rgba=rgba, cache=cache):
+            key = (w, h, point)
+            if key not in cache:
+                cache[key] = rules.resample(rgba, w, h, point=point)
+            return cache[key]
 
         fmt, w, h, mips, why = rules.decide(tex.m_Name, tex.m_Width, tex.m_Height, int(tex.m_TextureFormat),
-                                            tex.m_MipCount, tex.m_TextureSettings.m_FilterMode, at, rgba)
-        level = at(w, h)
-        texels = subst.mip_chain(level, FORMATS[fmt], mips)
+                                            tex.m_MipCount, filter_mode, at, rgba, wrap_repeat=wrap_repeat)
+        level = at(w, h, point=(filter_mode == rules.POINT))
+        if fmt == "P8_ABGR" and why == "p8-quant":
+            texels = subst.encode_paletted(level, bits=8, quantize=True)
+        else:
+            texels = subst.mip_chain(level, FORMATS[fmt], mips)
         decision = {"name": tex.m_Name, "logical": [tex.m_Width, tex.m_Height], "source_format": int(tex.m_TextureFormat),
-                    "readable": bool(tex.m_IsReadable), "filter": tex.m_TextureSettings.m_FilterMode,
-                    "source_bytes": info.data_size, "stored": [w, h], "format": fmt, "mips": mips, "why": why,
-                    "texel_bytes": len(texels), "seconds": round(time.time() - t0, 3)}
+                    "readable": bool(tex.m_IsReadable), "filter": filter_mode, "wrap": [wrap_u, wrap_v],
+                    "wrap_repeat": wrap_repeat, "source_bytes": info.data_size, "stored": [w, h], "format": fmt,
+                    "mips": mips, "why": why, "texel_bytes": len(texels), "seconds": round(time.time() - t0, 3)}
         out.append(((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision))
         del rgba, cache, raw
     return out
