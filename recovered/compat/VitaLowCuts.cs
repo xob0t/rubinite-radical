@@ -9,7 +9,7 @@
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_LOW_PRESET         = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui,particles,bursts,distort,
-//                                                 slice-water); PC: "off"
+//                                                 slice-water,mask-wave); PC: "off"
 //                                                 Independently switchable parts:
 //                                                   glow, ambient (cosmetic env emitters + undrawable Vita distortion shaders),
 //                                                   particles (decorative allowlist density + NoiseModule off),
@@ -20,6 +20,8 @@
 //                                                   without the distortion; VitaLowDistort.cs),
 //                                                   slice-water (the slice screen's second render draws water without
 //                                                   caustics; VitaLowSlice.cs),
+//                                                   mask-wave (lights drawn only into light masks keep their shape
+//                                                   without the 2DxFX distortion wave; VitaLowMaskWave.cs),
 //                                                   light-flat / lighting-flat / lighting (opt-in global flat LUT + LightMask off),
 //                                                   light-off (opt-in global), ui / ui-fold (opt-in), aim (opt-in full-off),
 //                                                   masks / shadows (opt-in), grass (opt-in),
@@ -720,6 +722,7 @@ namespace RubCompat
                 if (s_MaskTargets[i] == null) s_MaskTargets.RemoveAt(i);
             PruneDistortSwaps();
             PruneSliceWater();
+            PruneMaskWave();
             if (s_AimMaskAnim == null)
             {
                 s_AimSrcLeft = null;
@@ -775,9 +778,11 @@ namespace RubCompat
             ClearScanState();
 
             bool needRend = s_Config.Grass || s_Config.Glow || s_Config.Distort || s_Config.SliceWater ||
-                            s_MaskTargets.Count > 0;
+                            s_Config.MaskWave || s_MaskTargets.Count > 0;
             if (s_Config.Distort)
                 PrepareDistortScan();
+            if (s_Config.MaskWave)
+                PrepareMaskWaveScan();
             bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
             if (!needRend && !needPs)
             {
@@ -810,6 +815,7 @@ namespace RubCompat
                 " offC=" + (s_OffCameras.Count + s_UiFolds.Count) +
                 " cutPs=" + s_CutPs.Count +
                 " stopPs=" + s_StoppedPs.Count +
+                " maskWave=" + MaskWaveCount() +
                 " ms=" + ms.ToString("0.00", inv) +
                 " frames=" + frames +
                 " frame=" + FrameClock.Count);
@@ -975,6 +981,8 @@ namespace RubCompat
                 TryStaticDistort(r, id, m, shader);
             if (s_Config.SliceWater)
                 TrackSliceWater(m, shader);
+            if (s_Config.MaskWave)
+                TrackMaskWave(r, m, shader);
 
             if (s_Config.Glow)
             {
@@ -1682,6 +1690,7 @@ namespace RubCompat
             s_MaskTargets.Clear();
             RevertDistort();
             RevertSliceWater();
+            RevertMaskWave();
             DestroyAimUiOverlay();
             ClearScanState();
             RefreshCameraKeepWork();

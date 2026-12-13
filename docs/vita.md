@@ -801,6 +801,7 @@ Profiled window on game build 26734516 (`RADICAL_PROFILE_WINDOW=400-1000`, `RADI
   - **`light-nestling` (default on Vita):** applies flat darkness LUT (`0.5`) and disables `LightMaskCamera` **only in `NestlingLevel`** (where it saves **`-3.75 ms`** and `-114` draws), while every other scene keeps the game's real lighting (`LightMaskCamera` + `LightingMap` LUT). Leaving `NestlingLevel` (via `OnSceneUnloaded` / `OnSceneLoaded` / `TitleMenu` revert) immediately restores `AmplifyColor_Dark.MaskTexture`, re-enables `LightMaskCamera`, and clears `VitaSwitchCuts.LowForceLightMaskOff`. `RUBINITE_LOW_PRESET` overrides in both directions (`off` or `glow,ambient` disables Nestling flat lighting; `light-flat` / `glow,ambient,light-flat` enables flat lighting globally).
   - **`distort` (default on Vita; `recovered/compat/VitaLowDistort.cs`):** an `AllIn1SpriteShader` sprite with `DISTORT_ON` that covers at least 10% of the main camera's view draws without the distortion: the renderer gets a copy of its material with `DISTORT_ON` off (one copy per material). On the Vita GPU the distortion is a second texture fetch plus a dependent read of the sprite texture for every pixel, and these sprites are full-screen water layers and large overlays. The sprites stop wobbling; nothing else changes. Actors, pooled effects, colliders, UI, telegraph/warning names, masks and sprites only a mask camera draws keep their material; leaving for `TitleMenu` puts the originals back. It touches `PlagueRootLevel` (27: the underwater floor, the submerged platform and its darkening, the 14 dark blurs under platforms, pillar bases and lights), `MasterLevel` and `MasterSceneCamp` (15 each: the blood-sea water and waves, the submerged pillars), `QueenLevel` (10 mist covers), `WitchLevel` (3 mist covers), `EndingSea` (6 sky reflections) and `DarkRubyLevel` (1 mist cover); no other fight scene has such a sprite. The stripped materials select the game's own variants without `DISTORT_ON` (`<none>`, `WAVEUV_ON`), so they run `allin1-base` from the pre-compiled cache. `RUBINITE_LOW_DUMP_DRAWS=<frame>,...` logs what covers the main camera's view on those frames (share of the view, renderer, material, shader, keywords, sorting), to find the next full-screen costs.
   - **`slice-water` (default on Vita; `recovered/compat/VitaLowSlice.cs`):** while a camera draws into `SliceScreenTexture` (the slice screen's second render of the arena), the scene's `Shader Graphs/WaterShader` materials have their caustic colours' alpha at 0, which the port's water program skips as a no-op; the values are put back after that camera, so the main camera's water keeps its caustics. Measured in "The slice screen's water" above.
+  - **`mask-wave` (default on Vita; `recovered/compat/VitaLowMaskWave.cs`):** a `2DxFX_Extra_Shaders/Distortion` material that the scene scan finds only on renderers no main camera draws (layers outside `Camera.main`'s culling mask: the light-mask sprites) gets `_Effect_Fade` 0, the shader's own "no distortion" value, and the port's `distortion-2dxfx.frag.cg` skips the wave and its dependent read there (the same pixels as the lerp at 0). The material changes in place, so lights a later phase turns on follow; a material any main-camera renderer uses is left alone, and leaving for `TitleMenu` puts the values back. Only `GhostLevel` has such a material (`Distortion_ForAirTwist` on its `light_mask` sprites, drawn by `LightMaskCamera` and the slice screen's `LightMaskRendererCamera`). Measured in "GhostLevel's final phase" below.
   - **Opt-in parts (off by default on Vita and PC; code and switches kept):** `particles` (decorative allowlist only; measured `+1.39 ms` in `BeastLevel`), `shadows`/`masks` (water/platform shadow mask cameras & `PoisonGroundMaskCamera` interval 6; within noise), `light-flat`/`lighting-flat`/`lighting` (global flat LUT; breaks `DarkRuby`/`Witch` lighting), `light-off`, `ui`/`ui-fold` (no win; grades HUD), `aim` (no win; removes FocusAiming spotlight), and `grass` (renderer-only; `#91` `ShareGrass` owns grass on Vita).
   - Actors, attacks, hazards/telegraphs, hit FX, HUD, and `TitleMenu` stay untouched; renderers re-enabled by the game are relinquished rather than re-hidden; zero runner or hooks when off.
 - **`RUBINITE_COSMETIC_OFF=0` (opt-in on Vita and PC):** parks purely cosmetic `EyeMoveController` (11 instances in `EyesTreeLevel`) and `MoveOnWaterFX` (14 instances) scripts on first `Update()` after verifying zero `Collider2D`s under the moved transforms. Kept opt-in because real-console measurements showed no gain over noise (`+0.12 / +0.95 / +0.07 ms`).
@@ -1629,6 +1630,59 @@ and distortions under a shared named GrabPass every frame (`Camera.onPreCull`) a
 has no GrabPass, so a pass gating its `Bootstrap` was tried (`RADICAL_GAME_GRAB_SHARE`). A B B A on B's VPK: Ghost p2
 34.0 / 32.5 fps with it, 35.4 / 31.9 without; Beast p1 46.7 / 44.8 with, 47.0 / 46.7 without. No difference past the
 run-to-run spread, so it isn't in.
+
+### GhostLevel's final phase: the main thread, and the light masks' wave (2026-12-13)
+
+On the console, Ghost p2 (`Final`) runs at about 32 fps with the main thread's own work at 20-24 ms a frame (p50), against
+11.8 ms in p1 (bench #8 and radical#590's profile, frames 3965-5465). Its GPU frame is about 34 ms (`gpu-split`):
+Main Camera 21.1 (the flames about 9 of it), PostProcess 3.7, `LightMaskCamera` 4.4 ms each time it draws (every
+second frame), and the slice screen's `LightMaskRendererCamera` 26 ms on the 43 frames it draws.
+
+**Where the main thread goes.** The same phase bench on PC with the Vita's code paths (a local Radical build that
+reports the Vita as its target, `RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0`, windows f1400-2800 and f4000-5400).
+Each counter is scaled by its own console/PC ratio, taken from a console profile of BeastLevel's bench
+(`RADICAL_PROFILE_WINDOW=400-1800`). The scaled p2 total, 26.3 ms, is close to the console's measured 24-26 ms mean,
+and p2 − p1 is +10.5 ms against the console's +10-12:
+
+| Subsystem | PC p1 | PC p2 | console est. p1 | console est. p2 | p2 - p1 |
+|---|---:|---:|---:|---:|---:|
+| other scripts + dispatch | 0.227 | 0.319 | 4.72 | 6.93 | +2.21 |
+| particles (draw + step) | 0.031 | 0.148 | 0.53 | 2.31 | +1.78 |
+| sprite draws | 0.172 | 0.372 | 1.53 | 3.31 | +1.77 |
+| cull + sort | 0.021 | 0.059 | 0.64 | 1.83 | +1.19 |
+| physics + trigger scripts | 0.033 | 0.072 | 0.98 | 2.14 | +1.16 |
+| animators | 0.035 | 0.067 | 1.23 | 2.37 | +1.14 |
+| UI canvases (prepare, world, overlay) | 0.104 | 0.155 | 1.60 | 2.52 | +0.92 |
+| render, rest (passes, effects, present) | 0.336 | 0.367 | 4.08 | 4.40 | +0.32 |
+| other engine | 0.017 | 0.019 | 0.41 | 0.45 | +0.04 |
+| **total** (FMOD, audio mix and the bench left out) | 0.976 | 1.579 | 15.73 | 26.26 | +10.53 |
+
+- **The growth is objects, not one hot spot.** p2 spawns the Ghost's fires (`FireOnGround`: 25-70 at once) and its 3-4
+  puppets. Each fire brings a `Fire_BakedNoise` sprite with a property block (its own draw, about 25 µs of console CPU),
+  an Animator (about 17 µs), `FireFXController` plus two `ColliderTrigger`s (each frame's overlap queries), the
+  `BurntOnGroundFX` and `LightParticle_` particle systems, and a looping FMOD event (`GP_Puppet_Item_Fire_Loop_Space`,
+  at most 4 instances). Update calls go from 90 to 245 a frame (`FireFXController` 70, `PooledObjectReturnByTime` 46).
+  The puppets add world-space HP and focus canvases (9 canvases) and about 175 µs of Animator each.
+- **The engine paths these objects use are at the floor the earlier experiments found** (Radical's
+  `docs/vita-engine.md`: sprite cull and submission, merging draws, particle and Animator jobs). Per-system particle steps
+  already take the no-module fast path, the Animator skips sampling a held clip, canvases replay cached draws.
+  Two smaller generic costs this profile found, not fixed here:
+  - dn2cpp boxes a value-type key on every `Dictionary<int, …>` lookup: the BCL's `if (key == null)` emits a `box`, and
+    the transpiler folds the branch but keeps the allocation. That is about 0.6% of the PC main thread here, and most of
+    the console's 1.5 KiB of GC allocations a frame.
+  - The fires' property blocks (a random `_Seed` per fire) keep 25-70 identical-material sprites from batching.
+- The audio worker threads take 16.6 ms of CPU a frame in p2 (8.4 in p1) and the mix 7.6 ms, on the other cores.
+
+**The light masks' wave (`mask-wave`, on by default on the Vita).** The light masks are drawn with `light_mask`
+sprites whose material, `Distortion_ForAirTwist`, uses `2DxFX_Extra_Shaders/Distortion`. That is a sin/cos wave on the
+UVs and a dependent texture read at every pixel, for a wobble of a few texels in a blurred 240x136 mask. GhostLevel is
+the only fight with that material (bench #8's draw logs). The part sets `_Effect_Fade` 0 on it, and the program skips
+the wave (Vita Low preset above). PC check, the phase bench to f2010 with and without the part:
+- `RADICAL_STATE_HASH`: identical on every frame.
+- The mask (`LightingMap`): mean absolute difference 0.9-1.2 /255, max 10-14.
+- The screen: 0.5-0.8 /255, max 5-8. Side by side, no difference is visible.
+
+The console A/B is in the PR (xob0t/rubinite-radical, `vita/ghost-mask-wave`).
 
 ### Batched bench #6: all 18 scenes (`radical` `a4586f6` + `rubinite-radical` `cfebfc3` + `#157`, 2026-12-11)
 

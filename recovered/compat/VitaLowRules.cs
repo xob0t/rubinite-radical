@@ -10,7 +10,7 @@ namespace RubCompat
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
         public const string FlatLightDefaultScene = "NestlingLevel";
-        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water";
+        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water,mask-wave";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -36,6 +36,7 @@ namespace RubCompat
             public bool MaskCams;
             public bool Distort;
             public bool SliceWater;
+            public bool MaskWave;
             public string Light; // game | flat | flat-nestling | off
             public string PartsText;
         }
@@ -159,15 +160,29 @@ namespace RubCompat
                         case "distort":
                         case "static-distort": cfg.Distort = true; break;
                         case "slice-water": cfg.SliceWater = true; break;
+                        case "mask-wave": cfg.MaskWave = true; break;
                         default: return false;
                     }
                 }
             }
             bool any = cfg.Grass || cfg.Glow || cfg.Ambient || cfg.Particles || cfg.Bursts ||
-                       cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Distort || cfg.SliceWater ||
+                       cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Distort || cfg.SliceWater || cfg.MaskWave ||
                        cfg.Light != "game";
             cfg.PartsText = (!any || text == "game" || text == "off") ? "off" : raw;
             return true;
+        }
+
+        // "mask-wave" (VitaLowMaskWave.cs): a 2DxFX_Extra_Shaders/Distortion material is drawn without its wave when a
+        // renderer no main camera draws uses it (a light-mask sprite), its fade is on, and no renderer the main camera
+        // draws uses it.
+        public const string MaskWaveShaderName = "2DxFX_Extra_Shaders/Distortion";
+
+        public static bool ShouldCutMaskWave(string shader, bool mainCameraKnown, bool mainDraws, float fade,
+                                             bool usedByMainRenderer)
+        {
+            if (shader != MaskWaveShaderName) return false;
+            if (!mainCameraKnown || mainDraws || usedByMainRenderer) return false;
+            return fade > 0f;
         }
 
         static bool ContainsCI(string text, string part)
