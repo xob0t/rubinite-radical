@@ -9,7 +9,7 @@
 //   - UniTask.dll:         TrimUniTaskRecursion + TrimUniTaskWhenAll
 //   - PugTool.dll /
 //     InControl.dll:       ElideMainThreadLocks
-//   - Assembly-CSharp.dll: TalkNodeListenerFirst + RouteForceFriction + PlotWalkArrives
+//   - Assembly-CSharp.dll: TalkNodeListenerFirst + RouteForceFriction + PlotWalkArrives + BindDummyShadow
 //   - Cinemachine.dll:     StripCinemachineOptional + CinemachineTimelineShots
 
 using System;
@@ -47,6 +47,7 @@ static class RubiniteFixes
         sites += TalkNodeListenerFirst(module, log, errors);
         sites += RouteForceFriction(module, log, errors);
         sites += PlotWalkArrives(module, log, errors);
+        sites += BindDummyShadow(module, log, errors);
         sites += StripCinemachineOptional(module, log, errors);
         sites += CinemachineTimelineShots(module, log, errors);
         sites += InstallPostFx(module, log, errors);
@@ -422,6 +423,35 @@ static class RubiniteFixes
 
         log.Add("FIXES PlotWalkArrives: prepended RubFixes.PlotWalkStep(this) to PlotMoveAction.Process");
         return 1;
+    }
+
+    // Resolve missing shadow anchors before OnEnable passes the dummy to GamePlayCore.
+    public static int BindDummyShadow(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition dummy = module.GetType("IDummyPlayer");
+        if (dummy == null) return 0;
+        var bind = new MethodReference("BindDummyShadow", module.TypeSystem.Void, FindOrMakeCompatType(module, "RubFixes")) { HasThis = false };
+        bind.Parameters.Add(new ParameterDefinition(dummy));
+        int sites = 0;
+        foreach (var type in module.Types.Where(t => t.BaseType != null && t.BaseType.FullName == dummy.FullName))
+        {
+            var awake = type.Methods.SingleOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+            if (awake == null)
+            {
+                errors.Add("BindDummyShadow: missing Awake on " + type.FullName);
+                continue;
+            }
+            if (awake.Body.Instructions.Any(i => i.OpCode == OpCodes.Call &&
+                ((MethodReference)i.Operand).FullName == bind.FullName)) continue;
+            ExpandShortBranches(awake.Body);
+            ILProcessor il = awake.Body.GetILProcessor();
+            Instruction first = awake.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, bind));
+            log.Add("FIXES BindDummyShadow: prepended to " + type.FullName + ".Awake");
+            sites++;
+        }
+        return sites;
     }
 
     // Strips Cinemachine's optional PostProcessing (Unity.Postprocessing.Runtime) and PixelPerfect
