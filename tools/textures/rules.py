@@ -90,15 +90,22 @@ SMOOTH_FACTORS = (2, 4, 8)
 SMOOTH_MIN_SIDE = 32
 BINARY_PARTIAL = 0.001
 
+# Pixel-art sprites used with UV-warping/scrolling shaders (2DxFX/Standard/Liquid on Tiled Magma2_Texture)
+# need swizzled POT Repeat addressing even though they have same-file Sprite sub-assets.
+SWIZZLED_REPEAT_PATTERNS = re.compile(r'^Magma2_Texture$')
 # Hardware paletted pixel-art formats (Radical's texture_subst API 3, docs/texture-subst.md):
 # P4_ABGR (0.5 B/px, <= 16 colors) and P8_ABGR (1.0 B/px, 17..256 colors) are lossless at exact native NPOT sizes.
 # Point sheets with 257..1024 colors (e.g. IntroSheet_3, Prince_Attack, UI_Dia_ChooseMunu) use deterministic median-cut
 # quantized P8_ABGR ('p8-quant', 42-105 dB PSNR vs 19-29 dB POT DXT1A), while painted CGs/backgrounds > 1024 colors
-# stay on POT DXT. On GXM, only POT >= 8x8 P8_ABGR is swizzled and supports hardware Repeat wrap.
+# stay on POT DXT. Cap single paletted textures at 4 MiB of texels (P8 <= 4M px, P4 <= 8M px) — matching the DXT path's
+# 4 MiB ceiling and staying well below GxmHeap's 8 MiB dedicated-kernel-block threshold so GhostLevel/BeastLevel/
+# NestlingLevel stay inside PS Vita CDRAM. On GXM, only POT >= 8x8 P8_ABGR is swizzled and supports hardware Repeat wrap.
 P4_MAX_COLORS = 16
 P8_MAX_COLORS = 256
 P8_QUANT_MAX_COLORS = 1024
 PALETTED_MAX_SIDE = 4096
+P4_MAX_PIXELS = 8 * 1024 * 1024
+P8_MAX_PIXELS = 4 * 1024 * 1024
 P8_SWIZZLED_MIN_SIDE = 8
 
 TF_ALPHA8, TF_RGB24, TF_R8 = 1, 3, 63
@@ -171,9 +178,12 @@ def _is_swizzled_p8_size(w, h):
     return (w & (w - 1) == 0) and (h & (h - 1) == 0) and w >= P8_SWIZZLED_MIN_SIDE and h >= P8_SWIZZLED_MIN_SIDE
 
 
-def _decide_paletted(w, h, source, wrap_repeat, cap_why=None):
+def _decide_paletted(w, h, source, wrap_repeat, cap_why=None, allow_quant=True):
     """(format, w, h, 1, why) for a Point texture that fits hardware P4_ABGR / P8_ABGR, else None."""
     if source is None or max(w, h) > PALETTED_MAX_SIDE or min(w, h) < 4:
+        return None
+    pixels = w * h
+    if pixels > P4_MAX_PIXELS:
         return None
     swizzled_ok = _is_swizzled_p8_size(w, h)
     if wrap_repeat and not swizzled_ok:
@@ -182,10 +192,14 @@ def _decide_paletted(w, h, source, wrap_repeat, cap_why=None):
     if n_colors <= P4_MAX_COLORS:
         if not wrap_repeat:
             return 'P4_ABGR', w, h, 1, cap_why or 'p4'
-        return 'P8_ABGR', w, h, 1, cap_why or 'p8'
+        if pixels <= P8_MAX_PIXELS:
+            return 'P8_ABGR', w, h, 1, cap_why or 'p8'
+        return None
+    if pixels > P8_MAX_PIXELS:
+        return None
     if n_colors <= P8_MAX_COLORS:
         return 'P8_ABGR', w, h, 1, cap_why or 'p8'
-    if n_colors <= P8_QUANT_MAX_COLORS and cap_why is None:
+    if allow_quant and n_colors <= P8_QUANT_MAX_COLORS and cap_why is None:
         return 'P8_ABGR', w, h, 1, 'p8-quant'
     return None
 
@@ -232,6 +246,8 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
     measured binary alpha on the game's own image: resampling makes partial alpha at every edge). Set wrap_repeat=True
     for textures that genuinely rely on hardware Repeat wrap (so NPOT/P4 linear-strided Clamp layouts are avoided)."""
     mips_wanted = mip_count > 1
+    if SWIZZLED_REPEAT_PATTERNS.search(name):
+        wrap_repeat = True
     if height in LUT_SIDES and width == height * height and texture_format not in (TF_ALPHA8, TF_R8):
         return 'RGBA8', width, height, 1, 'lut'
     if texture_format in (TF_ALPHA8, TF_R8):
@@ -251,7 +267,7 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
         small_hit = width * height <= LOSSLESS_SMALL_POINT_PIXELS
         if icon_hit or small_hit:
             if not mips_wanted:
-                pal = _decide_paletted(width, height, source, wrap_repeat=False)
+                pal = _decide_paletted(width, height, source, wrap_repeat=False, allow_quant=False)
                 if pal is not None:
                     return pal
             return 'RGBA8', width, height, _mips(width, height, mips_wanted), 'glyph-icon' if icon_hit else 'small-point'
@@ -274,8 +290,8 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
         # The factor is of the measured image, not of the cap: a 256x256 fade at an eighth is 32x32.
         size, why = max(1, max(mw, mh) // factor), f'smooth/{factor}'
     w, h = fit(width, height, size)
-    if factor >= 4:
-        # Stored uncompressed, sides as they come (rubinite-vita: 'raw').
+    if factor >= 4 and (not wrap_repeat or _is_swizzled_p8_size(w, h)):
+        # Stored uncompressed, sides as they come (rubinite-vita: 'raw'), unless Repeat needs swizzled POT.
         return 'RGBA8', w, h, _mips(w, h, mips_wanted), why
     if filter_mode == POINT and factor == 1 and not mips_wanted:
         pal_w, pal_h = fit(width, height, cap_override) if cap_override is not None else (width, height)

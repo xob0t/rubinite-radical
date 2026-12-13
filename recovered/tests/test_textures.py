@@ -98,11 +98,20 @@ class Rules(unittest.TestCase):
                          ("P4_ABGR", 88, 100, 1, "p4"))
         self.assertEqual(rules.decide("Ruby_Walk_B", 120, 120, 4, 1, rules.POINT, source=c10),
                          ("P4_ABGR", 120, 120, 1, "p4"))
-        # Lossless P8_ABGR (17..256 colors) at exact native NPOT dimensions (even large boss execution sheets <= 4096).
+        # Lossless P8_ABGR (17..256 colors) at exact native NPOT dimensions up to 4 MiB (P8_MAX_PIXELS).
         self.assertEqual(rules.decide("TalismansIcon", 344, 172, 4, 1, rules.POINT, source=c60),
                          ("P8_ABGR", 344, 172, 1, "p8"))
+        self.assertEqual(rules.decide("Beast_Attack6", 2200, 1500, 4, 1, rules.POINT, source=c60),
+                         ("P8_ABGR", 2200, 1500, 1, "p8"))
+        # Huge P8 sheets > 4 MiB (e.g. Beast_Opening 3740x2290 = 8.18 MiB, DragonBreath_UpperJaw 3168x3552 = 10.73 MiB)
+        # fall back to NEAREST POT DXT <= 4 MiB so GxmHeap never allocates >= 8 MiB dedicated kernel CDRAM blocks.
         self.assertEqual(rules.decide("Beast_Opening", 3740, 2290, 4, 1, rules.POINT, source=c60),
-                         ("P8_ABGR", 3740, 2290, 1, "p8"))
+                         ("DXT1A", 4096, 2048, 1, "pot"))
+        self.assertEqual(rules.decide("DragonBreath_UpperJaw", 3168, 3552, 4, 1, rules.POINT, source=c60),
+                         ("DXT1A", 2048, 2048, 1, "pot"))
+        # Wide narrow P4 sheet (<= 8M pixels = <= 4 MiB) stays lossless P4_ABGR.
+        self.assertEqual(rules.decide("WideBoss_P4", 3600, 1800, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 3600, 1800, 1, "p4"))
         # Quantized P8_ABGR (257..1024 colors) at exact native NPOT dimensions.
         self.assertEqual(rules.decide("IntroSheet_3", 1743, 1304, 4, 1, rules.POINT, source=c450),
                          ("P8_ABGR", 1743, 1304, 1, "p8-quant"))
@@ -112,6 +121,11 @@ class Rules(unittest.TestCase):
         fmt, w, h, mips, why = rules.decide("InkTexture", 650, 81, 4, 10, rules.POINT, source=c10)
         self.assertEqual((fmt, w, h), ("DXT1A", 1024, 128))
         self.assertGreater(mips, 1)
+        # icon/small-point stay strictly lossless (P4/P8 for <= 256 colors, RGBA8 for > 256 — never lossy p8-quant).
+        self.assertEqual(rules.decide("Tentacle", 128, 15, 4, 1, rules.POINT, source=c450),
+                         ("RGBA8", 128, 15, 1, "small-point"))
+        self.assertEqual(rules.decide("SkillsTreeIcon", 524, 156, 4, 1, rules.POINT, source=c450),
+                         ("RGBA8", 524, 156, 1, "glyph-icon"))
         # > 1024 colors: icon/small-point fall back to lossless RGBA8; larger sheets fall back to biased POT DXT.
         self.assertEqual(rules.decide("SkillsTreeIcon", 524, 156, 4, 1, rules.POINT, source=c2000),
                          ("RGBA8", 524, 156, 1, "glyph-icon"))
@@ -143,6 +157,21 @@ class Rules(unittest.TestCase):
                          ("P8_ABGR", 64, 64, 1, "p8"))
         self.assertEqual(rules.decide("Tile256", 256, 256, 4, 1, rules.POINT, source=c60, wrap_repeat=True),
                          ("P8_ABGR", 256, 256, 1, "p8"))
+        # Seamless UV-warped sprites (2DxFX/Standard/Liquid on Magma2_Texture) force swizzled POT Repeat even when
+        # wrap_repeat=False from same-file Sprite detection.
+        self.assertEqual(rules.decide("Magma2_Texture", 132, 132, 4, 1, rules.POINT, source=c60, wrap_repeat=False),
+                         ("DXT1A", 128, 128, 1, "pot"))
+        # smooth/4 and smooth/8 with wrap_repeat=True must not emit NPOT linear-strided RGBA8 (forced Clamp on GXM).
+        from unittest.mock import patch
+        opaque = np.full((64, 64, 4), 255, np.uint8)
+        with patch.object(rules, "smooth_factor", return_value=4):
+            fmt, w, h, mips, why = rules.decide("ScrollGlow", 700, 500, 4, 1, rules.POINT,
+                                                rgba_at=lambda rw, rh: opaque, source=opaque, wrap_repeat=True)
+            self.assertEqual((fmt, w, h, why), ("DXT1", 128, 128, "smooth/4"))
+            # POT >= 8x8 smooth/4 stays swizzled RGBA8.
+            fmt2, w2, h2, mips2, why2 = rules.decide("ScrollGlowPOT", 256, 256, 4, 1, rules.POINT,
+                                                     rgba_at=lambda rw, rh: opaque, source=opaque, wrap_repeat=True)
+            self.assertEqual((fmt2, w2, h2, why2), ("RGBA8", 64, 64, "smooth/4"))
 
     def test_resample_uses_nearest_for_point_textures(self):
         img = np.zeros((16, 16, 4), np.uint8)

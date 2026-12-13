@@ -86,6 +86,25 @@ def decode_rgba(tex, raw):
     return np.ascontiguousarray(a[::-1])
 
 
+_SPRITE_TEX_IDS_CACHE = {}
+
+
+def _sprite_texture_ids_cached(env, data_dir, file_name):
+    """Per-file cached Sprite Texture2D path IDs so chunked plan_jobs runs (especially single-threaded Pyodide)
+    parse each serialized file's Sprites once instead of once per chunk."""
+    path = Path(data_dir) / file_name
+    try:
+        st = path.stat()
+        key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = (str(data_dir), file_name)
+    ids = _SPRITE_TEX_IDS_CACHE.get(key)
+    if ids is None:
+        ids = _sprite_texture_ids(env, file_name)
+        _SPRITE_TEX_IDS_CACHE[key] = ids
+    return ids
+
+
 def _sprite_texture_ids(env, file_name):
     """Path IDs of Texture2Ds in `file_name` referenced by a same-file Sprite sub-asset. Unity imports sprite sheets
     with default Wrap Mode = Repeat (0) even though SpriteRenderer UVs stay inside [0, 1] (including Tiled draw mode,
@@ -143,7 +162,7 @@ def build_file(job):
         wrap_repeat = False
         if raw_repeat and filter_mode == rules.POINT:
             if sprite_tex_ids is None:
-                sprite_tex_ids = _sprite_texture_ids(env, name)
+                sprite_tex_ids = _sprite_texture_ids_cached(env, data_dir, name)
             wrap_repeat = obj.path_id not in sprite_tex_ids
         cache = {}
 
