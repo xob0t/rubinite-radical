@@ -1,4 +1,4 @@
-// BlendModes/*/Grab*, pass 1, lightening and other modes without a dedicated program: normal
+// BlendModes/*/Grab*, pass 1, the modes the blend unit has no stand-in for (Difference, Exclusion, Subtract, Divide): normal
 // straight-alpha blend as a stand-in until GXM supports GrabPass, with alpha < 0.01 discard
 // matching DXBC (required for stencil-writing UI masks).
 uniform sampler2D _MainTex;

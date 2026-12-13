@@ -1,0 +1,15 @@
+// BlendModes/*/Grab*, pass 1, the lightening modes without a GrabPass: the sprite's colour times its alpha, which
+// leaves the screen as it is where the sprite is transparent. cg-programs.txt draws it with the blend unit: Screen
+// (and ColorDodge, LighterColor, as a screen) with Blend OneMinusDstColor One, LinearDodge with Blend One One, Lighten
+// with BlendOp Max; the alpha kept. Alpha < 0.01 discards, as the game's DXBC does.
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+half4 main(half4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, texcoord) * color * (half4)_Color;
+    if (c.a - half(0.01) < half(0.0)) discard;
+    return half4(c.rgb * c.a, c.a);
+}
