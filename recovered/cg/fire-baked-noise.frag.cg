@@ -62,7 +62,7 @@ uniform float _ColorAdd;
 uniform sampler2D _NoiseTex;
 
 half4 main(float4 wpos : WPOS, float4 uvp : TEXCOORD0, float4 rot : TEXCOORD1, half4 color : COLOR0,
-           half4 srgb : COLOR1) : COLOR {
+           float4 srgb : TEXCOORD2) : COLOR {
     float pix = max(_PixelateAmount, 1.0);
     float2 uv = floor(uvp.xy * pix) * (1.0 / pix);
     float2 c = uv - float2(0.5, 0.5);
@@ -97,5 +97,5 @@ half4 main(float4 wpos : WPOS, float4 uvp : TEXCOORD0, float4 rot : TEXCOORD1, h
     half uvy = half(uvp.z);
     half fadeTop = half(1.0) - uvy * uvy * uvy;
     half alpha = saturate(emask * cmask * fadeTop) * color.a;
-    return half4(srgb.rgb * band, alpha);
+    return half4(half3(srgb.rgb) * band, alpha);
 }

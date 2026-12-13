@@ -3,7 +3,8 @@
 // same at every vertex and reach the fragment program through the interpolators, at no instruction there:
 //   TEXCOORD0 = (uv0 scaled and offset by _Scale and _Offset, uv0.y, the phase seed uv1.z + _Seed + colour.r)
 //   TEXCOORD1 = (cos and sin of _Angle, 1 / _Size)
-//   COLOR1    = _Color converted to sRGB
+//   TEXCOORD2 = _Color converted to sRGB (a float interpolator: HDR colours such as Nestling's candle, (47, 0.43, 0),
+//               reach 5.2 in sRGB, beyond what a COLOR interpolator may carry)
 // The phase seed is linear in the vertex inputs, so interpolating the sum is interpolating its parts.
 // The material's constants aren't in the game's vertex shader (its reflection data has the two matrices only), so
 // they aren't under HAS_ guards: Radical reads a vertex uniform its own stage lacks from the fragment program's
@@ -25,7 +26,7 @@ float3 lin_to_srgb(float3 c) {
 
 void main(float3 position : POSITION, float4 texcoord0 : TEXCOORD0, float4 texcoord1 : TEXCOORD1, float4 color : COLOR,
           out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_rot : TEXCOORD1,
-          out float4 o_color : COLOR0, out float4 o_srgb : COLOR1) {
+          out float4 o_color : COLOR0, out float4 o_srgb : TEXCOORD2) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
