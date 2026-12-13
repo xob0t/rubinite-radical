@@ -1558,6 +1558,50 @@ Box2D's fixture churn and wake queries; the rest of that time hasn't been split 
 (`RADICAL_PROFILE=1` over the burst is next). Ghost p2 is now 39–40 fps. Its own work is 18–21 ms and its Main
 Camera 18.7 ms, so it is CPU-bound and GPU-bound at once.
 
+### The ring's collider: one rebuild in five, each cheaper (`radical#<engine PR>` + this port, 2026-12-13)
+
+After the flame program (above), the bursts still had 21–27 ms of own work. A console profile of a burst
+(`RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0`, `Witch_FirstRunLevel` f2301–2600 against f2701–3000) put 4.6 ms a frame
+in `EllipsePolygonCollider.Update`, the rings' `PolygonCollider2D` rebuilt ~1.4 times a frame at 3.3 ms each. That
+splits into the polygon decomposition 1.28 ms, the broad-phase wake walks 1.04 ms (one per fixture, 29 fixtures,
+twice) and Box2D's fixture churn 0.85 ms. The particles came next: drawing 2.1 ms, simulation 1.1 ms, and the game's
+`ParticleLimiter` (`GetParticles` of the whole ring every frame) 0.5 ms.
+- **Radical** (engine PR): one broad-phase walk for the wake, the same bodies woken; the decomposition makes
+  87 allocations instead of 321 for the same pieces. On the console a wake takes 0.09 ms instead of 0.52, and a
+  decomposition 0.88 ms instead of 1.28.
+- **`RUBINITE_RING_TOLERANCE`** (`VitaSwitchCuts`, on by default on the Vita): the rings' prefabs ask for a
+  0.2-unit rebuild tolerance and one ring rebuilt a frame on the Switch only (`toleranceSwitchOnly`). The Vita takes it
+  too, so a ring's hit area may trail its flames by up to 0.2 units, as on the Switch. Nothing drawn changes.
+  Rebuilds in the burst window: 424 → 96 (console), 382 → 90 decompositions (PC).
+
+The ring's script and rebuild together cost 4.57 → 0.65 ms a frame in the burst (console profiles).
+
+The real PS Vita, one console under its own lock, A B C C B A, one process per run, saves sandboxed (the real saves,
+44 files, hashed the same before and after). A = radical `93e4c3b` + port `9127a00`. B = the engine PR + this
+change, with the tolerance on (the Vita default). C = B's VPK with `RADICAL_GAME_RING_TOLERANCE=0`, the engine change
+alone. 0 shaders compiled at run time. Bench #7's settings as above. Runs 1 and 6 are A, 2 and 5 are B, 3 and 4 are C.
+
+| Fight, phase | fps A | fps B | fps C | Dropped / min A | B | C |
+|---|---:|---:|---:|---:|---:|---:|
+| `Witch_FirstRunLevel` p2 | 52.90 / 52.17 | **54.67 / 52.84** | 52.32 / 53.88 | 423 / 465 | 315 / 427 | 456 / 364 |
+| `WitchLevel` p2 | 48.69 / 54.12 | **56.38 / 54.95** | 50.39 / 56.05 | 674 / 351 | 216 / 299 | 574 / 233 |
+| `WitchLevel` p3 | 56.08 / 54.29 | 55.26 / 55.79 | 56.44 / 55.33 | 233 / 341 | 283 / 252 | 212 / 279 |
+| `WitchLevel` p4 | 58.98 / 58.29 | 58.52 / 59.41 | 57.57 / 58.75 | 54 / 96 | 82 / 31 | 138 / 70 |
+| p1 controls | 59.78–59.95 | 59.50–59.93 | 59.55–59.93 | 0–10 | 0–26 | 0–24 |
+
+The burst windows' own work, p50 (`frames.tsv`; first run f2301–2600, Witch f2387–2686):
+
+| Fight | A | B | C |
+|---|---|---|---|
+| `Witch_FirstRunLevel` | 20.5 / 23.8 ms | **16.1 / 18.7** | 21.5 / 21.0 |
+| `WitchLevel` | 19.6 / 20.6 ms | **15.7 / 16.5** | 19.1 / 18.4 |
+
+The engine change alone takes about 1 ms off a burst frame, and with the tolerance about 4. The p2 averages move
+less: the burst is a few seconds of the 30-second phase, and two runs of a state differ by as much as A and B do.
+What's left in the burst is the ring's ~1,100 particles (3.7 ms: drawing for Main Camera and again for
+LightMaskCamera, the simulation, and `ParticleLimiter`'s `GetParticles`) and a GPU tail (`gpu_wait` p90 ~25 ms in its
+second half).
+
 ### BlendModes on the Vita: the lights draw with the blend unit (2026-12-13)
 
 Bench #8 and the fire work pointed at `GhostLevel`'s final phase (31–33 fps after #170) and at its `BlendModes`
