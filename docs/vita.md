@@ -1570,8 +1570,11 @@ twice) and Box2D's fixture churn 0.85 ms. The particles came next: drawing 2.1 m
   87 allocations instead of 321 for the same pieces. On the console a wake takes 0.09 ms instead of 0.52, and a
   decomposition 0.88 ms instead of 1.28.
 - **`RUBINITE_RING_TOLERANCE`** (`VitaSwitchCuts`, on by default on the Vita): the rings' prefabs ask for a
-  0.2-unit rebuild tolerance and one ring rebuilt a frame on the Switch only (`toleranceSwitchOnly`). The Vita takes it
-  too, so a ring's hit area may trail its flames by up to 0.2 units, as on the Switch. Nothing drawn changes.
+  0.2-unit rebuild tolerance on the Switch only (`toleranceSwitchOnly`). The Vita takes it too.
+  `TryTakeRebuildSlot` defers a competing collider but lets it rebuild on the next frame, so it does not enforce
+  a strict one-ring-per-frame limit. On the shipped Witch curves at 30/50/60 Hz, outer-boundary lag is roughly
+  0.20–0.27 units; added inner-edge lag stayed below the prefab's 0.15-unit inset, and damaging triggers are
+  disabled during rapid inner-edge motion. Nothing drawn changes.
   Rebuilds in the burst window: 424 → 96 (console), 382 → 90 decompositions (PC).
 
 The ring's script and rebuild together cost 4.57 → 0.65 ms a frame in the burst (console profiles).
