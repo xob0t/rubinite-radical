@@ -14,6 +14,7 @@
 //   6. PlagueRootMaskCameraThrottle.LateUpdate:   reflection-free loop over maskCameras calling HasContent + MaskThrottleEntry
 //   7. PlagueRootCausticDisable.Start:            call Rescan() + SetVisible(false) when DisableCaustics(hideOnSwitch)
 //   8. SwitchParticleCroppedQuad.Awake (added):   call CroppedQuad(this, this.croppedQuad)
+//   9. EllipsePolygonCollider.EffectiveTolerance: prepend `if (RingTolerance()) return rebuildTolerance;` (the Switch build's)
 
 using System;
 using System.Collections.Generic;
@@ -52,6 +53,7 @@ static class VitaSwitchCuts
         sites += PatchPlagueRootMaskThrottle(module, compatTypeRef, log, errors);
         sites += PatchPlagueRootCaustics(module, compatTypeRef, log, errors);
         sites += PatchParticleCroppedQuad(module, compatTypeRef, log, errors);
+        sites += PatchRingTolerance(module, compatTypeRef, log, errors);
         return sites;
     }
 
@@ -507,6 +509,34 @@ static class VitaSwitchCuts
         il.Append(il.Create(OpCodes.Ret));
         t.Methods.Add(awake);
         log.Add("VITASWITCH: SwitchParticleCroppedQuad.Awake added");
+        return 1;
+    }
+
+    // EllipsePolygonCollider.EffectiveTolerance returns its rebuildTolerance only on the Switch (toleranceSwitchOnly,
+    // with IsSwitchRuntime compiled to false on PC). Prepended: if RubCompat.VitaSwitchCuts.RingTolerance() (the
+    // Vita, RUBINITE_RING_TOLERANCE), return rebuildTolerance, as the Switch build does while playing.
+    static int PatchRingTolerance(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
+    {
+        TypeDefinition t = module.GetType("EllipsePolygonCollider");
+        if (t == null) { errors.Add("VitaSwitchCuts: EllipsePolygonCollider not found"); return 0; }
+        FieldDefinition tolerance = t.Fields.FirstOrDefault(f => f.Name == "rebuildTolerance" && f.FieldType.FullName == "System.Single");
+        MethodDefinition m = t.Methods.FirstOrDefault(x => x.Name == "EffectiveTolerance" && !x.HasParameters && x.HasBody &&
+                                                         x.ReturnType.FullName == "System.Single" && !x.IsStatic);
+        if (tolerance == null || m == null)
+        {
+            errors.Add("VitaSwitchCuts: EllipsePolygonCollider.rebuildTolerance or EffectiveTolerance() not found");
+            return 0;
+        }
+        if (HasCallTo(m, CompatType, "RingTolerance")) return 0;
+        MethodReference call = MakeCompatCall(module, compatTypeRef, "RingTolerance", module.TypeSystem.Boolean);
+        ILProcessor il = m.Body.GetILProcessor();
+        Instruction first = m.Body.Instructions[0];
+        il.InsertBefore(first, il.Create(OpCodes.Call, call));
+        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(first, il.Create(OpCodes.Ldfld, tolerance));
+        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        log.Add("VITASWITCH: EllipsePolygonCollider.EffectiveTolerance -> RingTolerance()");
         return 1;
     }
 }

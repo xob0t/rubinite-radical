@@ -95,7 +95,7 @@ static class PassTestDriver
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 4) throw new Exception("Expected 4 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
-            if (vsSites != 8) throw new Exception("Expected 8 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
+            if (vsSites != 10) throw new Exception("Expected 10 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
             if (scSites < 14) throw new Exception("Expected >= 14 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
