@@ -48,6 +48,7 @@ namespace RubCompat
         static bool s_CroppedQuad;
         static int s_CroppedQuadCount;
         static bool s_FireBaked;
+        static bool s_RingTolerance;
         static Shader s_BakedFireShader;
         static Texture s_BakedFireNoise;
         static bool s_BakedFireTried;
@@ -167,6 +168,7 @@ namespace RubCompat
             s_DisableCaustics = ParseBool(GetEnv("RUBINITE_CAUSTIC_DISABLE", "RADICAL_GAME_CAUSTIC_DISABLE"), s_IsVita);
             s_CroppedQuad = ParseBool(GetEnv("RUBINITE_CROPPED_QUAD", "RADICAL_GAME_CROPPED_QUAD"), s_IsVita);
             s_FireBaked = ParseBool(GetEnv("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED"), s_IsVita);
+            s_RingTolerance = ParseBool(GetEnv("RUBINITE_RING_TOLERANCE", "RADICAL_GAME_RING_TOLERANCE"), s_IsVita);
 
             string ab = GetEnv("RUBINITE_SWITCH_AB", "RADICAL_GAME_SWITCH_AB");
             if (!string.IsNullOrEmpty(ab))
@@ -208,6 +210,7 @@ namespace RubCompat
                 " caustic_disable=" + (s_DisableCaustics ? "1" : "0") +
                 " cropped_quad=" + (s_CroppedQuad ? "1" : "0") +
                 " fire_baked=" + (s_FireBaked ? "1" : "0") +
+                " ring_tolerance=" + (s_RingTolerance ? "1" : "0") +
                 (string.IsNullOrEmpty(s_AbMode) ? "" : " ab=" + s_AbMode + ":" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
         }
 
@@ -488,6 +491,17 @@ namespace RubCompat
         {
             EnsureInit();
             return s_DisableCaustics && hideOnSwitch;
+        }
+
+        // EllipsePolygonCollider.EffectiveTolerance (prepended by the VitaSwitchCuts pass): true when the Vita takes the
+        // Switch build's rebuild tolerance. The Witch's fire rings rebuild their PolygonCollider2D (an annulus, 29
+        // convex pieces) every frame while they grow; the Switch build rebuilds one only when its outline has moved
+        // more than its rebuildTolerance (0.2 units in the rings' prefabs) and at most one ring a frame
+        // (TryTakeRebuildSlot). Their data asks for that on the Switch only (toleranceSwitchOnly); the Vita takes it too.
+        public static bool RingTolerance()
+        {
+            EnsureInit();
+            return s_RingTolerance;
         }
 
         // Called by SwitchParticleCroppedQuad.Awake (added by the pass; the component's code is compiled out of the PC
