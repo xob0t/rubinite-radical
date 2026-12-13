@@ -95,30 +95,41 @@ them in 171 s, none differing.
 
 ## Textures
 
-`tools/textures/build_pack.py` makes a texture substitution pack (Radical's `docs/texture-subst.md`) of the game's
-Texture2Ds, 1770 of them, in about 60 s (3 to 8 minutes with `--jobs 2`):
+`tools/textures/build_pack.py` makes a texture substitution pack (Radical's `docs/texture-subst.md`, `texture_subst` API 3)
+of the game's Texture2Ds, 1,883 of them, in about 90 s (3 to 8 minutes with `--jobs 2`):
 
 ```
 RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py      # into work/textures/pack
 ```
 
-What each becomes is `tools/textures/rules.py`, adapted from rubinite-vita's measured rules (MIT, its commit `ab4b882`):
-at most 2048 on the longer side for point-filtered pixel-art sprites (`VITA_MAX_POINT_TEXTURE`), promoted to 4096
-(`VITA_MAX_POINT_HUGE_TEXTURE`) only for very wide/tall sprite sheets `>= 3200` px where 2048 would crush frames
-below 0.65x (and never emitting `4096x4096`), at most 1024 for bilinear textures (`VITA_MAX_TEXTURE`) and the witch's
-water splash (`T_Water_Splash_*`, 80 translucent VFX frames); Alpha8 font atlases at most 2048, with NotJamOldStyle11,
-Butler_Black and the SILVER atlases at 1024; `smooth_factor`'s round trip for fades, glows and gradients (2, 4 or 8
-times smaller than the measured image, RGBA8 at 4 and 8); DXT1, DXT1 with one-bit alpha (rubinite-vita's
-`binary_alpha`) or DXT5 by the game's own alpha, at powers of two with the asset's mips (rounding an axis up for
-medium point-filtered sheets up to 512 px when it exceeds 1.25x the lower power of two, e.g. `Beast_Idle`
-`507x338 -> 512x512`, while sheets barely over a power of two stay at the lower one). This port's own: colour-grading
-LUTs (1024x32, AmplifyColor's) exactly as they are (DXT1 on `amp_light_red` shifted every colour of the title),
-lossless native-size RGBA8 for point-filtered UI/controller glyph and icon sheets (`PSControllerIcon`,
-`XboxControllerIcon`, `SwitchControllerIcon`, `KeyboardIcon_*`, `MouseIcon`, `SkillsTreeIcon*`, `ItemsIcon`,
-`TalismansIcon`, `UI_SavingIcon`, etc., up to 512x512 px; non-POT Lanczos + 3-color DXT1A destroyed 1 px button
-outlines) and tiny point-filtered sprites (`<= 64x64` px), and RGBA8 for anything under 4 texels on a side
-(`White1px`, the 4x1 palettes; D3D11 makes block textures only of whole blocks). `Cubic_11_1 Atlas` (8192², 64 MiB,
-which no Vita texture can hold) is A8 at 2048, 4 MiB.
+What each becomes is `tools/textures/rules.py`, adapted from rubinite-vita's measured rules (MIT, its commit `ab4b882`)
+and extended with GXM hardware paletted formats (`xob0t/radical#618`, cold-texture CDRAM LRU eviction `#617`):
+- **Hardware paletted pixel art (`P4_ABGR`, `P8_ABGR`, `mips == 1`, up to `4096` on each side and `<= 4 MiB` per texture):**
+  unmipped point-filtered sprite sheets stay at their exact native NPOT dimensions with zero resampling and zero DXT block
+  artifacts: `P4_ABGR` (0.5 B/px, 16-color RGBA8 palette, lossless `∞ dB`, up to `8M` pixels = `4 MiB`) for `<= 16` unique
+  colors (`619` native sheets + `112` `T_Water_Splash_*` frames capped at `1024` via `NEAREST`), `P8_ABGR` (1.0 B/px,
+  256-color RGBA8 palette, lossless `∞ dB`, up to `4M` pixels = `4 MiB`) for `17..256` unique colors (`585` native sheets +
+  `1` `water-splash`), and deterministic median-cut quantized `P8_ABGR` (`p8-quant`, `42–105 dB` PSNR vs `19–29 dB` POT
+  DXT1A) for `257..1024` unique colors (`66` sheets, e.g. `IntroSheet_3`, `Prince_Attack`, `UI_Dia_ChooseMunu`). Keeping
+  single paletted sheets `<= 4 MiB` matches the DXT path's `4 MiB` ceiling and avoids `GxmHeap`'s `8 MiB` dedicated kernel
+  block threshold (`> 4 MiB` sheets fall back to `NEAREST`-resampled POT DXT). Pixel-art UI/controller glyph & icon sheets
+  (`PSControllerIcon`, `XboxControllerIcon`, `SkillsTreeIcon`, `TalismansIcon`, etc.) and small point-filtered sprites
+  upgrade from `RGBA8` (4 B/px) to strictly lossless `P4_ABGR`/`P8_ABGR` (4–8× smaller CDRAM, pixel-identical; `> 256`
+  colors stay lossless `RGBA8`). GXM hardware wrap rule: `P4_ABGR` (all sizes) and NPOT or `< 8x8` `P8_ABGR` use
+  `InitLinearStrided` (which forces `Clamp` wrap), while POT `>= 8x8` `P8_ABGR` uses `InitSwizzled` (supporting `Repeat`
+  wrap). In Rubinite, 383 of 400 `Repeat`-marked color Point textures are sprite sheets with same-file `Sprite` sub-assets
+  whose UVs stay in `[0, 1]`; the 17 non-Sprite `Repeat` textures (`CausticTexture`, `CausticTextureHighlights`,
+  `retrieveFocusLine_*`, `Chain`, etc.) plus `Magma2_Texture` (`2DxFX/Standard/Liquid` UV warp) pass `wrap_repeat=True`
+  and stay on swizzled POT layouts (`P8_ABGR` if already POT `>= 8x8`, else POT DXT; `smooth/4..8` NPOT also falls back to
+  swizzled POT).
+- **Resampling & fallback formats:** remaining point-filtered textures that still need resizing (`> 4096` such as
+  `Beast_Attack4`, `> 1024`-color painted CGs/backgrounds, mipped Point textures, or non-Sprite `Repeat` textures) use
+  `NEAREST` resampling instead of Lanczos, capped at 2048 (`VITA_MAX_POINT_TEXTURE`) or 4096 for sheets `>= 2560` px
+  (never `4096x4096`), and stored as POT DXT1 / DXT1A / DXT5. Bilinear textures stay capped at 1024
+  (`VITA_MAX_TEXTURE`) with Lanczos resampling; `T_Water_Splash_*` stays capped at 1024; Alpha8 font atlases cap at
+  2048 (`NotJamOldStyle11`, `Butler_Black`, and the `SILVER` atlases at 1024; `Cubic_11_1 Atlas` 8192² -> 2048, 4 MiB);
+  `smooth_factor` stays intact (`RGBA8` at 4×/8×, DXT at 2×); colour-grading LUTs (1024x32, AmplifyColor's) stay exact
+  `RGBA8`; anything under 4 texels on a side (`White1px`, 4x1 palettes) stays `RGBA8`.
 
 ### Readable textures
 
@@ -170,15 +181,15 @@ The result: **4 textures, 9.0 MiB, stay full**: the TMP font atlases. **152 are 
 bosses' and Ruby's sprite sheets (Beast_Attack4 48.8 MiB, Beast_Opening 32.7, Beast_Execution 25.0, Alcina_Attack3
 16.4, ...) that Combustion_Debuff gives to the fire's particle shape, plus smoke, AllIn1 colour ramps, the light fade
 circle and a few one-off sprites. Loading those sheets uncompressed mid-fight froze Beast and Witch for 1.6-3.8 s on
-the console and filled CDRAM; from the pack they load as DXT. The builder cuts an
+the console and filled CDRAM; from the pack they load as `P4_ABGR`, `P8_ABGR` or DXT. The builder cuts an
 approved texture's inline texels out of a copy of its serialized file (`tools/textures/strip_inline.py`: its image
 data becomes 0 bytes, objects after it move down, and the copy is read back and checked object by object against the
 game's file). Radical takes such an asset as the pack's only in data bound to the pack.
 
 ### What the stager stages
 
-The pack: 1,883 textures, 90.5 MiB stored (LZ4), 555.6 MiB of texels (DXT1A 266.8, DXT5 185.2, DXT1 73.2, RGBA8 16.6,
-A8 13.8).
+The pack: 1,883 textures, 66.5 MiB stored (LZ4; down from 89.6 MiB before paletted pixel art), 603.0 MiB of texels
+(P8_ABGR 252.6, P4_ABGR 104.9, DXT5 102.0, DXT1A 64.0, DXT1 62.0, A8 13.8, RGBA8 3.8; largest single texture 4.0 MiB).
 The stager leaves out what it stands in for and writes `radical-textures.required` (the manifest's SHA-256), so
 Radical runs that data only with that very pack:
 
@@ -190,8 +201,8 @@ Radical runs that data only with that very pack:
 | the video at the end of `resources.resource`, after its two AudioClips (`staging.json` "trimmed") | -58.9 |
 | the approved readable textures' inline texels, cut from 13 serialized files ("stripped") | -236.6 |
 | the FMOD banks no clip of the events table names (`Queen&King.bank`, `Master.strings.bank`) | -2.4 |
-| the pack and its marker | +90.8 |
-| **staged** | **553.4** (560.7 with video stills; 545.4 at the earlier 2048/1024 DXT-all caps) |
+| the pack and its marker | +66.6 |
+| **staged** | **529.2** (536.5 with video stills; 553.4 before paletted pixel art) |
 
 The builder writes the cut copies (`stripped/`, `trimmed/`) beside the pack, and the stager sends them in place of the
 game's files after checking both against the SHA-256s the builder recorded. The video cut works because Radical reads

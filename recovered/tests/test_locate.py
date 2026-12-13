@@ -29,6 +29,7 @@ class LocateTest(unittest.TestCase):
     def test_written_for_dn2cpp_vita_and_port_helpers(self):
         self.assertEqual(locate.API["vita_target"], 10)
         self.assertEqual(locate.API["port_helpers"], 1)
+        self.assertEqual(locate.API["texture_subst"], 3)
         self.assertNotIn("run_harness", locate.API)  # no tool here uses tools/coverage
 
     def test_unlisted_api_is_an_error(self):
