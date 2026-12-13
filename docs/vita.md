@@ -1558,7 +1558,7 @@ Box2D's fixture churn and wake queries; the rest of that time hasn't been split 
 (`RADICAL_PROFILE=1` over the burst is next). Ghost p2 is now 39–40 fps. Its own work is 18–21 ms and its Main
 Camera 18.7 ms, so it is CPU-bound and GPU-bound at once.
 
-### The ring's collider: one rebuild in five, each cheaper (`radical#<engine PR>` + this port, 2026-12-13)
+### The ring's collider: one rebuild in five, each cheaper (`radical#592` + this port, 2026-12-13)
 
 After the flame program (above), the bursts still had 21–27 ms of own work. A console profile of a burst
 (`RADICAL_PROFILE=1 RADICAL_PROFILE_ICALLS=0`, `Witch_FirstRunLevel` f2301–2600 against f2701–3000) put 4.6 ms a frame
@@ -1566,7 +1566,7 @@ in `EllipsePolygonCollider.Update`, the rings' `PolygonCollider2D` rebuilt ~1.4 
 splits into the polygon decomposition 1.28 ms, the broad-phase wake walks 1.04 ms (one per fixture, 29 fixtures,
 twice) and Box2D's fixture churn 0.85 ms. The particles came next: drawing 2.1 ms, simulation 1.1 ms, and the game's
 `ParticleLimiter` (`GetParticles` of the whole ring every frame) 0.5 ms.
-- **Radical** (engine PR): one broad-phase walk for the wake, the same bodies woken; the decomposition makes
+- **radical#592**: one broad-phase walk for the wake, the same bodies woken; the decomposition makes
   87 allocations instead of 321 for the same pieces. On the console a wake takes 0.09 ms instead of 0.52, and a
   decomposition 0.88 ms instead of 1.28.
 - **`RUBINITE_RING_TOLERANCE`** (`VitaSwitchCuts`, on by default on the Vita): the rings' prefabs ask for a
