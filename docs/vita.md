@@ -299,12 +299,12 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `Hovl/Particles/Blend_CenterGlow`, `Add_CenterGlow`, `AddTrail`, `Blend_TwoSides` pass 0 | multi-texture flow-distorted particles, ribbon trails, and two-sided Fresnel cutout particles |
 | `Custom/TilemapMaskWriter`, `Custom/SpriteMasked` pass 0 | alpha-cutout stencil writer (`ColorMask 0`) and stencil-masked premultiplied sprite with optional 10-slot `CHANGECOLOR_ON` palette swap |
 | `AllIn1SpriteShader` (`AllIn1SpriteShader`, `ScaledTime`, `UiMask`) | `DISTORT_ON` (`ATLAS_ON`) plus `CHROMABERR_ON`, `GREYSCALE_ON`, `COLORRAMP_ON`, `HITEFFECT_ON`, `OUTBASE_ON`/`ONLYOUTLINE_ON`, `GRADIENT_ON`/`GRADIENT2COL_ON`/`RADIALGRADIENT_ON`, `FADE_ON`, and `GLOW_ON` in the exact DXBC evaluation order (`GREYSCALE_ON` and `HITEFFECT_ON` before `GRADIENT_ON`), using `half` colour/blend arithmetic (keeping UV, `pow`, `sqrt`, and fade math in `float`) |
-| `BlendModes/{SpriteDefault, UIDefault, ParticleDefault}/{Grab, GrabShared0..3, UnifiedGrab}` pass 1 | PC reads the real GrabPass (since radical#162), whereas GXM has no mid-frame GrabPass: `BMOverlay` and `BMDarken` discard cleanly (preventing Overlay lights from washing out dark arenas and Darken from painting black boxes over light sprites), `BMMultiply` draws exact grey-sprite darkening (`rgb=0, alpha=a*(1-luma)`), and lightening/other modes draw a normal straight-alpha blend with `alpha < 0.01` discard for stencil masks |
+| `BlendModes/{SpriteDefault, UIDefault, ParticleDefault}/{Grab, GrabShared0..3, UnifiedGrab}` pass 1 | PC reads the real GrabPass (since radical#162); GXM has none, so each mode the blend unit can draw gets a program and the blend it draws with (`cg-programs.txt`'s seventh field, Radical's `docs/vita-shaders.md`, "Blend modes without GrabPass"; "BlendModes on the Vita" below): the light modes (Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix) as the Switch build's doubled multiply (`blendmodes-light2x`, `Blend DstColor SrcColor`), Multiply, ColorBurn, LinearBurn and DarkerColor as a multiply and Darken as a min (`blendmodes-to-white`), Screen, ColorDodge and LighterColor as a screen, LinearDodge as an add and Lighten as a max (`blendmodes-to-black`), the target's alpha kept; Difference, Exclusion, Subtract and Divide draw a normal straight-alpha blend. All discard `alpha < 0.01` as the DXBC does |
 | `Hidden/Amplify Color/Mask` passes 0, 2, 18, 20 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap), single-tap Mobile LUT in half precision (passes 0/2 routed to Mobile, matching passes 18/20), with `_Exposure` on HDR passes 2/20 |
 | `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), single-tap Mobile LUT in half precision (passes 0/2 routed to Mobile, matching passes 18/20) |
 | `Hidden/X-PostProcessing/RapidVignetteV2` passes 0, 1 | exact translation of X-PostProcessing's ClassicMode and ColorMode vignette (`PlagueRootLevel` opening and corridor/memory scenes), with signed `_RenderViewportScaleFactor` Y-flip for zero-copy direct-to-backbuffer output; PPv2's `Hidden/PostProcessing/Uber` `VIGNETTE` subset comes generically from Radical's built-in Cg registry. On Vita, `RubCompat.PostFx` runs in lightweight vignette-only mode (`Vignette,RapidVignetteV2`, no dithering, `OnRenderImage` disabled on frames/cameras with no active vignette, final pass drawn directly into `dst` with zero temp RT and zero trailing blit), skipping expensive passes (`Bloom`, `ColorGrading`, `Grain`, `LensDistortion`, `EdgeDetectionRoberts`, `ColorReplace`, `Glitch*`); set `RUBINITE_POSTFX=0` to disable |
 
-Every fragment program that does colour arithmetic does it in `half`, by the rule in Radical's `docs/vita-shaders.md` ("Precision", radical#476): texture results as `(half4)tex2D(...)`, vertex colours as `half4 COLOR0`, and what is computed from them, while texture coordinates, pixel and world distances, `_Time`, procedural noise and the LUT coordinates stay `float` and uniforms are converted where used. The compiler's `fastprecision` option is not a substitute (it also lowers UV, time and world math), and casting a `float4` result through `half4` is dropped by the compiler, so the source itself computes in half. Only the procedural programs whose colour is a uniform times an ALU result (`water-caustic`, `ui-water-caustic`, `dotted-line`, `ui-fire`, `saveslot-fire`), the Amplify LUT blend cache (1024x32) and copy, and the two BlendModes discards stay `float`. Earlier, thirteen of them (`water`, `fire`, `sprite-blur`, `second-mask-emission`, `sprite`, `color-only`, `particles-unlit`, `allin1-base`, `allin1-distort`, and the four `amplify-{base,blend,mask,maskblend}-lut` Mobile shaders, with passes 0/2 routed to the Mobile LUTs and the four redundant `amplify-*-lut-std` files removed) had gone half together with SGX543MP4+-friendly tap/ALU counts. On the console see "Half-precision colour" below.
+Every fragment program that does colour arithmetic does it in `half`, by the rule in Radical's `docs/vita-shaders.md` ("Precision", radical#476): texture results as `(half4)tex2D(...)`, vertex colours as `half4 COLOR0`, and what is computed from them, while texture coordinates, pixel and world distances, `_Time`, procedural noise and the LUT coordinates stay `float` and uniforms are converted where used. The compiler's `fastprecision` option is not a substitute (it also lowers UV, time and world math), and casting a `float4` result through `half4` is dropped by the compiler, so the source itself computes in half. Only the procedural programs whose colour is a uniform times an ALU result (`water-caustic`, `ui-water-caustic`, `dotted-line`, `ui-fire`, `saveslot-fire`), the Amplify LUT blend cache (1024x32) and copy stay `float`. Earlier, thirteen of them (`water`, `fire`, `sprite-blur`, `second-mask-emission`, `sprite`, `color-only`, `particles-unlit`, `allin1-base`, `allin1-distort`, and the four `amplify-{base,blend,mask,maskblend}-lut` Mobile shaders, with passes 0/2 routed to the Mobile LUTs and the four redundant `amplify-*-lut-std` files removed) had gone half together with SGX543MP4+-friendly tap/ALU counts. On the console see "Half-precision colour" below.
 
 Real PS Vita A-B-B-A (`RADICAL_CG_PROGRAMS` switching between `main` `3278399` and these shaders on the same VPK binary, `radical` `036251a`, `Low` quality, pre-compiled `app0:shader-cache.bin`, 181 steady frames per run):
 - `TutorialSpecialAttackLevel` (full-screen `WaterShader` + campfire `Fire` + `ShadowBlurMaster` + `AllIn1` + `Amplify Color`, A-B-B-A): `work_ms` p50 **`35.42 → 30.48 ms` (`-4.95 ms`, `-14.0%`)**, p95 **`49.76 → 45.06 ms` (`-9.4%`)**, `gpu_wait_ms` p50 **`1.60 → 0.03 ms`**, wall **`47.34 → 42.16 ms` (`21.1 → 23.7 fps`, `+12.3%`)**, 0 errors.
@@ -313,7 +313,7 @@ Real PS Vita A-B-B-A (`RADICAL_CG_PROGRAMS` switching between `main` `3278399` a
 - `BeastLevel` (boss arena + `AllIn1` + `Amplify Color`; CPU-bound, `gpu_wait_ms` p50 `0.03 ms`): `work_ms` p50 `32.34 → 32.28 ms` (`-0.2%`), p95 `64.60 → 59.31 ms` (`-8.2%`), 0 errors.
 
 Stand-ins and deliberately skipped shaders:
-- **Stand-ins:** AllIn1's remaining unimplemented keywords draw the base sprite with the implemented effects above; BlendModes' non-`BMDarken` modes draw as normal blend; `Hidden/Amplify Color/Mask`'s unused linear/dither/tonemapping passes (odd passes, 6–17, and 24–35) fall back to copying the source (`amplify-copy.frag.cg`), while `Base`/`Blend`/`MaskBlend`/`ProcessOnly` implement Gamma passes 0, 2, 18, and 20 only.
+- **Stand-ins:** AllIn1's remaining unimplemented keywords draw the base sprite with the implemented effects above; BlendModes' Difference, Exclusion, Subtract and Divide draw as normal blend; `Hidden/Amplify Color/Mask`'s unused linear/dither/tonemapping passes (odd passes, 6–17, and 24–35) fall back to copying the source (`amplify-copy.frag.cg`), while `Base`/`Blend`/`MaskBlend`/`ProcessOnly` implement Gamma passes 0, 2, 18, and 20 only.
 - **Skipped (never visibly drawn or GrabPass-only):**
   - `Standard` pass 0: only used by 3 placeholder/inactive materials (`defaultMat`, `Default-Material`, `Additive`, e.g. inactive `Dimon_Mesh` in `PrisonCell`), never visibly drawn in 2D gameplay.
   - `Game/Distortion`, `Game/Distortion_NamedGrab`, `Custom/VignetteBlur`, `Particles/Standard Surface` (`EFFECT_BUMP`): screen-space GrabPass effects (`_GrabTexture`/`_GrabTex`). Radical has no GrabPass, and `Game/Distortion` uses `Blend One Zero`, so compiling it with an unbound `_GrabTexture` would draw solid black quads over effects.
@@ -1557,6 +1557,78 @@ What's left: the bursts' own work is still 21–27 ms. The ring's rebuild after 
 Box2D's fixture churn and wake queries; the rest of that time hasn't been split on the console yet
 (`RADICAL_PROFILE=1` over the burst is next). Ghost p2 is now 39–40 fps. Its own work is 18–21 ms and its Main
 Camera 18.7 ms, so it is CPU-bound and GPU-bound at once.
+
+### BlendModes on the Vita: the lights draw with the blend unit (2026-12-13)
+
+Bench #8 and the fire work pointed at `GhostLevel`'s final phase (31–33 fps after #170) and at its `BlendModes`
+"grab-pass lights": 9–11 a frame in Main Camera, most of them 1,021-triangle meshes. On the Vita those lights grab
+nothing: Radical has no mid-frame GrabPass on GXM, and this port's programs for `BMOverlay` and `BMDarken` discarded
+every pixel. So the lights cost a discard each and drew nothing, and the other modes drew a stand-in.
+
+**What they cost.** Console GPU profiles of Ghost p2 (`RADICAL_GPU_PROFILE=gpu-split`, frames 3990–5460, the B build
+below), with Radical's `RADICAL_GXM_SKIP_DRAWS` diagnostic leaving out one group of draws:
+
+| Run | GPU a frame (sum of scenes) | Main Camera |
+|---|---:|---:|
+| everything drawn | 33.7 ms | 21.1 ms |
+| `BlendModes` draws left out | 34.6 ms | 21.4 ms |
+| `Fire_BakedNoise` draws left out | 24.0 ms | 12.4 ms |
+
+The lights cost nothing measurable. The flames (`FireOnGround`, about 45 small quads of `Fire_BakedNoise`, 107
+instructions a pixel) are about 9 ms of Main Camera's 21. The rest of the frame's GPU time is `PostProcess` (Amplify's
+mask pass over the screen, 3.7 ms), the `AmplifyColor_Dark` clear (2.3 ms) and `LightMaskCamera` (4.4 ms a scene for
+about 4,200 triangles into 240x136, every second frame).
+
+**What changed** (`recovered/cg`, Radical's manifest blend field from radical#590, its `docs/vita-shaders.md`, "Blend modes without
+GrabPass"): every `BlendModes` mode the blend unit can draw now has a program and the blend it draws with, the target's
+alpha kept:
+- Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix: the game's Switch build's doubled multiply
+  (its `Overlay2xMultiply`, gains 0.9 above mid grey and 1 below, SoftLight 0.6), `Blend DstColor SrcColor`
+  (`blendmodes-light2x`). Overlay is exact where the screen is darker than mid grey.
+- Multiply, ColorBurn, LinearBurn, DarkerColor: a multiply (`Blend DstColor Zero`); Darken: `BlendOp Min`
+  (`blendmodes-to-white`, `lerp(1, colour, alpha)`).
+- Screen, ColorDodge, LighterColor: a screen (`Blend OneMinusDstColor One`); LinearDodge: an add; Lighten:
+  `BlendOp Max` (`blendmodes-to-black`, `colour * alpha`).
+- Difference, Exclusion, Subtract, Divide: a normal blend, as before.
+
+`radical.exe --probe programs` (with this manifest) gives every `BM*` variant of the 14 `BlendModes` shaders in the
+data a program. Every fight draws `BlendModes` (`RADICAL_DRAW_LOG` of the PC phase benches); the Low preset's `glow`
+part still hides the decorative ones, among them Ghost's `GlobalLight` and `Phase_GoGoOut` lights.
+
+**The real PS Vita, A B B A** (one console under its lock, `--precompile-shaders` VPKs, 0 shaders compiled at run
+time, saves sandboxed; the real saves under `ux0:data/radical/`, 44 files, hashed the same before the first run and
+after the last). `RADICAL_FIXED_DT=50`, `RADICAL_GAME_BENCH_PHASES=30:5`, bench #8's player. A: the previous VPK
+(`radical` `2610045` + this port at #174's code), the lights discarding; B: this change (`radical#590`
++ this branch; its VPK also had the `GrabPassSharer` gate below on, which measured nothing).
+Runs 1 and 4 are A:
+
+| Fight, phase | fps A | fps B | Dropped / min A | Dropped / min B | Own work p50 A | Own work p50 B |
+|---|---:|---:|---:|---:|---:|---:|
+| `GhostLevel` p1 | 56.6 / 56.6 | 57.0 / 57.1 | 201 / 204 | 178 / 171 | 11.8 / 11.8 | 11.6 / 11.7 |
+| `GhostLevel` p2 | 32.6 / 33.3 | 32.8 / 29.4 | 1,642 / 1,595 | 1,630 / 1,831 | 23.7 / 21.3 | 21.2 / 20.5 |
+| `BeastLevel` p1 | 48.1 / 43.7 | 57.2 / 56.7 | 712 / 976 | 167 / 199 | 16.9 / 18.9 | 15.3 / 15.8 |
+| `BeastLevel` p2 | 58.7 / 58.7 | 58.2 / 58.3 | 75 / 80 | 109 / 98 | 15.0 / 13.7 | 14.4 / 13.9 |
+
+The lights draw at no measurable cost. Beast's p1 swings 44–57 fps from run to run whatever the build (four more runs
+of B: 44.8–47.0), so its column says nothing about the change. Ghost's final phase stays about 32 fps, and it is
+mostly CPU: `gpu_wait` p50 is 0.04–0.12 ms and the main thread's own work 20–24 ms a frame. Its GPU share is the
+flames above.
+
+The screenshots (Vita3K and the console, against PC with the Vita's Low preset and PC as it ships) are on the PR. Ghost's
+wall is lit again where the remaining lights fall, close to PC with the same preset; the full game's lavender wash comes
+from the `glow` part's hidden lights.
+
+**The `glow` part's lights, now that they would draw.** Ghost, B with the `glow` part off
+(`RADICAL_GAME_LOW_PRESET=ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water`), A B B A on the console:
+p2 31.0 / 32.1 fps with `glow` on, 27.1 / 29.4 without (dropped 1,740 / 1,672 against 1,975 / 1,834 a minute, `gpu_wait`
+p50 3–5 against 11–16 ms). Ghost's `GlobalLight` and the phase lights are full-screen and GPU-bound there, so the default
+stays.
+
+**Tried, measured, not kept: `GrabPassSharer` off on the Vita.** The game's `GrabPassSharer` groups `BlendModes` lights
+and distortions under a shared named GrabPass every frame (`Camera.onPreCull`) and scans each scene at load. The Vita
+has no GrabPass, so a pass gating its `Bootstrap` was tried (`RADICAL_GAME_GRAB_SHARE`). A B B A on B's VPK: Ghost p2
+34.0 / 32.5 fps with it, 35.4 / 31.9 without; Beast p1 46.7 / 44.8 with, 47.0 / 46.7 without. No difference past the
+run-to-run spread, so it isn't in.
 
 ### Batched bench #6: all 18 scenes (`radical` `a4586f6` + `rubinite-radical` `cfebfc3` + `#157`, 2026-12-11)
 

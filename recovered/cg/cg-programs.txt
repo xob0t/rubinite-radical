@@ -6,15 +6,16 @@
 # reflection names), as standalone Cg with no UnityCG.cginc: matrices as four float4 columns, constants named as the
 # reflection data names them. These are the shaders TitleMenu and gameplay draw with (radical.exe logs "drawn with
 # no Cg program" for each one a PC run reaches). The lines without keywords are visible stand-ins for the long tail:
-# the base sprite + gradient for AllIn1SpriteShader effects, a normal blend for BlendModes modes, the source copied
-# for unused Amplify Color tonemapping/linear passes; the Vita log names the program each variant compiles with.
+# the base sprite + gradient for AllIn1SpriteShader effects, a normal blend for the BlendModes modes the blend unit
+# can't draw, the source copied for unused Amplify Color tonemapping/linear passes; the Vita log names the program
+# each variant compiles with.
 #
 # Fragment programs do their colour arithmetic in half (texture results as (half4)tex2D(...), vertex colours as
 # half4 COLOR0, and what is computed from them), as Unity's fixed4/half4 sources did on its PS Vita compiler; texture
 # coordinates, pixel and world distances, _Time, noise and the LUT coordinates stay float, and uniforms stay float and
 # are converted where used (Radical docs/vita-shaders.md, "Precision"). Keep new programs to the same rule.
 #
-# program<TAB>shader<TAB>pass<TAB>keywords (- for any variant)<TAB>vertex file<TAB>fragment file
+# program<TAB>shader<TAB>pass<TAB>keywords (- for any variant)<TAB>vertex file<TAB>fragment file[<TAB>blend]
 radical-cg-programs 1
 program	Sprites/SpriteHDR	0	-	sprite.vert.cg	sprite.frag.cg
 program	Shader Graphs/ColorGradient	0	-	shadergraph-unlit.vert.cg	color-gradient.frag.cg
@@ -73,61 +74,261 @@ program	AllIn1SpriteShader/AllIn1SpriteShaderScaledTime	0	DISTORT_ON	allin1.vert
 program	AllIn1SpriteShader/AllIn1SpriteShaderScaledTime	0	-	allin1.vert.cg	allin1-base.frag.cg
 program	AllIn1SpriteShader/AllIn1SpriteShaderUiMask	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
 program	AllIn1SpriteShader/AllIn1SpriteShaderUiMask	0	-	allin1.vert.cg	allin1-base.frag.cg
-program	BlendModes/SpriteDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/SpriteDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/SpriteDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+# BlendModes without a GrabPass (Radical docs/vita-shaders.md, "Blend modes without GrabPass"): each mode the blend
+# unit can draw gets a program and the blend it draws with (the seventh field), the alpha kept. The light modes are
+# the Switch build's doubled multiply, the darkening ones a multiply (Darken a min), the lightening ones a screen
+# (LinearDodge an add, Lighten a max). Difference, Exclusion, Subtract and Divide draw as a normal blend.
+program	BlendModes/SpriteDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/Grab	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/Grab	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/SpriteDefault/Grab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/SpriteDefault/GrabShared0	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/SpriteDefault/GrabShared0	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/SpriteDefault/GrabShared0	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/GrabShared0	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/GrabShared0	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/GrabShared0	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared0	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/SpriteDefault/GrabShared0	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/SpriteDefault/GrabShared1	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/SpriteDefault/GrabShared1	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/SpriteDefault/GrabShared1	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/GrabShared1	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/GrabShared1	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/GrabShared1	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared1	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/SpriteDefault/GrabShared1	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/SpriteDefault/GrabShared2	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/SpriteDefault/GrabShared2	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/SpriteDefault/GrabShared2	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/GrabShared2	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/GrabShared2	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/GrabShared2	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared2	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/SpriteDefault/GrabShared2	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/SpriteDefault/GrabShared3	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/SpriteDefault/GrabShared3	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/SpriteDefault/GrabShared3	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/GrabShared3	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/GrabShared3	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/GrabShared3	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/GrabShared3	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/SpriteDefault/GrabShared3	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/SpriteDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/SpriteDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/SpriteDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/UnifiedGrab	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/SpriteDefault/UnifiedGrab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/UIDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/UIDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/UIDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/UIDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/UIDefault/Grab	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/UIDefault/Grab	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/UIDefault/Grab	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/UIDefault/Grab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/UIDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/UIDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/UIDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/UIDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/UIDefault/UnifiedGrab	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/UIDefault/UnifiedGrab	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/UIDefault/UnifiedGrab	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/UIDefault/UnifiedGrab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/ParticleDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/ParticleDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/ParticleDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/Grab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/Grab	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/Grab	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/Grab	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/ParticleDefault/Grab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/ParticleDefault/GrabShared0	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/ParticleDefault/GrabShared0	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/ParticleDefault/GrabShared0	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/GrabShared0	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/GrabShared0	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/GrabShared0	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared0	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/ParticleDefault/GrabShared0	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/ParticleDefault/GrabShared1	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/ParticleDefault/GrabShared1	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/ParticleDefault/GrabShared1	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/GrabShared1	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/GrabShared1	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/GrabShared1	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared1	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/ParticleDefault/GrabShared1	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/ParticleDefault/GrabShared2	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/ParticleDefault/GrabShared2	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/ParticleDefault/GrabShared2	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/GrabShared2	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/GrabShared2	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/GrabShared2	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared2	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/ParticleDefault/GrabShared2	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/ParticleDefault/GrabShared3	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/ParticleDefault/GrabShared3	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/ParticleDefault/GrabShared3	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/GrabShared3	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/GrabShared3	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/GrabShared3	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/GrabShared3	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/ParticleDefault/GrabShared3	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
-program	BlendModes/ParticleDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-darken.frag.cg
-program	BlendModes/ParticleDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-overlay.frag.cg
-program	BlendModes/ParticleDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-multiply.frag.cg
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMOverlay	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMSoftLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMHardLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMVividLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMLinearLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMPinLight	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMHardMix	blendmodes-grab.vert.cg	blendmodes-light2x.frag.cg	blend=DstColor:SrcColor blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMMultiply	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMColorBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMLinearBurn	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMDarkerColor	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=DstColor:Zero blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMDarken	blendmodes-grab.vert.cg	blendmodes-to-white.frag.cg	blend=One:One op=Min blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMLighten	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One op=Max blend_alpha=Zero:One op_alpha=Add
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMScreen	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMColorDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMLighterColor	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=OneMinusDstColor:One blend_alpha=Zero:One
+program	BlendModes/ParticleDefault/UnifiedGrab	1	BMLinearDodge	blendmodes-grab.vert.cg	blendmodes-to-black.frag.cg	blend=One:One blend_alpha=Zero:One
 program	BlendModes/ParticleDefault/UnifiedGrab	1	-	blendmodes-grab.vert.cg	blendmodes-normal.frag.cg
 program	Hidden/Amplify Color/BlendCache	0	-	amplify-mask.vert.cg	amplify-blendcache.frag.cg
 program	Hidden/Amplify Color/Base	0	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg

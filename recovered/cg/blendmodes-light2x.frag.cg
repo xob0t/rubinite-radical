@@ -1,0 +1,25 @@
+// BlendModes/*/Grab*, pass 1, the light modes (Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight,
+// HardMix) without a GrabPass: the game's Switch build's doubled multiply (its BlendModes/ParticleDefault/
+// Overlay2xMultiply and gains). cg-programs.txt draws it with the blend Radical's manifest gives it (Blend DstColor
+// SrcColor, the alpha kept), so the screen becomes screen * 2 * s with s = 0.5 + gain * a * (colour - 0.5): Overlay
+// exactly where the screen is darker than mid grey (gain 1), a little softer where the light is brighter than mid
+// grey (gain 0.9, the Switch's); SoftLight 0.6 both ways. Alpha < 0.01 discards, as the game's DXBC does.
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+half4 main(half4 color : COLOR0, float2 texcoord : TEXCOORD0, float4 screen : TEXCOORD1) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, texcoord) * color * (half4)_Color;
+    if (c.a - half(0.01) < half(0.0)) discard;
+    const half3 mid = half3(0.5, 0.5, 0.5);
+#if defined(BMSoftLight)
+    half3 gain = half3(0.6, 0.6, 0.6);
+#elif defined(BMOverlay)
+    half3 gain = lerp(half3(1.0, 1.0, 1.0), half3(0.9, 0.9, 0.9), step(mid, c.rgb));
+#else
+    half3 gain = half3(1.0, 1.0, 1.0);
+#endif
+    return half4(mid + gain * c.a * (c.rgb - mid), c.a);
+}
