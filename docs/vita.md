@@ -1463,6 +1463,11 @@ What this port does on the Vita (each its own switch, both on by default on the 
   a pixel down to 52 (`psp2shaderperf`), the same colour. The material's constants aren't in the game's vertex shader,
   so the vertex program reads them through Radical's cross-stage uniforms (its docs/vita-shaders.md, "Constants only
   the fragment stage has").
+- **`_Seed` per vertex** (`vertex_props=_Seed` in `cg-programs.txt`): each `FireOnGround` sets a random `_Seed` in its
+  property block, so Ghost's final phase drew its 25–70 flames one draw each. The vertex program, compiled again with
+  `RADICAL_VERTEX_PROPS`, reads the seed from `TEXCOORD7.x`, and Radical merges neighbouring flames into one draw with
+  each flame's seed on its vertices (Radical docs/vita-shaders.md, "Properties per vertex"). The fragment program
+  never read `_Seed`: the seed reaches it in `TEXCOORD0.w`, as before.
 
 PC check (`RADICAL_FIXED_DT=50`, the D3D11 programs, so it checks the switches, not the Cg): the Witch's black-fire ring
 and flame field, Nestling's candles and ground-fire ring, and Ghost's violet ground fires draw the same with both
