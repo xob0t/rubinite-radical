@@ -255,6 +255,27 @@ class FmodBankExporterTest(unittest.TestCase):
         kinds = sorted(data["instruments"][pl["instrument"]]["kind"] for pl in parent["placements"])
         self.assertEqual(kinds, [3, 4])
 
+    def test_resume_during_or_after_fade(self):
+        csc = find_csc()
+        managed = self.game_dir / "Rubinite_Data" / "Managed"
+        refs = ["netstandard.dll", "UnityEngine.CoreModule.dll", "UnityEngine.AudioModule.dll"]
+        if csc is None or not all((managed / name).is_file() for name in refs):
+            self.skipTest("csc.exe or Unity engine DLLs not present")
+
+        compat = REPO / "recovered" / "compat"
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "ResumeFade.exe"
+            # Use the desktop CLR, with inlining disabled so it never imports unused engine icalls.
+            cmd = [str(csc), "/nologo", "/langversion:5", "/unsafe+", "/debug+", "/optimize-", f"/out:{exe}"]
+            for name in refs:
+                shutil.copyfile(managed / name, exe.parent / name)
+                cmd.append(f"/r:{exe.parent / name}")
+            cmd.extend(str(compat / f"Fmod{name}.cs") for name in ("Json", "Runtime", "Native", "Instance"))
+            cmd.append(str(Path(__file__).with_name("ResumeFade.cs")))
+            for args in (cmd, [str(exe)]):
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_fmod_runtime_shim_compiles_csharp5(self):
         csc = find_csc()
         managed = self.game_dir / "Rubinite_Data" / "Managed"

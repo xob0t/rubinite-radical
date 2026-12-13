@@ -348,6 +348,12 @@ namespace RubFmod
 
         void Restart(double now, double position, bool atStart)
         {
+            ResetTimeline(now, position, atStart);
+            Update(AudioSettings.dspTime);
+        }
+
+        void ResetTimeline(double now, double position, bool atStart)
+        {
             segments = 1;
             segmentDsp[0] = now;
             segmentPos[0] = position;
@@ -357,7 +363,6 @@ namespace RubFmod
             includeStart = atStart;
             timelineDone = false;
             for (int i = 0; i < active.Length; i++) active[i] = false;
-            Update(AudioSettings.dspTime);
         }
 
         internal void SetPaused(bool value) { paused = value; }
@@ -365,24 +370,6 @@ namespace RubFmod
         bool WantsPause()
         {
             return paused || (Event.Bus != null && Event.Bus.ChainPaused) || (Parent != null && Parent.effectivePaused);
-        }
-
-        void ApplyPause(double now)
-        {
-            bool wanted = WantsPause();
-            if (wanted == effectivePaused) return;
-            effectivePaused = wanted;
-            if (wanted)
-            {
-                planPos = Cursor(now);
-                StopEverything();
-            }
-            else
-            {
-                resuming = true;
-                Restart(now, planPos, false);
-                resuming = false;
-            }
         }
 
         internal void Stop(bool immediate)
@@ -496,8 +483,26 @@ namespace RubFmod
                 if (!BeginDeferredPlayback(now)) return false;
                 if (effectivePaused) return true;
             }
-            ApplyPause(now);
-            if (effectivePaused) return true;
+            bool wanted = WantsPause();
+            if (wanted == effectivePaused) return effectivePaused || Advance(now);
+            effectivePaused = wanted;
+            if (wanted)
+            {
+                planPos = Cursor(now);
+                StopEverything();
+                return true;
+            }
+
+            // Advance once on resume. Restart would run a nested Update that can finish an
+            // expired fade, leaving the outer update to schedule voices on a stopped instance.
+            ResetTimeline(now, planPos, false);
+            resuming = true;
+            try { return Advance(now); }
+            finally { resuming = false; }
+        }
+
+        bool Advance(double now)
+        {
             while (segments > 1 && segmentDsp[1] <= now)
             {
                 for (int i = 1; i < segments; i++)
