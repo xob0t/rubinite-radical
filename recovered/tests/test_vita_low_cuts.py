@@ -360,6 +360,23 @@ static class VitaLowCutsUnitDriver
             "Parse slice-water");
         Assert(VitaLowCuts.TryParsePreset("on", out dcfg) && dcfg.SliceWater && dcfg.Distort, "on has slice-water");
         Assert(VitaLowCuts.TryParsePreset("glow,ambient", out dcfg) && !dcfg.SliceWater, "glow,ambient keeps slice water");
+        Assert(VitaLowCuts.TryParsePreset("mask-wave", out dcfg) && dcfg.MaskWave && dcfg.PartsText == "mask-wave",
+            "Parse mask-wave");
+        Assert(VitaLowCuts.TryParsePreset("on", out dcfg) && dcfg.MaskWave, "on has mask-wave");
+        Assert(VitaLowCuts.TryParsePreset("glow,ambient", out dcfg) && !dcfg.MaskWave, "glow,ambient keeps the masks' wave");
+        // 6c. "mask-wave": only distortion lights drawn into masks, never one the main camera draws.
+        Assert(VitaLowCuts.ShouldCutMaskWave("2DxFX_Extra_Shaders/Distortion", true, false, 1f, false),
+            "mask-only light loses its wave");
+        Assert(!VitaLowCuts.ShouldCutMaskWave("2DxFX_Extra_Shaders/Distortion", true, true, 1f, false),
+            "main-camera distortion keeps its wave");
+        Assert(!VitaLowCuts.ShouldCutMaskWave("2DxFX_Extra_Shaders/Distortion", true, false, 1f, true),
+            "a material a main-camera renderer also uses keeps its wave");
+        Assert(!VitaLowCuts.ShouldCutMaskWave("2DxFX_Extra_Shaders/Distortion", false, false, 1f, false),
+            "no main camera: nothing is cut");
+        Assert(!VitaLowCuts.ShouldCutMaskWave("2DxFX_Extra_Shaders/Distortion", true, false, 0f, false),
+            "already undistorted: nothing to cut");
+        Assert(!VitaLowCuts.ShouldCutMaskWave("2DxFX_Extra_Shaders/RoarDistortion", true, false, 1f, false),
+            "other distortion shaders are untouched");
         const float view = 143f;
         Assert(VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
             "PlagueRootLevel_Underwater", "PlagueRootLevel_Art/PlagueRootLevel_Underwater", 0, false, true),
