@@ -1,4 +1,4 @@
-// Runtime helpers for Rubinite's MIT IL passes (ElideMainThreadLocks, RouteForceFriction, PlotWalkArrives).
+// Runtime helpers for Rubinite's MIT IL passes (ElideMainThreadLocks, RouteForceFriction, PlotWalkArrives, BindDummyShadow).
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/compat/Locks.cs (Locks.Enter)
 //   - tools/downgrade/compat/Bugs.cs (RootMotion.FrictionStep)
@@ -35,6 +35,15 @@ namespace RubCompat
 
     public static class RubFixes
     {
+        // The campfire shadow follows the dummy while the player is hidden. Some dialogue
+        // dummies omit that reference, but their renderer still has the usual Shadow sibling.
+        public static void BindDummyShadow(IDummyPlayer dummy)
+        {
+            if (dummy.shadow != null || dummy.spriteRenderer == null) return;
+            Transform art = dummy.spriteRenderer.transform.parent;
+            if (art != null) dummy.shadow = art.Find("Shadow");
+        }
+
         // Knockback friction clamp for frames longer than 1 / friction (e.g. > 62.5 ms at friction=16):
         // prevents forceVelocity -= forceVelocity * friction * dt from reversing or exploding on slow frames.
         public static float FrictionStep(float friction)

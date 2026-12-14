@@ -88,7 +88,7 @@ static class PassTestDriver
             int pSites = RunPass("Platform", mod, Platform.Run);
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
-            if (fSites != 9) throw new Exception("Expected 9 RubiniteFixes sites on Assembly-CSharp (5 + TimelineFmod install, WarmSaveMenuInStart x3), got " + fSites);
+            if (fSites != 12) throw new Exception("Expected 12 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
             // VideoRedirect: the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
@@ -187,6 +187,16 @@ static class PassTestDriver
             if (!prefix.Select(i => i.OpCode).SequenceEqual(expected) || prefix[3].Operand != prefix[5] ||
                 ((MethodReference)prefix[1].Operand).FullName != "ControlIconData RubCompat.VitaPadGlyphs::Resolve(System.String)")
                 throw new Exception("Vita glyphs must return the match or fall through to the original lookup on null");
+            if (RunPass("BindDummyShadow again", check, RubiniteFixes.BindDummyShadow) != 0)
+                throw new Exception("BindDummyShadow must be idempotent");
+            foreach (var name in new[] { "DummyPlayer", "DummyPlayerWithoutAnimator", "DummyPlayerWithoutTimeline" })
+            {
+                var awake = check.GetType(name).Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
+                var code = awake.Body.Instructions;
+                if (code[0].OpCode != OpCodes.Ldarg_0 || code[1].OpCode != OpCodes.Call ||
+                    ((MethodReference)code[1].Operand).FullName != "System.Void RubCompat.RubFixes::BindDummyShadow(IDummyPlayer)")
+                    throw new Exception("Missing shadow binding in " + name);
+            }
             if (RunPass("VitaInput(Assembly-CSharp, again)", check, VitaInput.Run) != 0)
                 throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
             if (RunPass("VitaSwitchCuts(Assembly-CSharp, again)", check, VitaSwitchCuts.Run) != 0)

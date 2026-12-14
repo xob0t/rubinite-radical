@@ -93,6 +93,7 @@
   "sibling UnityEngine.UI.InputField": "orders objects it creates",
   "walk GrabPassSharer": "scene-wide search for distortion renderers: only changes or collects what it finds, never activates it",
   "walk I2.Loc.I2Utils": "I2's lookup by name from the scene roots: no code calls I2Utils.FindObject (the scan finds no caller)",
+  "walk RubCompat.RubFixes": "BindDummyShadow finds Shadow next to the dummy's renderer. All 25 retained dummies with missing references keep that sibling, including the inactive one. The other two are cut with their anchors.",
   "walk RubCompat.RubTrace": "the run harness's trace: reads colliders under objects it is given (the player, bosses)",
   "walk RubCompat.VitaArenaScriptCuts": "PS Vita perf cuts: collider lists of enemies and lava it tracks; a cut object never wakes or collides",
   "walk RubCompat.VitaHotScriptCuts": "PS Vita perf cut standing in for PlagueRootMaskCameraThrottle.HasContent (a ref walker here)",
