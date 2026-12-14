@@ -102,11 +102,15 @@ the data):
 RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection \
     --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
-RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-local --schemas <radical>/work/typetrees
+RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-local --no-scene-cuts --schemas <radical>/work/typetrees
 # the site: web/ + Radical's helpers + the port's Python + the verified base (eboot, param.sfo, cg/, shader cache,
 # schema, app0 radical-game.txt) + plan.json
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged work/stage-local [--serve 8080]
 ```
+
+Only the browser builder needs `--no-scene-cuts` here. It copies whole scenes from the user's game and cannot
+reconstruct the cut files. Whole scenes can exhaust the Vita heap on fight restart. Keep this staging directory
+separate from the external data installation, which uses verified scene cuts.
 
 Staging encrypts the base's game-derived files ("Encrypted base" below) and needs the Python package `cryptography`.
 
