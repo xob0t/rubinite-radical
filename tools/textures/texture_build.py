@@ -261,10 +261,17 @@ def _resolve_pptr(file_lower, ext, fid, pid):
     return (file_lower if fid == 0 else ext[fid - 1], pid)
 
 
+def _strict_int(v):
+    """Returns `v` if it is a genuine int (not bool/float/str/None), else None."""
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 def _walk_pptrs(v, out):
     if isinstance(v, dict):
         if "m_FileID" in v and "m_PathID" in v and len(v) == 2:
-            out.append((v["m_FileID"], v["m_PathID"]))
+            fid, pid = _strict_int(v["m_FileID"]), _strict_int(v["m_PathID"])
+            if fid is not None and pid is not None:
+                out.append((fid, pid))
             return
         for x in v.values():
             _walk_pptrs(x, out)
@@ -365,9 +372,8 @@ def _audit_pass1_file(args):
                 if not isinstance(mp, dict) or "m_FileID" not in mp or "m_PathID" not in mp:
                     mats.append(("__invalid__", 0))
                     continue
-                try:
-                    mfid, mpid = int(mp["m_FileID"]), int(mp["m_PathID"])
-                except (TypeError, ValueError):
+                mfid, mpid = _strict_int(mp["m_FileID"]), _strict_int(mp["m_PathID"])
+                if mfid is None or mpid is None:
                     mats.append(("__invalid__", 0))
                     continue
                 if mfid == 0 and mpid == 0:
@@ -400,17 +406,15 @@ def _audit_pass1_file(args):
             elif not isinstance(sp, dict) or "m_FileID" not in sp or "m_PathID" not in sp:
                 shk = ("__invalid__", 0)
             else:
-                try:
-                    sfid, spid = int(sp["m_FileID"]), int(sp["m_PathID"])
-                except (TypeError, ValueError):
+                sfid, spid = _strict_int(sp["m_FileID"]), _strict_int(sp["m_PathID"])
+                if sfid is None or spid is None:
                     shk = ("__invalid__", 0)
+                elif sfid == 0 and spid == 0:
+                    shk = None
                 else:
-                    if sfid == 0 and spid == 0:
-                        shk = None
-                    else:
-                        shk = _resolve_pptr(low, ext, sfid, spid)
-                        if shk is None:
-                            shk = ("__invalid__", spid)
+                    shk = _resolve_pptr(low, ext, sfid, spid)
+                    if shk is None:
+                        shk = ("__invalid__", spid)
             materials[ok] = (d.get("m_Name", ""), shk)
             refs = []
             _walk_pptrs(d, refs)

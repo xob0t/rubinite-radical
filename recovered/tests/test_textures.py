@@ -532,6 +532,10 @@ class Rules(unittest.TestCase):
             mk_tex("a.assets", 22, filt=0, readable=False),
             mk_tex("a.assets", 23, filt=0, readable=False),
             mk_tex("a.assets", 24, filt=0, readable=False),
+            mk_tex("a.assets", 25, filt=0, readable=False),
+            mk_tex("a.assets", 26, filt=0, readable=False),
+            mk_tex("a.assets", 27, filt=0, readable=False),
+            mk_tex("a.assets", 28, filt=0, readable=False),
             mk_spr("a.assets", 101, 0, 1, 10, 10, 20, 20),
             mk_spr("a.assets", 102, 0, 2, 10, 10, 20, 20),
             mk_spr("a.assets", 103, 0, 3, 10, 10, 20, 20),
@@ -556,6 +560,10 @@ class Rules(unittest.TestCase):
             mk_spr("a.assets", 1220, 0, 22, 10, 10, 20, 20),
             mk_spr("a.assets", 1230, 0, 23, 10, 10, 20, 20),
             mk_spr("a.assets", 1240, 0, 24, 10, 10, 20, 20),
+            mk_spr("a.assets", 1250, 0, 25, 10, 10, 20, 20),
+            mk_spr("a.assets", 1260, 0, 26, 10, 10, 20, 20),
+            mk_spr("a.assets", 1270, 0, 27, 10, 10, 20, 20),
+            mk_spr("a.assets", 1280, 0, 28, 10, 10, 20, 20),
             # Second Sprite on tex 12 whose typetree fails -> raw bytes contain (0, 12) -> fail closed!
             FakeObj("a.assets", 119, "Sprite", raw=b"\0" * 8 + struct.pack("<iq", 0, 12), fail_tt=True),
             FakeObj("a.assets", 150, "MonoScript", {"m_Namespace": "UnityEngine.UI", "m_ClassName": "Image"}),
@@ -577,6 +585,10 @@ class Rules(unittest.TestCase):
             FakeObj("a.assets", 175, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 2, "m_PathID": 500}}),
             # "Sprites-Default" with invalid out-of-range m_FileID=99 -> REJECTED!
             FakeObj("a.assets", 176, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 99, "m_PathID": 500}}),
+            # "Sprites-Default" with non-integer shader IDs (1.5, "bad", None) -> REJECTED without crashing _walk_pptrs!
+            FakeObj("a.assets", 177, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 1.5, "m_PathID": 10753}}),
+            FakeObj("a.assets", 178, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": "bad", "m_PathID": 10753}}),
+            FakeObj("a.assets", 179, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": None, "m_PathID": 10753}}),
             FakeObj("a.assets", 200, "Material", {
                 "m_Name": "DirectTexMat", "m_Shader": {"m_FileID": 0, "m_PathID": 160},
                 "m_SavedProperties": {"m_TexEnvs": [("_MainTex", {"m_Texture": {"m_FileID": 0, "m_PathID": 2}})]}
@@ -653,6 +665,24 @@ class Rules(unittest.TestCase):
                 "m_Sprite": {"m_FileID": 0, "m_PathID": 1240},
                 "m_Materials": [{"m_FileID": 0, "m_PathID": 176}],
             }),
+            # SpriteRenderer on tex 25 with fractional m_PathID=0.5 in m_Materials -> REJECTED!
+            FakeObj("a.assets", 220, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 1250},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 0.5}],
+            }),
+            # SpriteRenderers on tex 26, 27, 28 with non-integer shader IDs (1.5, "bad", None) -> REJECTED!
+            FakeObj("a.assets", 221, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 1260},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 177}],
+            }),
+            FakeObj("a.assets", 222, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 1270},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 178}],
+            }),
+            FakeObj("a.assets", 223, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 1280},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 179}],
+            }),
         ]
         # File B has a cross-file Sprite referencing File A's tex 1 (m_FileID = 1 -> externals[0] = "a.assets")!
         file_b_objs = [
@@ -672,7 +702,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(sorted(audit_res["a.assets"]["mask_boxes"][1]),
                          [(10.0, 10.0, 30.0, 30.0), (50.0, 60.0, 65.0, 85.0)])
         self.assertEqual(audit_res["a.assets"]["mask_boxes"][18], [(15.0, 25.0, 25.0, 35.0)])
-        self.assertEqual(audit_res["a.assets"]["sprite_ids"], set(range(1, 25)))
+        self.assertEqual(audit_res["a.assets"]["sprite_ids"], set(range(1, 29)))
 
         # Failing get_raw_data() on a MonoBehaviour or failed-typetree object must fail closed (taint all candidates).
         for bad_obj in (
