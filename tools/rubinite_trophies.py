@@ -1208,7 +1208,12 @@ def verify_trp_file(
                     f"{p}: trophy {want_id} attribute {attr!r} differs between TROPCONF.SFM and TROP.SFM"
                 )
         ttype = celem.attrib.get("ttype", "")
+        hidden = celem.attrib.get("hidden", "")
         pid = celem.attrib.get("pid", "")
+        if hidden not in ("yes", "no"):
+            raise trp.TrpError(f"{p}: trophy {want_id} invalid hidden={hidden!r} (expected 'yes' or 'no')")
+        if idx > 0 and ttype == "P":
+            raise trp.TrpError(f"{p}: trophy {want_id} must not be Platinum (only trophy 000 may have ttype='P')")
         if ttype not in TROPHY_POINTS:
             raise trp.TrpError(f"{p}: trophy {want_id} invalid ttype {ttype!r}")
         want_pid = "-1" if (idx == 0 and has_platinum) or not has_platinum else "000"

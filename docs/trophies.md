@@ -42,7 +42,7 @@ python -I tools/rubinite_trophies.py dump work/trophies/TROPHY.TRP [--extract wo
 
 ### Offline Mode & Icons
 
-- **Grades (`fit_grades`):** Deterministically assigns Gold (90 pts), Silver (30 pts), and Bronze (15 pts) from Steam's public global unlock percentages (rarest first, tie-broken by trophy ID) within Sony's `"large"` point budget (`950–1,050` pts; currently `4G + 11S + 23B = 1,035` pts).
+- **Pinned grades & hidden flags (`trophies.lock`):** Grades (`4G + 11S + 23B = 1,035` pts within Sony's `"large"` budget `950–1,050`) and hidden flags are pinned alongside permanent IDs in `trophies.lock` so cached online builds and offline fallback builds produce byte-identical `TROPCONF.SFM`. `fit_grades()` is retained as a deterministic maintainer tool for fitting grades from Steam global unlock percentages.
 - **`ICON0.PNG` (320×176 RGBA):** Composed from Rubinite's SHA-256-pinned Steam store art (`recovered/livearea.json`, reusing `work/livearea-store/capsule.jpg` or `hero.jpg` + `logo_2x.png` when present), with a deterministic Pillow crimson/ruby fallback banner offline.
 - **`TROP000.PNG` (240×240 RGBA):** Deterministically drawn Platinum ruby emblem with Pillow.
 - **`TROP001.PNG`..`TROP038.PNG` (240×240 RGBA):** Resized with Lanczos resampling from cached Steam icons (`work/trophies/cache/icons/`), falling back cleanly to deterministic grade-framed Pillow placeholders when running `--offline` with no cache.
@@ -69,9 +69,9 @@ The browser never contacts Steam:
   - `MapSteamId(string)` maps all 38 Steam achievement keys 1:1 with `trophies.lock` (`1..38`, returning `-1` for null/unknown/unshipped keys such as `Achievement_30`).
   - `Unlock(string)` calls `Radical.Trophy.Unlock(id)` inside a guarded `try/catch`.
   - `Available()` calls `Radical.Trophy.Available()` inside a guarded `try/catch` (`true` on Vita when trophies are active, or on PC with `RADICAL_TROPHIES_TEST=1`; `false` on normal PC runs).
-  - `SyncAchievement(AchievementData)` unlocks any trophy whose `isUnlockedFlag` is already set or whose `AllConditionsMet()` is true when `Available()` is true (without mutating save flags).
+  - `SyncAchievement(AchievementData)` enforces `ChallengeSave.IsActive && !data.canUnlockInChallengeSave` (matching `AchievementManager.UnlockAchievement`) and unlocks any trophy whose `isUnlockedFlag` is already set or whose `AllConditionsMet()` is true when `Available()` is true (without mutating save flags).
 - **`recovered/passes/Platform.cs`** patches three sites in `Assembly-CSharp.dll`:
-  1. `AchievementManager.UnlockAchievement(AchievementData)`: bypasses the stubbed `SteamManager.get_Initialized()` early return (`ldc.i4.1`) and rewires `SteamUserStats.SetAchievement(string)` to `RubCompat.RubTrophies.Unlock(string)`.
+  1. `AchievementManager.UnlockAchievement(AchievementData)`: replaces the stubbed `SteamManager.get_Initialized()` guard with `RubCompat.RubTrophies.Available()` (so normal PC runs stay untouched while Vita and `RADICAL_TROPHIES_TEST=1` fire) and rewires `SteamUserStats.SetAchievement(string)` to `RubCompat.RubTrophies.Unlock(string)`.
   2. `AchievementManager.RegisterAllAchievements()`: calls `RubCompat.RubTrophies.SyncAchievement(data)` before registering each achievement so loaded saves catch up missed Vita trophies.
   3. `TitleMenu.ReissueSteamAchievementsAcrossAllSaves()`: replaces `SteamManager.get_Initialized()` with `RubCompat.RubTrophies.Available()`, so existing multi-slot saves catch up missed trophies on TitleMenu on Vita (and `RADICAL_TROPHIES_TEST=1` PC runs) while staying zero-overhead on normal PC runs.
 - Radical's native Vita worker seeds its unlock bitmask from `sceNpTrophyGetTrophyUnlockState` before draining unlock requests, so catch-up sync never re-toasts already-earned trophies.
