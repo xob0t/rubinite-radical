@@ -200,10 +200,68 @@ def run_atlas_compact(data_dir, compact_out, schemas_dir, allowlist_path=ALLOWLI
     return report, sorted(serialized_names), sorted(stream_names)
 
 
-def reconcile_compact_streams(orig_data_dir, compacted_serialized, compact_streams, skippable, inv, orig_files):
+_NON_SERIALIZED_SUFFIXES = frozenset({
+    ".ress", ".resource", ".dll", ".json", ".txt", ".info", ".bank", ".mp4",
+    ".bytes", ".config", ".xml", ".png", ".rvid", ".tsv", ".bin", ".required",
+    ".manifest", ".dat", ".ini", ".cfg", ".log", ".pdb", ".so", ".dylib",
+})
+
+
+def _extra_serialized_files(work_data_dir, scanned_top_lower):
+    """Files under `work_data_dir` (including `Resources/` and any other subdirs, excluding Managed/Plugins/StreamingAssets)
+    that `subst.serialized_files(work_data_dir)` does not scan and that could still be Unity serialized files."""
+    work_data_dir = Path(work_data_dir)
+    out = []
+    if not work_data_dir.is_dir():
+        return out
+    for dirpath, dirnames, filenames in os.walk(work_data_dir):
+        d = Path(dirpath)
+        if d == work_data_dir:
+            dirnames[:] = sorted(n for n in dirnames if n.lower() not in ("managed", "plugins", "streamingassets"))
+        else:
+            dirnames.sort()
+        for n in sorted(filenames):
+            p = d / n
+            if d == work_data_dir and n.lower() in scanned_top_lower:
+                continue
+            if p.suffix.lower() in _NON_SERIALIZED_SUFFIXES:
+                continue
+            if p.is_file():
+                out.append(p)
+    return out
+
+
+def _collect_streams_from_env(env, expected_file_name=None):
+    """Returns (tex_streams, other_streams) from a loaded UnityPy environment. Raises on unreadable objects."""
+    tex_streams, other_streams = set(), set()
+    for obj in env.objects:
+        if expected_file_name is not None and obj.assets_file.name != expected_file_name:
+            continue
+        if obj.type.name not in subst.STREAMING_CLASSES:
+            continue
+        if obj.type.name == "Texture2D":
+            info = subst.asset_info(obj.read())
+            if info.data_kind == subst.STREAM and info.stream_path:
+                tex_streams.add(subst.stream_key(info.stream_path))
+        else:
+            d = obj.parse_as_dict()
+            for sd in subst._find_streams(d):
+                p = sd.get("path") or sd.get("m_Source")
+                sz = sd.get("size", sd.get("m_Size", 0))
+                if p and sz:
+                    other_streams.add(subst.stream_key(p))
+    return tex_streams, other_streams
+
+
+def reconcile_compact_streams(orig_data_dir, compacted_serialized, compact_streams, skippable, inv, orig_files,
+                              work_data_dir=None):
     """Validates that every temporary `.compact.resS` stream is fully covered by the texture pack (fail-closed),
     removes `.compact.resS` from `skippable`, and adds any original `.resS` streams orphaned because all their
-    referencing Texture2Ds in `compacted_serialized` moved to `.compact.resS`."""
+    referencing Texture2Ds in `compacted_serialized` moved to `.compact.resS`.
+
+    Also audits any extra serialized files under `work_data_dir` (such as `Resources/` built-ins) that
+    `subst.serialized_files()` skips; if any extra file cannot be parsed cleanly, orphan pruning fails closed
+    and retains all original streams."""
     skip_set = set(skippable)
     compact_keys = {s.lower() for s in compact_streams}
     uncovered = sorted(k for k in compact_keys if k not in skip_set)
@@ -217,27 +275,30 @@ def reconcile_compact_streams(orig_data_dir, compacted_serialized, compact_strea
         import UnityPy
 
         # Find streams that were referenced in the original copies of `compacted_serialized`, and check whether any
-        # of them now have zero references anywhere in `inv["streams"]` (orphaned exclusively by texture compaction).
+        # of them now have zero references anywhere in `inv["streams"]` OR in any extra serialized files under
+        # `work_data_dir` (e.g. `Resources/`).
         still_used = {subst.stream_key(s["path"]) for s in inv["streams"]}
+        scan_root = Path(work_data_dir) if work_data_dir is not None else Path(orig_data_dir)
+        scanned_top = {n.lower() for n in subst.serialized_files(scan_root)} if scan_root.is_dir() else set()
+        for extra_path in _extra_serialized_files(scan_root, scanned_top):
+            try:
+                env = UnityPy.load(str(extra_path))
+                tx_s, oth_s = _collect_streams_from_env(env)
+            except Exception as e:  # noqa: BLE001
+                # Fail closed: if an unscanned file cannot be audited, retain all candidate orphaned streams.
+                print(f"atlas-compact orphan check: retaining original streams ({extra_path.name} unreadable: {e})",
+                      file=sys.stderr)
+                return sorted(skip_set)
+            still_used |= tx_s | oth_s
+
         orig_tex_streams = set()
         orig_other_streams = set()
         orig_data_dir = Path(orig_data_dir)
         for name in compacted_serialized:
             env = UnityPy.load(str(orig_data_dir / name))
-            for obj in env.objects:
-                if obj.assets_file.name != name or obj.type.name not in subst.STREAMING_CLASSES:
-                    continue
-                if obj.type.name == "Texture2D":
-                    info = subst.asset_info(obj.read())
-                    if info.data_kind == subst.STREAM and info.stream_path:
-                        orig_tex_streams.add(subst.stream_key(info.stream_path))
-                else:
-                    d = obj.parse_as_dict()
-                    for sd in subst._find_streams(d):
-                        p = sd.get("path") or sd.get("m_Source")
-                        sz = sd.get("size", sd.get("m_Size", 0))
-                        if p and sz:
-                            orig_other_streams.add(subst.stream_key(p))
+            tx_s, oth_s = _collect_streams_from_env(env, expected_file_name=name)
+            orig_tex_streams |= tx_s
+            orig_other_streams |= oth_s
         for k in sorted(orig_tex_streams - orig_other_streams):
             if k not in still_used and k in orig_files:
                 skip_set.add(k)
@@ -428,7 +489,8 @@ def main(argv=None):
         files = data_files(data_dir)
         if do_compact:
             skippable = reconcile_compact_streams(
-                data_dir, compacted_serialized, compact_streams, raw_skippable, inv, files
+                data_dir, compacted_serialized, compact_streams, raw_skippable, inv, files,
+                work_data_dir=work_data,
             )
         else:
             skippable = raw_skippable
@@ -449,8 +511,9 @@ def main(argv=None):
                        "streams": skippable, "video": video, "stripped": stripped,
                        "trimmed": trimmed, "compacted": compacted, "files": files}
         if compact_report is not None:
-            report_doc["atlas_compact"] = compact_report["summary"]
-            staging_doc["atlas_compact"] = compact_report["summary"]
+            compact_meta = dict(compact_report["summary"], written_serialized=compacted_serialized)
+            report_doc["atlas_compact"] = compact_meta
+            staging_doc["atlas_compact"] = compact_meta
         (a.out / "report.json").write_text(json.dumps(report_doc, indent=0))
         (a.out / "staging.json").write_text(json.dumps(staging_doc, indent=1))
         # Release any UnityPy file readers before TemporaryDirectory unlinks overlaid files on Windows.

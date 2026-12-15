@@ -480,6 +480,34 @@ def slim(files, pack_dir, build_name):
             if key in leave:
                 sys.exit(f"{name}: listed in both {folder} and streams/video in staging.json: build the pack again")
             replacements[key] = (folder, s, size_key, sha_key)
+    # Every file rewritten by atlas-compact (any file referenced by a `.compact.resS` texture in manifest.bin, and
+    # every file recorded in staging.json["atlas_compact"]["written_serialized"], including sprite-only files) must
+    # be replaced from `stripped` or `compacted`, never silently staged as the original uncompacted file.
+    covered_compacted = {k for k, (folder, _, _, _) in replacements.items() if folder in ("stripped", "compacted")}
+    required_compacted = {
+        r.file.lower() for r in m.textures
+        if r.asset.data_kind == subst.STREAM and (r.asset.stream_path or "").lower().endswith(".compact.ress")
+    }
+    ac_meta = staging.get("atlas_compact")
+    if ac_meta is not None:
+        if not isinstance(ac_meta, dict):
+            sys.exit("staging.json atlas_compact metadata is malformed: build the pack again")
+        written_ser = ac_meta.get("written_serialized")
+        if written_ser is None:
+            if ac_meta.get("textures_compacted") or required_compacted:
+                sys.exit("staging.json atlas_compact is missing written_serialized: build the pack again")
+            written_ser = []
+        elif not isinstance(written_ser, list):
+            sys.exit("staging.json atlas_compact.written_serialized is malformed: build the pack again")
+        for name in written_ser:
+            if (not isinstance(name, str) or not name or name in (".", "..")
+                    or "/" in name or "\\" in name or ":" in name):
+                sys.exit(f"staging.json atlas_compact.written_serialized has an invalid file name: {name!r}")
+            required_compacted.add(name.lower())
+    missing_compacted = sorted(required_compacted - covered_compacted)
+    if missing_compacted:
+        sys.exit(f"atlas-compacted file(s) missing from stripped/compacted replacements "
+                 f"({', '.join(missing_compacted[:5])}): build the pack again")
     out, cut, compacted_count = [], 0, 0
     for f, name in files:
         key = name.lower()

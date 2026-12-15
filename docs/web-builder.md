@@ -99,10 +99,11 @@ the data):
 
 ```
 # the command-line build of the same Steam build, on this PC
-RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py
+# (--no-atlas-compact: the browser builder reproduces the uncompacted pack and game files)
+RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py --no-atlas-compact
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection \
     --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
-RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-local --schemas <radical>/work/typetrees
+RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-local --no-scene-cuts --schemas <radical>/work/typetrees
 # the site: web/ + Radical's helpers + the port's Python + the verified base (eboot, param.sfo, cg/, shader cache,
 # schema, app0 radical-game.txt) + plan.json
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged work/stage-local [--serve 8080]

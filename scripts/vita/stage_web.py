@@ -210,6 +210,21 @@ def make_plan(staged, game, pack_dir, build_name, subst, videos_without_stills):
     staging = json.loads((pack_dir / "staging.json").read_text(encoding="utf-8"))
     if staging.get("build") != build_name:
         raise SystemExit(f"the texture pack is for {staging.get('build')!r}, the install is {build_name!r}")
+    ac_meta = staging.get("atlas_compact")
+    has_compact_meta = (
+        bool(staging.get("compacted"))
+        or (isinstance(ac_meta, dict) and (bool(ac_meta.get("textures_compacted")) or bool(ac_meta.get("written_serialized"))))
+    )
+    m, records = texture_records(pack_dir, subst)
+    has_compact_stream = any(
+        r.asset.data_kind == subst.STREAM and (r.asset.stream_path or "").lower().endswith(".compact.ress")
+        for r in m.textures
+    )
+    if has_compact_meta or has_compact_stream:
+        raise SystemExit(
+            "the texture pack was built with atlas compaction, which the browser builder does not reproduce: "
+            "rebuild the pack with tools/textures/build_pack.py --no-atlas-compact and re-stage --local"
+        )
     cut = {s["name"].lower(): ("stripped", s) for s in staging["stripped"]}
     cut.update({s["name"].lower(): ("trimmed", s) for s in staging["trimmed"]})
     special = {stage_data.FMOD_EVENTS_NAME.lower(): "events", stage_data.SPRITE_SKINS_NAME.lower(): "skins",
@@ -242,7 +257,6 @@ def make_plan(staged, game, pack_dir, build_name, subst, videos_without_stills):
                 raise SystemExit(f"{rel}: staged, but neither the game's file nor one this site knows how to make")
             e["how"] = "game"
         entries.append(e)
-    m, records = texture_records(pack_dir, subst)
     manifest_sha = sha256_file(pack_dir / "manifest.bin")
     if manifest_sha != staging["manifest_sha256"]:
         raise SystemExit("the texture pack's staging.json is from another pack")
