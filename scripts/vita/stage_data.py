@@ -462,28 +462,55 @@ def slim(files, pack_dir, build_name):
                      if f.stat().st_size != recorded[k]["size"] or digests_now[k] != recorded[k]["sha256"])
     if changed:
         sys.exit(f"{', '.join(changed[:5])} changed since the texture pack was built: build the pack again")
-    leave = set(staging["streams"]) | set(staging["video"])
-    stripped = {s["name"].lower(): ("stripped", s) for s in staging["stripped"]}
-    stripped.update({s["name"].lower(): ("trimmed", s) for s in staging["trimmed"]})
-    out, cut = [], 0
+    leave = {k.lower() for k in staging["streams"]} | {k.lower() for k in staging["video"]}
+    replacements = {}
+    for folder, entries, size_key, sha_key in (
+        ("stripped", staging["stripped"], "stripped_size", "stripped_sha256"),
+        ("trimmed", staging["trimmed"], "stripped_size", "stripped_sha256"),
+        ("compacted", staging.get("compacted", ()), "compacted_size", "compacted_sha256"),
+    ):
+        for s in entries:
+            name = s.get("name")
+            if (not isinstance(name, str) or not name or name in (".", "..")
+                    or "/" in name or "\\" in name or ":" in name):
+                sys.exit(f"staging.json {folder} has an invalid file name: {name!r}")
+            key = name.lower()
+            if key in replacements:
+                sys.exit(f"{name}: listed more than once in staging.json: build the pack again")
+            if key in leave:
+                sys.exit(f"{name}: listed in both {folder} and streams/video in staging.json: build the pack again")
+            replacements[key] = (folder, s, size_key, sha_key)
+    out, cut, compacted_count = [], 0, 0
     for f, name in files:
         key = name.lower()
-        if key in leave:
+        if "/" not in name and key in leave:
             continue
-        folder, s = stripped.pop(key, (None, None)) if "/" not in name else (None, None)
+        folder, s, size_key, sha_key = replacements.pop(key, (None, None, None, None)) if "/" not in name else (None, None, None, None)
         if s is None:
             out.append((f, name))
             continue
-        # The game's file was checked against "files" above; the cut copy must be the builder's.
-        if s["sha256"] != recorded[key]["sha256"]:
+        # The game's file was checked against "files" above; the replacement copy must be the builder's.
+        if s["size"] != recorded[key]["size"] or s["sha256"] != recorded[key]["sha256"]:
             sys.exit(f"{name}: the builder cut another file than the one it recorded: build the pack again")
+        folder_root = (pack_dir / folder).resolve()
         copy = pack_dir / folder / s["name"]
-        if not copy.is_file() or copy.stat().st_size != s["stripped_size"] or file_sha256(copy) != s["stripped_sha256"]:
+        try:
+            copy_res = copy.resolve(strict=True)
+        except OSError:
+            copy_res = None
+        if (copy_res is None or not is_under(copy_res, folder_root) or not copy_res.is_file()
+                or copy_res.stat().st_size != s[size_key] or file_sha256(copy_res) != s[sha_key]):
             sys.exit(f"{copy} isn't the copy the texture pack's builder cut: build the pack again")
-        cut += s["size"] - s["stripped_size"]
-        out.append((copy.resolve(strict=True), name))
-    if stripped:
-        sys.exit(f"the data has none of {sorted(stripped)[:3]}, which the texture pack's builder cut")
+        if folder == "compacted":
+            compacted_count += 1
+        else:
+            cut += s["size"] - s[size_key]
+        out.append((copy_res, name))
+    if replacements:
+        sys.exit(f"the data has none of {sorted(replacements)[:3]}, which the texture pack's builder cut")
+    missing_leave = sorted(k for k in leave if k not in top)
+    if missing_leave:
+        sys.exit(f"the data has none of {missing_leave[:3]}, which staging.json leaves out: build the pack again")
     left_out = sum(top[k].stat().st_size for k in leave)
     if any(n.lower().startswith(TEXTURES_DIR + "/") or n.lower() == subst.REQUIRED_NAME for _, n in files):
         sys.exit(f"the game's data already has a {TEXTURES_DIR} folder or {subst.REQUIRED_NAME}")
@@ -492,8 +519,8 @@ def slim(files, pack_dir, build_name):
     pack.append(((pack_dir / subst.REQUIRED_NAME).resolve(strict=True), subst.REQUIRED_NAME))
     out += pack
     size = lambda lst: sum(f.stat().st_size for f, _ in lst)  # noqa: E731
-    return out, {"before": size(files), "after": size(out), "left_out": left_out, "stripped": cut, "pack": size(pack),
-                 "textures": len(m.textures)}
+    return out, {"before": size(files), "after": size(out), "left_out": left_out, "stripped": cut,
+                 "compacted": compacted_count, "pack": size(pack), "textures": len(m.textures)}
 
 
 def scene_cuts(files, cuts_dir, game):
@@ -1161,9 +1188,10 @@ def main(argv=None):
     else:
         files, sizes = slim(files, a.texture_pack, build_name)
         files += extras
+        comp_note = f", {sizes['compacted']} atlas-compacted files" if sizes.get("compacted") else ""
         print(f"slim data: {mib(sizes['after'])}, from {mib(sizes['before'])}: {mib(sizes['left_out'])} of stream "
-              f"files left out, {mib(sizes['stripped'])} cut (inline image data, video at a stream file's end), the texture pack's "
-              f"{mib(sizes['pack'])} ({sizes['textures']} textures) in")
+              f"files left out, {mib(sizes['stripped'])} cut (inline image data, video at a stream file's end)"
+              f"{comp_note}, the texture pack's {mib(sizes['pack'])} ({sizes['textures']} textures) in")
         files, banks = unplayed_banks(files, events)
         print(f"{mib(banks)} of FMOD banks no clip plays left out: {mib(sum(f.stat().st_size for f, _ in files))}")
 

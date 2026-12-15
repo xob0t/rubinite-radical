@@ -1,8 +1,12 @@
 """Builds Rubinite's texture substitution pack for the PS Vita (Radical's docs/texture-subst.md; this repo's
-docs/vita.md, "Textures"): every Texture2D in the user's Rubinite_Data, decoded, sized and compressed by
-tools/textures/rules.py (rubinite-vita's measured rules), written with Radical's tools/texture-subst/subst.py.
+docs/vita.md, "Textures"): every Texture2D in the user's Rubinite_Data, optionally tightly repacked first with
+Radical's tools/atlas-compact/atlas_compact.py (on by default when Radical provides it; pass --no-atlas-compact for
+an uncompacted pack such as the browser builder's), decoded, sized and compressed by tools/textures/rules.py
+(rubinite-vita's measured rules), written with Radical's tools/texture-subst/subst.py.
 
     RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py [--game "<Rubinite folder>"] [--out work/textures/pack]
+                                                                 [--schemas <radical>/work/typetrees]
+                                                                 [--atlas-compact | --no-atlas-compact]
                                                                  [--jobs N] [--only REGEX] [--no-lz4]
 
 First the build identity check (recovered/build.py verify_build_pins): the pack is keyed by (build, asset file, path
@@ -40,10 +44,13 @@ Reads only the game folder.
 """
 
 import argparse
+import gc
 import hashlib
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -54,12 +61,21 @@ sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(HERE))
 import locate  # noqa: E402
 
-locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
+RADICAL = locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
 import subst  # noqa: E402  (Radical's tools/texture-subst/subst.py)
 
 import strip_inline  # noqa: E402
 import texture_build  # noqa: E402  (the per-texture half, shared with the browser builder, web/builder.py)
 from texture_build import ALLOWLIST, FORMATS, build_file, load_allowlist, read_stream, substitutable  # noqa: E402,F401
+
+# Rubinite shaders proven UV-invariant (sample _MainTex strictly at vertex UVs, no UV scroll/warp/neighbor offset),
+# passed to Radical's generic tools/atlas-compact/atlas_compact.py.
+ATLAS_COMPACT_SAFE_SHADERS = (
+    "2DxFX_Extra_Shaders/Brightness",
+    "2DxFX_Extra_Shaders/ColorOnly",
+    "Sprites/SpriteHDR",
+)
+ATLAS_COMPACT_SCHEMA = "6000.3.23f1"
 
 
 def port_build_module():
@@ -79,23 +95,205 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-def strip_files(data_dir, m, out):
+def _plain_name(name):
+    return (isinstance(name, str) and bool(name) and name not in (".", "..")
+            and "/" not in name and "\\" not in name and ":" not in name)
+
+
+def _clear_dir(out):
+    if out.exists():
+        for old in out.iterdir():
+            if old.is_dir() and not old.is_symlink():
+                shutil.rmtree(old)
+            else:
+                old.unlink()
+
+
+def load_atlas_compact_tool(radical_root=RADICAL):
+    """Loads Radical's generic tools/atlas-compact/atlas_compact.py module, or returns None if absent."""
+    tool_dir = Path(radical_root) / "tools" / "atlas-compact"
+    script = tool_dir / "atlas_compact.py"
+    if not script.is_file():
+        return None
+    if str(tool_dir) not in sys.path:
+        sys.path.insert(0, str(tool_dir))
+    import atlas_compact  # noqa: E402
+    return atlas_compact
+
+
+def build_overlay_view(orig_data_dir, overlay_dir, view_dir):
+    """Creates a lightweight view of `orig_data_dir`'s top-level files overlaid with `overlay_dir`'s rewritten files
+    (hardlinking on the same volume, falling back to copy across volumes). Never writes to `orig_data_dir`."""
+    orig_data_dir = Path(orig_data_dir)
+    overlay_dir = Path(overlay_dir)
+    view_dir = Path(view_dir)
+    view_dir.mkdir(parents=True, exist_ok=True)
+    overlaid = {}
+    for p in sorted(overlay_dir.iterdir()):
+        if p.is_file():
+            overlaid[p.name.lower()] = p
+
+    def _place(src, dst):
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copyfile(src, dst)
+
+    for p in sorted(orig_data_dir.iterdir()):
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if low in overlaid:
+            continue
+        _place(p, view_dir / p.name)
+    res_dir = orig_data_dir / "Resources"
+    if res_dir.is_dir():
+        dst_res = view_dir / "Resources"
+        dst_res.mkdir(parents=True, exist_ok=True)
+        for p in sorted(res_dir.iterdir()):
+            if p.is_file():
+                _place(p, dst_res / p.name)
+    for src in overlaid.values():
+        _place(src, view_dir / src.name)
+    return view_dir
+
+
+def run_atlas_compact(data_dir, compact_out, schemas_dir, allowlist_path=ALLOWLIST,
+                      safe_shaders=ATLAS_COMPACT_SAFE_SHADERS, radical_root=RADICAL):
+    """Runs Radical's generic atlas-compact tool with Rubinite's allowlist and UV-invariant shaders into `compact_out`.
+    Returns (report_dict, serialized_names, stream_names) where every name is a plain top-level filename."""
+    ac = load_atlas_compact_tool(radical_root)
+    if ac is None:
+        raise RuntimeError(f"Radical at {radical_root} has no tools/atlas-compact/atlas_compact.py")
+    schemas_dir = Path(schemas_dir)
+    schema_bin = schemas_dir / f"{ATLAS_COMPACT_SCHEMA}.bin"
+    if not schema_bin.is_file():
+        raise RuntimeError(
+            f"no type-tree schema {schema_bin} for atlas-compact: generate it with "
+            f"Radical's tools/typetrees/gen_schema.py {ATLAS_COMPACT_SCHEMA}, or pass --no-atlas-compact"
+        )
+    allowlist = ac.load_readable_allowlist(Path(allowlist_path))
+    cfg = ac.CompactConfig(
+        trim_fullrect=True,
+        dedup=True,
+        storage="stream",
+        safe_shaders=set(safe_shaders),
+        readable_allowlist=allowlist,
+    )
+    report = ac.compact_game_data(
+        data_dir=Path(data_dir),
+        out_dir=Path(compact_out),
+        schemas_dir=schemas_dir,
+        config=cfg,
+        dry_run=False,
+        verify=True,
+    )
+    serialized_names, stream_names = [], []
+    for entry in report.get("written_files", ()):
+        rel = entry["name"] if isinstance(entry, dict) else entry
+        if not _plain_name(rel):
+            raise RuntimeError(f"atlas-compact wrote non-top-level path {rel!r}, which texture-pack staging refuses")
+        if rel.lower().endswith(".compact.ress"):
+            stream_names.append(rel)
+        else:
+            serialized_names.append(rel)
+    return report, sorted(serialized_names), sorted(stream_names)
+
+
+def reconcile_compact_streams(orig_data_dir, compacted_serialized, compact_streams, skippable, inv, orig_files):
+    """Validates that every temporary `.compact.resS` stream is fully covered by the texture pack (fail-closed),
+    removes `.compact.resS` from `skippable`, and adds any original `.resS` streams orphaned because all their
+    referencing Texture2Ds in `compacted_serialized` moved to `.compact.resS`."""
+    skip_set = set(skippable)
+    compact_keys = {s.lower() for s in compact_streams}
+    uncovered = sorted(k for k in compact_keys if k not in skip_set)
+    if uncovered:
+        raise RuntimeError(
+            f"atlas-compact emitted stream(s) not fully substituted by the texture pack: {', '.join(uncovered)}"
+        )
+    skip_set -= compact_keys
+
+    if compacted_serialized:
+        import UnityPy
+
+        # Find streams that were referenced in the original copies of `compacted_serialized`, and check whether any
+        # of them now have zero references anywhere in `inv["streams"]` (orphaned exclusively by texture compaction).
+        still_used = {subst.stream_key(s["path"]) for s in inv["streams"]}
+        orig_tex_streams = set()
+        orig_other_streams = set()
+        orig_data_dir = Path(orig_data_dir)
+        for name in compacted_serialized:
+            env = UnityPy.load(str(orig_data_dir / name))
+            for obj in env.objects:
+                if obj.assets_file.name != name or obj.type.name not in subst.STREAMING_CLASSES:
+                    continue
+                if obj.type.name == "Texture2D":
+                    info = subst.asset_info(obj.read())
+                    if info.data_kind == subst.STREAM and info.stream_path:
+                        orig_tex_streams.add(subst.stream_key(info.stream_path))
+                else:
+                    d = obj.parse_as_dict()
+                    for sd in subst._find_streams(d):
+                        p = sd.get("path") or sd.get("m_Source")
+                        sz = sd.get("size", sd.get("m_Size", 0))
+                        if p and sz:
+                            orig_other_streams.add(subst.stream_key(p))
+        for k in sorted(orig_tex_streams - orig_other_streams):
+            if k not in still_used and k in orig_files:
+                skip_set.add(k)
+
+    return sorted(skip_set)
+
+
+def write_compacted_files(compact_dir, orig_data_dir, serialized_names, stripped_names, out):
+    """Copies atlas-compacted serialized files not already emitted in `stripped/` (which already holds the
+    compacted+stripped copy) into `out/`, recording original game size/SHA-256 and compacted size/SHA-256."""
+    stripped_low = {n.lower() for n in stripped_names}
+    if not serialized_names:
+        _clear_dir(out)
+        return []
+    out.mkdir(parents=True, exist_ok=True)
+    _clear_dir(out)
+    result = []
+    compact_dir = Path(compact_dir)
+    orig_data_dir = Path(orig_data_dir)
+    for name in sorted(serialized_names):
+        if name.lower() in stripped_low:
+            continue
+        src = compact_dir / name
+        orig = orig_data_dir / name
+        dst = out / name
+        shutil.copyfile(src, dst)
+        result.append({
+            "name": name,
+            "size": orig.stat().st_size,
+            "sha256": file_sha256(orig),
+            "compacted_size": dst.stat().st_size,
+            "compacted_sha256": file_sha256(dst),
+        })
+    return result
+
+
+def strip_files(data_dir, m, out, orig_data_dir=None):
     """Each serialized file holding listed textures' inline image data, written to out/ with that data cut out and
-    checked against the game's (strip_inline.verify): [{name, size, sha256, stripped_size, stripped_sha256}]."""
+    checked against `data_dir`'s copy (strip_inline.verify): [{name, size, sha256, stripped_size, stripped_sha256}].
+    When `orig_data_dir` is given (e.g. `data_dir` is an atlas-compacted overlay), `size` and `sha256` record the
+    original game file so stage_data.py checks against the untouched install."""
     by = {}
     for r in m.textures:
         if r.asset.data_kind == subst.INLINE:
             by.setdefault(r.file, set()).add(r.path_id)
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.iterdir():
-        old.unlink()
+    _clear_dir(out)
+    orig_root = Path(orig_data_dir) if orig_data_dir is not None else Path(data_dir)
     result = []
     for name, ids in sorted(by.items()):
         src = Path(data_dir) / name
+        orig = orig_root / name
         data, _ = strip_inline.strip(src, ids)
         strip_inline.verify(src, data, ids)
         (out / name).write_bytes(data)
-        result.append({"name": name, "size": src.stat().st_size, "sha256": file_sha256(src),
+        result.append({"name": name, "size": orig.stat().st_size, "sha256": file_sha256(orig),
                        "stripped_size": len(data), "stripped_sha256": hashlib.sha256(data).hexdigest()})
     return result
 
@@ -143,6 +341,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--game", type=Path, default=locate.default_game())
     ap.add_argument("--out", type=Path, default=locate.WORK / "textures" / "pack")
+    ap.add_argument("--schemas", type=Path, default=RADICAL / "work" / "typetrees",
+                    help="Radical type-tree schemas folder for atlas-compact (default: <Radical>/work/typetrees)")
+    ap.add_argument("--atlas-compact", dest="atlas_compact", action="store_true", default=None,
+                    help="tightly repack sparse Sprite atlases before building the pack (default: on for full builds "
+                         "when Radical provides tools/atlas-compact)")
+    ap.add_argument("--no-atlas-compact", dest="atlas_compact", action="store_false",
+                    help="skip atlas compaction (e.g. for an uncompacted pack matching the browser builder)")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--only", help="a regular expression: only textures whose name matches (for tests)")
     ap.add_argument("--no-lz4", action="store_true")
@@ -156,53 +361,100 @@ def main(argv=None):
     print(f"build: {build_name}; data {data_dir}", flush=True)
     approved = load_allowlist()
 
-    t0 = time.time()
-    inv = subst.inventory(data_dir)
-    print(f"inventory: {len(inv['textures'])} textures, {len(inv['streams'])} streamed ranges "
-          f"({time.time() - t0:.0f} s)", flush=True)
-    t_audit = time.time()
-    sprite_audit = texture_build.audit_sprite_textures(data_dir, jobs=a.jobs)
-    mask_eligible = sum(len(v["mask_boxes"]) for v in sprite_audit.values())
-    print(f"sprite audit: {mask_eligible} Sprite-exclusive Point textures eligible for dead-pixel masking "
-          f"({time.time() - t_audit:.0f} s)", flush=True)
-    jobs = texture_build.plan_jobs(inv["textures"], data_dir, a.only, approved, sprite_audit=sprite_audit)
+    if a.atlas_compact is None:
+        do_compact = (not a.only) and (load_atlas_compact_tool() is not None)
+    else:
+        do_compact = a.atlas_compact
+        if do_compact and a.only:
+            sys.exit("--atlas-compact cannot be combined with --only (compacted streams require full substitution)")
 
-    writer = subst.Writer(build_name, lz4=not a.no_lz4)
-    report, errors = [], []
-    done = 0
-    with ProcessPoolExecutor(max_workers=a.jobs) as pool:
-        for results in pool.map(build_file, jobs):
-            for key, info, fmt, w, h, mips, texels, decision in results:
-                decision.update({"file": key[0], "path_id": key[1]})
-                if info is None:
-                    errors.append(decision)
-                    continue
-                asset = subst.AssetInfo(**info)
-                writer.add(key[0], key[1], asset, FORMATS[fmt], w, h, mips, texels, approved_readable=asset.readable)
-                report.append(decision)
-            done += 1
-            print(f"  {done}/{len(jobs)} jobs, {len(report)} textures ({time.time() - t0:.0f} s)", flush=True)
-    if errors:
-        for e in errors:
-            print(f"  not decoded: {e['file']} {e['path_id']} {e['name']}: {e['error']}", file=sys.stderr)
-    manifest = writer.write(a.out)
-    m, digests = subst.verify_pack(manifest)
-    skippable = subst.skippable_streams(m, inv)
-    refs = {}
-    for s in inv["streams"]:
-        refs.setdefault(subst.stream_key(s["path"]), set()).add(s["class"])
-    video = sorted(p for p, classes in refs.items() if classes == {"VideoClip"})
-    files = data_files(data_dir)
-    stripped = strip_files(data_dir, m, a.out / "stripped")
-    trimmed = trim_streams(data_dir, inv, set(skippable) | set(video), a.out / "trimmed")
-    (a.out / subst.REQUIRED_NAME).write_text(digests[manifest.name] + "\n", encoding="ascii", newline="\n")
-    stored = sum(s for _, s in m.containers)
-    (a.out / "report.json").write_text(json.dumps({"build": build_name, "textures": report, "errors": errors}, indent=0))
-    (a.out / "staging.json").write_text(json.dumps({"build": build_name, "manifest_sha256": digests[manifest.name],
-                                                    "streams": skippable, "video": video, "stripped": stripped,
-                                                    "trimmed": trimmed,
-                                                    "files": files},
-                                                   indent=1))
+    t0 = time.time()
+    compact_report = None
+    compacted_serialized, compact_streams = [], []
+    with tempfile.TemporaryDirectory(prefix="rubinite-pack-compact-", ignore_cleanup_errors=True) as tmp_root:
+        tmp_path = Path(tmp_root)
+        compact_out = tmp_path / "compact"
+        if do_compact:
+            t_ac = time.time()
+            try:
+                compact_report, compacted_serialized, compact_streams = run_atlas_compact(
+                    data_dir, compact_out, a.schemas
+                )
+            except Exception as e:
+                sys.exit(f"atlas-compact failed: {e}")
+            cs = compact_report["summary"]
+            print(f"atlas-compact: {cs['textures_compacted']}/{cs['textures_total']} textures compacted, "
+                  f"{cs['sprites_rewritten']} sprites ({cs['sprites_trimmed']} trimmed), "
+                  f"{cs['orig_pixels'] / 1e6:.1f}M -> {cs['new_pixels'] / 1e6:.1f}M px "
+                  f"(-{cs['pixel_savings_pct']:.1f}%), {len(compacted_serialized)} files "
+                  f"({time.time() - t_ac:.0f} s)", flush=True)
+            work_data = build_overlay_view(data_dir, compact_out, tmp_path / "view")
+        else:
+            work_data = data_dir
+
+        inv = subst.inventory(work_data)
+        print(f"inventory: {len(inv['textures'])} textures, {len(inv['streams'])} streamed ranges "
+              f"({time.time() - t0:.0f} s)", flush=True)
+        t_audit = time.time()
+        sprite_audit = texture_build.audit_sprite_textures(work_data, jobs=a.jobs)
+        mask_eligible = sum(len(v["mask_boxes"]) for v in sprite_audit.values())
+        print(f"sprite audit: {mask_eligible} Sprite-exclusive Point textures eligible for dead-pixel masking "
+              f"({time.time() - t_audit:.0f} s)", flush=True)
+        jobs = texture_build.plan_jobs(inv["textures"], work_data, a.only, approved, sprite_audit=sprite_audit)
+
+        writer = subst.Writer(build_name, lz4=not a.no_lz4)
+        report, errors = [], []
+        done = 0
+        with ProcessPoolExecutor(max_workers=a.jobs) as pool:
+            for results in pool.map(build_file, jobs):
+                for key, info, fmt, w, h, mips, texels, decision in results:
+                    decision.update({"file": key[0], "path_id": key[1]})
+                    if info is None:
+                        errors.append(decision)
+                        continue
+                    asset = subst.AssetInfo(**info)
+                    writer.add(key[0], key[1], asset, FORMATS[fmt], w, h, mips, texels, approved_readable=asset.readable)
+                    report.append(decision)
+                done += 1
+                print(f"  {done}/{len(jobs)} jobs, {len(report)} textures ({time.time() - t0:.0f} s)", flush=True)
+        if errors:
+            for e in errors:
+                print(f"  not decoded: {e['file']} {e['path_id']} {e['name']}: {e['error']}", file=sys.stderr)
+            if do_compact:
+                sys.exit("atlas-compact pack cannot finish with undecoded textures")
+        manifest = writer.write(a.out)
+        m, digests = subst.verify_pack(manifest)
+        raw_skippable = subst.skippable_streams(m, inv)
+        files = data_files(data_dir)
+        if do_compact:
+            skippable = reconcile_compact_streams(
+                data_dir, compacted_serialized, compact_streams, raw_skippable, inv, files
+            )
+        else:
+            skippable = raw_skippable
+        refs = {}
+        for s in inv["streams"]:
+            refs.setdefault(subst.stream_key(s["path"]), set()).add(s["class"])
+        compact_stream_keys = {s.lower() for s in compact_streams}
+        video = sorted(p for p, classes in refs.items() if classes == {"VideoClip"} and p not in compact_stream_keys)
+        stripped = strip_files(work_data, m, a.out / "stripped", orig_data_dir=data_dir)
+        compacted = write_compacted_files(
+            compact_out, data_dir, compacted_serialized, [s["name"] for s in stripped], a.out / "compacted"
+        )
+        trimmed = trim_streams(work_data, inv, set(skippable) | set(video) | compact_stream_keys, a.out / "trimmed")
+        (a.out / subst.REQUIRED_NAME).write_text(digests[manifest.name] + "\n", encoding="ascii", newline="\n")
+        stored = sum(s for _, s in m.containers)
+        report_doc = {"build": build_name, "textures": report, "errors": errors}
+        staging_doc = {"build": build_name, "manifest_sha256": digests[manifest.name],
+                       "streams": skippable, "video": video, "stripped": stripped,
+                       "trimmed": trimmed, "compacted": compacted, "files": files}
+        if compact_report is not None:
+            report_doc["atlas_compact"] = compact_report["summary"]
+            staging_doc["atlas_compact"] = compact_report["summary"]
+        (a.out / "report.json").write_text(json.dumps(report_doc, indent=0))
+        (a.out / "staging.json").write_text(json.dumps(staging_doc, indent=1))
+        # Release any UnityPy file readers before TemporaryDirectory unlinks overlaid files on Windows.
+        gc.collect()
     by = {}
     for r in report:
         by[r["format"]] = by.get(r["format"], 0) + r["texel_bytes"]
@@ -212,7 +464,8 @@ def main(argv=None):
           f"({', '.join(f'{k} {v / 2**20:.1f}' for k, v in sorted(by.items()))}); {len(errors)} not decoded; "
           f"{len(skippable)} stream files the stager can leave out, {len(video)} of video; "
           f"{sum(s['size'] - s['stripped_size'] for s in stripped) / 2**20:.1f} MiB of inline image data cut from "
-          f"{len(stripped)} files, {sum(s['size'] - s['stripped_size'] for s in trimmed) / 2**20:.1f} MiB of video "
+          f"{len(stripped)} files, {len(compacted)} atlas-compacted files, "
+          f"{sum(s['size'] - s['stripped_size'] for s in trimmed) / 2**20:.1f} MiB of video "
           f"cut from the end of {len(trimmed)} stream files; {len(files)} data files recorded; {time.time() - t0:.0f} s")
     print(f"manifest SHA-256 {digests[manifest.name]}")
     return 1 if errors else 0
