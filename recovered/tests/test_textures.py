@@ -1164,9 +1164,18 @@ class Slim(unittest.TestCase):
         self.write_staging()
         self.refused("written_serialized is empty")
 
-        # 3) Texture-bearing file missing from stripped/compacted is refused even if written_serialized omits it.
-        self.staging["compacted"] = []
+        # 3) Incomplete written_serialized that omits a manifest-compacted file is refused even when both
+        #    replacements exist on disk.
         self.staging["atlas_compact"] = {"textures_compacted": 1, "written_serialized": ["level0"]}
+        self.write_staging()
+        self.refused("omits compacted file(s)")
+
+        # 4) Texture-bearing file missing from stripped/compacted is refused even when listed in written_serialized.
+        self.staging["compacted"] = []
+        self.staging["atlas_compact"] = {
+            "textures_compacted": 1,
+            "written_serialized": ["sharedassets0.assets", "level0"],
+        }
         self.write_staging()
         self.refused("atlas-compacted file(s) missing")
 
@@ -1373,7 +1382,7 @@ class AtlasCompactPackIntegration(unittest.TestCase):
             self.assertEqual(got, [])
 
             # 2) An extra file that UnityPy loads as a raw non-SerializedFile reader (zero objects, no exception)
-            #    fails closed and retains all candidate orphaned streams.
+            #    fails closed and clears ALL original stream omissions (including those already in skippable).
             def fake_load_raw_reader(path):
                 if Path(path).name == "nested_extra":
                     return SimpleNamespace(files={"nested_extra": SimpleNamespace()}, objects=[])
@@ -1382,12 +1391,12 @@ class AtlasCompactPackIntegration(unittest.TestCase):
             with mock.patch("UnityPy.load", side_effect=fake_load_raw_reader):
                 got2 = build_pack.reconcile_compact_streams(
                     orig_dir, ["sharedassets1.assets"], ["sharedassets1.assets.compact.resS"],
-                    ["sharedassets1.assets.compact.ress"], {"streams": []}, orig_files,
-                    work_data_dir=work_dir,
+                    ["sharedassets1.assets.compact.ress", "sharedassets2.assets.ress"],
+                    {"streams": []}, orig_files, work_data_dir=work_dir,
                 )
             self.assertEqual(got2, [])
 
-            # 3) An unreadable extra file raising an exception fails closed and retains all original streams.
+            # 3) An unreadable extra file raising an exception fails closed and clears ALL original stream omissions.
             def fake_load_unreadable(path):
                 if Path(path).name == "nested_extra":
                     raise ValueError("corrupt serialized file")
@@ -1396,8 +1405,8 @@ class AtlasCompactPackIntegration(unittest.TestCase):
             with mock.patch("UnityPy.load", side_effect=fake_load_unreadable):
                 got3 = build_pack.reconcile_compact_streams(
                     orig_dir, ["sharedassets1.assets"], ["sharedassets1.assets.compact.resS"],
-                    ["sharedassets1.assets.compact.ress"], {"streams": []}, orig_files,
-                    work_data_dir=work_dir,
+                    ["sharedassets1.assets.compact.ress", "sharedassets2.assets.ress"],
+                    {"streams": []}, orig_files, work_data_dir=work_dir,
                 )
             self.assertEqual(got3, [])
 

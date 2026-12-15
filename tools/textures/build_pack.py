@@ -303,7 +303,9 @@ def reconcile_compact_streams(orig_data_dir, compacted_serialized, compact_strea
             skip_set -= extra_used
 
         if not orphan_audit_ok:
-            return sorted(skip_set)
+            # An extra file under orig_data_dir could not be parsed as a SerializedFile and may reference any
+            # original stream: fail closed by retaining every original stream instead of omitting any.
+            return []
 
         orig_tex_streams = set()
         orig_other_streams = set()

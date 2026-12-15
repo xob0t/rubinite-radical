@@ -484,12 +484,15 @@ def slim(files, pack_dir, build_name):
     # every file recorded in staging.json["atlas_compact"]["written_serialized"], including sprite-only files) must
     # be replaced from `stripped` or `compacted`, never silently staged as the original uncompacted file.
     covered_compacted = {k for k, (folder, _, _, _) in replacements.items() if folder in ("stripped", "compacted")}
-    required_compacted = {
+    manifest_compacted = {
         r.file.lower() for r in m.textures
         if r.asset.data_kind == subst.STREAM and (r.asset.stream_path or "").lower().endswith(".compact.ress")
     }
+    compacted_entries = {k for k, (folder, _, _, _) in replacements.items() if folder == "compacted"}
+    known_compacted = manifest_compacted | compacted_entries
+    required_compacted = set(known_compacted)
     ac_meta = staging.get("atlas_compact")
-    has_active_compaction = bool(required_compacted) or bool(staging.get("compacted"))
+    has_active_compaction = bool(known_compacted)
     if has_active_compaction and ac_meta is None:
         sys.exit("staging.json is missing atlas_compact metadata for a compacted pack: build the pack again")
     if ac_meta is not None:
@@ -505,11 +508,17 @@ def slim(files, pack_dir, build_name):
             sys.exit("staging.json atlas_compact.written_serialized is malformed: build the pack again")
         elif need_nonempty and not written_ser:
             sys.exit("staging.json atlas_compact.written_serialized is empty for a compacted pack: build the pack again")
+        written_ser_set = set()
         for name in written_ser:
             if (not isinstance(name, str) or not name or name in (".", "..")
                     or "/" in name or "\\" in name or ":" in name):
                 sys.exit(f"staging.json atlas_compact.written_serialized has an invalid file name: {name!r}")
-            required_compacted.add(name.lower())
+            written_ser_set.add(name.lower())
+        omitted_in_meta = sorted(known_compacted - written_ser_set)
+        if omitted_in_meta:
+            sys.exit(f"staging.json atlas_compact.written_serialized omits compacted file(s) "
+                     f"({', '.join(omitted_in_meta[:5])}): build the pack again")
+        required_compacted |= written_ser_set
     missing_compacted = sorted(required_compacted - covered_compacted)
     if missing_compacted:
         sys.exit(f"atlas-compacted file(s) missing from stripped/compacted replacements "
