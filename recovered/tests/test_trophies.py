@@ -196,14 +196,22 @@ class PackVerifyAndFetchTest(unittest.TestCase):
             self._mock_steam_cache(cache, lock_rows)
             store = root / "store"
             store.mkdir()
-            (store / "capsule.jpg").write_bytes(_make_jpg((616, 353), (35, 18, 42)))
+            cap_bytes = _make_jpg((616, 353), (35, 18, 42))
+            (store / "capsule.jpg").write_bytes(cap_bytes)
+            import hashlib
+            syn_la = root / "livearea.json"
+            syn_la.write_text(
+                json.dumps({"sources": {"capsule.jpg": ["capsule_616x353.jpg", hashlib.sha256(cap_bytes).hexdigest()]}}),
+                encoding="utf-8",
+            )
 
-            p1 = rubinite_trophies.build_trophies(
-                out_dir=root / "b1", cache_dir=cache, store_dir=store, offline=True, log=None
-            )
-            p2 = rubinite_trophies.build_trophies(
-                out_dir=root / "b2", cache_dir=cache, store_dir=store, offline=True, log=None
-            )
+            with mock.patch.object(rubinite_trophies, "DEFAULT_LIVEAREA_CFG", syn_la):
+                p1 = rubinite_trophies.build_trophies(
+                    out_dir=root / "b1", cache_dir=cache, store_dir=store, offline=True, log=None
+                )
+                p2 = rubinite_trophies.build_trophies(
+                    out_dir=root / "b2", cache_dir=cache, store_dir=store, offline=True, log=None
+                )
             self.assertEqual(p1.read_bytes(), p2.read_bytes())
 
             entries = trp.verify_trp_comm_id(p1.read_bytes(), "RUBI00001_00")
@@ -367,7 +375,7 @@ class BuildWrapperTrophiesTest(unittest.TestCase):
         self.assertEqual(calls[0].count("--vita-trophy"), 1)
 
     def test_tropconf_identical_between_cached_and_offline_and_strict_verify(self):
-        lock_specs = rt.load_lock_specs(REPO / "trophies.lock")
+        lock_specs = rubinite_trophies.load_lock_specs(REPO / "trophies.lock")
         fake_cache = {
             "achievements": {
                 row["api_name"]: {
@@ -380,11 +388,11 @@ class BuildWrapperTrophiesTest(unittest.TestCase):
                 for row in lock_specs
             }
         }
-        meta_cached = rt.build_meta_dict(lock_specs, fake_cache)
-        meta_offline = rt.build_meta_dict(lock_specs, None)
-        trp_cached, _ = rt.build_trp_from_meta(meta_cached, {}, log=None)
-        trp_offline, _ = rt.build_trp_from_meta(meta_offline, {}, log=None)
-        trp_mod = rt._load_radical_trp()
+        meta_cached = rubinite_trophies.build_meta_dict(lock_specs, fake_cache)
+        meta_offline = rubinite_trophies.build_meta_dict(lock_specs, None)
+        trp_cached, _ = rubinite_trophies.build_trp_from_meta(meta_cached, {}, log=None)
+        trp_offline, _ = rubinite_trophies.build_trp_from_meta(meta_offline, {}, log=None)
+        trp_mod = rubinite_trophies._load_radical_trp()
         self.assertEqual(
             trp_mod.unpack_trp(trp_cached)["TROPCONF.SFM"],
             trp_mod.unpack_trp(trp_offline)["TROPCONF.SFM"],
@@ -395,8 +403,10 @@ class BuildWrapperTrophiesTest(unittest.TestCase):
             # Tampered cached store image must be rejected against livearea.json SHA-256 pin.
             bad_store = tdp / "store"
             bad_store.mkdir()
-            (bad_store / "capsule.jpg").write_bytes(rt._encode_rgba_png(rt.Image.new("RGBA", (64, 64), (1, 2, 3, 255))))
-            loaded = rt._load_store_sources_local(bad_store, offline=True, log=None)
+            (bad_store / "capsule.jpg").write_bytes(
+                rubinite_trophies._encode_rgba_png(rubinite_trophies.Image.new("RGBA", (64, 64), (1, 2, 3, 255)))
+            )
+            loaded = rubinite_trophies._load_store_sources_local(bad_store, offline=True, log=None)
             self.assertNotIn("capsule.jpg", loaded)
 
             # Duplicate ID in TROP.SFM must fail verify_trp_file.
@@ -406,7 +416,7 @@ class BuildWrapperTrophiesTest(unittest.TestCase):
             p_bad = tdp / "dup_id.trp"
             p_bad.write_bytes(trp_mod.pack_trp(list(bad_trop.items())))
             with self.assertRaises(trp_mod.TrpError):
-                rt.verify_trp_file(p_bad, use_pubcmd=False, log=None)
+                rubinite_trophies.verify_trp_file(p_bad, use_pubcmd=False, log=None)
 
             # [Fatal] or abnormal exit code from psp2pubcmd must fail even when unsigned notice is present.
             p_ok = tdp / "ok.trp"
@@ -417,10 +427,10 @@ class BuildWrapperTrophiesTest(unittest.TestCase):
                 (1, "[Error]\tTROPHY.TRP:TROPCONF.SFM: Not signed.\n[Fatal]\tCannot parse trophy definitions\n"),
                 (-1, "[Error]\tTROPHY.TRP:TROPCONF.SFM: Not signed.\n"),
             ):
-                with mock.patch.object(rt, "find_psp2pubcmd", return_value=fake_pub), \
-                        mock.patch.object(rt.subprocess, "run", return_value=mock.Mock(returncode=rc, stdout=out, stderr="")):
+                with mock.patch.object(rubinite_trophies, "find_psp2pubcmd", return_value=fake_pub), \
+                        mock.patch.object(rubinite_trophies.subprocess, "run", return_value=mock.Mock(returncode=rc, stdout=out, stderr="")):
                     with self.assertRaises(RuntimeError):
-                        rt.verify_trp_file(p_ok, use_pubcmd=True, log=None)
+                        rubinite_trophies.verify_trp_file(p_ok, use_pubcmd=True, log=None)
 
 
 TROPHY_PASS_DRIVER_CS = r"""

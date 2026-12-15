@@ -939,12 +939,13 @@ def _load_cached_icons(cache_dir: Path, meta: dict) -> dict[str, bytes]:
     return out
 
 
-def _load_livearea_pins(config_path: Path = DEFAULT_LIVEAREA_CFG) -> dict[str, str]:
+def _load_livearea_pins(config_path: Path | None = None) -> dict[str, str]:
     """Reads `{local_name: expected_sha256}` from `recovered/livearea.json` when available."""
-    if not Path(config_path).is_file():
+    cfg_path = DEFAULT_LIVEAREA_CFG if config_path is None else Path(config_path)
+    if not cfg_path.is_file():
         return {}
     try:
-        doc = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        doc = json.loads(cfg_path.read_text(encoding="utf-8"))
         sources = doc.get("sources") or {}
         return {
             name: str(pair[1]).lower()
@@ -960,10 +961,11 @@ def _load_store_sources_local(
     *,
     offline: bool,
     log=print,
-    livearea_cfg: Path = DEFAULT_LIVEAREA_CFG,
+    livearea_cfg: Path | None = None,
 ) -> dict[str, bytes]:
+    cfg_path = DEFAULT_LIVEAREA_CFG if livearea_cfg is None else Path(livearea_cfg)
     sources: dict[str, bytes] = {}
-    pins = _load_livearea_pins(livearea_cfg)
+    pins = _load_livearea_pins(cfg_path)
     sdir = Path(store_dir)
     if sdir.is_dir():
         for fname in ("capsule.jpg", "hero.jpg", "logo_2x.png"):
@@ -974,7 +976,7 @@ def _load_store_sources_local(
             expected_sha = pins.get(fname)
             if expected_sha is not None and hashlib.sha256(data).hexdigest() != expected_sha:
                 if log is not None:
-                    log(f"trophies: ignoring {p} (SHA-256 mismatch against {livearea_cfg.name})")
+                    log(f"trophies: ignoring {p} (SHA-256 mismatch against {cfg_path.name})")
                 continue
             if _is_valid_image_bytes(data):
                 sources[fname] = data
@@ -986,8 +988,8 @@ def _load_store_sources_local(
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
         import rubinite_livearea  # noqa: E402
-        if Path(livearea_cfg).is_file():
-            cfg = rubinite_livearea.load_config(livearea_cfg)
+        if cfg_path.is_file():
+            cfg = rubinite_livearea.load_config(cfg_path)
             paths = rubinite_livearea.fetch_sources(cfg, sdir, force=False, log=log)
             for fname in ("capsule.jpg", "hero.jpg", "logo_2x.png"):
                 if fname in paths and Path(paths[fname]).is_file():
