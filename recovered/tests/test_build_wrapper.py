@@ -1,6 +1,7 @@
 """Tests for recovered/build.py's Vita heap default and LiveArea wiring."""
 
 import importlib.util
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,7 +14,7 @@ _spec.loader.exec_module(build)
 class VitaHeap(unittest.TestCase):
     def test_armv7_gets_the_default(self):
         self.assertEqual(build.with_vita_heap(["--arch", "armv7", "vpk"]),
-                         ["--vita-heap-mb", str(build.VITA_HEAP_MB), "--arch", "armv7", "vpk"])
+                         ["--vita-heap-mb", "160", "--arch", "armv7", "vpk"])
         self.assertEqual(build.with_vita_heap(["--arch=armv7"])[:2], ["--vita-heap-mb", str(build.VITA_HEAP_MB)])
 
     def test_given_heap_and_other_arches_are_left(self):
@@ -23,6 +24,12 @@ class VitaHeap(unittest.TestCase):
 
 
 class VitaLiveArea(unittest.TestCase):
+    def setUp(self):
+        # The wrapper also stages scene cuts after a successful VPK build.
+        cuts = mock.Mock()
+        cuts.export.return_value = {"files": []}
+        self.enterContext(mock.patch.dict(sys.modules, {"cuts": cuts}))
+
     def test_want_livearea_conditions(self):
         self.assertTrue(build.want_livearea(["--arch", "armv7"]))
         self.assertTrue(build.want_livearea(["--arch=armv7", "vpk"]))
@@ -59,6 +66,7 @@ class VitaLiveArea(unittest.TestCase):
         exp_la.assert_called_once_with(Path("C:/rad"))
         self.assertEqual(len(calls), 1)
         cmd = calls[0]
+        self.assertEqual(cmd[cmd.index("--vita-heap-mb") + 1], "160")
         self.assertIn("--vita-livearea", cmd)
         self.assertEqual(cmd[cmd.index("--vita-livearea") + 1], str(build.LIVEAREA_DIR))
         self.assertNotIn("--no-livearea", cmd)

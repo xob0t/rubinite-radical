@@ -5,6 +5,22 @@ of the last console build, the logs of the 2026-12-04 console and Vita3K runs, t
 new PC run. Nothing ran on a console, the Vita host or Vita3K for it. A figure marked *est.* is derived, and the text
 says how. Every other figure was measured.
 
+## Current Vita heap default (2026-12-15)
+
+The ARMv7 wrapper defaults to 160 MiB. Use `--vita-heap-mb` to override it. The earlier 128 MiB choice came from
+short, single-level runs. Newlib reserves the whole block at startup. Radical measures the unused part beyond the
+arena for background reads because holes inside the arena may be too small for a contiguous allocation.
+
+A console playtest across PlagueRoot, the hub and repeated Beast challenges reached 127.4 MiB taken. At the last
+sample before a texture decode failed, about 81 MiB was live. A shorter 13,500-frame run with the large decode
+buffer moved off the C heap reached 120 MiB taken with 114 MiB of kernel user memory still free at its lowest sample.
+Both peaks leave less than the 32 MiB that Radical keeps free for other allocations when reading ahead.
+
+A 160 MiB heap leaves 32.6 MiB beyond the observed 127.4 MiB peak. It costs 32 MiB of kernel user space on every
+launch. A fresh console Beast benchmark with this setting and the deferred prewarm change kept at least 78 MiB of
+kernel user memory free in the frame samples. The long session can still grow beyond that earlier peak. The figures
+below describe earlier builds.
+
 ## Summary
 
 - **User memory is 365 MiB** in extended mode (`ATTRIBUTE2=12`). Measured: Vita3K, which doesn't count the eboot,
