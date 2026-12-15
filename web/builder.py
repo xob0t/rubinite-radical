@@ -3,8 +3,8 @@
 
 web/worker.js runs this under Pyodide with the port's own build code beside it: tools/textures/{texture_build,
 rules, strip_inline, texture_codecs}.py, tools/fmod/{fmod_bank,fmod_rules}.py, tools/spriteskin/skin_rules.py,
-tools/video/video_rules.py, tools/rubinite_livearea.py, and Radical's tools/texture-subst/subst.py and
-tools/web-builder/livearea.py, with UnityPy's pure-Python reader. tools/textures/texture_codecs.py stands in for
+tools/video/video_rules.py, tools/rubinite_livearea.py, tools/rubinite_trophies.py, and Radical's
+tools/texture-subst/subst.py and tools/web-builder/{livearea,trp}.py, with UnityPy's pure-Python reader. tools/textures/texture_codecs.py stands in for
 etcpak and texture2ddecoder, which have no Pyodide build; tests and scripts/vita/web_headless.py run it the same way
 on a desktop Python.
 
@@ -205,6 +205,22 @@ def make_livearea(base_dir, out_dir, log=print):
     return entries
 
 
+def make_trophies(base_dir, out_dir, log=print):
+    """Packs `sce_sys/trophy/RUBI00001_00/TROPHY.TRP` from the site's `base/trophies.json`, `base/trophy_icons.zip`,
+    and `base/store/` (for ICON0.PNG). Returns its `[vpk path, "out", path]` entry."""
+    import rubinite_trophies
+
+    base = Path(base_dir)
+    if not (base / "trophies.json").is_file():
+        raise Refused("the site has no trophies.json; reload the page")
+    trp_bytes = rubinite_trophies.build_trp_from_web_base(base, log=log)
+    vpk_name = f"sce_sys/trophy/{rubinite_trophies.NP_COMM_ID}/TROPHY.TRP"
+    dst = Path(out_dir) / vpk_name
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(trp_bytes)
+    return [[vpk_name, "out", str(dst)]]
+
+
 def build(game_dir, base_dir, out_dir, log=print, progress=lambda f, t: None, only_textures=None):
     """Makes everything the VPK needs that isn't the game's own file or the base's: out_dir/data/... (the files
     plan.json says are made) and out_dir/sce_sys/... (LiveArea art, from the site's copies of Steam's store images in
@@ -339,10 +355,19 @@ def build(game_dir, base_dir, out_dir, log=print, progress=lambda f, t: None, on
             "the tutorial windows keep their timing and show no picture")
 
     # 5. LiveArea art, as recovered/build.py makes it, from the site's copies of Steam's store images.
-    progress(0.97, "LiveArea art")
+    progress(0.96, "LiveArea art")
     vpk += make_livearea(base, out, log)
     summary["livearea_sources"] = sorted(f"{STORE_DIR}/{name}" for name in json.loads(
         (base / "livearea.json").read_text(encoding="utf-8"))["sources"])
+
+    # 6. Native PS Vita trophy pack (TROPHY.TRP) from staged metadata + same-origin icon archive + store art.
+    progress(0.98, "PS Vita trophies")
+    trophy_entries = make_trophies(base, out, log)
+    vpk += trophy_entries
+    summary["trophies"] = {
+        "path": trophy_entries[0][0],
+        "bytes": os.path.getsize(trophy_entries[0][2]),
+    }
 
     names = [v[0] for v in vpk]
     dup = [n for n, c in collections.Counter(n.lower() for n in names).items() if c > 1]

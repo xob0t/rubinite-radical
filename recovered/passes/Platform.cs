@@ -560,10 +560,24 @@ static class Platform
                 count += ReplaceCallsInMethod(isDeck, Steam, module, log, false);
         }
 
-        // 4e. AchievementManager: declare Radical.Trophy::Unlock(int) + guarded helper, route SetAchievement to it.
+        // 4e. AchievementManager + TitleMenu: route SteamUserStats.SetAchievement to RubCompat.RubTrophies.Unlock
+        // (bypassing the stubbed SteamManager.Initialized guard), hook RegisterAllAchievements for save-load catch-up,
+        // and gate TitleMenu.ReissueSteamAchievementsAcrossAllSaves on RubCompat.RubTrophies.Available().
         TypeDefinition am = module.GetType("AchievementManager");
         if (am == null) { errors.Add("platform: AchievementManager not found"); return count; }
-        MethodDefinition trophyHelper = EnsureTrophyBridge(module, am, log);
+        TypeDefinition achDataType = module.GetType("AchievementData");
+        if (achDataType == null) { errors.Add("platform: AchievementData not found"); return count; }
+
+        TypeReference rubTrophies = FindOrMakeCompatType(module, "RubTrophies");
+        var trophyUnlock = new MethodReference("Unlock", module.TypeSystem.Boolean, rubTrophies) { HasThis = false };
+        trophyUnlock.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        var trophyAvailable = new MethodReference("Available", module.TypeSystem.Boolean, rubTrophies) { HasThis = false };
+        var trophySync = new MethodReference("SyncAchievement", module.TypeSystem.Void, rubTrophies) { HasThis = false };
+        trophySync.Parameters.Add(new ParameterDefinition(achDataType));
+
+        int unlockGuardPatched = 0;
+        int setAchievementPatched = 0;
+        int registerSyncPatched = 0;
         foreach (MethodDefinition m in am.Methods.Where(m => m.HasBody))
         {
             if (m.Name == "TestSteamAchievement" || m.Name == "TestReset")
@@ -578,18 +592,54 @@ static class Platform
                 foreach (Instruction ins in m.Body.Instructions.ToArray())
                 {
                     var callee = ins.Operand as MethodReference;
-                    if (callee == null || !NamesAssembly(callee, Steam)) continue;
-                    if (callee.Name == "SetAchievement")
+                    if (callee == null) continue;
+                    if (callee.DeclaringType != null && callee.DeclaringType.Name == "SteamManager" && callee.Name == "get_Initialized")
                     {
+                        // Gate on RubTrophies.Available() instead of SteamManager.Initialized so Vita trophies
+                        // (and PC runs with RADICAL_TROPHIES_TEST=1) fire while normal PC runs stay untouched.
                         ins.OpCode = OpCodes.Call;
-                        ins.Operand = trophyHelper;
-                        log.Add("PLATFORM trophy route " + m.FullName + ": SteamUserStats.SetAchievement -> " + trophyHelper.Name);
+                        ins.Operand = trophyAvailable;
+                        log.Add("PLATFORM trophy gate " + m.FullName + ": SteamManager.get_Initialized -> RubTrophies.Available");
+                        unlockGuardPatched++;
                         count++;
                     }
-                    else
+                    else if (NamesAssembly(callee, Steam))
                     {
-                        ReplaceCallWithDefault(m.Body, ins, callee, module);
-                        log.Add("PLATFORM default " + m.FullName + ": " + callee.FullName);
+                        if (callee.Name == "SetAchievement")
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = trophyUnlock;
+                            log.Add("PLATFORM trophy route " + m.FullName + ": SteamUserStats.SetAchievement -> RubTrophies.Unlock");
+                            setAchievementPatched++;
+                            count++;
+                        }
+                        else
+                        {
+                            ReplaceCallWithDefault(m.Body, ins, callee, module);
+                            log.Add("PLATFORM default " + m.FullName + ": " + callee.FullName);
+                            count++;
+                        }
+                    }
+                }
+            }
+            else if (m.Name == "RegisterAllAchievements")
+            {
+                count += ReplaceCallsInMethod(m, Steam, module, log, false);
+                ExpandShortBranches(m.Body);
+                ILProcessor il = m.Body.GetILProcessor();
+                foreach (Instruction ins in m.Body.Instructions.ToArray())
+                {
+                    var callee = ins.Operand as MethodReference;
+                    if (callee != null && callee.Name == "RegisterAchievement" &&
+                        callee.DeclaringType != null && callee.DeclaringType.Name == "AchievementManager")
+                    {
+                        // Stack before `call RegisterAchievement(data)` is [this, data].
+                        // Duplicate `data` and call RubTrophies.SyncAchievement(data) right before registering.
+                        il.InsertBefore(ins, il.Create(OpCodes.Dup));
+                        il.InsertBefore(ins, il.Create(OpCodes.Call, trophySync));
+                        m.Body.MaxStackSize = Math.Max(m.Body.MaxStackSize, 4);
+                        log.Add("PLATFORM trophy sync " + m.FullName + " -> RubTrophies.SyncAchievement");
+                        registerSyncPatched++;
                         count++;
                     }
                 }
@@ -598,6 +648,43 @@ static class Platform
             {
                 count += ReplaceCallsInMethod(m, Steam, module, log, false);
             }
+        }
+        if (unlockGuardPatched != 1)
+            errors.Add("platform: expected 1 SteamManager.get_Initialized guard in AchievementManager.UnlockAchievement, patched " + unlockGuardPatched);
+        if (setAchievementPatched != 1)
+            errors.Add("platform: expected 1 SteamUserStats.SetAchievement call in AchievementManager.UnlockAchievement, patched " + setAchievementPatched);
+        if (registerSyncPatched != 1)
+            errors.Add("platform: expected 1 RegisterAchievement call in AchievementManager.RegisterAllAchievements, patched " + registerSyncPatched);
+
+        // 4e2. TitleMenu.ReissueSteamAchievementsAcrossAllSaves: gate on RubTrophies.Available() instead of
+        // SteamManager.Initialized so existing saves catch up missed Vita trophies on boot without adding
+        // disk I/O to PC runs where trophies are inactive.
+        TypeDefinition tm = module.GetType("TitleMenu");
+        MethodDefinition reissue = tm == null ? null : tm.Methods.FirstOrDefault(
+            m => m.Name == "ReissueSteamAchievementsAcrossAllSaves" && m.HasBody);
+        if (reissue == null)
+        {
+            errors.Add("platform: TitleMenu.ReissueSteamAchievementsAcrossAllSaves not found");
+        }
+        else
+        {
+            int reissuePatched = 0;
+            ExpandShortBranches(reissue.Body);
+            foreach (Instruction ins in reissue.Body.Instructions.ToArray())
+            {
+                var callee = ins.Operand as MethodReference;
+                if (callee != null && callee.DeclaringType != null &&
+                    callee.DeclaringType.Name == "SteamManager" && callee.Name == "get_Initialized")
+                {
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = trophyAvailable;
+                    log.Add("PLATFORM trophy reissue " + reissue.FullName + ": SteamManager.get_Initialized -> RubTrophies.Available");
+                    reissuePatched++;
+                    count++;
+                }
+            }
+            if (reissuePatched != 1)
+                errors.Add("platform: expected 1 SteamManager.get_Initialized call in TitleMenu.ReissueSteamAchievementsAcrossAllSaves, patched " + reissuePatched);
         }
 
         // 4f. LeaderboardManager: stub Steam methods, strip CallResult<T> ctor stores, remove Steam fields/methods.
@@ -642,82 +729,6 @@ static class Platform
         }
 
         return count;
-    }
-
-    // Declares Radical.Trophy.Unlock(int) (InternalCall) and a guarded AchievementManager.UnlockVitaTrophy(string)
-    // hook (returns false when unmapped or on PC hosts without SceNpTrophy).
-    static MethodDefinition EnsureTrophyBridge(ModuleDefinition module, TypeDefinition achievementManager, List<string> log)
-    {
-        TypeReference intT = module.TypeSystem.Int32;
-        TypeReference boolT = module.TypeSystem.Boolean;
-        TypeReference strT = module.TypeSystem.String;
-
-        TypeDefinition trophyType = module.GetType("Radical.Trophy");
-        MethodDefinition trophyUnlock = null;
-        if (trophyType == null)
-        {
-            trophyType = new TypeDefinition("Radical", "Trophy",
-                TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
-                module.TypeSystem.Object);
-            trophyUnlock = new MethodDefinition("Unlock",
-                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, boolT);
-            trophyUnlock.Parameters.Add(new ParameterDefinition("trophyId", ParameterAttributes.None, intT));
-            trophyUnlock.ImplAttributes = MethodImplAttributes.InternalCall | MethodImplAttributes.Managed;
-            trophyType.Methods.Add(trophyUnlock);
-            module.Types.Add(trophyType);
-            log.Add("PLATFORM added Radical.Trophy::Unlock(int32) icall");
-        }
-        else
-        {
-            trophyUnlock = trophyType.Methods.First(m => m.Name == "Unlock");
-        }
-
-        // static bool AchievementManager.UnlockVitaTrophy(string steamId)
-        // Currently resolves numeric trophy IDs if provided and safely catches MissingMethodException on PC;
-        // M4 will populate the 33-entry SteamID -> Vita trophyId table alongside TROPHY.TRP.
-        var helper = new MethodDefinition("UnlockVitaTrophy",
-            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig, boolT);
-        helper.Parameters.Add(new ParameterDefinition("steamId", ParameterAttributes.None, strT));
-        helper.Body.InitLocals = true;
-        var vId = new VariableDefinition(intT);
-        var vResult = new VariableDefinition(boolT);
-        helper.Body.Variables.Add(vId);
-        helper.Body.Variables.Add(vResult);
-
-        var tryParse = new MethodReference("TryParse", boolT, intT) { HasThis = false };
-        tryParse.Parameters.Add(new ParameterDefinition(strT));
-        tryParse.Parameters.Add(new ParameterDefinition(new ByReferenceType(intT)));
-
-        ILProcessor il = helper.Body.GetILProcessor();
-        Instruction done = il.Create(OpCodes.Ldloc, vResult);
-        Instruction exit = il.Create(OpCodes.Leave, done);
-        Instruction handler = il.Create(OpCodes.Pop);
-        Instruction tryStart = il.Create(OpCodes.Ldarg_0);
-
-        il.Append(tryStart);
-        il.Emit(OpCodes.Ldloca, vId);
-        il.Emit(OpCodes.Call, tryParse);
-        il.Emit(OpCodes.Brfalse, exit);
-        il.Emit(OpCodes.Ldloc, vId);
-        il.Emit(OpCodes.Call, trophyUnlock);
-        il.Emit(OpCodes.Stloc, vResult);
-        il.Append(exit);
-        il.Append(handler);
-        il.Emit(OpCodes.Leave, done);
-        il.Append(done);
-        il.Emit(OpCodes.Ret);
-
-        helper.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
-        {
-            TryStart = tryStart,
-            TryEnd = handler,
-            HandlerStart = handler,
-            HandlerEnd = done,
-            CatchType = module.TypeSystem.Object,
-        });
-
-        achievementManager.Methods.Add(helper);
-        return helper;
     }
 
     // ---------------------------------------------------------------- 5. Unity.Postprocessing.Runtime (PPv2)

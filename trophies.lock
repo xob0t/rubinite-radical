@@ -1,0 +1,44 @@
+# Locked PS Vita trophy schema for Rubinite (RUBI00001_00, Steam app 1845250).
+# ID 0 is reserved for the Platinum trophy (Rubinite Platinum).
+# Format: <vita_trophy_id>\t<steam_api_name>\t<grade:G|S|B>\t<hidden:yes|no>
+# Grades (4G/11S/23B = 1,035 pts, Sony "large" policy) and hidden flags are pinned so cached
+# online builds and offline fallback builds produce byte-identical TROPCONF.SFM.
+# Never renumber existing entries — PS Vita trophy databases key progress by numeric ID.
+1	Achievement_01	B	no
+2	Achievement_02	B	no
+3	Achievement_03	B	no
+4	Achievement_04	B	no
+5	Achievement_05	B	no
+6	Achievement_06	B	no
+7	Achievement_07	B	no
+8	Achievement_08	B	no
+9	Achievement_09	B	yes
+10	Achievement_10	S	yes
+11	Achievement_11	B	no
+12	Achievement_12	B	yes
+13	Achievement_13	S	yes
+14	Achievement_14	S	no
+15	Achievement_15	G	no
+16	Achievement_16	S	no
+17	Achievement_17	B	no
+18	Achievement_18	G	yes
+19	Achievement_19	B	yes
+20	Achievement_20	B	yes
+21	Achievement_21	B	yes
+22	Achievement_22	B	yes
+23	Achievement_23	S	yes
+24	Achievement_24	S	yes
+25	Achievement_25	S	yes
+26	Achievement_26	S	yes
+27	Achievement_27	S	yes
+28	Achievement_28	G	yes
+29	Achievement_29	B	no
+30	Achievement_31	B	no
+31	Achievement_32	B	no
+32	Achievement_33	B	no
+33	Achievement_34	B	no
+34	Achievement_35	G	yes
+35	Achievement_36	B	yes
+36	Achievement_37	B	yes
+37	Achievement_38	S	no
+38	Achievement_39	S	yes

@@ -21,7 +21,7 @@ Nothing is deployed yet: no Pages site, no release asset.
 | Audio | Unity audio | FMOD banks + the port's events table | `tools/fmod/fmod_rules.py` (pure Python) makes `events.json` from the player's banks |
 | First-use list | none | `recovered/first-use.txt` | In the base, encrypted |
 | LiveArea | Steam art + in-game bubble | Steam's store images, pinned by SHA-256 (`recovered/livearea.json`) | The site's own copies (`web/base/store/`), downloaded and checked against the pins when the site is staged (below); composed by `tools/rubinite_livearea.py`. The page never asks Steam |
-| Trophies | 33, `TROPHY.TRP` | none yet | none |
+| Trophies | 33, `TROPHY.TRP` | 39 (`RUBI00001_00`, 1P + 38 Steam achievements) | `stage_web.py` stages `trophies.json` + same-origin `trophy_icons.zip` into `web/base/`; `web/builder.py` packs `sce_sys/trophy/RUBI00001_00/TROPHY.TRP` via `tools/rubinite_trophies.py` and Radical's `trp.py` ([docs/trophies.md](trophies.md)) |
 
 ### The data goes inside the VPK
 
@@ -151,7 +151,7 @@ decrypts in the browser, and nothing is uploaded.
 | `base/typetrees/6000.3.23f1.bin` | Unity's layouts | plain | Field layouts of Unity's engine classes for that Unity version (Radical's `gen_schema.py` from UnityPy's type-tree package): the same for every game on that version, nothing of this game |
 | `base/param.sfo`, `radical-game.txt`, `version.txt` | ours | plain | Title, title ID, paths and options from the game pack |
 | `base/store/*` | ours to serve | plain | Steam's four store images the LiveArea art is cut from (decided with the user: ours to serve, "The store images are the site's" above) |
-| `base/game-pack.json`, `livearea.json` | ours | plain | This repo's game pack and LiveArea config. The page needs the pins (SHA-256s of whole files) to check the install before it has a key |
+| `base/game-pack.json`, `livearea.json`, `trophies.json`, `trophy_icons.zip` | ours / public Steam metadata | plain | This repo's game pack and LiveArea config, plus staged Steam achievement metadata and icons so the browser builds `TROPHY.TRP` without asking Steam |
 | `base/base-manifest.json` | ours | plain | Each base file's path, size and SHA-256 (of the plaintext, and of what is served), the provenance chain, and the encryption section (the key files' paths and a key check) |
 | `web/*.js`, `web/index.html`, `web/style.css` | ours | plain | The page, and Radical's `zip_stream.js`, `worker_helpers.js`, `base_crypto.js` |
 | `web/py/*.py`, `readable_allowlist.json` | ours | plain | This repo's and Radical's build code, as in the repos (they name some of the game's classes and textures where a rule needs one) |
@@ -304,4 +304,3 @@ reach the tutorial windows, whose stills the browser VPK lacks ("Not yet").
   `stage_web.py --bundle`); this port has no release or deploy yet. Whatever it becomes, the step that assembles the
   Pages site runs `stage_web.py`'s store-image check (or stages the store images with it), so a changed image fails
   the deploy.
-- **Trophies**: none for Rubinite yet.

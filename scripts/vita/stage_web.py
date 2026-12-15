@@ -58,6 +58,7 @@ import locate  # noqa: E402
 
 sys.path.insert(0, str(REPO / "tools"))
 import rubinite_livearea  # noqa: E402
+import rubinite_trophies  # noqa: E402
 
 DEFAULT_OUT = REPO / "work" / "web-site"
 SCHEMAS = ("6000.3.23f1",)
@@ -77,11 +78,13 @@ PORT_PY = {
     "skin_rules.py": "tools/spriteskin/skin_rules.py",
     "video_rules.py": "tools/video/video_rules.py",
     "rubinite_livearea.py": "tools/rubinite_livearea.py",
+    "rubinite_trophies.py": "tools/rubinite_trophies.py",
 }
 # Radical's (the checkout locate finds): site name -> Radical's file.
 RADICAL_PY = {
     "subst.py": "tools/texture-subst/subst.py",
     "livearea.py": "tools/web-builder/livearea.py",
+    "trp.py": "tools/web-builder/trp.py",
 }
 RADICAL_JS = ("zip_stream.js", "worker_helpers.js", "base_crypto.js")
 STORE_DIR = "store"  # web/base/store/<source name>: Steam's store images, checked against recovered/livearea.json
@@ -328,6 +331,28 @@ def encrypt_base(base, manifest, game, build_name, base_crypto):
     return paths
 
 
+def trophy_assets(out_dir, *, cache_dir=None, offline=False, log=print, opener=None):
+    """Exports same-origin `trophies.json` and `trophy_icons.zip` for `web/base/`.
+
+    Offline-tolerant: if Steam cannot be reached (or `offline=True`) and no cached Steam metadata exists,
+    falls back cleanly to `trophies.lock` placeholder metadata and an empty `trophy_icons.zip`.
+    """
+    dst = Path(out_dir)
+    dst.mkdir(parents=True, exist_ok=True)
+    meta_path = dst / "trophies.json"
+    zip_path = dst / "trophy_icons.zip"
+    cache = Path(cache_dir) if cache_dir is not None else rubinite_trophies.DEFAULT_CACHE_DIR
+    rubinite_trophies.export_meta(
+        meta_path,
+        icons_zip_path=zip_path,
+        cache_dir=cache,
+        offline=offline,
+        log=log,
+        opener=opener,
+    )
+    return meta_path.read_bytes(), zip_path.read_bytes()
+
+
 def stage_site(a):
     radical = locate.radical(needs=("pipeline", "vita_target", "texture_subst", "web_builder"), exe=False)
     sys.path.insert(0, str(radical / "tools" / "web-builder"))
@@ -359,6 +384,11 @@ def stage_site(a):
     art = store_images(REPO / "recovered" / "livearea.json", from_dir=a.store_images, cache_dir=stage_tmp / "store")
     print(f"store images: {len(art)} checked against recovered/livearea.json "
           f"({'from ' + str(a.store_images) if a.store_images else 'downloaded from Steam'})", flush=True)
+    trophies_json, trophy_icons_zip = trophy_assets(
+        stage_tmp / "trophies",
+        cache_dir=a.trophies_cache,
+        offline=a.offline_trophies,
+    )
     tmp_videos = stage_tmp / "video"
     videos = videos_table_without_stills(game, tmp_videos)
     plan = make_plan(staged, game, pack_dir, build_name, subst, videos)
@@ -397,6 +427,8 @@ def stage_site(a):
         record("first-use.txt", (REPO / "recovered" / "first-use.txt").read_bytes())
         record("livearea.json", (REPO / "recovered" / "livearea.json").read_bytes())
         record("game-pack.json", (REPO / "recovered" / "game-pack.json").read_bytes())
+        record("trophies.json", trophies_json)
+        record("trophy_icons.zip", trophy_icons_zip)
         for name, data in sorted(art.items()):
             record(f"{STORE_DIR}/{name}", data)
         manifest["web"] = {"version": version, "python": versions, "stale_radical": bool(a.allow_stale_radical)}
@@ -455,6 +487,10 @@ def main(argv=None):
     ap.add_argument("--store-images", metavar="FOLDER",
                     help="Steam's store images from this folder (by source or remote name) instead of Steam's CDN; "
                          "checked against recovered/livearea.json all the same")
+    ap.add_argument("--trophies-cache", metavar="FOLDER",
+                    help="Steam achievement cache directory for trophies.json / trophy_icons.zip (default work/trophies/cache)")
+    ap.add_argument("--offline-trophies", action="store_true",
+                    help="stage trophies without contacting Steam (reuses cache if present, else placeholders)")
     ap.add_argument("--serve", type=int, metavar="PORT")
     a = ap.parse_args(argv)
     site = stage_site(a)
