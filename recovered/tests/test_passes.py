@@ -280,6 +280,15 @@ static class PassTestDriver
             var fr = ins[0].Operand as FieldReference;
             if (ins[0].OpCode != OpCodes.Ldsfld || fr == null || fr.Name != "s_HasHidden" || ins[1].OpCode != OpCodes.Brfalse)
                 throw new Exception("GetCharacterFromFontAsset must start with ldsfld s_HasHidden + brfalse fast-path guard");
+            MethodDefinition searchList = check.GetType("TMPro.TMP_FontUtilities").Methods
+                .Single(m => m.Name == "SearchForCharacter" && m.Parameters.Count == 3 &&
+                             m.Parameters[0].ParameterType.FullName.StartsWith("System.Collections.Generic.List`1", StringComparison.Ordinal));
+            bool clearsSearched = searchList.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldsfld && i.Operand is FieldReference &&
+                                                                        ((FieldReference)i.Operand).Name == "k_searchedFontAssets") &&
+                                  searchList.Body.Instructions.Any(i => i.OpCode == OpCodes.Callvirt && i.Operand is MethodReference &&
+                                                                        ((MethodReference)i.Operand).Name == "Clear");
+            if (!clearsSearched)
+                throw new Exception("SearchForCharacter(List,3) retry must clear k_searchedFontAssets before branching back");
         }
 
         // 4. Cinemachine: RubiniteFixes (StripCinemachineOptional: remove Unity.Postprocessing.Runtime + Unity.2D.PixelPerfect)

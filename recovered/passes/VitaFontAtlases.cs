@@ -77,7 +77,7 @@ static class VitaFontAtlases
             m.Parameters[0].ParameterType.FullName == "System.UInt32") : null;
         if (getChar == null || !getChar.HasBody)
             errors.Add("VitaFontAtlases: TMP_FontAssetUtilities.GetCharacterFromFontAsset(6) not found");
-        else if (PatchLookupMethod(getChar, hasHiddenField, ensureUnicode, restoreUnicode, 0, 2, -1, false, log))
+        else if (PatchLookupMethod(getChar, hasHiddenField, ensureUnicode, restoreUnicode, 0, 2, -1, false, null, null, log))
             sites++;
 
         MethodDefinition getChars = fau != null ? fau.Methods.FirstOrDefault(m =>
@@ -85,7 +85,7 @@ static class VitaFontAtlases
             m.Parameters[0].ParameterType.FullName == "System.UInt32") : null;
         if (getChars == null || !getChars.HasBody)
             errors.Add("VitaFontAtlases: TMP_FontAssetUtilities.GetCharacterFromFontAssets(7) not found");
-        else if (PatchLookupMethod(getChars, hasHiddenField, ensureUnicode, restoreUnicode, 0, -1, 2, false, log))
+        else if (PatchLookupMethod(getChars, hasHiddenField, ensureUnicode, restoreUnicode, 0, -1, 2, false, null, null, log))
             sites++;
 
         TypeDefinition fa = module.GetType("TMPro.TMP_FontAsset");
@@ -94,7 +94,7 @@ static class VitaFontAtlases
             m.Parameters[0].ParameterType.FullName == "System.Char") : null;
         if (hasChar == null || !hasChar.HasBody)
             errors.Add("VitaFontAtlases: TMP_FontAsset.HasCharacter(3) not found");
-        else if (PatchLookupMethod(hasChar, hasHiddenField, ensureUnicode, restoreUnicode, 1, 2, -1, true, log))
+        else if (PatchLookupMethod(hasChar, hasHiddenField, ensureUnicode, restoreUnicode, 1, 2, -1, true, null, null, log))
             sites++;
 
         MethodDefinition hasChars = fa != null ? fa.Methods.FirstOrDefault(m =>
@@ -103,7 +103,7 @@ static class VitaFontAtlases
             m.Parameters[1].ParameterType.FullName == "System.UInt32[]&") : null;
         if (hasChars == null || !hasChars.HasBody)
             errors.Add("VitaFontAtlases: TMP_FontAsset.HasCharacters(4) not found");
-        else if (PatchLookupMethod(hasChars, hasHiddenField, ensureString, restoreString, 1, 3, -1, true, log))
+        else if (PatchLookupMethod(hasChars, hasHiddenField, ensureString, restoreString, 1, 3, -1, true, null, null, log))
             sites++;
 
         TypeDefinition fu = module.GetType("TMPro.TMP_FontUtilities");
@@ -112,15 +112,23 @@ static class VitaFontAtlases
             m.Parameters[0].ParameterType.FullName == "TMPro.TMP_FontAsset") : null;
         if (searchSingle == null || !searchSingle.HasBody)
             errors.Add("VitaFontAtlases: TMP_FontUtilities.SearchForCharacter(TMP_FontAsset,3) not found");
-        else if (PatchLookupMethod(searchSingle, hasHiddenField, ensureUnicode, restoreUnicode, 1, -1, -1, false, log))
+        else if (PatchLookupMethod(searchSingle, hasHiddenField, ensureUnicode, restoreUnicode, 1, -1, -1, false, null, null, log))
             sites++;
 
+        FieldDefinition searchedField = fu != null ? fu.Fields.FirstOrDefault(f => f.Name == "k_searchedFontAssets") : null;
+        MethodReference searchedClear = (searchedField != null && searchSingle != null && searchSingle.HasBody)
+            ? searchSingle.Body.Instructions.Select(i => i.Operand as MethodReference)
+                .FirstOrDefault(mr => mr != null && mr.Name == "Clear" && mr.DeclaringType != null &&
+                                      mr.DeclaringType.FullName == searchedField.FieldType.FullName)
+            : null;
         MethodDefinition searchList = fu != null ? fu.Methods.FirstOrDefault(m =>
             m.Name == "SearchForCharacter" && m.Parameters.Count == 3 &&
             m.Parameters[0].ParameterType.FullName.StartsWith("System.Collections.Generic.List`1", StringComparison.Ordinal)) : null;
         if (searchList == null || !searchList.HasBody)
             errors.Add("VitaFontAtlases: TMP_FontUtilities.SearchForCharacter(List,3) not found");
-        else if (PatchLookupMethod(searchList, hasHiddenField, ensureUnicode, restoreUnicode, 1, -1, 0, false, log))
+        else if (searchedField == null || searchedClear == null)
+            errors.Add("VitaFontAtlases: TMP_FontUtilities.k_searchedFontAssets or List<int>.Clear() not found");
+        else if (PatchLookupMethod(searchList, hasHiddenField, ensureUnicode, restoreUnicode, 1, -1, 0, false, searchedField, searchedClear, log))
             sites++;
 
         return sites;
@@ -171,10 +179,12 @@ static class VitaFontAtlases
     // Rewrites a TMP lookup method with:
     // 1) Entry fast-path guard: if (s_HasHidden [&& flagArg]) EnsureFallbackFor*(keyArg);
     // 2) Miss retry at each Ret: if (retVal == null/false && s_HasHidden [&& flagArg] [&& nonNullArg != null] &&
-    //    RestoreIfHiddenHas*(keyArg)) retry from origFirst (bounded to at most one retry since RestoreFallbacks clears s_HasHidden).
+    //    RestoreIfHiddenHas*(keyArg)) [if (clearListField != null) clearListField.Clear();] retry from origFirst
+    //    (bounded to at most one retry since RestoreFallbacks clears s_HasHidden).
     static bool PatchLookupMethod(MethodDefinition method, FieldReference hasHiddenField, MethodReference ensureMethod,
                                   MethodReference restoreMethod, int keyArgIndex, int flagArgIndex, int nonNullArgIndex,
-                                  bool returnsBool, List<string> log)
+                                  bool returnsBool, FieldReference clearListField, MethodReference clearListMethod,
+                                  List<string> log)
     {
         if (AlreadyCalls(method, ensureMethod.Name)) return false;
         ExpandShortBranches(method.Body);
@@ -220,6 +230,13 @@ static class VitaFontAtlases
             tail.Add(il.Create(OpCodes.Call, restoreMethod));
             tail.Add(il.Create(OpCodes.Brfalse, realRet));
             tail.Add(il.Create(OpCodes.Pop));
+            if (clearListField != null && clearListMethod != null)
+            {
+                tail.Add(il.Create(OpCodes.Ldsfld, clearListField));
+                tail.Add(il.Create(OpCodes.Brfalse, origFirst));
+                tail.Add(il.Create(OpCodes.Ldsfld, clearListField));
+                tail.Add(il.Create(OpCodes.Callvirt, clearListMethod));
+            }
             tail.Add(il.Create(OpCodes.Br, origFirst));
             tail.Add(realRet);
             Instruction cur = ret;

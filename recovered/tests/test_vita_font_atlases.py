@@ -269,7 +269,53 @@ static class Driver
         cubic.fallbackFontAssetTable.Remove(addedRuntime);
         cubic.fallbackFontAssetTable.Add(dyn);
 
-        // Regression 3: Full-graph ServedScripts cache invalidation on fallback mutation and cycle safety.
+        // Regression 2b: Neighbor-preserving restoration when earlier entries are removed and new ones appended.
+        // Case 1: [A, H1, B, H2, C] -> hide H1, H2 -> remove A, append D -> must restore [H1, B, H2, C, D].
+        var fA = Font("NeighborA", new uint[] { 0x0026, 0x0026 }); // unique common char '&' so not prunable
+        var fB = Font("NeighborB", new uint[] { 0x0040, 0x0040 }); // unique common char '@' so not prunable
+        var fC = Font("NeighborC", new uint[] { 0x005E, 0x005E }); // unique common char '^' so not prunable
+        var fD = Font("NeighborD", new uint[] { 0x007E, 0x007E }); // appended runtime entry
+        var fH1 = Font("NeighborH1", new uint[] { 0xAC50, 0xAC50 }); // Hangul-only -> hidden in en
+        var fH2 = Font("NeighborH2", new uint[] { 0xAC51, 0xAC51 }); // Hangul-only -> hidden in en
+        var fHost1 = Font("NeighborHost1", new uint[] { 0x0030, 0x0030 });
+        fHost1.fallbackFontAssetTable.Add(fA);
+        fHost1.fallbackFontAssetTable.Add(fH1);
+        fHost1.fallbackFontAssetTable.Add(fB);
+        fHost1.fallbackFontAssetTable.Add(fH2);
+        fHost1.fallbackFontAssetTable.Add(fC);
+        var hostText1 = new TMPro.TMP_Text(); hostText1.font = fHost1; UnityEngine.Resources.All.Add(hostText1);
+        // Case 2: [A, H1, H2] -> hide H1, H2 -> append D -> must restore [A, H1, H2, D].
+        var fHost2 = Font("NeighborHost2", new uint[] { 0x0031, 0x0031 });
+        fHost2.fallbackFontAssetTable.Add(fA);
+        fHost2.fallbackFontAssetTable.Add(fH1);
+        fHost2.fallbackFontAssetTable.Add(fH2);
+        var hostText2 = new TMPro.TMP_Text(); hostText2.font = fHost2; UnityEngine.Resources.All.Add(hostText2);
+
+        UnityEngine.SceneManagement.SceneManager.Fire("GhostLevel");
+        Check(fHost1.fallbackFontAssetTable.Count == 3 && fHost1.fallbackFontAssetTable[0] == fA &&
+              fHost1.fallbackFontAssetTable[1] == fB && fHost1.fallbackFontAssetTable[2] == fC,
+              "GhostLevel: Host1 hid H1 and H2");
+        Check(fHost2.fallbackFontAssetTable.Count == 1 && fHost2.fallbackFontAssetTable[0] == fA,
+              "GhostLevel: Host2 hid H1 and H2");
+        fHost1.fallbackFontAssetTable.Remove(fA);
+        fHost1.fallbackFontAssetTable.Add(fD);
+        fHost2.fallbackFontAssetTable.Add(fD);
+        UnityEngine.Canvas.FirePre();
+        Check(fHost1.fallbackFontAssetTable.Count == 5 &&
+              fHost1.fallbackFontAssetTable[0] == fH1 &&
+              fHost1.fallbackFontAssetTable[1] == fB &&
+              fHost1.fallbackFontAssetTable[2] == fH2 &&
+              fHost1.fallbackFontAssetTable[3] == fC &&
+              fHost1.fallbackFontAssetTable[4] == fD,
+              "Neighbor-preserving restore: [A,H1,B,H2,C] - A + D => [H1,B,H2,C,D]");
+        Check(fHost2.fallbackFontAssetTable.Count == 4 &&
+              fHost2.fallbackFontAssetTable[0] == fA &&
+              fHost2.fallbackFontAssetTable[1] == fH1 &&
+              fHost2.fallbackFontAssetTable[2] == fH2 &&
+              fHost2.fallbackFontAssetTable[3] == fD,
+              "Neighbor-preserving restore: [A,H1,H2] + D => [A,H1,H2,D]");
+
+        // Regression 3: Full-graph ServedScripts cache invalidation (fallback mutation + same-count char replacement) and cycle safety.
         var cycA = Font("CycA", new uint[] { 0xAC10, 0xAC15 });
         var cycB = Font("CycB", new uint[] { 0xAC15, 0xAC20 });
         cycA.fallbackFontAssetTable.Add(cycB);
@@ -284,6 +330,12 @@ static class Driver
         var s2 = RubCompat.VitaFontAtlases.ServedScripts(new TMPro.TMP_FontAsset[] { cycA });
         Check(s2.ContainsKey(extraC.GetInstanceID()) && (s2[extraC.GetInstanceID()] & 16) != 0,
               "ServedScripts cache invalidates when fallbackFontAssetTable mutates");
+        // Same-count character replacement in extraC (Latin -> Hangul, count stays 2) must invalidate CharsOf & ServedScripts!
+        extraC.characterTable[0] = new TMPro.TMP_Character(0xAC80u);
+        extraC.characterTable[1] = new TMPro.TMP_Character(0xAC81u);
+        var s3 = RubCompat.VitaFontAtlases.ServedScripts(new TMPro.TMP_FontAsset[] { cycA });
+        Check(s3.ContainsKey(extraC.GetInstanceID()) && s3[extraC.GetInstanceID()] == RubCompat.VitaFontAtlases.Hangul,
+              "Same-count character replacement invalidates CharsOf and ServedScripts cache");
         // Run full scene hide/restore with cycle present to verify SubtreeAllPrunable terminates cleanly on cycles.
         UnityEngine.SceneManagement.SceneManager.Fire("DarkRubyLevel");
         UnityEngine.Canvas.FirePre();
