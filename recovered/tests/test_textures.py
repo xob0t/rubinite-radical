@@ -260,18 +260,26 @@ class Rules(unittest.TestCase):
         self.assertIn("bytes", p8_cache)
         self.assertEqual(len(p8_cache["bytes"]), subst.level_bytes(subst.P8_ABGR, 150, 100))
 
-        # POT texture where both p8-quant and DXT1 exceed 42 dB but p8-quant doesn't beat DXT1 by >= 3 dB stays DXT1.
-        grad = np.zeros((128, 128, 4), np.uint8)
-        grad[..., 0] = np.arange(128, dtype=np.uint8)[None, :] * 2
-        grad[..., 1] = np.arange(128, dtype=np.uint8)[:, None] * 2
-        grad[..., 2] = 128
-        grad[..., 3] = 255
+        # POT texture where BOTH p8-quant and DXT1 exceed 42 dB, but p8-quant does NOT beat DXT1 by >= 3 dB -> stays DXT1.
+        # 128x128 5:6:5-aligned 1D-per-block gradient: 17 R columns x 64 G steps = 1088 > 1024 colors on the left 68 px
+        # and a solid 5:6:5 color on the right 60 px, so each 4x4 block is a 5:6:5-exact 1D ramp (DXT1 is inf dB) while
+        # p8-quant exceeds the 42 dB floor (~44 dB) and is rejected specifically by the +3 dB gain threshold.
+        gy, gx = np.mgrid[0:128, 0:128]
+        r5 = np.where(gx < 68, gx // 4, 0)
+        g6 = np.where(gx < 68, gy // 2, 32)
+        grad = np.stack([
+            ((r5 << 3) | (r5 >> 2)).astype(np.uint8),
+            ((g6 << 2) | (g6 >> 4)).astype(np.uint8),
+            np.full((128, 128), 132, np.uint8),
+            np.full((128, 128), 255, np.uint8),
+        ], axis=-1)
         self.assertGreater(rules.unique_colors(grad), 1024)
         p8_grad = {}
         fmt_g, gw, gh, _, _ = rules.decide("SmoothGradPOT", 128, 128, 4, 1, rules.POINT, source=grad, p8_cache=p8_grad)
         self.assertEqual((fmt_g, gw, gh), ("DXT1", 128, 128))
-        if "psnr_dxt" in p8_grad:
-            self.assertLess(p8_grad["psnr_p8"] - p8_grad["psnr_dxt"], rules.P8_QUANT_MIN_GAIN_DB)
+        self.assertGreaterEqual(p8_grad["psnr_p8"], rules.P8_QUANT_MIN_PSNR)
+        self.assertIn("psnr_dxt", p8_grad)
+        self.assertLess(p8_grad["psnr_p8"] - p8_grad["psnr_dxt"], rules.P8_QUANT_MIN_GAIN_DB)
 
         # High-entropy photographic noise (> 1024 colors) fails the 42 dB p8-quant floor and stays on POT DXT1.
         rng = np.random.default_rng(42)
@@ -289,6 +297,62 @@ class Rules(unittest.TestCase):
         c60 = _many_colors(60, binary_zero=True)
         self.assertEqual(rules.decide("DragonBreath_Tongue", 1776, 2622, 4, 1, rules.POINT, source=c60),
                          ("DXT1A", 2048, 2048, 1, "pot"))
+
+    def test_psnr_rgba_chunked_matches_float64_reference(self):
+        rng = np.random.default_rng(99)
+        a = rng.integers(0, 256, (137, 53, 4), dtype=np.uint8)
+        b = a.copy()
+        # Inject non-zero RGB under alpha == 0 (must normalize to (0,0,0,0) in PSNR) and small perturbations elsewhere.
+        a[:20, :, 3] = 0
+        a[:20, :, :3] = 250
+        b[:20, :, 3] = 0
+        b[:20, :, :3] = 10
+        b[20:, :, :3] = np.clip(b[20:, :, :3].astype(np.int16) + rng.integers(-5, 6, (117, 53, 3)), 0, 255).astype(np.uint8)
+        # Full float64 reference
+        na, nb = a.copy(), b.copy()
+        na[na[..., 3] == 0] = 0
+        nb[nb[..., 3] == 0] = 0
+        ref_mse = float(np.mean((na.astype(np.float64) - nb.astype(np.float64)) ** 2))
+        ref_psnr = 10.0 * np.log10((255.0 ** 2) / ref_mse)
+        self.assertAlmostEqual(rules.psnr_rgba(a, b, chunk_rows=7), ref_psnr, places=12)
+        self.assertAlmostEqual(rules.psnr_rgba(a, b, chunk_rows=128), ref_psnr, places=12)
+        # Identical visible pixels (differing only in alpha == 0 RGB garbage) -> inf dB.
+        c = a.copy()
+        c[:20, :, :3] = 0
+        self.assertEqual(rules.psnr_rgba(a, c, chunk_rows=11), float("inf"))
+
+    def test_p8_quant_dxt_trial_compresses_unnormalized_rgba(self):
+        from unittest.mock import patch
+        # Construct a > 256-color partial-alpha texture (DXT5 fallback) with high p8-quant PSNR (> 50 dB, so the
+        # DXT trial definitely runs) where alpha==0 pixels carry non-zero RGB (255, 0, 255, 0). The DXT trial inside
+        # _eval_p8_quant_vs_dxt must pass original un-normalized RGBA to subst.encode (matching build_file fallback).
+        yy, xx = np.mgrid[0:64, 0:64]
+        img = np.stack([
+            ((xx // 8) * 32 + (xx % 4)).astype(np.uint8),
+            ((yy // 8) * 32 + (yy % 2)).astype(np.uint8),
+            np.full((64, 64), 120, np.uint8),
+            np.where(yy < 16, 0, np.where(yy < 32, 128, 255)).astype(np.uint8),
+        ], axis=-1)
+        img[:16, :, 0] = 255
+        img[:16, :, 1] = 0
+        img[:16, :, 2] = 255
+        self.assertGreater(rules.unique_colors(img), 256)
+        seen_transparent_rgb = []
+        real_encode = subst.encode
+
+        def spy_encode(rgba, fmt):
+            if fmt in (subst.DXT1, subst.DXT1A, subst.DXT5):
+                tmask = rgba[..., 3] == 0
+                if tmask.any():
+                    seen_transparent_rgb.append(int(rgba[tmask][..., :3].max()))
+            return real_encode(rgba, fmt)
+
+        p8_cache = {}
+        with patch.object(subst, "encode", side_effect=spy_encode):
+            rules._eval_p8_quant_vs_dxt(img, 64, 64, "DXT5", 64, 64, p8_cache=p8_cache)
+        self.assertGreaterEqual(p8_cache["psnr_p8"], rules.P8_QUANT_MIN_PSNR)
+        self.assertTrue(seen_transparent_rgb)
+        self.assertEqual(seen_transparent_rgb[0], 255)
 
     def test_decode_bc3_matches_pillow(self):
         from PIL import Image
@@ -376,17 +440,20 @@ class Rules(unittest.TestCase):
         tb = build_pack.texture_build
 
         class FakeObj:
-            def __init__(self, fname, pid, tname, data=None, raw=b""):
+            def __init__(self, fname, pid, tname, data=None, raw=b"", fail_tt=False):
                 self.assets_file = SimpleNamespace(name=fname)
                 self.path_id = pid
                 self.type = SimpleNamespace(name=tname)
                 self._data = data
                 self._raw = raw
+                self._fail_tt = fail_tt
 
             def read(self):
                 return self._data
 
             def read_typetree(self):
+                if self._fail_tt:
+                    raise RuntimeError("corrupt typetree")
                 return self._data
 
             def get_raw_data(self):
@@ -405,17 +472,28 @@ class Rules(unittest.TestCase):
                 rd["secondaryTextures"] = [{"texture": {"m_FileID": sec[0], "m_PathID": sec[1]}}]
             return FakeObj(fname, pid, "Sprite", {"m_RD": rd})
 
-        # File A holds 6 textures:
-        #   1: Sprite-exclusive Point non-readable (also referenced by Sprite in File B!) -> ELIGIBLE
+        def mk_image_mb(fname, pid, script_pid, mat_pid, spr_pid):
+            # MonoBehaviour header (32B) + m_Material (12B) + Color (16B) + raycastTarget (4B)
+            # + raycastPadding (16B) + maskable (4B) + ncalls=0 (4B) + m_Sprite (12B)
+            hdr = struct.pack("<iqiiqi", 0, 0, 1, 0, script_pid, 0)
+            body = (struct.pack("<iq", 0, mat_pid) + b"\0" * 40 + struct.pack("<i", 0) +
+                    struct.pack("<iq", 0, spr_pid))
+            return FakeObj(fname, pid, "MonoBehaviour", raw=hdr + body)
+
+        # File A holds 12 textures:
+        #   1: Sprite-exclusive Point non-readable with built-in Sprites-Default + null UI Image mat + cross-file Sprite -> ELIGIBLE
         #   2: Referenced by Sprite AND Material -> REJECTED
-        #   3: Referenced by Sprite AND MonoBehaviour raw bytes (e.g. RawImage / TMP_SpriteAsset) -> REJECTED
+        #   3: Referenced by Sprite AND MonoBehaviour raw bytes (RawImage / TMP_SpriteAsset) -> REJECTED
         #   4: Readable Point Sprite texture -> REJECTED
         #   5: Bilinear Sprite texture -> REJECTED
         #   6: Referenced by Sprite AND Sprite.secondaryTextures -> REJECTED
         #   7: Referenced by Sprite AND ResourceManager.m_Container -> REJECTED
-        mb_raw = struct.pack("<iqiiii", 0, 0, 1, 0, 0, 0) + b"\0" * 4 + struct.pack("<iq", 0, 3)
-        # MonoBehaviour header: go(12) + enabled(4) + script(12) + name_len(4)=0 -> fields at 32
-        mb_hdr = struct.pack("<iqi i q i", 0, 0, 1, 0, 0, 0)
+        #   8: Referenced by Sprite AND AnimationClip pptrCurveMapping -> REJECTED
+        #   9: Referenced by Sprite AND a consumer whose read_typetree() fails (fail-closed raw scan) -> REJECTED
+        #  10: Referenced by SpriteRenderer using custom UV-displacing shader (WaterReflection) -> REJECTED
+        #  11: Referenced by UI Image MonoBehaviour using custom shader (DoodleDraw) -> REJECTED
+        #  12: Referenced by a Sprite whose read_typetree() fails (fail-closed raw scan) -> REJECTED
+        mb_hdr = struct.pack("<iqiiqi", 0, 0, 1, 0, 0, 0)
         mb_raw = mb_hdr + struct.pack("<iq", 0, 3)
 
         file_a_objs = [
@@ -426,6 +504,11 @@ class Rules(unittest.TestCase):
             mk_tex("a.assets", 5, filt=1, readable=False),
             mk_tex("a.assets", 6, filt=0, readable=False),
             mk_tex("a.assets", 7, filt=0, readable=False),
+            mk_tex("a.assets", 8, filt=0, readable=False),
+            mk_tex("a.assets", 9, filt=0, readable=False),
+            mk_tex("a.assets", 10, filt=0, readable=False),
+            mk_tex("a.assets", 11, filt=0, readable=False),
+            mk_tex("a.assets", 12, filt=0, readable=False),
             mk_spr("a.assets", 101, 0, 1, 10, 10, 20, 20),
             mk_spr("a.assets", 102, 0, 2, 10, 10, 20, 20),
             mk_spr("a.assets", 103, 0, 3, 10, 10, 20, 20),
@@ -433,7 +516,22 @@ class Rules(unittest.TestCase):
             mk_spr("a.assets", 105, 0, 5, 10, 10, 20, 20),
             mk_spr("a.assets", 106, 0, 6, 10, 10, 20, 20, sec=(0, 6)),
             mk_spr("a.assets", 107, 0, 7, 10, 10, 20, 20),
+            mk_spr("a.assets", 108, 0, 8, 10, 10, 20, 20),
+            mk_spr("a.assets", 109, 0, 9, 10, 10, 20, 20),
+            mk_spr("a.assets", 110, 0, 10, 10, 10, 20, 20),
+            mk_spr("a.assets", 111, 0, 11, 10, 10, 20, 20),
+            mk_spr("a.assets", 112, 0, 12, 10, 10, 20, 20),
+            # Second Sprite on tex 12 whose typetree fails -> raw bytes contain (0, 12) -> fail closed!
+            FakeObj("a.assets", 113, "Sprite", raw=b"\0" * 8 + struct.pack("<iq", 0, 12), fail_tt=True),
+            FakeObj("a.assets", 150, "MonoScript", {"m_ClassName": "Image"}),
+            FakeObj("a.assets", 160, "Shader", {"m_ParsedForm": {"m_Name": "Sprites/Default"}}),
+            FakeObj("a.assets", 161, "Shader", {"m_ParsedForm": {"m_Name": "Shader Graphs/WaterReflection"}}),
+            FakeObj("a.assets", 162, "Shader", {"m_ParsedForm": {"m_Name": "2DxFX_Extra_Shaders/DoodleDraw"}}),
+            FakeObj("a.assets", 170, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 0, "m_PathID": 160}}),
+            FakeObj("a.assets", 171, "Material", {"m_Name": "WaterReflection", "m_Shader": {"m_FileID": 0, "m_PathID": 161}}),
+            FakeObj("a.assets", 172, "Material", {"m_Name": "DoodleDraw", "m_Shader": {"m_FileID": 0, "m_PathID": 162}}),
             FakeObj("a.assets", 200, "Material", {
+                "m_Name": "DirectTexMat", "m_Shader": {"m_FileID": 0, "m_PathID": 160},
                 "m_SavedProperties": {"m_TexEnvs": [("_MainTex", {"m_Texture": {"m_FileID": 0, "m_PathID": 2}})]}
             }),
             FakeObj("a.assets", 201, "MonoBehaviour", raw=mb_raw),
@@ -441,6 +539,25 @@ class Rules(unittest.TestCase):
                 "m_Container": [("ui/icon", {"m_FileID": 0, "m_PathID": 7})],
                 "m_DependentAssets": [{"m_FileID": 0, "m_PathID": 1}],  # transitive preload must NOT disqualify tex 1
             }),
+            FakeObj("a.assets", 203, "AnimationClip", {
+                "m_ClipBindingConstant": {"pptrCurveMapping": [{"m_FileID": 0, "m_PathID": 8}]}
+            }),
+            # Consumer whose typetree fails -> raw bytes contain (0, 9) -> fail closed!
+            FakeObj("a.assets", 204, "ParticleSystem", raw=b"\0" * 4 + struct.pack("<iq", 0, 9), fail_tt=True),
+            # SpriteRenderer on tex 1 with built-in Sprites-Default -> stays eligible.
+            FakeObj("a.assets", 205, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 101},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 170}],
+            }),
+            # SpriteRenderer on tex 10 with custom WaterReflection material -> REJECTED.
+            FakeObj("a.assets", 206, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 110},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 171}],
+            }),
+            # UI Image on tex 1 with null m_Material (default UI/Default) -> stays eligible.
+            mk_image_mb("a.assets", 207, 150, 0, 101),
+            # UI Image on tex 11 with DoodleDraw material -> REJECTED.
+            mk_image_mb("a.assets", 208, 150, 172, 111),
         ]
         # File B has a cross-file Sprite referencing File A's tex 1 (m_FileID = 1 -> externals[0] = "a.assets")!
         file_b_objs = [
@@ -459,7 +576,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(set(audit_res["a.assets"]["mask_boxes"].keys()), {1})
         self.assertEqual(sorted(audit_res["a.assets"]["mask_boxes"][1]),
                          [(10.0, 10.0, 30.0, 30.0), (50.0, 60.0, 65.0, 85.0)])
-        self.assertEqual(audit_res["a.assets"]["sprite_ids"], {1, 2, 3, 4, 5, 6, 7})
+        self.assertEqual(audit_res["a.assets"]["sprite_ids"], set(range(1, 13)))
 
     def test_textures_under_a_block_are_rgba8(self):
         opaque = np.full((4, 4, 4), 255, np.uint8)

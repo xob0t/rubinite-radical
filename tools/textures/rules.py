@@ -253,15 +253,33 @@ def decode_bc3(data, w, h):
     return np.concatenate([rgb, alpha[..., None]], axis=2)
 
 
-def psnr_rgba(ref, test):
+def psnr_rgba(ref, test, chunk_rows=128):
     """Full-image RGBA8 PSNR in dB with transparent pixels (alpha == 0) normalized to (0, 0, 0, 0) on both images.
-    MSE is averaged across all h * w * 4 channels against peak 255; returns inf when bit-identical."""
-    a = _normalize_transparent(ref).astype(np.float64)
-    b = _normalize_transparent(test).astype(np.float64)
-    diff = a - b
-    mse = float(np.mean(diff * diff))
-    if mse == 0.0:
+    MSE is averaged across all h * w * 4 channels against peak 255 in `chunk_rows`-row int32 strips to keep peak
+    memory bounded on desktop workers and Pyodide; returns inf when bit-identical."""
+    ref_a = np.ascontiguousarray(ref, dtype=np.uint8)
+    test_a = np.ascontiguousarray(test, dtype=np.uint8)
+    if ref_a.shape != test_a.shape:
+        raise ValueError(f'psnr_rgba shape mismatch: {ref_a.shape} vs {test_a.shape}')
+    total_elems = ref_a.size
+    if total_elems == 0:
         return float('inf')
+    h = ref_a.shape[0]
+    total_sq = 0
+    for y0 in range(0, h, chunk_rows):
+        r = ref_a[y0:y0 + chunk_rows]
+        t = test_a[y0:y0 + chunk_rows]
+        if (r[..., 3] == 0).any():
+            r = r.copy()
+            r[r[..., 3] == 0] = 0
+        if (t[..., 3] == 0).any():
+            t = t.copy()
+            t[t[..., 3] == 0] = 0
+        diff = r.astype(np.int32) - t.astype(np.int32)
+        total_sq += int((diff * diff).sum(dtype=np.int64))
+    if total_sq == 0:
+        return float('inf')
+    mse = total_sq / float(total_elems)
     return 10.0 * math.log10((255.0 * 255.0) / mse)
 
 
@@ -303,17 +321,18 @@ def _decide_paletted(w, h, source, wrap_repeat, cap_why=None, mips_wanted=False)
 
 
 def _eval_p8_quant_vs_dxt(source, width, height, dxt_fmt, pw, ph, p8_cache=None):
-    """Encodes `source` with median-cut p8-quant and compares its full-image RGBA8 PSNR (alpha==0 normalized) against
-    the NEAREST-resampled POT DXT fallback. Returns True when psnr_p8 >= P8_QUANT_MIN_PSNR and
-    psnr_p8 >= psnr_dxt + P8_QUANT_MIN_GAIN_DB. Populates `p8_cache` (if provided) with PSNR metrics and, when
-    selected at native source dimensions, the already-encoded P8_ABGR bytes to avoid encoding twice."""
+    """Encodes `source` with median-cut p8-quant and compares its full-image RGBA8 PSNR against the NEAREST-resampled
+    POT DXT fallback. The DXT candidate compresses original un-normalized `source` RGBA (matching what the pack emits
+    on fallback), and transparent RGB (alpha == 0) is normalized to (0, 0, 0, 0) only inside `psnr_rgba` when scoring.
+    Returns True when psnr_p8 >= P8_QUANT_MIN_PSNR and psnr_p8 >= psnr_dxt + P8_QUANT_MIN_GAIN_DB. Populates `p8_cache`
+    (if provided) with PSNR metrics and, when selected at native source dimensions, the already-encoded P8_ABGR bytes
+    to avoid encoding twice."""
     import subst
 
     sh, sw = source.shape[:2]
-    ref = _normalize_transparent(source)
-    p8_bytes = subst.encode_paletted(ref, bits=8, quantize=True)
+    p8_bytes = subst.encode_paletted(source, bits=8, quantize=True)
     p8_dec = subst.decode_paletted(p8_bytes, sw, sh, subst.P8_ABGR)
-    psnr_p8 = psnr_rgba(ref, p8_dec)
+    psnr_p8 = psnr_rgba(source, p8_dec)
     if psnr_p8 < P8_QUANT_MIN_PSNR:
         if p8_cache is not None:
             p8_cache['psnr_p8'] = round(psnr_p8, 2)
@@ -324,7 +343,7 @@ def _eval_p8_quant_vs_dxt(source, width, height, dxt_fmt, pw, ph, p8_cache=None)
     else:
         dw = max(4, (round(pw * sw / max(1, width)) // 4) * 4)
         dh = max(4, (round(ph * sh / max(1, height)) // 4) * 4)
-    dxt_in = resample(ref, dw, dh, point=True)
+    dxt_in = resample(source, dw, dh, point=True)
     fmt_id = {'DXT1': subst.DXT1, 'DXT1A': subst.DXT1A, 'DXT5': subst.DXT5}[dxt_fmt]
     dxt_bytes = subst.encode(dxt_in, fmt_id)
     if dxt_fmt in ('DXT1', 'DXT1A'):
@@ -332,7 +351,7 @@ def _eval_p8_quant_vs_dxt(source, width, height, dxt_fmt, pw, ph, p8_cache=None)
     else:
         dxt_dec = decode_bc3(dxt_bytes, dw, dh)
     dxt_back = resample(dxt_dec, sw, sh, point=True)
-    psnr_dxt = psnr_rgba(ref, dxt_back)
+    psnr_dxt = psnr_rgba(source, dxt_back)
 
     accepted = (psnr_p8 >= P8_QUANT_MIN_PSNR) and (psnr_p8 >= psnr_dxt + P8_QUANT_MIN_GAIN_DB)
     if p8_cache is not None:
