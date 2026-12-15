@@ -160,7 +160,12 @@ def main(argv=None):
     inv = subst.inventory(data_dir)
     print(f"inventory: {len(inv['textures'])} textures, {len(inv['streams'])} streamed ranges "
           f"({time.time() - t0:.0f} s)", flush=True)
-    jobs = texture_build.plan_jobs(inv["textures"], data_dir, a.only, approved)
+    t_audit = time.time()
+    sprite_audit = texture_build.audit_sprite_textures(data_dir, jobs=a.jobs)
+    mask_eligible = sum(len(v["mask_boxes"]) for v in sprite_audit.values())
+    print(f"sprite audit: {mask_eligible} Sprite-exclusive Point textures eligible for dead-pixel masking "
+          f"({time.time() - t_audit:.0f} s)", flush=True)
+    jobs = texture_build.plan_jobs(inv["textures"], data_dir, a.only, approved, sprite_audit=sprite_audit)
 
     writer = subst.Writer(build_name, lz4=not a.no_lz4)
     report, errors = [], []
