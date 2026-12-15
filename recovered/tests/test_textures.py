@@ -1031,6 +1031,447 @@ class Slim(unittest.TestCase):
         (self.pack / subst.REQUIRED_NAME).write_text("0" * 64, encoding="ascii")
         self.refused("another pack")
 
+    def test_substitutes_compacted_serialized_files_and_validates_strictly(self):
+        comp_dir = self.pack / "compacted"
+        comp_dir.mkdir()
+        comp_bytes = b"compacted-sharedassets0"
+        comp_file = comp_dir / "sharedassets0.assets"
+        comp_file.write_bytes(comp_bytes)
+        orig = self.staging["files"]["sharedassets0.assets"]
+        self.staging["compacted"] = [{
+            "name": "sharedassets0.assets",
+            "size": orig["size"],
+            "sha256": orig["sha256"],
+            "compacted_size": len(comp_bytes),
+            "compacted_sha256": hashlib.sha256(comp_bytes).hexdigest(),
+        }]
+        self.staging["atlas_compact"] = {
+            "textures_compacted": 1,
+            "written_serialized": ["sharedassets0.assets"],
+        }
+        self.write_staging()
+        files, sizes = stage.slim(self.listing(), self.pack, "Steam build 1")
+        self.assertEqual(dict((n, f) for f, n in files)["sharedassets0.assets"], comp_file.resolve())
+        self.assertEqual(sizes["compacted"], 1)
+
+        # Tampered compacted copy is refused.
+        comp_file.write_bytes(b"compacted-sharedassetsX")
+        self.refused("isn't the copy")
+        comp_file.write_bytes(comp_bytes)
+
+        # Wrong original size or hash is refused.
+        self.staging["compacted"][0]["size"] = orig["size"] + 1
+        self.write_staging()
+        self.refused("another file")
+        self.staging["compacted"][0]["size"] = orig["size"]
+
+        # Overlap between compacted and stripped is refused.
+        self.staging["compacted"].append({
+            "name": "level0",
+            "size": self.staging["files"]["level0"]["size"],
+            "sha256": self.staging["files"]["level0"]["sha256"],
+            "compacted_size": 10,
+            "compacted_sha256": "0" * 64,
+        })
+        self.write_staging()
+        self.refused("listed more than once")
+        self.staging["compacted"].pop()
+
+        # Overlap between compacted and streams is refused.
+        self.staging["compacted"].append({
+            "name": "sharedassets0.assets.resS",
+            "size": 10,
+            "sha256": "0" * 64,
+            "compacted_size": 10,
+            "compacted_sha256": "0" * 64,
+        })
+        self.write_staging()
+        self.refused("listed in both")
+        self.staging["compacted"].pop()
+
+        # Path traversal in compacted name is refused.
+        self.staging["compacted"][0]["name"] = "../sharedassets0.assets"
+        self.write_staging()
+        self.refused("invalid file name")
+        self.staging["compacted"][0]["name"] = "sharedassets0.assets"
+
+        # Stray stream not in data folder (e.g. an unstripped .compact.resS) is refused.
+        self.staging["streams"].append("sharedassets0.assets.compact.ress")
+        self.write_staging()
+        self.refused("leaves out")
+        self.staging["streams"].pop()
+
+        # Sprite-only rewritten file listed in atlas_compact.written_serialized must be in stripped/compacted.
+        self.staging["atlas_compact"] = {
+            "textures_compacted": 1,
+            "written_serialized": ["sharedassets0.assets", "sharedassets18.assets"],
+        }
+        self.write_staging()
+        self.refused("atlas-compacted file(s) missing")
+
+        # Missing written_serialized when textures_compacted > 0 is refused.
+        self.staging["atlas_compact"] = {"textures_compacted": 1}
+        self.write_staging()
+        self.refused("missing written_serialized")
+
+        # Complete written_serialized (all covered by stripped or compacted) succeeds.
+        self.staging["atlas_compact"] = {
+            "textures_compacted": 1,
+            "written_serialized": ["sharedassets0.assets", "level0"],
+        }
+        self.write_staging()
+        files, sizes = stage.slim(self.listing(), self.pack, "Steam build 1")
+        self.assertEqual(sizes["compacted"], 1)
+
+    def test_refuses_manifest_compact_stream_without_replacement_or_metadata(self):
+        # A manifest.bin containing a `.compact.resS` texture record must fail closed when:
+        # 1) atlas_compact metadata is absent/null (even if the texture-bearing file is replaced in compacted),
+        # 2) atlas_compact.written_serialized is empty [], or
+        # 3) the texture-bearing file itself is missing from stripped/compacted.
+        w = subst.Writer("Steam build 1", lz4=False)
+        info = subst.AssetInfo(
+            name="t", width=4, height=4, texture_format=4, mip_count=1, complete_image_size=64,
+            data_kind=subst.STREAM, stream_path="sharedassets0.assets.compact.resS", data_offset=0,
+            data_size=64, source_sha256=b"\x01" * 32,
+        )
+        w.add("sharedassets0.assets", 10, info, subst.RGBA8, 4, 4, 1, b"\0" * 64)
+        manifest = w.write(self.pack)
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        (self.pack / subst.REQUIRED_NAME).write_text(digest + "\n", encoding="ascii")
+        self.staging["manifest_sha256"] = digest
+        comp_dir = self.pack / "compacted"
+        comp_dir.mkdir(exist_ok=True)
+        comp_bytes = b"compacted-sa0"
+        (comp_dir / "sharedassets0.assets").write_bytes(comp_bytes)
+        orig = self.staging["files"]["sharedassets0.assets"]
+        self.staging["compacted"] = [{
+            "name": "sharedassets0.assets",
+            "size": orig["size"],
+            "sha256": orig["sha256"],
+            "compacted_size": len(comp_bytes),
+            "compacted_sha256": hashlib.sha256(comp_bytes).hexdigest(),
+        }]
+        # 1) Absent or null atlas_compact metadata is refused even when the texture-bearing file is replaced.
+        self.staging.pop("atlas_compact", None)
+        self.write_staging()
+        self.refused("missing atlas_compact metadata")
+        self.staging["atlas_compact"] = None
+        self.write_staging()
+        self.refused("missing atlas_compact metadata")
+
+        # 2) Empty written_serialized list is refused.
+        self.staging["atlas_compact"] = {"textures_compacted": 1, "written_serialized": []}
+        self.write_staging()
+        self.refused("written_serialized is empty")
+
+        # 3) Incomplete written_serialized that omits a manifest-compacted file is refused even when both
+        #    replacements exist on disk.
+        self.staging["atlas_compact"] = {"textures_compacted": 1, "written_serialized": ["level0"]}
+        self.write_staging()
+        self.refused("omits compacted file(s)")
+
+        # 4) Texture-bearing file missing from stripped/compacted is refused even when listed in written_serialized.
+        self.staging["compacted"] = []
+        self.staging["atlas_compact"] = {
+            "textures_compacted": 1,
+            "written_serialized": ["sharedassets0.assets", "level0"],
+        }
+        self.write_staging()
+        self.refused("atlas-compacted file(s) missing")
+
+
+class AtlasCompactPackIntegration(unittest.TestCase):
+    """build_pack.py helpers for integrating Radical's tools/atlas-compact."""
+
+    def test_overlay_view_overlays_compacted_files_and_resources(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            orig = root / "orig"
+            overlay = root / "overlay"
+            view = root / "view"
+            (orig / "Resources").mkdir(parents=True)
+            overlay.mkdir()
+            (orig / "sharedassets0.assets").write_bytes(b"orig-sa0")
+            (orig / "sharedassets1.assets").write_bytes(b"orig-sa1")
+            (orig / "Resources" / "unity_builtin_extra").write_bytes(b"builtin")
+            (overlay / "sharedassets0.assets").write_bytes(b"comp-sa0")
+            (overlay / "sharedassets0.assets.compact.resS").write_bytes(b"stream-sa0")
+
+            build_pack.build_overlay_view(orig, overlay, view)
+            self.assertEqual((view / "sharedassets0.assets").read_bytes(), b"comp-sa0")
+            self.assertEqual((view / "sharedassets1.assets").read_bytes(), b"orig-sa1")
+            self.assertEqual((view / "sharedassets0.assets.compact.resS").read_bytes(), b"stream-sa0")
+            self.assertEqual((view / "Resources" / "unity_builtin_extra").read_bytes(), b"builtin")
+            # Original game folder untouched.
+            self.assertEqual((orig / "sharedassets0.assets").read_bytes(), b"orig-sa0")
+
+    def test_write_compacted_files_skips_stripped_and_clears_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            comp, orig, out = root / "comp", root / "orig", root / "out"
+            comp.mkdir()
+            orig.mkdir()
+            for name, ob, cb in (
+                ("sharedassets1.assets", b"orig-1111", b"comp-11"),
+                ("sharedassets2.assets", b"orig-2222", b"comp-22"),
+            ):
+                (orig / name).write_bytes(ob)
+                (comp / name).write_bytes(cb)
+            out.mkdir()
+            (out / "stale.assets").write_bytes(b"old")
+
+            res = build_pack.write_compacted_files(
+                comp, orig, ["sharedassets1.assets", "sharedassets2.assets"], ["SharedAssets1.assets"], out
+            )
+            self.assertEqual([e["name"] for e in res], ["sharedassets2.assets"])
+            self.assertEqual(res[0]["size"], len(b"orig-2222"))
+            self.assertEqual(res[0]["sha256"], hashlib.sha256(b"orig-2222").hexdigest())
+            self.assertEqual(res[0]["compacted_size"], len(b"comp-22"))
+            self.assertEqual(res[0]["compacted_sha256"], hashlib.sha256(b"comp-22").hexdigest())
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["sharedassets2.assets"])
+
+            # Empty serialized_names clears stale files (e.g. --no-atlas-compact over existing pack dir).
+            res2 = build_pack.write_compacted_files(comp, orig, [], [], out)
+            self.assertEqual(res2, [])
+            self.assertEqual(list(out.iterdir()), [])
+
+    def test_reconcile_compact_streams_fail_closed_and_orphaned_orig_streams(self):
+        from unittest import mock
+
+        orig_files = {
+            "sharedassets1.assets.ress": {"name": "sharedassets1.assets.resS", "size": 100, "sha256": "a" * 64},
+            "sharedassets2.assets.ress": {"name": "sharedassets2.assets.resS", "size": 200, "sha256": "b" * 64},
+            "sharedassets3.assets.ress": {"name": "sharedassets3.assets.resS", "size": 300, "sha256": "c" * 64},
+        }
+        # 1) Uncovered .compact.resS fails closed.
+        with self.assertRaises(RuntimeError) as e:
+            build_pack.reconcile_compact_streams(
+                Path("."), [], ["sharedassets1.assets.compact.resS"], [], {"streams": []}, orig_files
+            )
+        self.assertIn("not fully substituted", str(e.exception))
+
+        # 2) Covered .compact.resS is removed from skippable; orphaned Texture2D-only original stream is added,
+        #    while streams still referenced in inv["streams"] or referenced by AudioClip are NOT added.
+        def _mk_tex_obj(file_name, stream_path):
+            tex = SimpleNamespace(
+                m_Name="t", m_Width=4, m_Height=4, m_TextureFormat=4, m_MipCount=1,
+                m_CompleteImageSize=64, image_data=b"", m_IsReadable=False,
+                m_StreamData=SimpleNamespace(path=stream_path, offset=0, size=64),
+            )
+            return SimpleNamespace(
+                assets_file=SimpleNamespace(name=file_name),
+                type=SimpleNamespace(name="Texture2D"),
+                read=lambda t=tex: t,
+            )
+
+        def _mk_audio_obj(file_name, stream_path):
+            return SimpleNamespace(
+                assets_file=SimpleNamespace(name=file_name),
+                type=SimpleNamespace(name="AudioClip"),
+                parse_as_dict=lambda p=stream_path: {"m_Resource": {"m_Source": p, "m_Offset": 0, "m_Size": 32}},
+            )
+
+        fake_env = SimpleNamespace(objects=[
+            _mk_tex_obj("sharedassets1.assets", "archive:/x/sharedassets1.assets.resS"),
+            _mk_tex_obj("sharedassets1.assets", "archive:/x/sharedassets2.assets.resS"),
+            _mk_audio_obj("sharedassets1.assets", "archive:/x/sharedassets2.assets.resS"),
+            _mk_tex_obj("sharedassets1.assets", "archive:/x/sharedassets3.assets.resS"),
+        ])
+        inv = {"streams": [
+            {"path": "sharedassets1.assets.compact.resS", "class": "Texture2D", "offset": 0, "size": 32},
+            # sharedassets3.assets.resS still has another active reader in inv
+            {"path": "sharedassets3.assets.resS", "class": "Texture2D", "offset": 0, "size": 64},
+        ]}
+        with tempfile.TemporaryDirectory() as d, mock.patch("UnityPy.load", return_value=fake_env):
+            got = build_pack.reconcile_compact_streams(
+                Path(d),
+                ["sharedassets1.assets"],
+                ["sharedassets1.assets.compact.resS"],
+                ["sharedassets1.assets.compact.ress"],
+                inv,
+                orig_files,
+            )
+        # sharedassets1.assets.compact.ress removed; sharedassets1.assets.ress added (orphaned Texture2D-only);
+        # sharedassets2.assets.ress NOT added (had AudioClip); sharedassets3.assets.ress NOT added (still in inv).
+        self.assertEqual(got, ["sharedassets1.assets.ress"])
+
+    def test_run_atlas_compact_parses_written_files_dicts_and_rejects_nested_paths(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            schemas = root / "schemas"
+            schemas.mkdir()
+            (schemas / f"{build_pack.ATLAS_COMPACT_SCHEMA}.bin").write_bytes(b"rtts")
+            fake_ac = SimpleNamespace(
+                load_readable_allowlist=lambda p: set(),
+                CompactConfig=lambda **kw: SimpleNamespace(**kw),
+                compact_game_data=lambda **kw: {
+                    "summary": {"textures_compacted": 2},
+                    "written_files": [
+                        {"name": "sharedassets9.assets", "orig_size": 100, "new_size": 90, "sha256": "a" * 64},
+                        {"name": "sharedassets9.assets.compact.resS", "orig_size": 0, "new_size": 50, "sha256": "b" * 64},
+                    ],
+                },
+            )
+            with mock.patch.object(build_pack, "load_atlas_compact_tool", return_value=fake_ac):
+                rep, ser, streams = build_pack.run_atlas_compact(root / "data", root / "out", schemas)
+            self.assertEqual(ser, ["sharedassets9.assets"])
+            self.assertEqual(streams, ["sharedassets9.assets.compact.resS"])
+            self.assertEqual(rep["summary"]["textures_compacted"], 2)
+
+            # Nested path inside written_files fails closed.
+            fake_ac.compact_game_data = lambda **kw: {
+                "summary": {},
+                "written_files": [{"name": "Resources/unity_builtin_extra"}],
+            }
+            with mock.patch.object(build_pack, "load_atlas_compact_tool", return_value=fake_ac):
+                with self.assertRaises(RuntimeError) as e:
+                    build_pack.run_atlas_compact(root / "data", root / "out", schemas)
+            self.assertIn("non-top-level", str(e.exception))
+
+    def test_reconcile_compact_streams_audits_resources_and_fails_closed_on_unreadable(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            orig_dir = root / "orig"
+            work_dir = root / "view"
+            (orig_dir / "Resources" / "sub").mkdir(parents=True)
+            work_dir.mkdir(parents=True)
+            # Nested file only in orig_dir (not in shallow overlay work_dir).
+            extra = orig_dir / "Resources" / "sub" / "nested_extra"
+            extra.write_bytes(b"placeholder")
+            orig_files = {
+                "sharedassets1.assets.ress": {"name": "sharedassets1.assets.resS", "size": 100, "sha256": "a" * 64},
+                "sharedassets2.assets.ress": {"name": "sharedassets2.assets.resS", "size": 100, "sha256": "b" * 64},
+            }
+
+            def _mk_tex_obj(file_name, stream_path):
+                tex = SimpleNamespace(
+                    m_Name="t", m_Width=4, m_Height=4, m_TextureFormat=4, m_MipCount=1,
+                    m_CompleteImageSize=64, image_data=b"", m_IsReadable=False,
+                    m_StreamData=SimpleNamespace(path=stream_path, offset=0, size=64),
+                )
+                return SimpleNamespace(
+                    assets_file=SimpleNamespace(name=file_name),
+                    type=SimpleNamespace(name="Texture2D"),
+                    read=lambda t=tex: t,
+                )
+
+            def _sf_env(name, objs):
+                return SimpleNamespace(files={name: SimpleNamespace(objects=objs)}, objects=objs)
+
+            # 1) A surviving reader in nested orig_dir/Resources/sub/nested_extra retains sharedassets1.assets.ress
+            #    AND removes sharedassets2.assets.ress even when it was already present in initial skippable!
+            def fake_load_surviving(path):
+                p = Path(path)
+                if p.name == "nested_extra":
+                    return _sf_env("nested_extra", [
+                        _mk_tex_obj("nested_extra", "sharedassets1.assets.resS"),
+                        _mk_tex_obj("nested_extra", "sharedassets2.assets.resS"),
+                    ])
+                return _sf_env("sharedassets1.assets", [_mk_tex_obj("sharedassets1.assets", "sharedassets1.assets.resS")])
+
+            with mock.patch("UnityPy.load", side_effect=fake_load_surviving):
+                got = build_pack.reconcile_compact_streams(
+                    orig_dir, ["sharedassets1.assets"], ["sharedassets1.assets.compact.resS"],
+                    ["sharedassets1.assets.compact.ress", "sharedassets2.assets.ress"],
+                    {"streams": []}, orig_files, work_data_dir=work_dir,
+                )
+            self.assertEqual(got, [])
+
+            # 2) An extra file that UnityPy loads as a raw non-SerializedFile reader (zero objects, no exception)
+            #    fails closed and clears ALL original stream omissions (including those already in skippable).
+            def fake_load_raw_reader(path):
+                if Path(path).name == "nested_extra":
+                    return SimpleNamespace(files={"nested_extra": SimpleNamespace()}, objects=[])
+                return _sf_env("sharedassets1.assets", [_mk_tex_obj("sharedassets1.assets", "sharedassets1.assets.resS")])
+
+            with mock.patch("UnityPy.load", side_effect=fake_load_raw_reader):
+                got2 = build_pack.reconcile_compact_streams(
+                    orig_dir, ["sharedassets1.assets"], ["sharedassets1.assets.compact.resS"],
+                    ["sharedassets1.assets.compact.ress", "sharedassets2.assets.ress"],
+                    {"streams": []}, orig_files, work_data_dir=work_dir,
+                )
+            self.assertEqual(got2, [])
+
+            # 3) An unreadable extra file raising an exception fails closed and clears ALL original stream omissions.
+            def fake_load_unreadable(path):
+                if Path(path).name == "nested_extra":
+                    raise ValueError("corrupt serialized file")
+                return _sf_env("sharedassets1.assets", [_mk_tex_obj("sharedassets1.assets", "sharedassets1.assets.resS")])
+
+            with mock.patch("UnityPy.load", side_effect=fake_load_unreadable):
+                got3 = build_pack.reconcile_compact_streams(
+                    orig_dir, ["sharedassets1.assets"], ["sharedassets1.assets.compact.resS"],
+                    ["sharedassets1.assets.compact.ress", "sharedassets2.assets.ress"],
+                    {"streams": []}, orig_files, work_data_dir=work_dir,
+                )
+            self.assertEqual(got3, [])
+
+    def test_combined_compaction_and_inline_stripping_path(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            orig_dir = root / "orig"
+            comp_dir = root / "comp"
+            view_dir = root / "view"
+            out_dir = root / "out"
+            orig_dir.mkdir()
+            comp_dir.mkdir()
+
+            orig_both = b"ORIG-SHARED-9-INLINE-AND-COMPACT"
+            comp_both = b"COMP-SHARED-9-WITH-INLINE"
+            stripped_both = b"COMP-SHARED-9-STRIPPED"
+            orig_only = b"ORIG-SHARED-10-COMPACT-ONLY"
+            comp_only = b"COMP-SHARED-10"
+
+            (orig_dir / "sharedassets9.assets").write_bytes(orig_both)
+            (orig_dir / "sharedassets10.assets").write_bytes(orig_only)
+            (comp_dir / "sharedassets9.assets").write_bytes(comp_both)
+            (comp_dir / "sharedassets10.assets").write_bytes(comp_only)
+
+            build_pack.build_overlay_view(orig_dir, comp_dir, view_dir)
+            m = SimpleNamespace(textures=[
+                SimpleNamespace(
+                    file="sharedassets9.assets", path_id=42,
+                    asset=SimpleNamespace(data_kind=subst.INLINE),
+                ),
+            ])
+            seen_strip_paths = []
+
+            def fake_strip(src, ids):
+                seen_strip_paths.append((Path(src), set(ids), Path(src).read_bytes()))
+                return stripped_both, [(42, "tex", len(comp_both) - len(stripped_both))]
+
+            with mock.patch.object(build_pack.strip_inline, "strip", side_effect=fake_strip), \
+                    mock.patch.object(build_pack.strip_inline, "verify"):
+                stripped = build_pack.strip_files(view_dir, m, out_dir / "stripped", orig_data_dir=orig_dir)
+
+            # strip_files must read the compacted copy from view_dir, but record orig_dir's size/sha256.
+            self.assertEqual(len(seen_strip_paths), 1)
+            self.assertEqual(seen_strip_paths[0][2], comp_both)
+            self.assertEqual(len(stripped), 1)
+            self.assertEqual(stripped[0]["name"], "sharedassets9.assets")
+            self.assertEqual(stripped[0]["size"], len(orig_both))
+            self.assertEqual(stripped[0]["sha256"], hashlib.sha256(orig_both).hexdigest())
+            self.assertEqual(stripped[0]["stripped_size"], len(stripped_both))
+            self.assertEqual(stripped[0]["stripped_sha256"], hashlib.sha256(stripped_both).hexdigest())
+            self.assertEqual((out_dir / "stripped" / "sharedassets9.assets").read_bytes(), stripped_both)
+
+            # write_compacted_files must skip sharedassets9.assets (already in stripped/) and emit only sharedassets10.
+            compacted = build_pack.write_compacted_files(
+                comp_dir, orig_dir,
+                ["sharedassets9.assets", "sharedassets10.assets"],
+                [s["name"] for s in stripped],
+                out_dir / "compacted",
+            )
+            self.assertEqual([e["name"] for e in compacted], ["sharedassets10.assets"])
+            self.assertEqual((out_dir / "compacted" / "sharedassets10.assets").read_bytes(), comp_only)
+            self.assertFalse((out_dir / "compacted" / "sharedassets9.assets").exists())
+
 
 
 class Banks(unittest.TestCase):

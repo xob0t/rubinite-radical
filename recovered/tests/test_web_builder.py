@@ -497,5 +497,65 @@ class EncryptedBase(unittest.TestCase):
             self.bc.check_key(wrong, manifest["encryption"]["key_check"])
 
 
+class AtlasCompactGuardInWebStaging(unittest.TestCase):
+    """stage_web.make_plan explicitly rejects atlas-compacted packs, even when every compacted file was also stripped."""
+
+    def test_refuses_compacted_pack_even_with_only_combined_stripped_entries(self):
+        stage_web = _stage_web()
+        sys.path.insert(0, str(REPO / "scripts"))
+        import locate
+
+        locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
+        import subst
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            game = root / "game"
+            (game / "Rubinite_Data").mkdir(parents=True)
+            (game / "Rubinite_Data" / "sharedassets9.assets").write_bytes(b"orig")
+            staged = root / "staged"
+            staged.mkdir()
+            pack = root / "pack"
+            pack.mkdir()
+
+            # Build a pack whose texture uses `.compact.resS` while staging.json has compacted=[] (combined stripped).
+            w = subst.Writer("Steam build 1", lz4=False)
+            info = subst.AssetInfo(
+                name="t", width=4, height=4, texture_format=4, mip_count=1, complete_image_size=64,
+                data_kind=subst.STREAM, stream_path="sharedassets9.assets.compact.resS", data_offset=0,
+                data_size=64, source_sha256=b"\x02" * 32,
+            )
+            w.add("sharedassets9.assets", 1, info, subst.RGBA8, 4, 4, 1, b"\0" * 64)
+            manifest = w.write(pack)
+            digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            staging_base = {
+                "build": "Steam build 1",
+                "manifest_sha256": digest,
+                "streams": [],
+                "video": [],
+                "stripped": [{
+                    "name": "sharedassets9.assets",
+                    "size": 4,
+                    "sha256": hashlib.sha256(b"orig").hexdigest(),
+                    "stripped_size": 4,
+                    "stripped_sha256": hashlib.sha256(b"cut!").hexdigest(),
+                }],
+                "trimmed": [],
+                "compacted": [],
+                "atlas_compact": {"textures_compacted": 1, "written_serialized": ["sharedassets9.assets"]},
+            }
+            (pack / "staging.json").write_text(json.dumps(staging_base), encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm:
+                stage_web.make_plan(staged, game, pack, "Steam build 1", subst, {"size": 0, "sha256": "0" * 64})
+            self.assertIn("--no-atlas-compact", str(cm.exception))
+
+            # Even if atlas_compact metadata is stripped from staging.json, `.compact.resS` in manifest.bin is caught.
+            del staging_base["atlas_compact"]
+            (pack / "staging.json").write_text(json.dumps(staging_base), encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm2:
+                stage_web.make_plan(staged, game, pack, "Steam build 1", subst, {"size": 0, "sha256": "0" * 64})
+            self.assertIn("--no-atlas-compact", str(cm2.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
