@@ -315,7 +315,10 @@
       "name": "Unity.InternalAPIEngineBridge.004"
     },
     {
-      "name": "Unity.TextMeshPro"
+      "name": "Unity.TextMeshPro",
+      "passes": [
+        "VitaFontAtlases"
+      ]
     },
     {
       "name": "UniTask",
