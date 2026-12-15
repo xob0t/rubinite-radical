@@ -272,19 +272,25 @@ def _walk_pptrs(v, out):
             _walk_pptrs(x, out)
 
 
-def _is_default_sprite_material(mat_key, materials, shaders):
-    """True only when `mat_key` resolves to Unity's built-in non-displacing Sprite/UI material or shader."""
+def _is_default_sprite_material(mat_key, materials, shaders, local_files=None):
+    """True only when `mat_key` resolves to Unity's built-in non-displacing Sprite/UI shader or built-in material.
+    A resolved shader name always takes precedence over the material name so a material named 'Sprites-Default' with
+    a custom shader is rejected. Material-name fallback is only permitted when `m_Shader` is null or references an
+    external built-in archive not present in `local_files` (e.g. `unity_builtin_extra`), never on a failed local parse."""
     if mat_key is None:
         return True
     info = materials.get(mat_key)
     if info is None:
         return False
     mname, shader_key = info
-    if mname in _DEFAULT_SPRITE_MATERIALS:
-        return True
-    if shader_key is not None and shaders.get(shader_key) in _DEFAULT_SPRITE_SHADERS:
-        return True
-    return False
+    if shader_key is not None:
+        sname = shaders.get(shader_key)
+        if sname is not None:
+            return sname in _DEFAULT_SPRITE_SHADERS
+        if local_files is not None and shader_key[0] in local_files:
+            return False
+        return mname in _DEFAULT_SPRITE_MATERIALS
+    return mname in _DEFAULT_SPRITE_MATERIALS
 
 
 def _audit_pass1_file(args):
@@ -299,6 +305,7 @@ def _audit_pass1_file(args):
     sprite_boxes = collections.defaultdict(list)
     sprite_to_tex = {}
     non_sprite = set()
+    anim_refs = set()
     shaders = {}
     materials = {}
     scripts = {}
@@ -354,9 +361,11 @@ def _audit_pass1_file(args):
             mats = []
             for mp in d.get("m_Materials", []) or []:
                 if isinstance(mp, dict):
-                    mk = _resolve_pptr(low, ext, int(mp.get("m_FileID", 0)), int(mp.get("m_PathID", 0)))
-                    if mk is not None:
-                        mats.append(mk)
+                    mfid, mpid = int(mp.get("m_FileID", 0)), int(mp.get("m_PathID", 0))
+                    if mfid == 0 and mpid == 0:
+                        continue
+                    mk = _resolve_pptr(low, ext, mfid, mpid)
+                    mats.append(mk if mk is not None else ("__invalid__", mpid))
             if sk is not None and mats:
                 sr_links.append((sk, mats))
         elif t == "AnimationClip":
@@ -370,7 +379,7 @@ def _audit_pass1_file(args):
                 if isinstance(p, dict):
                     rk = _resolve_pptr(low, ext, int(p.get("m_FileID", 0)), int(p.get("m_PathID", 0)))
                     if rk is not None:
-                        non_sprite.add(rk)
+                        anim_refs.add(rk)
         elif t == "Material":
             try:
                 d = o.read_typetree()
@@ -428,17 +437,19 @@ def _audit_pass1_file(args):
                 if rk is not None:
                     non_sprite.add(rk)
 
-    return tex_meta, dict(sprite_boxes), sprite_to_tex, non_sprite, shaders, materials, scripts, sr_links, failed_pids
+    return tex_meta, dict(sprite_boxes), sprite_to_tex, non_sprite, anim_refs, shaders, materials, scripts, sr_links, failed_pids
 
 
 def _audit_pass2_scan_file(args):
     """Pass 2 of one serialized file:
-    1) Raw-byte scan of MonoBehaviour fields (4-byte aligned PPtrs) against candidate Texture2Ds, failing closed on
-       RawImage, TMP_SpriteAsset, TMP_FontAsset, and any custom script referencing a Texture2D directly;
-    2) Exact check of UnityEngine.UI.Image MonoBehaviours for non-default custom materials (e.g. DoodleDraw,
-       AllIn1SpriteShader) on Sprites belonging to candidate Texture2Ds;
-    3) Fail-closed raw-byte scan (from offset 0) of any object in `failed_pids` whose typetree failed to parse in
-       Pass 1, tainting any candidate Texture2D (or its Sprites) whose PPtr appears in the raw bytes."""
+    1) Fail-closed raw-byte scan (from offset 0) of any object in `failed_pids` whose typetree failed to parse in
+       Pass 1, tainting any candidate Texture2D or Sprite whose PPtr appears in the raw bytes;
+    2) Raw-byte scan of MonoBehaviour payloads:
+       - Short (< 32 bytes) or malformed-header payloads scan from offset 0 against both `tex_patterns` and
+         `spr_patterns`;
+       - Well-formed payloads scan `fields:` against `tex_patterns`, and ALSO against `spr_patterns` unless the
+         object is a proven `UnityEngine.UI.Image` bound to Unity's default UI material (`null` or in `default_mats`);
+    3) Any `get_raw_data()` failure fails closed by tainting all candidate Texture2Ds."""
     data_dir, name, cand_keys, cand_sprite_to_tex, image_scripts, default_mats, failed_pids = args
     env, ext = _load_with_externals(data_dir, name)
     low = name.lower()
@@ -460,6 +471,14 @@ def _audit_pass2_scan_file(args):
     if not tex_patterns and not spr_patterns:
         return hits
 
+    def _scan_raw(raw, start, scan_sprites):
+        for i in range(start, len(raw) - 11, 4):
+            ch = raw[i:i + 12]
+            if ch in tex_patterns:
+                hits.add(tex_patterns[ch])
+            if scan_sprites and ch in spr_patterns:
+                hits.add(spr_patterns[ch])
+
     for o in env.objects:
         if o.assets_file.name != name:
             continue
@@ -467,50 +486,35 @@ def _audit_pass2_scan_file(args):
             try:
                 raw = bytes(o.get_raw_data())
             except Exception:  # noqa: BLE001
-                continue
-            for i in range(0, len(raw) - 11, 4):
-                ch = raw[i:i + 12]
-                if ch in tex_patterns:
-                    hits.add(tex_patterns[ch])
-                if ch in spr_patterns:
-                    hits.add(spr_patterns[ch])
+                return set(cand_keys)
+            _scan_raw(raw, 0, True)
             continue
         if o.type.name != "MonoBehaviour":
             continue
-        raw = bytes(o.get_raw_data())
+        try:
+            raw = bytes(o.get_raw_data())
+        except Exception:  # noqa: BLE001
+            return set(cand_keys)
         if len(raw) < 32:
+            _scan_raw(raw, 0, True)
             continue
         n = struct.unpack_from("<i", raw, 28)[0]
         if n < 0 or 32 + n > len(raw):
             # Malformed MonoBehaviour header: fail closed by scanning entire raw payload.
-            for i in range(0, len(raw) - 11, 4):
-                ch = raw[i:i + 12]
-                if ch in tex_patterns:
-                    hits.add(tex_patterns[ch])
-                if ch in spr_patterns:
-                    hits.add(spr_patterns[ch])
+            _scan_raw(raw, 0, True)
             continue
         fields = 32 + n + (-n) % 4
-        if tex_patterns:
-            for i in range(fields, len(raw) - 11, 4):
-                ch = raw[i:i + 12]
-                if ch in tex_patterns:
-                    hits.add(tex_patterns[ch])
-        if image_scripts and spr_patterns:
-            sk = _resolve_pptr(low, ext, *struct.unpack_from("<iq", raw, 16))
-            if sk in image_scripts:
-                if fields + 12 <= len(raw):
-                    mk = _resolve_pptr(low, ext, *struct.unpack_from("<iq", raw, fields))
-                    if mk is not None and mk not in default_mats:
-                        if fields + 68 <= len(raw) and struct.unpack_from("<i", raw, fields + 52)[0] == 0:
-                            sp = _resolve_pptr(low, ext, *struct.unpack_from("<iq", raw, fields + 56))
-                            if sp in cand_sprite_to_tex:
-                                hits.add(cand_sprite_to_tex[sp])
-                        else:
-                            for i in range(fields + 12, len(raw) - 11, 4):
-                                ch = raw[i:i + 12]
-                                if ch in spr_patterns:
-                                    hits.add(spr_patterns[ch])
+        sk = _resolve_pptr(low, ext, *struct.unpack_from("<iq", raw, 16))
+        is_default_ui_image = False
+        if sk in image_scripts and fields + 12 <= len(raw):
+            mfid, mpid = struct.unpack_from("<iq", raw, fields)
+            if mfid == 0 and mpid == 0:
+                is_default_ui_image = True
+            else:
+                mk = _resolve_pptr(low, ext, mfid, mpid)
+                if mk is not None and mk in default_mats:
+                    is_default_ui_image = True
+        _scan_raw(raw, fields, not is_default_ui_image)
     return hits
 
 
@@ -542,26 +546,36 @@ def audit_sprite_textures(data_dir, jobs=1):
     sprite_raw_boxes = collections.defaultdict(list)
     sprite_to_tex = {}
     non_sprite = set()
+    anim_refs = set()
     shaders = {}
     materials = {}
     scripts = {}
     sr_links = []
     failed_by_file = {}
-    for f, (tm, sb, st, ns, sh, ma, sc, srl, fp) in zip(files, p1_results):
+    for f, (tm, sb, st, ns, ar, sh, ma, sc, srl, fp) in zip(files, p1_results):
         tex_meta.update(tm)
         for k, boxes in sb.items():
             sprite_raw_boxes[k].extend(boxes)
         sprite_to_tex.update(st)
         non_sprite |= ns
+        anim_refs |= ar
         shaders.update(sh)
         materials.update(ma)
         scripts.update(sc)
         sr_links.extend(srl)
         failed_by_file[f] = fp
 
+    # Any AnimationClip pptrCurveMapping target may directly reference a Texture2D OR swap a Sprite onto a renderer
+    # whose Material is non-default (even if its initial m_Sprite is null/different).
+    for rk in anim_refs:
+        non_sprite.add(rk)
+        if rk in sprite_to_tex:
+            non_sprite.add(sprite_to_tex[rk])
+
     # Any Material outside Unity's built-in non-displacing Sprite/UI defaults (including any Material that failed
     # to parse in Pass 1) may displace UVs or sample outside textureRect + 1 px.
-    default_mats = {mk for mk in materials if _is_default_sprite_material(mk, materials, shaders)}
+    local_files = {f.lower() for f in files}
+    default_mats = {mk for mk in materials if _is_default_sprite_material(mk, materials, shaders, local_files)}
     for sp_key, mats in sr_links:
         tk = sprite_to_tex.get(sp_key)
         if tk is None:

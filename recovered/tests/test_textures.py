@@ -440,13 +440,14 @@ class Rules(unittest.TestCase):
         tb = build_pack.texture_build
 
         class FakeObj:
-            def __init__(self, fname, pid, tname, data=None, raw=b"", fail_tt=False):
+            def __init__(self, fname, pid, tname, data=None, raw=b"", fail_tt=False, fail_raw=False):
                 self.assets_file = SimpleNamespace(name=fname)
                 self.path_id = pid
                 self.type = SimpleNamespace(name=tname)
                 self._data = data
                 self._raw = raw
                 self._fail_tt = fail_tt
+                self._fail_raw = fail_raw
 
             def read(self):
                 return self._data
@@ -457,6 +458,8 @@ class Rules(unittest.TestCase):
                 return self._data
 
             def get_raw_data(self):
+                if self._fail_raw:
+                    raise RuntimeError("corrupt raw payload")
                 return self._raw
 
         def mk_tex(fname, pid, filt=0, readable=False):
@@ -480,7 +483,7 @@ class Rules(unittest.TestCase):
                     struct.pack("<iq", 0, spr_pid))
             return FakeObj(fname, pid, "MonoBehaviour", raw=hdr + body)
 
-        # File A holds 12 textures:
+        # File A holds 18 textures:
         #   1: Sprite-exclusive Point non-readable with built-in Sprites-Default + null UI Image mat + cross-file Sprite -> ELIGIBLE
         #   2: Referenced by Sprite AND Material -> REJECTED
         #   3: Referenced by Sprite AND MonoBehaviour raw bytes (RawImage / TMP_SpriteAsset) -> REJECTED
@@ -488,13 +491,21 @@ class Rules(unittest.TestCase):
         #   5: Bilinear Sprite texture -> REJECTED
         #   6: Referenced by Sprite AND Sprite.secondaryTextures -> REJECTED
         #   7: Referenced by Sprite AND ResourceManager.m_Container -> REJECTED
-        #   8: Referenced by Sprite AND AnimationClip pptrCurveMapping -> REJECTED
+        #   8: Referenced by Sprite AND AnimationClip direct Texture2D pptrCurveMapping -> REJECTED
         #   9: Referenced by Sprite AND a consumer whose read_typetree() fails (fail-closed raw scan) -> REJECTED
         #  10: Referenced by SpriteRenderer using custom UV-displacing shader (WaterReflection) -> REJECTED
         #  11: Referenced by UI Image MonoBehaviour using custom shader (DoodleDraw) -> REJECTED
         #  12: Referenced by a Sprite whose read_typetree() fails (fail-closed raw scan) -> REJECTED
+        #  13: Referenced by Sprite targeted by AnimationClip pptrCurveMapping (may play on custom-mat renderer) -> REJECTED
+        #  14: Referenced by Sprite held inside a non-Image custom MonoBehaviour -> REJECTED
+        #  15: Referenced by Sprite held inside a UI Image whose MonoScript failed to parse -> REJECTED
+        #  16: Referenced by Sprite inside a short (< 32 byte) MonoBehaviour payload -> REJECTED
+        #  17: Referenced by SpriteRenderer with Material named "Sprites-Default" but resolved Custom/Displace shader -> REJECTED
+        #  18: Referenced by SpriteRenderer with Material named "Sprites-Default" & external unity_builtin_extra shader -> ELIGIBLE
         mb_hdr = struct.pack("<iqiiqi", 0, 0, 1, 0, 0, 0)
         mb_raw = mb_hdr + struct.pack("<iq", 0, 3)
+        custom_script_mb_raw = struct.pack("<iqiiqi", 0, 0, 1, 0, 151, 0) + struct.pack("<iq", 0, 114)
+        short_mb_raw = b"\0" * 4 + struct.pack("<iq", 0, 116)  # 16 bytes (< 32B)
 
         file_a_objs = [
             mk_tex("a.assets", 1, filt=0, readable=False),
@@ -509,6 +520,12 @@ class Rules(unittest.TestCase):
             mk_tex("a.assets", 10, filt=0, readable=False),
             mk_tex("a.assets", 11, filt=0, readable=False),
             mk_tex("a.assets", 12, filt=0, readable=False),
+            mk_tex("a.assets", 13, filt=0, readable=False),
+            mk_tex("a.assets", 14, filt=0, readable=False),
+            mk_tex("a.assets", 15, filt=0, readable=False),
+            mk_tex("a.assets", 16, filt=0, readable=False),
+            mk_tex("a.assets", 17, filt=0, readable=False),
+            mk_tex("a.assets", 18, filt=0, readable=False),
             mk_spr("a.assets", 101, 0, 1, 10, 10, 20, 20),
             mk_spr("a.assets", 102, 0, 2, 10, 10, 20, 20),
             mk_spr("a.assets", 103, 0, 3, 10, 10, 20, 20),
@@ -521,15 +538,28 @@ class Rules(unittest.TestCase):
             mk_spr("a.assets", 110, 0, 10, 10, 10, 20, 20),
             mk_spr("a.assets", 111, 0, 11, 10, 10, 20, 20),
             mk_spr("a.assets", 112, 0, 12, 10, 10, 20, 20),
+            mk_spr("a.assets", 113, 0, 13, 10, 10, 20, 20),
+            mk_spr("a.assets", 114, 0, 14, 10, 10, 20, 20),
+            mk_spr("a.assets", 115, 0, 15, 10, 10, 20, 20),
+            mk_spr("a.assets", 116, 0, 16, 10, 10, 20, 20),
+            mk_spr("a.assets", 117, 0, 17, 10, 10, 20, 20),
+            mk_spr("a.assets", 118, 0, 18, 15, 25, 10, 10),
             # Second Sprite on tex 12 whose typetree fails -> raw bytes contain (0, 12) -> fail closed!
-            FakeObj("a.assets", 113, "Sprite", raw=b"\0" * 8 + struct.pack("<iq", 0, 12), fail_tt=True),
-            FakeObj("a.assets", 150, "MonoScript", {"m_ClassName": "Image"}),
+            FakeObj("a.assets", 119, "Sprite", raw=b"\0" * 8 + struct.pack("<iq", 0, 12), fail_tt=True),
+            FakeObj("a.assets", 150, "MonoScript", {"m_Namespace": "UnityEngine.UI", "m_ClassName": "Image"}),
+            FakeObj("a.assets", 151, "MonoScript", {"m_Namespace": "Game", "m_ClassName": "CustomBanner"}),
+            FakeObj("a.assets", 152, "MonoScript", fail_tt=True),  # unparsed MonoScript for tex 15's Image
             FakeObj("a.assets", 160, "Shader", {"m_ParsedForm": {"m_Name": "Sprites/Default"}}),
             FakeObj("a.assets", 161, "Shader", {"m_ParsedForm": {"m_Name": "Shader Graphs/WaterReflection"}}),
             FakeObj("a.assets", 162, "Shader", {"m_ParsedForm": {"m_Name": "2DxFX_Extra_Shaders/DoodleDraw"}}),
+            FakeObj("a.assets", 163, "Shader", {"m_ParsedForm": {"m_Name": "Custom/Displace"}}),
             FakeObj("a.assets", 170, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 0, "m_PathID": 160}}),
             FakeObj("a.assets", 171, "Material", {"m_Name": "WaterReflection", "m_Shader": {"m_FileID": 0, "m_PathID": 161}}),
             FakeObj("a.assets", 172, "Material", {"m_Name": "DoodleDraw", "m_Shader": {"m_FileID": 0, "m_PathID": 162}}),
+            # Spoofed material named "Sprites-Default" but bound to resolved Custom/Displace shader -> REJECTED!
+            FakeObj("a.assets", 173, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 0, "m_PathID": 163}}),
+            # Built-in material referencing external unity_builtin_extra (m_FileID=1 -> externals[0]) -> ELIGIBLE!
+            FakeObj("a.assets", 174, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 1, "m_PathID": 10753}}),
             FakeObj("a.assets", 200, "Material", {
                 "m_Name": "DirectTexMat", "m_Shader": {"m_FileID": 0, "m_PathID": 160},
                 "m_SavedProperties": {"m_TexEnvs": [("_MainTex", {"m_Texture": {"m_FileID": 0, "m_PathID": 2}})]}
@@ -540,7 +570,10 @@ class Rules(unittest.TestCase):
                 "m_DependentAssets": [{"m_FileID": 0, "m_PathID": 1}],  # transitive preload must NOT disqualify tex 1
             }),
             FakeObj("a.assets", 203, "AnimationClip", {
-                "m_ClipBindingConstant": {"pptrCurveMapping": [{"m_FileID": 0, "m_PathID": 8}]}
+                "m_ClipBindingConstant": {"pptrCurveMapping": [
+                    {"m_FileID": 0, "m_PathID": 8},    # direct Texture2D ref
+                    {"m_FileID": 0, "m_PathID": 113},  # animated Sprite ref (tex 13)
+                ]}
             }),
             # Consumer whose typetree fails -> raw bytes contain (0, 9) -> fail closed!
             FakeObj("a.assets", 204, "ParticleSystem", raw=b"\0" * 4 + struct.pack("<iq", 0, 9), fail_tt=True),
@@ -554,10 +587,31 @@ class Rules(unittest.TestCase):
                 "m_Sprite": {"m_FileID": 0, "m_PathID": 110},
                 "m_Materials": [{"m_FileID": 0, "m_PathID": 171}],
             }),
+            # SpriteRenderer with null initial m_Sprite and custom material (may play AnimationClip on sprite 113).
+            FakeObj("a.assets", 2060, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 0},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 171}],
+            }),
             # UI Image on tex 1 with null m_Material (default UI/Default) -> stays eligible.
             mk_image_mb("a.assets", 207, 150, 0, 101),
             # UI Image on tex 11 with DoodleDraw material -> REJECTED.
             mk_image_mb("a.assets", 208, 150, 172, 111),
+            # Non-Image MonoBehaviour referencing Sprite 114 (tex 14) -> REJECTED.
+            FakeObj("a.assets", 209, "MonoBehaviour", raw=custom_script_mb_raw),
+            # UI Image whose MonoScript (152) failed to parse -> fail closed -> tex 15 REJECTED.
+            mk_image_mb("a.assets", 210, 152, 0, 115),
+            # Short (< 32 byte) MonoBehaviour payload referencing Sprite 116 (tex 16) -> REJECTED.
+            FakeObj("a.assets", 211, "MonoBehaviour", raw=short_mb_raw),
+            # SpriteRenderer on tex 17 with "Sprites-Default" material whose resolved shader is Custom/Displace -> REJECTED.
+            FakeObj("a.assets", 212, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 117},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 173}],
+            }),
+            # SpriteRenderer on tex 18 with "Sprites-Default" material referencing external unity_builtin_extra -> ELIGIBLE.
+            FakeObj("a.assets", 213, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 118},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 174}],
+            }),
         ]
         # File B has a cross-file Sprite referencing File A's tex 1 (m_FileID = 1 -> externals[0] = "a.assets")!
         file_b_objs = [
@@ -566,17 +620,34 @@ class Rules(unittest.TestCase):
 
         def fake_load(_data_dir, fname):
             if fname == "a.assets":
-                return SimpleNamespace(objects=file_a_objs), []
+                return SimpleNamespace(objects=file_a_objs), ["unity_builtin_extra"]
             return SimpleNamespace(objects=file_b_objs), ["a.assets"]
 
         with tempfile.TemporaryDirectory() as d:
             with patch.object(subst, "serialized_files", return_value=["a.assets", "b.assets"]), \
                  patch.object(tb, "_load_with_externals", side_effect=fake_load):
                 audit_res = tb.audit_sprite_textures(d, jobs=1)
-        self.assertEqual(set(audit_res["a.assets"]["mask_boxes"].keys()), {1})
+        self.assertEqual(set(audit_res["a.assets"]["mask_boxes"].keys()), {1, 18})
         self.assertEqual(sorted(audit_res["a.assets"]["mask_boxes"][1]),
                          [(10.0, 10.0, 30.0, 30.0), (50.0, 60.0, 65.0, 85.0)])
-        self.assertEqual(audit_res["a.assets"]["sprite_ids"], set(range(1, 13)))
+        self.assertEqual(audit_res["a.assets"]["mask_boxes"][18], [(15.0, 25.0, 25.0, 35.0)])
+        self.assertEqual(audit_res["a.assets"]["sprite_ids"], set(range(1, 19)))
+
+        # Failing get_raw_data() on a MonoBehaviour or failed-typetree object must fail closed (taint all candidates).
+        for bad_obj in (
+            FakeObj("a.assets", 900, "MonoBehaviour", fail_raw=True),
+            FakeObj("a.assets", 901, "ParticleSystem", fail_tt=True, fail_raw=True),
+        ):
+            objs_fail = [
+                mk_tex("a.assets", 1, filt=0, readable=False),
+                mk_spr("a.assets", 101, 0, 1, 10, 10, 20, 20),
+                bad_obj,
+            ]
+            with tempfile.TemporaryDirectory() as d:
+                with patch.object(subst, "serialized_files", return_value=["a.assets"]), \
+                     patch.object(tb, "_load_with_externals", return_value=(SimpleNamespace(objects=objs_fail), [])):
+                    res_fail = tb.audit_sprite_textures(d, jobs=1)
+            self.assertEqual(res_fail["a.assets"]["mask_boxes"], {})
 
     def test_textures_under_a_block_are_rgba8(self):
         opaque = np.full((4, 4, 4), 255, np.uint8)
