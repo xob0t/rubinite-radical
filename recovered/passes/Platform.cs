@@ -595,10 +595,11 @@ static class Platform
                     if (callee == null) continue;
                     if (callee.DeclaringType != null && callee.DeclaringType.Name == "SteamManager" && callee.Name == "get_Initialized")
                     {
-                        // Bypass `if (!SteamManager.Initialized) return;` so Vita trophies actually fire.
-                        ins.OpCode = OpCodes.Ldc_I4_1;
-                        ins.Operand = null;
-                        log.Add("PLATFORM trophy bypass " + m.FullName + ": SteamManager.get_Initialized -> true");
+                        // Gate on RubTrophies.Available() instead of SteamManager.Initialized so Vita trophies
+                        // (and PC runs with RADICAL_TROPHIES_TEST=1) fire while normal PC runs stay untouched.
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = trophyAvailable;
+                        log.Add("PLATFORM trophy gate " + m.FullName + ": SteamManager.get_Initialized -> RubTrophies.Available");
                         unlockGuardPatched++;
                         count++;
                     }

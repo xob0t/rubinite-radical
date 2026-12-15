@@ -97,8 +97,15 @@ namespace RubCompat
             }
         }
 
+        public static bool IsChallengeEligible(bool challengeActive, bool canUnlockInChallengeSave)
+        {
+            return !challengeActive || canUnlockInChallengeSave;
+        }
+
         // Catch-up sync on save load (AchievementManager.RegisterAllAchievements):
         // unlocks any trophy already earned in the loaded save without mutating save flags.
+        // Mirrors AchievementManager.UnlockAchievement's ChallengeSave eligibility guard so
+        // Challenge saves never unlock prohibited trophies via automatic skill/talisman grants.
         // Radical's native SceNpTrophy worker deduplicates against sceNpTrophyGetTrophyUnlockState,
         // so already-unlocked Vita trophies do not re-toast.
         public static void SyncAchievement(AchievementData data)
@@ -106,6 +113,7 @@ namespace RubCompat
             if (data == null || !Available()) return;
             try
             {
+                if (!IsChallengeEligible(ChallengeSave.IsActive, data.canUnlockInChallengeSave)) return;
                 bool earned = (data.isUnlockedFlag != null && data.isUnlockedFlag.GetValue())
                     || data.AllConditionsMet();
                 if (earned)

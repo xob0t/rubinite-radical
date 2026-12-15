@@ -325,6 +325,8 @@ def main(argv=None):
         print(f"exported PS Vita trophies: {trp_path}")
         if not args:
             return
+        if _is_armv7(args) and not _has_opt(args, "no-trophies") and not _has_opt(args, "vita-trophy"):
+            args = ["--vita-trophy", f"{TROPHIES_COMM_ID}={trp_path}"] + args
 
     do_livearea = want_livearea(args)
     do_trophies = want_trophies(args)

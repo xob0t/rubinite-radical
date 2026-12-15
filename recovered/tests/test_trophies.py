@@ -316,7 +316,9 @@ class BuildWrapperTrophiesTest(unittest.TestCase):
         sys.path.insert(0, str(REPO / "tools" / "scene_cuts"))
         import cuts as scene_cuts  # noqa: E402
 
-        with mock.patch.object(build_wrapper.locate, "radical", return_value=Path("C:/rad")) as loc, \
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(build_wrapper.locate, "WORK", Path(td)), \
+                mock.patch.object(build_wrapper.locate, "radical", return_value=Path("C:/rad")) as loc, \
                 mock.patch.object(build_wrapper.locate, "port", return_value=None), \
                 mock.patch.object(build_wrapper.locate, "sources", return_value={}), \
                 mock.patch.object(build_wrapper, "export_livearea", return_value=build_wrapper.LIVEAREA_DIR), \
@@ -337,6 +339,88 @@ class BuildWrapperTrophiesTest(unittest.TestCase):
         self.assertIn("--vita-trophy", cmd)
         self.assertEqual(cmd[cmd.index("--vita-trophy") + 1], f"RUBI00001_00={fake_trp}")
         self.assertNotIn("--no-trophies", cmd)
+
+    def test_export_trophies_combined_with_vpk_exports_once(self):
+        calls = []
+        fake_trp = build_wrapper.TROPHIES_DIR / "TROPHY.TRP"
+        sys.path.insert(0, str(REPO / "tools" / "scene_cuts"))
+        import cuts as scene_cuts  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(build_wrapper.locate, "WORK", Path(td)), \
+                mock.patch.object(build_wrapper.locate, "radical", return_value=Path("C:/rad")), \
+                mock.patch.object(build_wrapper.locate, "port", return_value=None), \
+                mock.patch.object(build_wrapper.locate, "sources", return_value={}), \
+                mock.patch.object(build_wrapper, "export_livearea", return_value=build_wrapper.LIVEAREA_DIR), \
+                mock.patch.object(build_wrapper, "export_trophies", return_value=fake_trp) as exp_trp, \
+                mock.patch.object(build_wrapper, "export_fmod_events", return_value=None), \
+                mock.patch.object(build_wrapper, "export_sprite_skins", return_value={"sprites": 0, "bytes": 0}), \
+                mock.patch.object(build_wrapper, "export_video_stills",
+                                  return_value={"clips": 0, "stills": 0, "bytes": 0, "problems": []}), \
+                mock.patch.object(scene_cuts, "export", return_value={"files": []}), \
+                mock.patch.object(build_wrapper.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            with self.assertRaises(SystemExit) as e:
+                build_wrapper.main(["--export-trophies", "--arch", "armv7", "--no-livearea", "vpk"])
+        self.assertEqual(e.exception.code, 0)
+        exp_trp.assert_called_once()
+        self.assertEqual(calls[0].count("--vita-trophy"), 1)
+
+    def test_tropconf_identical_between_cached_and_offline_and_strict_verify(self):
+        lock_specs = rt.load_lock_specs(REPO / "trophies.lock")
+        fake_cache = {
+            "achievements": {
+                row["api_name"]: {
+                    "name": f"Cached Title {row['id']}",
+                    "detail": f"Cached Detail {row['id']}",
+                    "hidden": not bool(row["hidden"]),
+                    "percent": float(100 - row["id"]),
+                    "icon_file": "",
+                }
+                for row in lock_specs
+            }
+        }
+        meta_cached = rt.build_meta_dict(lock_specs, fake_cache)
+        meta_offline = rt.build_meta_dict(lock_specs, None)
+        trp_cached, _ = rt.build_trp_from_meta(meta_cached, {}, log=None)
+        trp_offline, _ = rt.build_trp_from_meta(meta_offline, {}, log=None)
+        trp_mod = rt._load_radical_trp()
+        self.assertEqual(
+            trp_mod.unpack_trp(trp_cached)["TROPCONF.SFM"],
+            trp_mod.unpack_trp(trp_offline)["TROPCONF.SFM"],
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            # Tampered cached store image must be rejected against livearea.json SHA-256 pin.
+            bad_store = tdp / "store"
+            bad_store.mkdir()
+            (bad_store / "capsule.jpg").write_bytes(rt._encode_rgba_png(rt.Image.new("RGBA", (64, 64), (1, 2, 3, 255))))
+            loaded = rt._load_store_sources_local(bad_store, offline=True, log=None)
+            self.assertNotIn("capsule.jpg", loaded)
+
+            # Duplicate ID in TROP.SFM must fail verify_trp_file.
+            entries = trp_mod.unpack_trp(trp_offline)
+            bad_trop = dict(entries)
+            bad_trop["TROP.SFM"] = bad_trop["TROP.SFM"].replace(b'id="002"', b'id="001"', 1)
+            p_bad = tdp / "dup_id.trp"
+            p_bad.write_bytes(trp_mod.pack_trp(list(bad_trop.items())))
+            with self.assertRaises(trp_mod.TrpError):
+                rt.verify_trp_file(p_bad, use_pubcmd=False, log=None)
+
+            # [Fatal] or abnormal exit code from psp2pubcmd must fail even when unsigned notice is present.
+            p_ok = tdp / "ok.trp"
+            p_ok.write_bytes(trp_offline)
+            fake_pub = tdp / "psp2pubcmd.exe"
+            fake_pub.write_bytes(b"")
+            for rc, out in (
+                (1, "[Error]\tTROPHY.TRP:TROPCONF.SFM: Not signed.\n[Fatal]\tCannot parse trophy definitions\n"),
+                (-1, "[Error]\tTROPHY.TRP:TROPCONF.SFM: Not signed.\n"),
+            ):
+                with mock.patch.object(rt, "find_psp2pubcmd", return_value=fake_pub), \
+                        mock.patch.object(rt.subprocess, "run", return_value=mock.Mock(returncode=rc, stdout=out, stderr="")):
+                    with self.assertRaises(RuntimeError):
+                        rt.verify_trp_file(p_ok, use_pubcmd=True, log=None)
 
 
 TROPHY_PASS_DRIVER_CS = r"""
@@ -382,6 +466,13 @@ static class TrophyPassDriver
             ((MethodReference)i.Operand).Name == "get_Initialized");
         if (hasSteamInit)
             throw new Exception("UnlockAchievement still calls SteamManager.get_Initialized() — trophies would never fire!");
+
+        bool unlockHasAvail = unlock.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call &&
+            i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).FullName == "System.Boolean RubCompat.RubTrophies::Available()");
+        if (!unlockHasAvail)
+            throw new Exception("UnlockAchievement must gate on RubCompat.RubTrophies::Available()");
 
         bool hasRubUnlock = unlock.Body.Instructions.Any(i =>
             i.OpCode == OpCodes.Call &&
@@ -438,6 +529,12 @@ static class TrophyPassDriver
             throw new Exception("null must map to -1");
         if (RubCompat.RubTrophies.MapSteamId("1") != -1)
             throw new Exception("raw numeric string must not map");
+        if (RubCompat.RubTrophies.IsChallengeEligible(true, false))
+            throw new Exception("Challenge save must NOT sync achievements with canUnlockInChallengeSave=false");
+        if (!RubCompat.RubTrophies.IsChallengeEligible(true, true))
+            throw new Exception("Challenge save must allow achievements with canUnlockInChallengeSave=true");
+        if (!RubCompat.RubTrophies.IsChallengeEligible(false, false))
+            throw new Exception("Normal save must allow achievements with canUnlockInChallengeSave=false");
 
         Console.WriteLine("TROPHY_PASS_OK");
         return 0;

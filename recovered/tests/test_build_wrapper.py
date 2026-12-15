@@ -49,7 +49,10 @@ class VitaLiveArea(unittest.TestCase):
             return mock.Mock(returncode=0)
 
         fake_trp = build.TROPHIES_DIR / "TROPHY.TRP"
-        with mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")) as loc, \
+        import tempfile
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(build.locate, "WORK", Path(td)), \
+                mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")) as loc, \
                 mock.patch.object(build.locate, "port", return_value=None), \
                 mock.patch.object(build.locate, "sources", return_value={}), \
                 mock.patch.object(build, "export_livearea", return_value=build.LIVEAREA_DIR) as exp_la, \
@@ -83,7 +86,10 @@ class VitaLiveArea(unittest.TestCase):
         ):
             with self.subTest(argv=argv):
                 calls = []
-                with mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")) as loc, \
+                import tempfile
+                with tempfile.TemporaryDirectory() as td, \
+                        mock.patch.object(build.locate, "WORK", Path(td)), \
+                        mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")) as loc, \
                         mock.patch.object(build.locate, "port", return_value=None), \
                         mock.patch.object(build.locate, "sources", return_value={}), \
                         mock.patch.object(build, "export_livearea") as exp_la, \

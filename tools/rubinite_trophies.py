@@ -167,10 +167,10 @@ def _sanitize_text(value: str | None, *, max_bytes: int, fallback: str = "", all
     return s
 
 
-def load_lock(path=DEFAULT_LOCK) -> list[tuple[int, str]]:
-    """Parses `trophies.lock` (`<id>\\t<steam_api_name>`) and verifies contiguous IDs 1..N."""
+def load_lock_specs(path=DEFAULT_LOCK) -> list[dict]:
+    """Parses `trophies.lock` (`<id>\\t<steam_api_name>[\\t<G|S|B>\\t<yes|no>]`) and verifies contiguous IDs 1..N."""
     lock_path = Path(path)
-    rows: list[tuple[int, str]] = []
+    rows: list[dict] = []
     seen_ids: set[int] = set()
     seen_keys: set[str] = set()
     for lineno, raw in enumerate(lock_path.read_text(encoding="utf-8").splitlines(), 1):
@@ -178,8 +178,11 @@ def load_lock(path=DEFAULT_LOCK) -> list[tuple[int, str]]:
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t")
-        if len(parts) != 2:
-            raise ValueError(f"{lock_path}:{lineno}: expected '<id>\\t<steam_api_name>', got {raw!r}")
+        if len(parts) not in (2, 4):
+            raise ValueError(
+                f"{lock_path}:{lineno}: expected '<id>\\t<steam_api_name>' or "
+                f"'<id>\\t<steam_api_name>\\t<G|S|B>\\t<yes|no>', got {raw!r}"
+            )
         raw_id, api_name = parts[0].strip(), parts[1].strip()
         try:
             tid = int(raw_id)
@@ -193,18 +196,36 @@ def load_lock(path=DEFAULT_LOCK) -> list[tuple[int, str]]:
             raise ValueError(f"{lock_path}:{lineno}: duplicate trophy id {tid}")
         if api_name in seen_keys:
             raise ValueError(f"{lock_path}:{lineno}: duplicate Steam API name {api_name!r}")
+
+        pinned_grade = None
+        pinned_hidden = None
+        if len(parts) == 4:
+            g = parts[2].strip()
+            h = parts[3].strip().lower()
+            if g not in ("G", "S", "B"):
+                raise ValueError(f"{lock_path}:{lineno}: invalid grade {g!r} (expected G, S, or B)")
+            if h not in ("yes", "no"):
+                raise ValueError(f"{lock_path}:{lineno}: invalid hidden flag {h!r} (expected yes or no)")
+            pinned_grade = g
+            pinned_hidden = h == "yes"
+
         seen_ids.add(tid)
         seen_keys.add(api_name)
-        rows.append((tid, api_name))
+        rows.append({"id": tid, "api_name": api_name, "ttype": pinned_grade, "hidden": pinned_hidden})
 
     if not rows:
         raise ValueError(f"{lock_path}: contains no trophy entries")
-    rows.sort(key=lambda pair: pair[0])
+    rows.sort(key=lambda r: r["id"])
     expected_ids = list(range(1, len(rows) + 1))
-    actual_ids = [tid for tid, _ in rows]
+    actual_ids = [r["id"] for r in rows]
     if actual_ids != expected_ids:
         raise ValueError(f"{lock_path}: trophy IDs must be contiguous 1..{len(rows)}, got {actual_ids}")
     return rows
+
+
+def load_lock(path=DEFAULT_LOCK) -> list[tuple[int, str]]:
+    """Parses `trophies.lock` and returns contiguous `[(id, steam_api_name), ...]` for IDs 1..N."""
+    return [(r["id"], r["api_name"]) for r in load_lock_specs(path)]
 
 
 def fit_grades(items: list[dict], *, policy: str = POLICY) -> dict[int, str]:
@@ -678,31 +699,50 @@ def _default_detail(name: str, detail: str) -> str:
 
 
 def build_meta_dict(
-    lock_entries: list[tuple[int, str]],
+    lock_entries: list[tuple[int, str]] | list[dict],
     steam_cache: dict | None = None,
     *,
     comm_id: str = NP_COMM_ID,
     policy: str = POLICY,
     version: str = VERSION,
 ) -> dict:
-    """Combines `trophies.lock` with optional Steam cache into normalized `trophies.json` metadata with fitted grades."""
+    """Combines `trophies.lock` with optional Steam cache into normalized `trophies.json` metadata.
+
+    When `lock_entries` include pinned `ttype` / `hidden` values (from `load_lock_specs`), those
+    pinned values take precedence so cached online builds and offline fallback builds always
+    produce byte-identical `TROPCONF.SFM`. Unpinned 2-column locks fall back to `fit_grades()`.
+    """
     ach_map = (steam_cache or {}).get("achievements") or {}
     prelim = []
-    for tid, api_name in lock_entries:
+    pinned_grades: dict[int, str] = {}
+    for entry in lock_entries:
+        if isinstance(entry, dict):
+            tid = int(entry["id"])
+            api_name = str(entry["api_name"])
+            pin_grade = entry.get("ttype")
+            pin_hidden = entry.get("hidden")
+        else:
+            tid, api_name = entry
+            pin_grade = None
+            pin_hidden = None
+
         info = ach_map.get(api_name)
         if isinstance(info, dict):
             name = _sanitize_text(info.get("name"), max_bytes=127, fallback=api_name)
             detail = _default_detail(name, info.get("detail") or "")
-            hidden = bool(info.get("hidden", False))
+            hidden = bool(pin_hidden) if pin_hidden is not None else bool(info.get("hidden", False))
             pct = info.get("percent")
             pct_val = round(float(pct), 2) if pct is not None else None
             icon_file = str(info.get("icon_file") or "")
         else:
             name = _sanitize_text(api_name.replace("_", " "), max_bytes=127, fallback=api_name)
             detail = _default_detail(name, "")
-            hidden = False
+            hidden = bool(pin_hidden) if pin_hidden is not None else False
             pct_val = None
             icon_file = ""
+
+        if pin_grade is not None:
+            pinned_grades[tid] = str(pin_grade)
         prelim.append({
             "id": tid,
             "api_name": api_name,
@@ -713,7 +753,11 @@ def build_meta_dict(
             "icon": icon_file,
         })
 
-    grades = fit_grades(prelim, policy=policy)
+    if len(pinned_grades) == len(prelim):
+        grades = pinned_grades
+    else:
+        grades = fit_grades(prelim, policy=policy)
+        grades.update(pinned_grades)
     for item in prelim:
         item["ttype"] = grades[item["id"]]
 
@@ -895,16 +939,45 @@ def _load_cached_icons(cache_dir: Path, meta: dict) -> dict[str, bytes]:
     return out
 
 
-def _load_store_sources_local(store_dir: Path, *, offline: bool, log=print) -> dict[str, bytes]:
+def _load_livearea_pins(config_path: Path = DEFAULT_LIVEAREA_CFG) -> dict[str, str]:
+    """Reads `{local_name: expected_sha256}` from `recovered/livearea.json` when available."""
+    if not Path(config_path).is_file():
+        return {}
+    try:
+        doc = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        sources = doc.get("sources") or {}
+        return {
+            name: str(pair[1]).lower()
+            for name, pair in sources.items()
+            if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[1], str)
+        }
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _load_store_sources_local(
+    store_dir: Path,
+    *,
+    offline: bool,
+    log=print,
+    livearea_cfg: Path = DEFAULT_LIVEAREA_CFG,
+) -> dict[str, bytes]:
     sources: dict[str, bytes] = {}
+    pins = _load_livearea_pins(livearea_cfg)
     sdir = Path(store_dir)
     if sdir.is_dir():
         for fname in ("capsule.jpg", "hero.jpg", "logo_2x.png"):
             p = sdir / fname
-            if p.is_file():
-                data = p.read_bytes()
-                if _is_valid_image_bytes(data):
-                    sources[fname] = data
+            if not p.is_file():
+                continue
+            data = p.read_bytes()
+            expected_sha = pins.get(fname)
+            if expected_sha is not None and hashlib.sha256(data).hexdigest() != expected_sha:
+                if log is not None:
+                    log(f"trophies: ignoring {p} (SHA-256 mismatch against {livearea_cfg.name})")
+                continue
+            if _is_valid_image_bytes(data):
+                sources[fname] = data
     if "capsule.jpg" in sources or offline:
         return sources
     # Best-effort fetch of pinned Steam store art via rubinite_livearea if online and not yet cached.
@@ -913,12 +986,15 @@ def _load_store_sources_local(store_dir: Path, *, offline: bool, log=print) -> d
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
         import rubinite_livearea  # noqa: E402
-        if DEFAULT_LIVEAREA_CFG.is_file():
-            cfg = rubinite_livearea.load_config(DEFAULT_LIVEAREA_CFG)
+        if Path(livearea_cfg).is_file():
+            cfg = rubinite_livearea.load_config(livearea_cfg)
             paths = rubinite_livearea.fetch_sources(cfg, sdir, force=False, log=log)
             for fname in ("capsule.jpg", "hero.jpg", "logo_2x.png"):
                 if fname in paths and Path(paths[fname]).is_file():
-                    sources[fname] = Path(paths[fname]).read_bytes()
+                    data = Path(paths[fname]).read_bytes()
+                    expected_sha = pins.get(fname)
+                    if expected_sha is None or hashlib.sha256(data).hexdigest() == expected_sha:
+                        sources[fname] = data
     except Exception as exc:  # noqa: BLE001
         if log is not None:
             log(f"trophies: store art unavailable ({exc}); using procedural ICON0.PNG fallback")
@@ -948,7 +1024,7 @@ def export_meta(
     opener=None,
 ) -> tuple[dict, bytes | None]:
     """Builds `trophies.json` and optional same-origin `trophy_icons.zip` (deterministic) for the web builder."""
-    lock_entries = load_lock(lock_path)
+    lock_entries = load_lock_specs(lock_path)
     cache = Path(cache_dir)
     steam_cache = load_steam_cache(cache) if not force else None
     if steam_cache is None and not offline:
@@ -1011,7 +1087,7 @@ def build_trophies(
     """Builds `out_dir/TROPHY.TRP` and `out_dir/trophies.tsv` and returns the path to `TROPHY.TRP`."""
     out = Path(out_dir)
     cache = Path(cache_dir) if cache_dir is not None else (out / "cache")
-    lock_entries = load_lock(lock_path)
+    lock_entries = load_lock_specs(lock_path)
 
     steam_cache = None if force else load_steam_cache(cache)
     if steam_cache is None and not offline:
@@ -1080,24 +1156,64 @@ def verify_trp_file(
         if req_name not in entries:
             raise trp.TrpError(f"{p}: missing required entry {req_name}")
 
+    for sfm_name in ("TROPCONF.SFM", "TROP.SFM"):
+        sfm_raw = entries[sfm_name]
+        if not sfm_raw.startswith(b"<!--Sce-Np-Trophy-Signature:"):
+            raise trp.TrpError(f"{p}: {sfm_name} must start with Sce-Np-Trophy-Signature comment")
+        if b"<?xml" in sfm_raw[:128]:
+            raise trp.TrpError(f"{p}: {sfm_name} must not contain <?xml?> declaration")
+
     conf_root = ET.fromstring(entries["TROPCONF.SFM"])
     trop_root = ET.fromstring(entries["TROP.SFM"])
+    for sfm_name, root in (("TROPCONF.SFM", conf_root), ("TROP.SFM", trop_root)):
+        if root.tag != "trophyconf":
+            raise trp.TrpError(f"{p}: {sfm_name} root tag is {root.tag!r}, expected 'trophyconf'")
+        if root.attrib.get("version") != "1.1":
+            raise trp.TrpError(f"{p}: {sfm_name} version is {root.attrib.get('version')!r}, expected '1.1'")
+        if root.attrib.get("platform") != "psp2":
+            raise trp.TrpError(f"{p}: {sfm_name} platform is {root.attrib.get('platform')!r}, expected 'psp2'")
+        cid = (root.findtext("npcommid") or "").strip()
+        if cid != comm_id:
+            raise trp.TrpError(f"{p}: {sfm_name} <npcommid> is {cid!r}, expected {comm_id!r}")
+    if conf_root.attrib.get("policy") != trop_root.attrib.get("policy"):
+        raise trp.TrpError(f"{p}: policy mismatch between TROPCONF.SFM and TROP.SFM")
+    if (conf_root.findtext("trophyset-version") or "").strip() != (trop_root.findtext("trophyset-version") or "").strip():
+        raise trp.TrpError(f"{p}: <trophyset-version> mismatch between TROPCONF.SFM and TROP.SFM")
+    if (conf_root.findtext("parental-level") or "").strip() != (trop_root.findtext("parental-level") or "").strip():
+        raise trp.TrpError(f"{p}: <parental-level> mismatch between TROPCONF.SFM and TROP.SFM")
+
     conf_trophies = conf_root.findall("trophy")
     trop_trophies = trop_root.findall("trophy")
-    if len(conf_trophies) != len(trop_trophies):
+    if len(conf_trophies) != len(trop_trophies) or not conf_trophies:
         raise trp.TrpError(
             f"{p}: TROPCONF.SFM has {len(conf_trophies)} trophies, TROP.SFM has {len(trop_trophies)}"
         )
 
-    policy = conf_root.attrib.get("policy", POLICY)
+    policy = conf_root.attrib.get("policy", "")
+    if policy not in POLICY_BUDGETS:
+        raise trp.TrpError(f"{p}: invalid policy {policy!r}")
+    has_platinum = conf_trophies[0].attrib.get("ttype") == "P"
     total_points = 0
-    for idx, elem in enumerate(conf_trophies):
-        tid = int(elem.attrib["id"])
-        if tid != idx:
-            raise trp.TrpError(f"{p}: non-contiguous trophy id {tid} at index {idx}")
-        ttype = elem.attrib["ttype"]
+    for idx, (celem, telem) in enumerate(zip(conf_trophies, trop_trophies)):
+        want_id = f"{idx:03d}"
+        if celem.attrib.get("id") != want_id or telem.attrib.get("id") != want_id:
+            raise trp.TrpError(
+                f"{p}: trophy #{idx} id mismatch (TROPCONF={celem.attrib.get('id')!r}, TROP={telem.attrib.get('id')!r})"
+            )
+        for attr in ("ttype", "hidden", "pid"):
+            if celem.attrib.get(attr) != telem.attrib.get(attr):
+                raise trp.TrpError(
+                    f"{p}: trophy {want_id} attribute {attr!r} differs between TROPCONF.SFM and TROP.SFM"
+                )
+        ttype = celem.attrib.get("ttype", "")
+        pid = celem.attrib.get("pid", "")
+        if ttype not in TROPHY_POINTS:
+            raise trp.TrpError(f"{p}: trophy {want_id} invalid ttype {ttype!r}")
+        want_pid = "-1" if (idx == 0 and has_platinum) or not has_platinum else "000"
+        if pid != want_pid:
+            raise trp.TrpError(f"{p}: trophy {want_id} pid={pid!r}, expected {want_pid!r}")
         total_points += TROPHY_POINTS[ttype]
-        png_name = f"TROP{tid:03d}.PNG"
+        png_name = f"TROP{idx:03d}.PNG"
         if png_name not in entries:
             raise trp.TrpError(f"{p}: missing {png_name}")
         trp._validate_png_bytes(entries[png_name], TROPHY_ICON_SIZE, png_name)
@@ -1119,6 +1235,7 @@ def verify_trp_file(
                 [str(pubcmd), "file_verify", "--iformat", "psp2_trp", str(p)],
                 capture_output=True,
                 text=True,
+                timeout=30,
             )
             combined = "\n".join(s for s in (res.stdout, res.stderr) if s).strip()
             pubcmd_output = combined
@@ -1134,21 +1251,21 @@ def verify_trp_file(
                     msg = line.split("]", 1)[1].strip()
                 if level in ("info", "debug"):
                     continue
-                if msg.endswith("TROPCONF.SFM: Not signed."):
+                if msg.endswith("TROPCONF.SFM: Not signed.") and level in ("", "error"):
                     seen_unsigned = True
                     continue
-                if level in ("error", "warning") or any(
-                    tok in line.lower() for tok in ("error", "warning", "fail", "invalid", "illegal")
-                ):
-                    pubcmd_unexpected.append(line)
+                pubcmd_unexpected.append(line)
             if pubcmd_unexpected:
                 pubcmd_status = "failed"
                 raise RuntimeError(
                     f"psp2pubcmd reported unexpected diagnostics on {p}:\n  " + "\n  ".join(pubcmd_unexpected)
                 )
-            if res.returncode != 0 and not seen_unsigned:
+            if res.returncode not in (0, 1):
                 pubcmd_status = "failed"
-                raise RuntimeError(f"psp2pubcmd exited with code {res.returncode}:\n{combined}")
+                raise RuntimeError(f"psp2pubcmd exited abnormally (code {res.returncode}):\n{combined}")
+            if res.returncode == 1 and not seen_unsigned:
+                pubcmd_status = "failed"
+                raise RuntimeError(f"psp2pubcmd exited with code {res.returncode} without unsigned notice:\n{combined}")
             pubcmd_status = "ok"
 
     info = {
