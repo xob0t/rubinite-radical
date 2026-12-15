@@ -113,6 +113,7 @@ _AUDIT_SKIP_CLASSES = frozenset({
 # masking (protecting UV-displacing shaders like WaterReflection, DoodleDraw, AllIn1SpriteShader distortion/outline).
 _DEFAULT_SPRITE_MATERIALS = frozenset({"Sprites-Default", "Default UI Material"})
 _DEFAULT_SPRITE_SHADERS = frozenset({"Sprites/Default", "UI/Default", "Sprites/Mask"})
+_BUILTIN_SHADER_ARCHIVES = frozenset({"unity_builtin_extra", "unity default resources"})
 
 _VTX_FMT_BYTES = {0: 4, 1: 2, 2: 1, 3: 1, 4: 2, 5: 2, 6: 1, 7: 1, 8: 2, 9: 2, 10: 4, 11: 4}
 
@@ -275,8 +276,9 @@ def _walk_pptrs(v, out):
 def _is_default_sprite_material(mat_key, materials, shaders, local_files=None):
     """True only when `mat_key` resolves to Unity's built-in non-displacing Sprite/UI shader or built-in material.
     A resolved shader name always takes precedence over the material name so a material named 'Sprites-Default' with
-    a custom shader is rejected. Material-name fallback is only permitted when `m_Shader` is null or references an
-    external built-in archive not present in `local_files` (e.g. `unity_builtin_extra`), never on a failed local parse."""
+    a custom shader is rejected. Material-name fallback is only permitted when `m_Shader` is null or references a
+    Unity built-in archive (`unity_builtin_extra` / `unity default resources`), never an unresolved custom archive
+    or invalid PPtr."""
     if mat_key is None:
         return True
     info = materials.get(mat_key)
@@ -287,9 +289,9 @@ def _is_default_sprite_material(mat_key, materials, shaders, local_files=None):
         sname = shaders.get(shader_key)
         if sname is not None:
             return sname in _DEFAULT_SPRITE_SHADERS
-        if local_files is not None and shader_key[0] in local_files:
-            return False
-        return mname in _DEFAULT_SPRITE_MATERIALS
+        if shader_key[0] in _BUILTIN_SHADER_ARCHIVES and (local_files is None or shader_key[0] not in local_files):
+            return mname in _DEFAULT_SPRITE_MATERIALS
+        return False
     return mname in _DEFAULT_SPRITE_MATERIALS
 
 
@@ -360,12 +362,18 @@ def _audit_pass1_file(args):
             sk = _resolve_pptr(low, ext, int(sp.get("m_FileID", 0)), int(sp.get("m_PathID", 0)))
             mats = []
             for mp in d.get("m_Materials", []) or []:
-                if isinstance(mp, dict):
-                    mfid, mpid = int(mp.get("m_FileID", 0)), int(mp.get("m_PathID", 0))
-                    if mfid == 0 and mpid == 0:
-                        continue
-                    mk = _resolve_pptr(low, ext, mfid, mpid)
-                    mats.append(mk if mk is not None else ("__invalid__", mpid))
+                if not isinstance(mp, dict) or "m_FileID" not in mp or "m_PathID" not in mp:
+                    mats.append(("__invalid__", 0))
+                    continue
+                try:
+                    mfid, mpid = int(mp["m_FileID"]), int(mp["m_PathID"])
+                except (TypeError, ValueError):
+                    mats.append(("__invalid__", 0))
+                    continue
+                if mfid == 0 and mpid == 0:
+                    continue
+                mk = _resolve_pptr(low, ext, mfid, mpid)
+                mats.append(mk if mk is not None else ("__invalid__", mpid))
             if sk is not None and mats:
                 sr_links.append((sk, mats))
         elif t == "AnimationClip":
@@ -386,8 +394,23 @@ def _audit_pass1_file(args):
             except Exception:  # noqa: BLE001
                 failed_pids.add(o.path_id)
                 continue
-            sp = d.get("m_Shader", {}) or {}
-            shk = _resolve_pptr(low, ext, int(sp.get("m_FileID", 0)), int(sp.get("m_PathID", 0)))
+            sp = d.get("m_Shader")
+            if sp is None:
+                shk = None
+            elif not isinstance(sp, dict) or "m_FileID" not in sp or "m_PathID" not in sp:
+                shk = ("__invalid__", 0)
+            else:
+                try:
+                    sfid, spid = int(sp["m_FileID"]), int(sp["m_PathID"])
+                except (TypeError, ValueError):
+                    shk = ("__invalid__", 0)
+                else:
+                    if sfid == 0 and spid == 0:
+                        shk = None
+                    else:
+                        shk = _resolve_pptr(low, ext, sfid, spid)
+                        if shk is None:
+                            shk = ("__invalid__", spid)
             materials[ok] = (d.get("m_Name", ""), shk)
             refs = []
             _walk_pptrs(d, refs)
@@ -499,11 +522,11 @@ def _audit_pass2_scan_file(args):
             _scan_raw(raw, 0, True)
             continue
         n = struct.unpack_from("<i", raw, 28)[0]
-        if n < 0 or 32 + n > len(raw):
-            # Malformed MonoBehaviour header: fail closed by scanning entire raw payload.
+        fields = 32 + n + (-n) % 4 if n >= 0 else -1
+        if n < 0 or fields > len(raw):
+            # Malformed MonoBehaviour header (or truncated name alignment padding): fail closed.
             _scan_raw(raw, 0, True)
             continue
-        fields = 32 + n + (-n) % 4
         sk = _resolve_pptr(low, ext, *struct.unpack_from("<iq", raw, 16))
         is_default_ui_image = False
         if sk in image_scripts and fields + 12 <= len(raw):
@@ -591,7 +614,7 @@ def audit_sprite_textures(data_dir, jobs=1):
         if filt == rules.POINT and not rd and k in sprite_raw_boxes and k not in non_sprite
     }
     cand_sprite_to_tex = {sk: tk for sk, tk in sprite_to_tex.items() if tk in cand_keys}
-    image_scripts = {k for k, (ns, cls) in scripts.items() if cls == "Image" and ns in ("", "UnityEngine.UI")}
+    image_scripts = {k for k, (ns, cls) in scripts.items() if cls == "Image" and ns == "UnityEngine.UI"}
 
     if cand_keys:
         p2_jobs = [

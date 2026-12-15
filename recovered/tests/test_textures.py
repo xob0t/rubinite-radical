@@ -526,6 +526,12 @@ class Rules(unittest.TestCase):
             mk_tex("a.assets", 16, filt=0, readable=False),
             mk_tex("a.assets", 17, filt=0, readable=False),
             mk_tex("a.assets", 18, filt=0, readable=False),
+            mk_tex("a.assets", 19, filt=0, readable=False),
+            mk_tex("a.assets", 20, filt=0, readable=False),
+            mk_tex("a.assets", 21, filt=0, readable=False),
+            mk_tex("a.assets", 22, filt=0, readable=False),
+            mk_tex("a.assets", 23, filt=0, readable=False),
+            mk_tex("a.assets", 24, filt=0, readable=False),
             mk_spr("a.assets", 101, 0, 1, 10, 10, 20, 20),
             mk_spr("a.assets", 102, 0, 2, 10, 10, 20, 20),
             mk_spr("a.assets", 103, 0, 3, 10, 10, 20, 20),
@@ -544,11 +550,18 @@ class Rules(unittest.TestCase):
             mk_spr("a.assets", 116, 0, 16, 10, 10, 20, 20),
             mk_spr("a.assets", 117, 0, 17, 10, 10, 20, 20),
             mk_spr("a.assets", 118, 0, 18, 15, 25, 10, 10),
+            mk_spr("a.assets", 1190, 0, 19, 10, 10, 20, 20),
+            mk_spr("a.assets", 1200, 0, 20, 10, 10, 20, 20),
+            mk_spr("a.assets", 1210, 0, 21, 10, 10, 20, 20),
+            mk_spr("a.assets", 1220, 0, 22, 10, 10, 20, 20),
+            mk_spr("a.assets", 1230, 0, 23, 10, 10, 20, 20),
+            mk_spr("a.assets", 1240, 0, 24, 10, 10, 20, 20),
             # Second Sprite on tex 12 whose typetree fails -> raw bytes contain (0, 12) -> fail closed!
             FakeObj("a.assets", 119, "Sprite", raw=b"\0" * 8 + struct.pack("<iq", 0, 12), fail_tt=True),
             FakeObj("a.assets", 150, "MonoScript", {"m_Namespace": "UnityEngine.UI", "m_ClassName": "Image"}),
             FakeObj("a.assets", 151, "MonoScript", {"m_Namespace": "Game", "m_ClassName": "CustomBanner"}),
             FakeObj("a.assets", 152, "MonoScript", fail_tt=True),  # unparsed MonoScript for tex 15's Image
+            FakeObj("a.assets", 153, "MonoScript", {"m_Namespace": "", "m_ClassName": "Image"}),  # empty-namespace Image -> NOT UnityEngine.UI.Image!
             FakeObj("a.assets", 160, "Shader", {"m_ParsedForm": {"m_Name": "Sprites/Default"}}),
             FakeObj("a.assets", 161, "Shader", {"m_ParsedForm": {"m_Name": "Shader Graphs/WaterReflection"}}),
             FakeObj("a.assets", 162, "Shader", {"m_ParsedForm": {"m_Name": "2DxFX_Extra_Shaders/DoodleDraw"}}),
@@ -560,6 +573,10 @@ class Rules(unittest.TestCase):
             FakeObj("a.assets", 173, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 0, "m_PathID": 163}}),
             # Built-in material referencing external unity_builtin_extra (m_FileID=1 -> externals[0]) -> ELIGIBLE!
             FakeObj("a.assets", 174, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 1, "m_PathID": 10753}}),
+            # "Sprites-Default" referencing unresolved custom.assets (m_FileID=2 -> externals[1]) -> REJECTED!
+            FakeObj("a.assets", 175, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 2, "m_PathID": 500}}),
+            # "Sprites-Default" with invalid out-of-range m_FileID=99 -> REJECTED!
+            FakeObj("a.assets", 176, "Material", {"m_Name": "Sprites-Default", "m_Shader": {"m_FileID": 99, "m_PathID": 500}}),
             FakeObj("a.assets", 200, "Material", {
                 "m_Name": "DirectTexMat", "m_Shader": {"m_FileID": 0, "m_PathID": 160},
                 "m_SavedProperties": {"m_TexEnvs": [("_MainTex", {"m_Texture": {"m_FileID": 0, "m_PathID": 2}})]}
@@ -612,6 +629,30 @@ class Rules(unittest.TestCase):
                 "m_Sprite": {"m_FileID": 0, "m_PathID": 118},
                 "m_Materials": [{"m_FileID": 0, "m_PathID": 174}],
             }),
+            # Empty-namespace Image referencing Sprite 1190 (tex 19) -> NOT UnityEngine.UI.Image -> REJECTED!
+            mk_image_mb("a.assets", 214, 153, 0, 1190),
+            # SpriteRenderer with malformed m_Materials [None] (tex 20) and [{}] (tex 21) -> REJECTED!
+            FakeObj("a.assets", 215, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 1200},
+                "m_Materials": [None],
+            }),
+            FakeObj("a.assets", 216, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 1210},
+                "m_Materials": [{}],
+            }),
+            # MonoBehaviour with truncated name alignment padding (n=1 -> padded fields=36, len=33) carrying Sprite 1220 -> REJECTED!
+            FakeObj("a.assets", 217, "MonoBehaviour",
+                    raw=b"\0" * 16 + struct.pack("<iq", 0, 1220) + struct.pack("<i", 1) + b"x"),
+            # SpriteRenderer on tex 23 ("Sprites-Default" + unresolved custom.assets shader) -> REJECTED!
+            FakeObj("a.assets", 218, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 1230},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 175}],
+            }),
+            # SpriteRenderer on tex 24 ("Sprites-Default" + invalid shader m_FileID=99) -> REJECTED!
+            FakeObj("a.assets", 219, "SpriteRenderer", {
+                "m_Sprite": {"m_FileID": 0, "m_PathID": 1240},
+                "m_Materials": [{"m_FileID": 0, "m_PathID": 176}],
+            }),
         ]
         # File B has a cross-file Sprite referencing File A's tex 1 (m_FileID = 1 -> externals[0] = "a.assets")!
         file_b_objs = [
@@ -620,7 +661,7 @@ class Rules(unittest.TestCase):
 
         def fake_load(_data_dir, fname):
             if fname == "a.assets":
-                return SimpleNamespace(objects=file_a_objs), ["unity_builtin_extra"]
+                return SimpleNamespace(objects=file_a_objs), ["unity_builtin_extra", "custom.assets"]
             return SimpleNamespace(objects=file_b_objs), ["a.assets"]
 
         with tempfile.TemporaryDirectory() as d:
@@ -631,7 +672,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(sorted(audit_res["a.assets"]["mask_boxes"][1]),
                          [(10.0, 10.0, 30.0, 30.0), (50.0, 60.0, 65.0, 85.0)])
         self.assertEqual(audit_res["a.assets"]["mask_boxes"][18], [(15.0, 25.0, 25.0, 35.0)])
-        self.assertEqual(audit_res["a.assets"]["sprite_ids"], set(range(1, 19)))
+        self.assertEqual(audit_res["a.assets"]["sprite_ids"], set(range(1, 25)))
 
         # Failing get_raw_data() on a MonoBehaviour or failed-typetree object must fail closed (taint all candidates).
         for bad_obj in (
