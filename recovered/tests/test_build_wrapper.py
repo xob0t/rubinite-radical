@@ -1,11 +1,16 @@
 """Tests for recovered/build.py's Vita heap default and LiveArea wiring."""
 
 import importlib.util
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-_spec = importlib.util.spec_from_file_location("rubinite_build", Path(__file__).resolve().parents[1] / "build.py")
+_REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(_REPO / "tools" / "scene_cuts"))
+import cuts as scene_cuts  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("rubinite_build", _REPO / "recovered" / "build.py")
 build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build)
 
@@ -43,30 +48,38 @@ class VitaLiveArea(unittest.TestCase):
             calls.append(cmd)
             return mock.Mock(returncode=0)
 
+        fake_trp = build.TROPHIES_DIR / "TROPHY.TRP"
         with mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")) as loc, \
                 mock.patch.object(build.locate, "port", return_value=None), \
                 mock.patch.object(build.locate, "sources", return_value={}), \
                 mock.patch.object(build, "export_livearea", return_value=build.LIVEAREA_DIR) as exp_la, \
+                mock.patch.object(build, "export_trophies", return_value=fake_trp) as exp_trp, \
                 mock.patch.object(build, "export_fmod_events", return_value=None), \
                 mock.patch.object(build, "export_sprite_skins", return_value={"sprites": 0, "bytes": 0}), \
                 mock.patch.object(build, "export_video_stills",
                                   return_value={"clips": 0, "stills": 0, "bytes": 0, "problems": []}), \
+                mock.patch.object(scene_cuts, "export", return_value={"files": []}), \
                 mock.patch.object(build.subprocess, "run", side_effect=fake_run):
             with self.assertRaises(SystemExit) as e:
                 build.main(["--arch", "armv7", "vpk"])
         self.assertEqual(e.exception.code, 0)
         loc.assert_called_once_with(needs=("pipeline", "port_helpers", "vita_target", "web_builder"), exe=False)
         exp_la.assert_called_once_with(Path("C:/rad"))
+        exp_trp.assert_called_once_with(Path("C:/rad"))
         self.assertEqual(len(calls), 1)
         cmd = calls[0]
         self.assertIn("--vita-livearea", cmd)
         self.assertEqual(cmd[cmd.index("--vita-livearea") + 1], str(build.LIVEAREA_DIR))
+        self.assertIn("--vita-trophy", cmd)
+        self.assertEqual(cmd[cmd.index("--vita-trophy") + 1], f"{build.TROPHIES_COMM_ID}={fake_trp}")
         self.assertNotIn("--no-livearea", cmd)
+        self.assertNotIn("--no-trophies", cmd)
 
     def test_main_respects_no_livearea_and_explicit_override(self):
-        for argv, expect_la in (
-            (["--arch", "armv7", "--no-livearea", "vpk"], None),
-            (["--arch", "armv7", "--vita-livearea", "C:/custom-la", "vpk"], "C:/custom-la"),
+        for argv, expect_la, expect_trp in (
+            (["--arch", "armv7", "--no-livearea", "--no-trophies", "vpk"], None, None),
+            (["--arch", "armv7", "--vita-livearea", "C:/custom-la", "--vita-trophy", "RUBI00001_00=C:/c.trp", "vpk"],
+             "C:/custom-la", "RUBI00001_00=C:/c.trp"),
         ):
             with self.subTest(argv=argv):
                 calls = []
@@ -74,10 +87,12 @@ class VitaLiveArea(unittest.TestCase):
                         mock.patch.object(build.locate, "port", return_value=None), \
                         mock.patch.object(build.locate, "sources", return_value={}), \
                         mock.patch.object(build, "export_livearea") as exp_la, \
+                        mock.patch.object(build, "export_trophies") as exp_trp, \
                         mock.patch.object(build, "export_fmod_events", return_value=None), \
                         mock.patch.object(build, "export_sprite_skins", return_value={"sprites": 0, "bytes": 0}), \
                         mock.patch.object(build, "export_video_stills",
                                           return_value={"clips": 0, "stills": 0, "bytes": 0, "problems": []}), \
+                        mock.patch.object(scene_cuts, "export", return_value={"files": []}), \
                         mock.patch.object(build.subprocess, "run",
                                           side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
                     with self.assertRaises(SystemExit) as e:
@@ -85,13 +100,20 @@ class VitaLiveArea(unittest.TestCase):
                 self.assertEqual(e.exception.code, 0)
                 loc.assert_called_once_with(needs=("pipeline", "port_helpers", "vita_target"), exe=False)
                 exp_la.assert_not_called()
+                exp_trp.assert_not_called()
                 cmd = calls[0]
                 self.assertNotIn("--no-livearea", cmd)
+                self.assertNotIn("--no-trophies", cmd)
                 if expect_la is None:
                     self.assertNotIn("--vita-livearea", cmd)
                 else:
                     self.assertEqual(cmd.count("--vita-livearea"), 1)
                     self.assertEqual(cmd[cmd.index("--vita-livearea") + 1], expect_la)
+                if expect_trp is None:
+                    self.assertNotIn("--vita-trophy", cmd)
+                else:
+                    self.assertEqual(cmd.count("--vita-trophy"), 1)
+                    self.assertEqual(cmd[cmd.index("--vita-trophy") + 1], expect_trp)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,9 @@ export const PACKAGES = ['numpy', 'pillow', 'lz4', 'brotli', 'attrs', 'fsspec'];
 // The base files the Python side reads, each checked against the pinned base-manifest.json; and every file under
 // store/: the site's copies of Steam's store images the LiveArea art is cut from (scripts/vita/stage_web.py downloads
 // them and checks them against recovered/livearea.json's pins when it stages the site; the page never asks Steam).
-export const PY_BASE_FILES = ['plan.json', 'first-use.txt', 'livearea.json', 'game-pack.json'];
+export const PY_BASE_FILES = [
+  'plan.json', 'first-use.txt', 'livearea.json', 'game-pack.json', 'trophies.json', 'trophy_icons.zip',
+];
 export const STORE_DIR = 'store/';
 
 export async function sha256Hex(bytes) {
@@ -43,9 +45,10 @@ export async function installPython(py, fetchBytes) {
   return listing.packages;
 }
 
-// The base files the Python side reads before the key is known: the game pack's pins and the LiveArea config (both
-// in this repo). plan.json and first-use.txt are served encrypted (docs/web-builder.md, "Encrypted base").
-export const PY_PLAIN_BASE_FILES = ['game-pack.json', 'livearea.json'];
+// The base files the Python side reads before the key is known: the game pack's pins, the LiveArea config,
+// and the same-origin trophy metadata/icons (all plain). plan.json and first-use.txt are served encrypted
+// (docs/web-builder.md, "Encrypted base").
+export const PY_PLAIN_BASE_FILES = ['game-pack.json', 'livearea.json', 'trophies.json', 'trophy_icons.zip'];
 
 // pinned: base-manifest.json as the server has it (files: [{path, size, sha256, encrypted?}]). Writes `names` into
 // /base, each checked (and decrypted with `master`, the key from deriveBaseKey, when the base serves it encrypted).

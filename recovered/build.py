@@ -4,12 +4,15 @@ Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) recovered/build.py.
 
     python -I recovered/build.py --check-pins [--game <install>]
     python -I recovered/build.py --export-livearea
-    python -I recovered/build.py [--no-livearea] [options or stages forwarded to Radical's tools/recovered/build.py]
+    python -I recovered/build.py --export-trophies
+    python -I recovered/build.py [--no-livearea] [--no-trophies] [options or stages forwarded to Radical's tools/recovered/build.py]
 
 --pack and --work are owned by this wrapper (recovered/, work/) and refused if passed directly.
 For PS Vita VPK builds (--arch armv7 running the vpk stage), this wrapper automatically generates
 verified LiveArea artwork in work/livearea/ from recovered/livearea.json (tools/rubinite_livearea.py)
-and passes --vita-livearea unless --no-livearea or an explicit --vita-livearea is given.
+and passes --vita-livearea unless --no-livearea or an explicit --vita-livearea is given, and generates
+work/trophies/TROPHY.TRP from trophies.lock (tools/rubinite_trophies.py) and passes
+--vita-trophy RUBI00001_00=<trp> unless --no-trophies or an explicit --vita-trophy is given.
 Before invoking Radical's pipeline, this wrapper verifies Radical's API via scripts/locate.py and records
 work/recovered/sources.json.
 """
@@ -28,6 +31,8 @@ import locate  # noqa: E402
 
 RESERVED = ("pack", "work")
 LIVEAREA_DIR = locate.WORK / "livearea"
+TROPHIES_DIR = locate.WORK / "trophies"
+TROPHIES_COMM_ID = "RUBI00001_00"
 KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
 _VALUE_OPTS = frozenset({
     "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
@@ -86,6 +91,16 @@ def want_livearea(args):
     return (not stages) or ("vpk" in stages)
 
 
+def want_trophies(args):
+    """Whether this invocation should auto-generate and inject PS Vita TROPHY.TRP."""
+    if not _is_armv7(args):
+        return False
+    if _has_opt(args, "no-trophies") or _has_opt(args, "vita-trophy"):
+        return False
+    stages = _stages_in(args)
+    return (not stages) or ("vpk" in stages)
+
+
 def reserved(args):
     """Arguments that would set --pack or --work (the option, its = form, or any prefix from two letters on)."""
     out = []
@@ -103,11 +118,11 @@ def reserved(args):
 def needs(args):
     """The Radical APIs a build with these arguments uses: pipeline; port_helpers, since the pack names no
     toolchain.engine and so gets Radical's built-in repair engine; vita_target for the PS Vita (--arch armv7);
-    web_builder when generating LiveArea art for a VPK."""
+    web_builder when generating LiveArea art or trophies for a VPK."""
     apis = ["pipeline", "port_helpers"]
     if _is_armv7(args):
         apis.append("vita_target")
-    if want_livearea(args):
+    if want_livearea(args) or want_trophies(args):
         apis.append("web_builder")
     return tuple(apis)
 
@@ -195,6 +210,15 @@ def export_livearea(radical_root, out_dir=LIVEAREA_DIR, *, force=False):
     import rubinite_livearea  # noqa: E402
     rubinite_livearea.build_livearea(out_dir=Path(out_dir), force=force)
     return Path(out_dir)
+
+
+def export_trophies(radical_root, out_dir=TROPHIES_DIR, *, force=False, offline=False):
+    """Generates verified PS Vita TROPHY.TRP in `out_dir` from trophies.lock (tools/rubinite_trophies.py)."""
+    for p in (str(Path(radical_root) / "tools" / "web-builder"), str(HERE.parent / "tools")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import rubinite_trophies  # noqa: E402
+    return rubinite_trophies.build_trophies(out_dir=Path(out_dir), force=force, offline=offline)
 
 
 # The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). After Radical's Round 1 & Round 2
@@ -294,14 +318,27 @@ def main(argv=None):
         if not args:
             return
 
+    if "--export-trophies" in _head(args):
+        args = _strip_flag(args, "export-trophies")
+        radical_root = locate.radical(needs=("web_builder", "port_helpers"), exe=False)
+        trp_path = export_trophies(radical_root)
+        print(f"exported PS Vita trophies: {trp_path}")
+        if not args:
+            return
+
     do_livearea = want_livearea(args)
+    do_trophies = want_trophies(args)
     api_needs = needs(args)
     args = _strip_flag(args, "no-livearea")
+    args = _strip_flag(args, "no-trophies")
     args = with_vita_heap(args)
     radical_root = locate.radical(needs=api_needs, exe=False)
     if do_livearea:
         la_dir = export_livearea(radical_root)
         args = ["--vita-livearea", str(la_dir)] + args
+    if do_trophies:
+        trp_path = export_trophies(radical_root)
+        args = ["--vita-trophy", f"{TROPHIES_COMM_ID}={trp_path}"] + args
     env = dict(os.environ)
     p = locate.port(required=False)
     if p is not None:

@@ -1,0 +1,42 @@
+# Locked PS Vita trophy IDs for Rubinite (RUBI00001_00, Steam app 1845250).
+# ID 0 is reserved for the Platinum trophy (Rubinite Platinum).
+# Format: <vita_trophy_id>\t<steam_api_name>
+# Never renumber existing entries — PS Vita trophy databases key progress by numeric ID.
+1	Achievement_01
+2	Achievement_02
+3	Achievement_03
+4	Achievement_04
+5	Achievement_05
+6	Achievement_06
+7	Achievement_07
+8	Achievement_08
+9	Achievement_09
+10	Achievement_10
+11	Achievement_11
+12	Achievement_12
+13	Achievement_13
+14	Achievement_14
+15	Achievement_15
+16	Achievement_16
+17	Achievement_17
+18	Achievement_18
+19	Achievement_19
+20	Achievement_20
+21	Achievement_21
+22	Achievement_22
+23	Achievement_23
+24	Achievement_24
+25	Achievement_25
+26	Achievement_26
+27	Achievement_27
+28	Achievement_28
+29	Achievement_29
+30	Achievement_31
+31	Achievement_32
+32	Achievement_33
+33	Achievement_34
+34	Achievement_35
+35	Achievement_36
+36	Achievement_37
+37	Achievement_38
+38	Achievement_39

@@ -340,6 +340,67 @@ class LiveAreaFromTheSite(unittest.TestCase):
         self.assertIn("store/logo_2x.png", str(cm.exception))
 
 
+class TrophiesInWebBuilder(unittest.TestCase):
+    """stage_web.py's trophy staging + builder.make_trophies (synthetic metadata/icons, no network)."""
+
+    def setUp(self):
+        import io
+        from PIL import Image
+
+        self.stage_web = _stage_web()
+        sys.path.insert(0, str(REPO / "scripts"))
+        sys.path.insert(0, str(REPO / "tools"))
+        import locate
+
+        locate.radical_tools("web-builder", exe=False, needs=("web_builder",))
+        import builder
+        import trp
+
+        self.builder = builder
+        self.trp = trp
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.base = self.root / "base"
+        (self.base / "store").mkdir(parents=True)
+        buf = io.BytesIO()
+        Image.new("RGB", (616, 353), (45, 20, 40)).save(buf, format="JPEG")
+        (self.base / "store" / "capsule.jpg").write_bytes(buf.getvalue())
+        self.out = self.root / "out"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_stage_web_lists_trophy_modules(self):
+        self.assertEqual(self.stage_web.PORT_PY.get("rubinite_trophies.py"), "tools/rubinite_trophies.py")
+        self.assertEqual(self.stage_web.RADICAL_PY.get("trp.py"), "tools/web-builder/trp.py")
+
+    def test_stage_and_build_trophies_offline_fallback(self):
+        meta_bytes, zip_bytes = self.stage_web.trophy_assets(
+            self.root / "staged-trophies",
+            cache_dir=self.root / "empty-cache",
+            offline=True,
+            log=None,
+        )
+        (self.base / "trophies.json").write_bytes(meta_bytes)
+        (self.base / "trophy_icons.zip").write_bytes(zip_bytes)
+
+        entries = self.builder.make_trophies(self.base, self.out, log=None)
+        self.assertEqual(len(entries), 1)
+        vpk_path, kind, disk_path = entries[0]
+        self.assertEqual(vpk_path, "sce_sys/trophy/RUBI00001_00/TROPHY.TRP")
+        self.assertEqual(kind, "out")
+        trp_bytes = Path(disk_path).read_bytes()
+        unpacked = self.trp.verify_trp_comm_id(trp_bytes, "RUBI00001_00")
+        self.assertIn("TROPCONF.SFM", unpacked)
+        self.assertIn("TROP.SFM", unpacked)
+        self.assertIn("ICON0.PNG", unpacked)
+        self.assertIn("TROP038.PNG", unpacked)
+
+    def test_missing_trophies_json_is_refused(self):
+        with self.assertRaises(self.builder.Refused):
+            self.builder.make_trophies(self.base, self.out, log=None)
+
+
 class SiteBuild(unittest.TestCase):
     """stage_web.py stages only from the newest build the game pack pins (the last entry of game.builds)."""
 
