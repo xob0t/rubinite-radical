@@ -56,14 +56,17 @@ DEFAULT_SCENE_CUTS = REPO / "work" / "scene-cuts" / "files"
 
 def prune_lp_textures(path, drop_keys):
     """Deterministically removes `tex` rows flagged `LP` whose (file.lower(), path_id) is in `drop_keys`.
-    Preserves headers, ordering, and every other line (L/S/var/bank and Vita device-trace rows) byte-for-byte."""
+    Preserves original line endings, headers, ordering, and every other line byte-for-byte, and leaves the
+    file untouched when zero rows match."""
     wanted = {(f.lower(), int(pid)) for f, pid in drop_keys}
-    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    p = Path(path)
+    text = p.read_bytes().decode("utf-8")
     kept = []
     removed = 0
-    for line in lines:
-        if not line.startswith("#") and line.strip():
-            parts = line.split("\t")
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if not stripped.startswith("#") and stripped.strip():
+            parts = stripped.split("\t")
             if len(parts) >= 5 and parts[1] == "tex" and parts[4] == "LP":
                 try:
                     key = (parts[2].lower(), int(parts[3]))
@@ -73,8 +76,27 @@ def prune_lp_textures(path, drop_keys):
                     removed += 1
                     continue
         kept.append(line)
-    Path(path).write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+    if removed:
+        p.write_bytes("".join(kept).encode("utf-8"))
     return removed
+
+
+def apply_trace_env(env, trace, scene_cuts=None, no_font_atlas_unload=False):
+    """Applies trace, scene-cut overlay, and font-atlas-unload settings to a route's env dict."""
+    env["RADICAL_FIRST_USE_TRACE"] = str(trace)
+    # Trace what the game loads by itself: no list, not even one staged in the data folder.
+    env["RADICAL_FIRST_USE"] = "none"
+    if scene_cuts:
+        env["RADICAL_DATA_OVERLAY"] = str(scene_cuts)
+    else:
+        env.pop("RADICAL_DATA_OVERLAY", None)
+    if no_font_atlas_unload:
+        # Override any inherited RUBINITE_FONT_ATLAS_UNLOAD or RADICAL_GAME_FONT_ATLAS_UNLOAD=1.
+        env["RUBINITE_FONT_ATLAS_UNLOAD"] = "0"
+        env.pop("RADICAL_GAME_FONT_ATLAS_UNLOAD", None)
+    else:
+        env["RUBINITE_FONT_ATLAS_UNLOAD"] = "1"
+    return env
 
 
 def _parse_key(spec):
@@ -115,17 +137,7 @@ def run(a, route, frames, saves_from=None, bench=None):
         calls = ROUTES / f"{route}-calls.txt"
         env = determinism.build_env(ROUTES / f"{route}.txt", calls)
         env["RADICAL_TEST_CALLS_ALLOW"] = determinism.allowlist(calls)
-    env["RADICAL_FIRST_USE_TRACE"] = str(trace)
-    # Trace what the game loads by itself: no list, not even one staged in the data folder.
-    env["RADICAL_FIRST_USE"] = "none"
-    if a.scene_cuts:
-        env["RADICAL_DATA_OVERLAY"] = str(a.scene_cuts)
-    else:
-        env.pop("RADICAL_DATA_OVERLAY", None)
-    if not a.no_font_atlas_unload:
-        env["RUBINITE_FONT_ATLAS_UNLOAD"] = "1"
-    else:
-        env.pop("RUBINITE_FONT_ATLAS_UNLOAD", None)
+    apply_trace_env(env, trace, scene_cuts=a.scene_cuts, no_font_atlas_unload=a.no_font_atlas_unload)
     cmd = [str(a.radical), "--game", str(a.game), "--game-assembly", str(a.game_assembly), "--schemas", str(a.schemas),
            "--work", str(work), "--frames", str(frames)]
     print(f"{route}: {frames} frames")

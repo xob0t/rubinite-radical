@@ -33,6 +33,11 @@
 //   still resolve and lazily load cleanly with zero missing glyphs.
 // - On LocalizationManager.OnLocalizeEvent (language switch): restore fallback lists and immediately unload atlases the
 //   new language can't draw. Dynamic fonts and fonts in no loaded text's chain are never touched.
+// - On synchronous TMP fallback lookups during the hide window (e.g. ForceMeshUpdate / GetPreferredValues / HasCharacter
+//   in Start, Update, LateUpdate, or a nested scene's Awake): passes/VitaFontAtlases.cs hooks TMP's lookup entry points
+//   in Unity.TextMeshPro.dll with a zero-overhead `s_HasHidden` fast-path guard. In-locale glyphs resolve from visible
+//   fonts without restoring; any lookup needing a hidden script or missing on visible fonts while present in a hidden
+//   font restores the hidden fallbacks immediately on demand so the exact glyph resolves on that same call.
 //
 // Vita default on, PC default off (PC output stays byte-identical). Override: RUBINITE_FONT_ATLAS_UNLOAD=0|1 (or
 // RADICAL_GAME_FONT_ATLAS_UNLOAD).
@@ -51,10 +56,14 @@ namespace RubCompat
         // Script bits a served character can have.
         public const int Common = 0, Han = 1, Kana = 2, Bopomofo = 4, Hangul = 8;
 
-        sealed class HiddenList
+        // Public fast-path guard read by Unity.TextMeshPro IL hooks (passes/VitaFontAtlases.cs).
+        public static bool s_HasHidden;
+
+        sealed class HiddenEntry
         {
             public List<TMP_FontAsset> Target;
-            public List<TMP_FontAsset> Saved;
+            public TMP_FontAsset Font;
+            public int OriginalIndex;
         }
 
         static bool s_Installed;
@@ -63,10 +72,12 @@ namespace RubCompat
         static bool s_PendingPreRender;
         static string s_LastCode;
         static readonly HashSet<int> s_Logged = new HashSet<int>();
-        static readonly List<HiddenList> s_Hidden = new List<HiddenList>();
+        static readonly List<HiddenEntry> s_Hidden = new List<HiddenEntry>();
+        static int s_HiddenScripts;
         static string s_ServedKey;
         static Dictionary<int, int> s_Served;
         static readonly Dictionary<int, HashSet<uint>> s_Chars = new Dictionary<int, HashSet<uint>>();
+        static readonly Dictionary<int, int> s_CharCounts = new Dictionary<int, int>();
 
         static string GetEnv(string rubName, string radName)
         {
@@ -141,23 +152,103 @@ namespace RubCompat
             Run("(language change)", false);
         }
 
+        // Called by Unity.TextMeshPro IL hooks before searching fallbacks for `unicode`.
+        // Restores hidden fallbacks only if `unicode` belongs to a foreign script served by a currently hidden font,
+        // preserving exact fallback precedence while keeping fallbacks hidden across Start() for in-locale text.
+        public static void EnsureFallbackForUnicode(uint unicode)
+        {
+            if (!s_HasHidden) return;
+            int sc = ScriptOf(unicode);
+            if (sc != Common && (sc & s_HiddenScripts) != 0) RestoreFallbacks();
+        }
+
+        // Called by Unity.TextMeshPro IL hooks before HasCharacters(string, ...) searches fallbacks.
+        public static void EnsureFallbackForString(string text)
+        {
+            if (!s_HasHidden || string.IsNullOrEmpty(text)) return;
+            int len = text.Length;
+            for (int i = 0; i < len; i++)
+            {
+                uint u = text[i];
+                if (char.IsHighSurrogate(text[i]) && i + 1 < len && char.IsLowSurrogate(text[i + 1]))
+                    u = (uint)char.ConvertToUtf32(text[i], text[++i]);
+                int sc = ScriptOf(u);
+                if (sc != Common && (sc & s_HiddenScripts) != 0)
+                {
+                    RestoreFallbacks();
+                    return;
+                }
+            }
+        }
+
+        // Called by Unity.TextMeshPro IL hooks when a fallback-enabled lookup misses in the visible fonts.
+        // Restores hidden fallbacks and returns true (so TMP retries once) only if a currently hidden font holds `unicode`.
+        public static bool RestoreIfHiddenHasUnicode(uint unicode)
+        {
+            if (!s_HasHidden) return false;
+            for (int i = 0; i < s_Hidden.Count; i++)
+            {
+                TMP_FontAsset f = s_Hidden[i].Font;
+                if (f != null && CharsOf(f).Contains(unicode))
+                {
+                    RestoreFallbacks();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Called by Unity.TextMeshPro IL hooks when HasCharacters(string, ...) misses in the visible fonts.
+        public static bool RestoreIfHiddenHasString(string text)
+        {
+            if (!s_HasHidden || string.IsNullOrEmpty(text)) return false;
+            int len = text.Length;
+            for (int i = 0; i < len; i++)
+            {
+                uint u = text[i];
+                if (char.IsHighSurrogate(text[i]) && i + 1 < len && char.IsLowSurrogate(text[i + 1]))
+                    u = (uint)char.ConvertToUtf32(text[i], text[++i]);
+                for (int h = 0; h < s_Hidden.Count; h++)
+                {
+                    TMP_FontAsset f = s_Hidden[h].Font;
+                    if (f != null && CharsOf(f).Contains(u))
+                    {
+                        RestoreFallbacks();
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         static string CurrentCode()
         {
             try { return LocalizationManager.CurrentLanguageCode; }
             catch { return null; }
         }
 
-        static void RestoreFallbacks()
+        // Non-destructive restoration: re-inserts each hidden entry in ascending original-index order only if the
+        // target list and font are still alive (UnityEngine.Object != null) and the font is not already present,
+        // preserving any intervening additions or removals made by game code.
+        public static void RestoreFallbacks()
         {
-            if (s_Hidden.Count == 0) return;
-            for (int i = s_Hidden.Count - 1; i >= 0; i--)
+            if (s_Hidden.Count == 0)
             {
-                HiddenList h = s_Hidden[i];
-                if (h.Target != null && h.Saved != null)
-                {
-                    h.Target.Clear();
-                    h.Target.AddRange(h.Saved);
-                }
+                s_HasHidden = false;
+                s_HiddenScripts = 0;
+                return;
+            }
+            s_HasHidden = false;
+            s_HiddenScripts = 0;
+            for (int i = 0; i < s_Hidden.Count; i++)
+            {
+                HiddenEntry h = s_Hidden[i];
+                if (h.Target == null || h.Font == null) continue;
+                if (h.Target.Contains(h.Font)) continue;
+                int idx = h.OriginalIndex;
+                if (idx < 0) idx = 0;
+                if (idx > h.Target.Count) idx = h.Target.Count;
+                h.Target.Insert(idx, h.Font);
             }
             s_Hidden.Clear();
         }
@@ -195,7 +286,7 @@ namespace RubCompat
                     Unload(font, code, where, shadowedNonPrimary, hideForPrewarm);
                 }
                 if (hideForPrewarm && prunable != null && prunable.Count > 0)
-                    HideUnusedFallbacks(fonts, prunable, primaryIds);
+                    HideUnusedFallbacks(fonts, prunable, primaryIds, served);
             }
             catch (Exception e)
             {
@@ -204,7 +295,8 @@ namespace RubCompat
             }
         }
 
-        static void HideUnusedFallbacks(TMP_FontAsset[] fonts, HashSet<int> prunable, HashSet<int> primaryIds)
+        static void HideUnusedFallbacks(TMP_FontAsset[] fonts, HashSet<int> prunable, HashSet<int> primaryIds,
+                                        Dictionary<int, int> served)
         {
             var hideable = new HashSet<int>();
             var visited = new HashSet<int>();
@@ -219,8 +311,8 @@ namespace RubCompat
             }
             if (hideable.Count == 0) return;
             for (int i = 0; i < fonts.Length; i++)
-                if (fonts[i] != null) HideFromList(fonts[i].fallbackFontAssetTable, hideable);
-            HideFromList(TMP_Settings.fallbackFontAssets, hideable);
+                if (fonts[i] != null) HideFromList(fonts[i].fallbackFontAssetTable, hideable, served);
+            HideFromList(TMP_Settings.fallbackFontAssets, hideable, served);
         }
 
         static bool SubtreeAllPrunable(TMP_FontAsset font, HashSet<int> prunable, HashSet<int> primaryIds, HashSet<int> visited)
@@ -238,20 +330,26 @@ namespace RubCompat
             return true;
         }
 
-        static void HideFromList(List<TMP_FontAsset> list, HashSet<int> hideable)
+        static void HideFromList(List<TMP_FontAsset> list, HashSet<int> hideable, Dictionary<int, int> served)
         {
             if (list == null || list.Count == 0) return;
+            // Record hidden entries in ascending original-index order so non-destructive restoration re-inserts at the
+            // exact original positions, then remove in reverse so tail slots in List<T>._items are nulled cleanly.
             bool any = false;
             for (int i = 0; i < list.Count; i++)
             {
-                if (list[i] != null && hideable.Contains(list[i].GetInstanceID()))
+                TMP_FontAsset f = list[i];
+                if (f != null && hideable.Contains(f.GetInstanceID()))
                 {
                     any = true;
-                    break;
+                    int id = f.GetInstanceID();
+                    s_Hidden.Add(new HiddenEntry { Target = list, Font = f, OriginalIndex = i });
+                    int bits;
+                    if (served.TryGetValue(id, out bits)) s_HiddenScripts |= (bits & 15);
                 }
             }
             if (!any) return;
-            s_Hidden.Add(new HiddenList { Target = list, Saved = new List<TMP_FontAsset>(list) });
+            s_HasHidden = true;
             for (int i = list.Count - 1; i >= 0; i--)
                 if (list[i] != null && hideable.Contains(list[i].GetInstanceID())) list.RemoveAt(i);
         }
@@ -327,11 +425,10 @@ namespace RubCompat
         // primary fonts (16 for common ones). A font in no chain isn't in the result.
         public static Dictionary<int, int> ServedScripts(TMP_FontAsset[] fonts)
         {
-            // The same fonts give the same answer: cached on the set of loaded fonts.
-            var key = new System.Text.StringBuilder();
-            for (int i = 0; i < fonts.Length; i++)
-                if (fonts[i] != null) key.Append(fonts[i].GetInstanceID()).Append(',');
-            string k = key.ToString();
+            // Key on the entire walked fallback graph (primaries, TMP_Settings global fallbacks, defaultFontAsset,
+            // and every visited font's fallbackFontAssetTable order + character count) so any runtime mutation
+            // invalidates the cache automatically.
+            string k = BuildGraphKey(fonts);
             if (s_ServedKey == k && s_Served != null) return s_Served;
             var served = new Dictionary<int, int>();
             var chain = new List<TMP_FontAsset>();
@@ -351,6 +448,45 @@ namespace RubCompat
             s_ServedKey = k;
             s_Served = served;
             return served;
+        }
+
+        static string BuildGraphKey(TMP_FontAsset[] fonts)
+        {
+            var sb = new System.Text.StringBuilder(128);
+            var seen = new HashSet<int>();
+            sb.Append("P:");
+            for (int i = 0; i < fonts.Length; i++)
+                if (fonts[i] != null) sb.Append(fonts[i].GetInstanceID()).Append(',');
+            sb.Append("|G:");
+            List<TMP_FontAsset> global = TMP_Settings.fallbackFontAssets;
+            if (global != null)
+                for (int g = 0; g < global.Count; g++)
+                    if (global[g] != null) sb.Append(global[g].GetInstanceID()).Append(',');
+            sb.Append("|D:");
+            TMP_FontAsset def = TMP_Settings.defaultFontAsset;
+            sb.Append(def != null ? def.GetInstanceID() : 0);
+            for (int i = 0; i < fonts.Length; i++) AppendFontKey(fonts[i], sb, seen);
+            if (global != null)
+                for (int g = 0; g < global.Count; g++) AppendFontKey(global[g], sb, seen);
+            AppendFontKey(def, sb, seen);
+            return sb.ToString();
+        }
+
+        static void AppendFontKey(TMP_FontAsset font, System.Text.StringBuilder sb, HashSet<int> seen)
+        {
+            if (font == null) return;
+            int id = font.GetInstanceID();
+            if (!seen.Add(id)) return;
+            List<TMP_Character> chars = font.characterTable;
+            sb.Append('|').Append(id).Append('#').Append(chars != null ? chars.Count : 0).Append(':');
+            List<TMP_FontAsset> fbs = font.fallbackFontAssetTable;
+            if (fbs != null)
+            {
+                for (int i = 0; i < fbs.Count; i++)
+                    sb.Append(fbs[i] != null ? fbs[i].GetInstanceID() : 0).Append(',');
+                for (int i = 0; i < fbs.Count; i++)
+                    AppendFontKey(fbs[i], sb, seen);
+            }
         }
 
         static void Walk(TMP_FontAsset font, List<TMP_FontAsset> chain, HashSet<int> seen)
@@ -384,15 +520,19 @@ namespace RubCompat
 
         static HashSet<uint> CharsOf(TMP_FontAsset font)
         {
-            HashSet<uint> set;
-            int id = font.GetInstanceID();
-            if (s_Chars.TryGetValue(id, out set)) return set;
-            set = new HashSet<uint>();
             List<TMP_Character> table = font.characterTable;
+            int count = table != null ? table.Count : 0;
+            HashSet<uint> set;
+            int cachedCount;
+            int id = font.GetInstanceID();
+            if (s_Chars.TryGetValue(id, out set) && s_CharCounts.TryGetValue(id, out cachedCount) && cachedCount == count)
+                return set;
+            set = new HashSet<uint>();
             if (table != null)
-                for (int i = 0; i < table.Count; i++)
+                for (int i = 0; i < count; i++)
                     if (table[i] != null) set.Add(table[i].unicode);
             s_Chars[id] = set;
+            s_CharCounts[id] = count;
             return set;
         }
     }

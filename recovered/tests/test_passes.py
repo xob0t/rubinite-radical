@@ -263,6 +263,25 @@ static class PassTestDriver
             mod.Write(Path.Combine(outDir, "PugTool.dll"));
         }
 
+        // 3b. Unity.TextMeshPro: VitaFontAtlases lookup guards (6 sites, idempotent, zero-overhead s_HasHidden guard)
+        {
+            ModuleDefinition mod = ReadMod(Path.Combine(managed, "Unity.TextMeshPro.dll"), managed);
+            int sites = RunPass("VitaFontAtlases(Unity.TextMeshPro)", mod, VitaFontAtlases.Run);
+            if (sites != 6) throw new Exception("Expected 6 VitaFontAtlases sites on Unity.TextMeshPro, got " + sites);
+            string outPath = Path.Combine(outDir, "Unity.TextMeshPro.dll");
+            mod.Write(outPath);
+
+            ModuleDefinition check = ReadMod(outPath, managed);
+            if (RunPass("VitaFontAtlases(Unity.TextMeshPro, again)", check, VitaFontAtlases.Run) != 0)
+                throw new Exception("VitaFontAtlases(Unity.TextMeshPro) not idempotent");
+            MethodDefinition getChar = check.GetType("TMPro.TMP_FontAssetUtilities").Methods
+                .Single(m => m.Name == "GetCharacterFromFontAsset" && m.Parameters.Count == 6);
+            var ins = getChar.Body.Instructions;
+            var fr = ins[0].Operand as FieldReference;
+            if (ins[0].OpCode != OpCodes.Ldsfld || fr == null || fr.Name != "s_HasHidden" || ins[1].OpCode != OpCodes.Brfalse)
+                throw new Exception("GetCharacterFromFontAsset must start with ldsfld s_HasHidden + brfalse fast-path guard");
+        }
+
         // 4. Cinemachine: RubiniteFixes (StripCinemachineOptional: remove Unity.Postprocessing.Runtime + Unity.2D.PixelPerfect)
         {
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "Cinemachine.dll"), managed);

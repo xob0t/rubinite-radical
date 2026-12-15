@@ -21,8 +21,19 @@ using System.Collections.Generic;
 namespace Radical { public static class Runtime { public static string Target() { return "vita"; } } }
 namespace UnityEngine
 {
-    public class Object { static int s_Next = 1; readonly int _id = s_Next++; public string name = "";
-        public int GetInstanceID() { return _id; } }
+    public class Object {
+        static int s_Next = 1; readonly int _id = s_Next++; public string name = "";
+        public bool Destroyed;
+        public int GetInstanceID() { return _id; }
+        public static bool operator ==(Object a, Object b) {
+            bool an = object.ReferenceEquals(a, null) || a.Destroyed;
+            bool bn = object.ReferenceEquals(b, null) || b.Destroyed;
+            return an && bn ? true : (!an && !bn && object.ReferenceEquals(a, b));
+        }
+        public static bool operator !=(Object a, Object b) { return !(a == b); }
+        public override bool Equals(object o) { return this == (o as Object); }
+        public override int GetHashCode() { return _id; }
+    }
     public class Texture2D : Object { }
     public static class Debug { public static void Log(object o) { } public static void LogWarning(object o) { } }
     public static class Resources {
@@ -196,6 +207,88 @@ static class Driver
               "When Shadowed becomes a primary font, it is neither hidden nor unloaded");
         UnityEngine.Canvas.FirePre();
 
+        // Remove shadowedPrimaryText so Shadowed is non-primary again for the regression checks below.
+        UnityEngine.Resources.All.Remove(shadowedPrimaryText);
+
+        // Regression 1: Mid-load synchronous glyph lookup hitting a hidden fallback restores on demand,
+        // while in-locale glyphs (and missing glyphs not in any hidden font) do NOT restore early.
+        UnityEngine.SceneManagement.SceneManager.Fire("GhostLevel");
+        Check(RubCompat.VitaFontAtlases.s_HasHidden && !cubic.fallbackFontAssetTable.Contains(korean) &&
+              !cubic.fallbackFontAssetTable.Contains(shadowed),
+              "GhostLevel: Korean and Shadowed hidden during prewarm window");
+        // In-locale ASCII/Latin/punctuation does NOT restore hidden fallbacks.
+        RubCompat.VitaFontAtlases.EnsureFallbackForUnicode('A');
+        RubCompat.VitaFontAtlases.EnsureFallbackForUnicode('+');
+        RubCompat.VitaFontAtlases.EnsureFallbackForString("Hello +5:00!");
+        Check(RubCompat.VitaFontAtlases.s_HasHidden && !cubic.fallbackFontAssetTable.Contains(korean),
+              "In-locale glyphs must not restore hidden fallbacks during prewarm window");
+        // A miss on a glyph absent from ALL hidden fonts (e.g. emoji) does NOT restore either.
+        Check(!RubCompat.VitaFontAtlases.RestoreIfHiddenHasUnicode(0x1F600u),
+              "Miss on glyph absent from all hidden fonts must not restore");
+        Check(RubCompat.VitaFontAtlases.s_HasHidden, "Still hidden after unrelated miss");
+        // Synchronous lookup for Hangul ('한' = 0xD55C, or 0xAC00) restores immediately before lookup!
+        RubCompat.VitaFontAtlases.EnsureFallbackForUnicode(0xAC00u);
+        Check(!RubCompat.VitaFontAtlases.s_HasHidden && cubic.fallbackFontAssetTable.Contains(korean) &&
+              cubic.fallbackFontAssetTable[0] == korean && cubic.fallbackFontAssetTable[2] == shadowed,
+              "Hangul lookup restores hidden fallbacks on demand at exact original positions");
+        UnityEngine.Canvas.FirePre();
+
+        // Also test miss-retry path (RestoreIfHiddenHasUnicode / RestoreIfHiddenHasString) for a shadowed font.
+        UnityEngine.SceneManagement.SceneManager.Fire("NestlingLevel");
+        Check(RubCompat.VitaFontAtlases.s_HasHidden && !cubic.fallbackFontAssetTable.Contains(shadowed),
+              "NestlingLevel: Shadowed hidden");
+        Check(RubCompat.VitaFontAtlases.RestoreIfHiddenHasUnicode('A'),
+              "Miss on 'A' (present in hidden Shadowed) triggers on-demand restore");
+        Check(!RubCompat.VitaFontAtlases.s_HasHidden && cubic.fallbackFontAssetTable.Contains(shadowed),
+              "Shadowed restored on miss");
+        UnityEngine.Canvas.FirePre();
+
+        // Also test EnsureFallbackForString with Hangul text.
+        UnityEngine.SceneManagement.SceneManager.Fire("QueenLevel");
+        Check(RubCompat.VitaFontAtlases.s_HasHidden, "QueenLevel: hidden");
+        RubCompat.VitaFontAtlases.EnsureFallbackForString("Lang: \uAC00");
+        Check(!RubCompat.VitaFontAtlases.s_HasHidden && cubic.fallbackFontAssetTable.Contains(korean),
+              "EnsureFallbackForString with Hangul restores hidden fallbacks on demand");
+        UnityEngine.Canvas.FirePre();
+
+        // Regression 2: Non-destructive restoration preserves intervening additions/removals and skips destroyed fonts.
+        UnityEngine.SceneManagement.SceneManager.Fire("PlagueLevel");
+        Check(RubCompat.VitaFontAtlases.s_HasHidden && !cubic.fallbackFontAssetTable.Contains(korean) &&
+              !cubic.fallbackFontAssetTable.Contains(shadowed), "PlagueLevel: hidden");
+        var addedRuntime = Font("AddedRuntime", new uint[] { 0x0021, 0x0025 });
+        cubic.fallbackFontAssetTable.Add(addedRuntime); // intervening addition
+        cubic.fallbackFontAssetTable.Remove(dyn);       // intervening removal
+        shadowed.Destroyed = true;                      // destroyed while hidden (Unity == null)
+        UnityEngine.Canvas.FirePre();
+        Check(cubic.fallbackFontAssetTable.Contains(korean), "Alive hidden Korean font restored");
+        Check(cubic.fallbackFontAssetTable.Contains(addedRuntime), "Intervening runtime addition preserved");
+        Check(!cubic.fallbackFontAssetTable.Contains(dyn), "Intervening runtime removal preserved");
+        Check(!cubic.fallbackFontAssetTable.Contains(shadowed), "Destroyed hidden font NOT reinstated");
+        // Restore test fixture state for next check.
+        shadowed.Destroyed = false;
+        cubic.fallbackFontAssetTable.Remove(addedRuntime);
+        cubic.fallbackFontAssetTable.Add(dyn);
+
+        // Regression 3: Full-graph ServedScripts cache invalidation on fallback mutation and cycle safety.
+        var cycA = Font("CycA", new uint[] { 0xAC10, 0xAC15 });
+        var cycB = Font("CycB", new uint[] { 0xAC15, 0xAC20 });
+        cycA.fallbackFontAssetTable.Add(cycB);
+        cycB.fallbackFontAssetTable.Add(cycA); // direct cycle A <-> B
+        var cycText = new TMPro.TMP_Text(); cycText.font = cycA; UnityEngine.Resources.All.Add(cycText);
+        var s1 = RubCompat.VitaFontAtlases.ServedScripts(new TMPro.TMP_FontAsset[] { cycA });
+        Check(s1.ContainsKey(cycB.GetInstanceID()) && s1[cycB.GetInstanceID()] == RubCompat.VitaFontAtlases.Hangul,
+              "Cycle A<->B terminates cleanly and computes served scripts");
+        // Mutate cycA.fallbackFontAssetTable without changing primary array -> ServedScripts must invalidate!
+        var extraC = Font("ExtraC", new uint[] { 0x0041, 0x0042 });
+        cycA.fallbackFontAssetTable.Add(extraC);
+        var s2 = RubCompat.VitaFontAtlases.ServedScripts(new TMPro.TMP_FontAsset[] { cycA });
+        Check(s2.ContainsKey(extraC.GetInstanceID()) && (s2[extraC.GetInstanceID()] & 16) != 0,
+              "ServedScripts cache invalidates when fallbackFontAssetTable mutates");
+        // Run full scene hide/restore with cycle present to verify SubtreeAllPrunable terminates cleanly on cycles.
+        UnityEngine.SceneManagement.SceneManager.Fire("DarkRubyLevel");
+        UnityEngine.Canvas.FirePre();
+        Check(!RubCompat.VitaFontAtlases.s_HasHidden, "Cycle font scene load + restore completes cleanly");
+
         Console.WriteLine("VITA_FONT_ATLASES_OK");
         return 0;
     }
@@ -223,23 +316,41 @@ class VitaFontAtlasesTest(unittest.TestCase):
     def test_prune_lp_textures(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "first-use.txt"
-            p.write_text(
-                "# radical first-use v1\n"
-                "BeastLevel\ttex\tsharedassets0.assets\t14\tLP\t28\t184\tfusion-pixel-12px-monospaced-ko SDF Atlas\n"
-                "BeastLevel\ttex\tsharedassets0.assets\t9\tLP\t28\t168\tNotJamOldStyle11 SDF Atlas\n"
-                "BeastLevel\ttex\tsharedassets0.assets\t14\tL\t28\t184\tkeeps non-LP row\n"
-                "BeastLevel\ttex\tsharedassets0.assets\t8\tLP\t28\t184\tNotoSansCJ_KTC_Regular_TMP_FontAsset Atlas\n"
-                "BeastLevel\tvar\tresources.assets\t1\tL\t48\t0\tps WAVEUV_ON\n",
-                encoding="utf-8",
-                newline="\n",
+            p.write_bytes(
+                b"# radical first-use v1\r\n"
+                b"BeastLevel\ttex\tsharedassets0.assets\t14\tLP\t28\t184\tfusion-pixel-12px-monospaced-ko SDF Atlas\r\n"
+                b"BeastLevel\ttex\tsharedassets0.assets\t9\tLP\t28\t168\tNotJamOldStyle11 SDF Atlas\r\n"
+                b"BeastLevel\ttex\tsharedassets0.assets\t14\tL\t28\t184\tkeeps non-LP row\r\n"
+                b"BeastLevel\ttex\tsharedassets0.assets\t8\tLP\t28\t184\tNotoSansCJ_KTC_Regular_TMP_FontAsset Atlas\r\n"
+                b"BeastLevel\tvar\tresources.assets\t1\tL\t48\t0\tps WAVEUV_ON"
             )
             removed = first_use_list.prune_lp_textures(p, [("sharedassets0.assets", 14), ("sharedassets0.assets", 9)])
             self.assertEqual(removed, 2)
-            out = p.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(out), 4)
-            self.assertIn("keeps non-LP row", out[1])
-            self.assertIn("NotoSansCJ_KTC_Regular_TMP_FontAsset Atlas", out[2])
-            self.assertIn("WAVEUV_ON", out[3])
+            # Original CRLF and absent trailing newline are preserved byte-for-byte.
+            expected = (
+                b"# radical first-use v1\r\n"
+                b"BeastLevel\ttex\tsharedassets0.assets\t14\tL\t28\t184\tkeeps non-LP row\r\n"
+                b"BeastLevel\ttex\tsharedassets0.assets\t8\tLP\t28\t184\tNotoSansCJ_KTC_Regular_TMP_FontAsset Atlas\r\n"
+                b"BeastLevel\tvar\tresources.assets\t1\tL\t48\t0\tps WAVEUV_ON"
+            )
+            self.assertEqual(p.read_bytes(), expected)
+            # Re-running with zero matches leaves file bytes and mtime untouched.
+            import os
+            os.utime(p, (1700000000, 1700000000))
+            removed2 = first_use_list.prune_lp_textures(p, [("sharedassets0.assets", 14)])
+            self.assertEqual(removed2, 0)
+            self.assertEqual(p.read_bytes(), expected)
+            self.assertEqual(int(p.stat().st_mtime), 1700000000)
+
+    def test_no_font_atlas_unload_overrides_inherited_radical_env(self):
+        env = {"RADICAL_GAME_FONT_ATLAS_UNLOAD": "1", "RUBINITE_FONT_ATLAS_UNLOAD": "1"}
+        first_use_list.apply_trace_env(env, Path("trace.tsv"), scene_cuts=None, no_font_atlas_unload=True)
+        self.assertEqual(env.get("RUBINITE_FONT_ATLAS_UNLOAD"), "0")
+        self.assertNotIn("RADICAL_GAME_FONT_ATLAS_UNLOAD", env)
+        env2 = {}
+        first_use_list.apply_trace_env(env2, Path("trace.tsv"), scene_cuts=Path("cuts"), no_font_atlas_unload=False)
+        self.assertEqual(env2.get("RUBINITE_FONT_ATLAS_UNLOAD"), "1")
+        self.assertEqual(env2.get("RADICAL_DATA_OVERLAY"), "cuts")
 
     def test_repo_first_use_has_no_unloaded_font_lp(self):
         fu = REPO / "recovered" / "first-use.txt"
