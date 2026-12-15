@@ -51,6 +51,37 @@ BENCH = ["BeastLevel", "GuardianLevel", "GhostLevel", "EyesTreeLevel", "MasterLe
 BENCH_FRAMES = 5000
 SAVEMENU = ("savemenu-open", 1300)
 SAVE_FOLDER = Path("Cup Dog Games") / "Rubinite"
+DEFAULT_SCENE_CUTS = REPO / "work" / "scene-cuts" / "files"
+
+
+def prune_lp_textures(path, drop_keys):
+    """Deterministically removes `tex` rows flagged `LP` whose (file.lower(), path_id) is in `drop_keys`.
+    Preserves headers, ordering, and every other line (L/S/var/bank and Vita device-trace rows) byte-for-byte."""
+    wanted = {(f.lower(), int(pid)) for f, pid in drop_keys}
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    kept = []
+    removed = 0
+    for line in lines:
+        if not line.startswith("#") and line.strip():
+            parts = line.split("\t")
+            if len(parts) >= 5 and parts[1] == "tex" and parts[4] == "LP":
+                try:
+                    key = (parts[2].lower(), int(parts[3]))
+                except ValueError:
+                    key = None
+                if key in wanted:
+                    removed += 1
+                    continue
+        kept.append(line)
+    Path(path).write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+    return removed
+
+
+def _parse_key(spec):
+    if ":" not in spec:
+        raise argparse.ArgumentTypeError(f"expected <file>:<path_id>, got {spec!r}")
+    fname, pid = spec.rsplit(":", 1)
+    return fname.strip(), int(pid.strip())
 
 
 def bench_env(scene):
@@ -87,6 +118,14 @@ def run(a, route, frames, saves_from=None, bench=None):
     env["RADICAL_FIRST_USE_TRACE"] = str(trace)
     # Trace what the game loads by itself: no list, not even one staged in the data folder.
     env["RADICAL_FIRST_USE"] = "none"
+    if a.scene_cuts:
+        env["RADICAL_DATA_OVERLAY"] = str(a.scene_cuts)
+    else:
+        env.pop("RADICAL_DATA_OVERLAY", None)
+    if not a.no_font_atlas_unload:
+        env["RUBINITE_FONT_ATLAS_UNLOAD"] = "1"
+    else:
+        env.pop("RUBINITE_FONT_ATLAS_UNLOAD", None)
     cmd = [str(a.radical), "--game", str(a.game), "--game-assembly", str(a.game_assembly), "--schemas", str(a.schemas),
            "--work", str(work), "--frames", str(frames)]
     print(f"{route}: {frames} frames")
@@ -99,19 +138,40 @@ def run(a, route, frames, saves_from=None, bench=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--radical", type=Path, required=True)
-    ap.add_argument("--schemas", type=Path, required=True)
+    ap.add_argument("--radical", type=Path)
+    ap.add_argument("--schemas", type=Path)
     ap.add_argument("--game")
     ap.add_argument("--game-assembly", type=Path,
                     default=REPO / "work" / "recovered-build" / "x64-dn2cpp" / "GameAssembly.dll")
     ap.add_argument("--work", type=Path, default=REPO / "work" / "first-use")
     ap.add_argument("--out", type=Path, default=REPO / "recovered" / "first-use.txt")
     ap.add_argument("--reuse", action="store_true", help="keep traces already in --work")
+    ap.add_argument("--scene-cuts", type=Path, default=None,
+                    help="scene-cut level overlay dir (default: work/scene-cuts/files if present)")
+    ap.add_argument("--no-scene-cuts", action="store_true", help="trace whole level files without scene cuts")
+    ap.add_argument("--no-font-atlas-unload", action="store_true",
+                    help="trace with VitaFontAtlases disabled (default: RUBINITE_FONT_ATLAS_UNLOAD=1)")
+    ap.add_argument("--prune-lp", type=_parse_key, nargs="+", default=None,
+                    help="deterministically prune matching <file>:<path_id> LP texture rows from --out and exit")
     ap.add_argument("--device-traces", type=Path, nargs="*", default=[],
                     help="first-use traces recorded on the PS Vita, merged with the PC routes'")
     a = ap.parse_args()
+    if a.prune_lp:
+        removed = prune_lp_textures(a.out, a.prune_lp)
+        print(f"{a.out}: pruned {removed} LP texture row(s)")
+        return 0
+    if not a.radical or not a.schemas:
+        ap.error("--radical and --schemas are required unless --prune-lp is used")
     if not os.environ.get("RUBINITE_FMOD_EVENTS"):
         sys.exit("RUBINITE_FMOD_EVENTS isn't set (docs/vita.md): the routes play differently without the events")
+    if a.no_scene_cuts:
+        a.scene_cuts = None
+    elif a.scene_cuts is not None:
+        a.scene_cuts = a.scene_cuts.resolve()
+        if not a.scene_cuts.is_dir():
+            sys.exit(f"--scene-cuts not found: {a.scene_cuts}")
+    elif DEFAULT_SCENE_CUTS.is_dir():
+        a.scene_cuts = DEFAULT_SCENE_CUTS.resolve()
     a.radical, a.schemas, a.game_assembly = a.radical.resolve(), a.schemas.resolve(), a.game_assembly.resolve()
     a.game = determinism.game_install(a.game)
     a.work = a.work.resolve()

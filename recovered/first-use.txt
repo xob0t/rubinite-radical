@@ -61,8 +61,6 @@ BeastLevel	tex	sharedassets9.assets	24	LP	28	17312532	Beast_Execution_Ruby
 BeastLevel	tex	sharedassets9.assets	26	LP	28	106856	Beast_Execution_Knife
 BeastLevel	tex	sharedassets9.assets	21	LP	28	531140	Beast_Execution_Ruby_Front
 BeastLevel	tex	sharedassets9.assets	37	LP	28	176544	Beast_TurnAround
-BeastLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-BeastLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 BeastLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 BeastLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 BeastLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -1058,8 +1056,6 @@ CultLevel	tex	sharedassets1.assets	255	LP	28	156	CultLevel_Vendor
 CultLevel	tex	sharedassets24.assets	17	LP	28	156	CultLevel_Fence
 CultLevel	tex	sharedassets24.assets	20	LP	28	156	CultLevel_Ground
 CultLevel	tex	sharedassets1.assets	310	LP	28	148	lit_fade
-CultLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-CultLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 CultLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 CultLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 CultLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -2072,8 +2068,6 @@ DarkRubyLevel	tex	sharedassets1.assets	89	LP	28	164	512light_fade2_center
 DarkRubyLevel	tex	sharedassets1.assets	171	LP	28	156	MasterLevel_Vine
 DarkRubyLevel	tex	sharedassets1.assets	268	LP	28	156	fire2_grayScale
 DarkRubyLevel	tex	sharedassets1.assets	70	LP	28	180	Roy_MemoryScene_GrassGround_Separated
-DarkRubyLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-DarkRubyLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 DarkRubyLevel	tex	sharedassets1.assets	316	LP	28	148	Water
 DarkRubyLevel	tex	sharedassets0.assets	8	LP	28	184	NotoSansCJ_KTC_Regular_TMP_FontAsset Atlas
 DarkRubyLevel	tex	resources.assets	419	LP	28	1000132	Particle_Collection
@@ -3192,8 +3186,6 @@ EyesTreeLevel	tex	sharedassets20.assets	38	LP	28	152	EyeTree_bole
 EyesTreeLevel	tex	sharedassets20.assets	35	LP	28	156	EyeTree_bole_Top
 EyesTreeLevel	tex	sharedassets20.assets	32	LP	28	152	sand_1_sheet
 EyesTreeLevel	tex	sharedassets20.assets	43	LP	28	152	sand_2_sheet
-EyesTreeLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-EyesTreeLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 EyesTreeLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 EyesTreeLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 EyesTreeLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -5791,8 +5783,6 @@ GhostLevel	tex	sharedassets1.assets	185	LP	28	156	KnightDeadBody
 GhostLevel	tex	resources.assets	395	LP	28	144	Knife
 GhostLevel	tex	sharedassets19.assets	42	LP	28	164	Dragon_DominateDragon
 GhostLevel	tex	sharedassets19.assets	99	LP	28	164	DragonBreath_UpperJaw
-GhostLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-GhostLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 GhostLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 GhostLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 GhostLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -7008,8 +6998,6 @@ GuardianLevel	tex	sharedassets1.assets	310	LP	28	148	lit_fade
 GuardianLevel	tex	sharedassets1.assets	117	LP	28	152	light_fade
 GuardianLevel	tex	sharedassets1.assets	144	LP	28	156	512light_fade2
 GuardianLevel	tex	sharedassets1.assets	89	LP	28	164	512light_fade2_center
-GuardianLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-GuardianLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 GuardianLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 GuardianLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 GuardianLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -8152,8 +8140,6 @@ GuardianLevel2	tex	sharedassets10.assets	9	LP	28	160	GuardianLevel_Petal
 GuardianLevel2	tex	sharedassets10.assets	32	LP	28	172	GuardianLevel_Petal_Scattered
 GuardianLevel2	tex	sharedassets10.assets	25	LP	28	160	GuardianLevel_Ground
 GuardianLevel2	tex	sharedassets25.assets	4	LP	28	152	FlowerMask2
-GuardianLevel2	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-GuardianLevel2	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 GuardianLevel2	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 GuardianLevel2	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 GuardianLevel2	tex	resources.assets	235	LP	28	148	BossStele
@@ -9345,8 +9331,6 @@ MasterLevel	tex	sharedassets1.assets	69	LP	28	160	Blood_Spatter_Stain
 MasterLevel	tex	sharedassets1.assets	252	LP	28	152	BloodEffect4
 MasterLevel	tex	resources.assets	488	LP	28	6268	UI_Crystal
 MasterLevel	tex	sharedassets10.assets	59	LP	28	148	Smoke_08
-MasterLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-MasterLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 MasterLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 MasterLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 MasterLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -11109,8 +11093,6 @@ NestlingLevel	tex	sharedassets22.assets	16	LP	28	164	NestlingLevel_Skeleton
 NestlingLevel	tex	sharedassets22.assets	12	LP	28	160	NestlingLevel_Candle
 NestlingLevel	tex	resources.assets	288	LP	28	144	Square
 NestlingLevel	tex	sharedassets22.assets	19	LP	28	156	Magma2_Texture
-NestlingLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-NestlingLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 NestlingLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 NestlingLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 NestlingLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -12120,8 +12102,6 @@ PlagueLevel	tex	resources.assets	523	LP	28	148	BloodEffect3
 PlagueLevel	tex	resources.assets	401	LP	28	148	BloodEffect2
 PlagueLevel	tex	resources.assets	353	LP	28	156	PB_Wait_Execution
 PlagueLevel	tex	resources.assets	354	LP	28	156	PlagueBird_ShootDown
-PlagueLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-PlagueLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 PlagueLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 PlagueLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 PlagueLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -12931,8 +12911,6 @@ PlagueRootLevel	tex	sharedassets1.assets	165	LP	28	152	light_fade1
 PlagueRootLevel	tex	sharedassets1.assets	89	LP	28	164	512light_fade2_center
 PlagueRootLevel	tex	sharedassets23.assets	23	LP	28	160	PlagueRootLevel_Mask
 PlagueRootLevel	tex	sharedassets23.assets	34	LP	28	176	PlagueRootLevel_Platform_DarkenPart
-PlagueRootLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-PlagueRootLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 PlagueRootLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 PlagueRootLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 PlagueRootLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -14266,8 +14244,6 @@ QueenLevel	tex	sharedassets1.assets	270	LP	28	164	QueenLevel_ClothStrips
 QueenLevel	tex	sharedassets1.assets	74	LP	28	160	QueenLevel_Platform
 QueenLevel	tex	resources.assets	288	LP	28	144	Square
 QueenLevel	tex	resources.assets	488	LP	28	6268	UI_Crystal
-QueenLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-QueenLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 QueenLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 QueenLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 QueenLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -15346,8 +15322,6 @@ TitleMenu	tex	sharedassets1.assets	153	LP	28	148	LOGO_v2
 TitleMenu	tex	sharedassets1.assets	204	LP	28	164	LOGO_v2_SecondTexture
 TitleMenu	tex	resources.assets	265	LP	28	144	AllBlack
 TitleMenu	tex	resources.assets	288	LP	28	144	Square
-TitleMenu	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-TitleMenu	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 TitleMenu	tex	resources.assets	281	LP	28	152	TalismansIcon
 TitleMenu	tex	sharedassets0.assets	8	LP	28	184	NotoSansCJ_KTC_Regular_TMP_FontAsset Atlas
 TitleMenu	tex	resources.assets	336	LP	28	152	Sprite_Square
@@ -17418,8 +17392,6 @@ WitchLevel	tex	sharedassets27.assets	150	LP	28	148	Sea_4
 WitchLevel	tex	sharedassets27.assets	42	LP	28	148	Sea_5
 WitchLevel	tex	sharedassets27.assets	83	LP	28	152	Sea_Wave_5
 WitchLevel	tex	sharedassets27.assets	52	LP	28	152	Sea_Wave_4
-WitchLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-WitchLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 WitchLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 WitchLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 WitchLevel	tex	resources.assets	235	LP	28	148	BossStele
@@ -18918,8 +18890,6 @@ Witch_FirstRunLevel	tex	sharedassets27.assets	27	LP	28	160	ThroneRoom_Ground
 Witch_FirstRunLevel	tex	sharedassets27.assets	25	LP	28	160	ThroneRoom_Curtain
 Witch_FirstRunLevel	tex	sharedassets1.assets	270	LP	28	164	QueenLevel_ClothStrips
 Witch_FirstRunLevel	tex	resources.assets	288	LP	28	144	Square
-Witch_FirstRunLevel	tex	sharedassets0.assets	14	LP	28	184	fusion-pixel-12px-monospaced-ko SDF Atlas
-Witch_FirstRunLevel	tex	sharedassets0.assets	9	LP	28	168	NotJamOldStyle11 SDF Atlas
 Witch_FirstRunLevel	tex	resources.assets	654	LP	28	160	UI_MapSelect LevelScene
 Witch_FirstRunLevel	tex	resources.assets	605	LP	28	160	BossIcon_LoadSaveButton
 Witch_FirstRunLevel	tex	resources.assets	235	LP	28	148	BossStele

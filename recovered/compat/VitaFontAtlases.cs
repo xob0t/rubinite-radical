@@ -1,31 +1,38 @@
-// PS Vita: keep a font's atlas out of video memory when the selected language can't draw anything from it
-// (C# 5, zero reflection).
+// PS Vita: keep unused static font atlases out of video memory and out of scene_prewarm (C# 5, zero reflection).
 //
 // Rubinite's texts all use Cubic_11_1 (a Chinese/Japanese pixel font on an 8192x8192 atlas, 4 MiB on the Vita) as their
-// primary font, with SILVER SDF - Latin_CyrillicFallback, the Korean fusion-pixel-12px-monospaced-ko (another 4 MiB
-// atlas) and NotJamOldStyle11 as fallbacks, so every scene references every font and Unity keeps every atlas loaded.
+// primary font, with the Korean fusion-pixel-12px-monospaced-ko (another 4 MiB atlas), SILVER SDF - Latin_CyrillicFallback,
+// and NotJamOldStyle11 (1 MiB) as fallbacks, so every scene references every font and Radical's scene_prewarm walks
+// Cubic_11_1.fallbackFontAssetTable and uploads every fallback atlas into CDRAM on every scene load.
 //
 // Which atlases can a language draw? TextMeshPro draws a character from the first font in a text's chain that has it
 // (the primary, its fallbacks depth first, then TMP_Settings' fallbacks and default font). So a font serves exactly the
 // characters it holds that no font before it in some chain holds. This works that out from the fonts' own character
 // tables and fallback lists, for the primary font of every loaded text (TMP_Text.font, inactive ones and prefabs
-// included) and TMP's default font, and sorts each served character by script: Han,
-// Kana, Bopomofo, Hangul or common (Latin, Cyrillic, digits, punctuation, symbols, CJK and fullwidth punctuation). A
-// language uses common characters and its own scripts (zh: Han and Bopomofo; ja: Han and Kana; ko: Hangul and Han;
-// any other: none of the four). A static font whose served characters are all in scripts the language doesn't use
-// can't draw anything in it, and its atlases are unloaded with Resources.UnloadAsset:
-// - Cubic_11_1 serves common characters (+ " _ … — and fullwidth punctuation): needed in every language, stays.
-// - fusion-pixel-12px-monospaced-ko serves only Hangul (its one other character, _, Cubic has first): unloaded in
-//   every language but Korean, the Chinese and Japanese ones included.
-// A font that can draw something in the language is never unloaded, so no gameplay frame reloads an atlas. A text
-// showing another script than the language's (a Korean name in English) would reload that font's atlas on its draw;
-// Rubinite has none outside the language menu, where switching to Korean reloads it once.
+// included) and TMP's default font, and sorts each served character by script: Han, Kana, Bopomofo, Hangul or common
+// (Latin, Cyrillic, digits, punctuation, symbols, CJK and fullwidth punctuation). A language uses common characters and
+// its own scripts (zh: Han and Bopomofo; ja: Han and Kana; ko: Hangul and Han; any other: none of the four).
 //
-// When: at sceneLoaded (but the boot scene's), again at that frame's Canvas.willRenderCanvases (Radical's scene
-// prewarm uploads an asynchronously loaded scene's textures after its Start, which is after sceneLoaded), and on each
-// language change (I2's OnLocalizeEvent). Fonts, character tables and fallback chains stay as they are. A dynamic font
-// (one that adds glyphs at run time), a font in no loaded text's chain, and one that serves nothing in them (all its
-// characters come from earlier fonts: NotJamOldStyle11 behind SILVER's Latin) are never unloaded.
+// Two classes of static fallback fonts are unneeded for the active language:
+// - Foreign-script-only: serves characters, all in scripts the active language doesn't use
+//   (fusion-pixel-12px-monospaced-ko serves only Hangul, since Cubic has '_': unused in every language but Korean).
+// - Fully shadowed non-primary: serves 0 characters across every loaded chain (every character it holds is matched by an
+//   earlier font) and is not the primary font of any loaded text (NotJamOldStyle11 behind Cubic + SILVER Latin).
+//
+// How & when:
+// - At SceneManager.sceneLoaded (skipping the boot scene so I2 isn't initialized early), which runs BEFORE Radical's
+//   render::prewarm_scene_textures and post-Start prewarm: temporarily detach unneeded static fallback fonts (whose
+//   fallback subtrees also need no prewarm) from fallbackFontAssetTable / TMP_Settings.fallbackFontAssets, and unload
+//   their atlases with Resources.UnloadAsset. Scene prewarm then never reads, decodes, reserves CDRAM for, or uploads
+//   those atlases (avoiding the 4 MiB Korean + 1 MiB shadowed-fallback CDRAM spike and I/O on every scene load).
+// - At Canvas.preWillRenderCanvases of that load frame (after both scene_prewarm passes and before
+//   Canvas.willRenderCanvases / TMP mesh rebuilds; with Canvas.willRenderCanvases as a safety net): restore all hidden
+//   fallback lists to their exact original order without uploading their atlases, and unload any unneeded atlas that
+//   happened to upload during Start/Update. Because the full fallback chains are restored before any UI renders,
+//   out-of-locale glyphs (e.g. "한국어" in the English Options/Language menu) and runtime language switches to Korean/CJK
+//   still resolve and lazily load cleanly with zero missing glyphs.
+// - On LocalizationManager.OnLocalizeEvent (language switch): restore fallback lists and immediately unload atlases the
+//   new language can't draw. Dynamic fonts and fonts in no loaded text's chain are never touched.
 //
 // Vita default on, PC default off (PC output stays byte-identical). Override: RUBINITE_FONT_ATLAS_UNLOAD=0|1 (or
 // RADICAL_GAME_FONT_ATLAS_UNLOAD).
@@ -44,12 +51,19 @@ namespace RubCompat
         // Script bits a served character can have.
         public const int Common = 0, Han = 1, Kana = 2, Bopomofo = 4, Hangul = 8;
 
+        sealed class HiddenList
+        {
+            public List<TMP_FontAsset> Target;
+            public List<TMP_FontAsset> Saved;
+        }
+
         static bool s_Installed;
         static bool s_On;
         static int s_Loads;
-        static bool s_PendingFrameEnd;
+        static bool s_PendingPreRender;
         static string s_LastCode;
         static readonly HashSet<int> s_Logged = new HashSet<int>();
+        static readonly List<HiddenList> s_Hidden = new List<HiddenList>();
         static string s_ServedKey;
         static Dictionary<int, int> s_Served;
         static readonly Dictionary<int, HashSet<uint>> s_Chars = new Dictionary<int, HashSet<uint>>();
@@ -84,8 +98,9 @@ namespace RubCompat
             s_On = Resolve(isVita, GetEnv("RUBINITE_FONT_ATLAS_UNLOAD", "RADICAL_GAME_FONT_ATLAS_UNLOAD"));
             if (!s_On) return;
             SceneManager.sceneLoaded += OnSceneLoaded;
+            Canvas.preWillRenderCanvases += OnPreWillRenderCanvases;
             Canvas.willRenderCanvases += OnWillRenderCanvases;
-            Debug.Log("RUB_FONT_ATLASES on: atlases of fonts the selected language can't draw leave video memory");
+            Debug.Log("RUB_FONT_ATLASES on: unused static font fallbacks hidden during prewarm and unloaded from video memory");
         }
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -94,24 +109,36 @@ namespace RubCompat
             // earlier than the game does.
             if (s_Loads++ == 0) return;
             if (s_Loads == 2) LocalizationManager.OnLocalizeEvent += OnLocalize;
-            Run(scene.name);
-            s_PendingFrameEnd = true;
+            Run(scene.name, true);
+            s_PendingPreRender = true;
         }
 
-        // Every frame; does something only in the frame of a scene load.
+        // Runs after both scene_prewarm passes and strictly before Canvas.willRenderCanvases / TMP text rebuilds.
+        static void OnPreWillRenderCanvases()
+        {
+            if (!s_PendingPreRender) return;
+            s_PendingPreRender = false;
+            RestoreFallbacks();
+            Run("(pre-render)", false);
+        }
+
+        // Safety net if preWillRenderCanvases did not fire on the load frame.
         static void OnWillRenderCanvases()
         {
-            if (!s_PendingFrameEnd) return;
-            s_PendingFrameEnd = false;
-            Run("(frame end)");
+            if (!s_PendingPreRender) return;
+            s_PendingPreRender = false;
+            RestoreFallbacks();
+            Run("(frame end)", false);
         }
 
-        // A language change (the options menu): the fonts the new language can't draw go now.
+        // A language change (the options menu): restore any hidden fallbacks and unload fonts the new language can't draw.
         static void OnLocalize()
         {
+            RestoreFallbacks();
             string code = CurrentCode();
             if (code == s_LastCode) return;
-            Run("(language change)");
+            s_Logged.Clear();
+            Run("(language change)", false);
         }
 
         static string CurrentCode()
@@ -120,44 +147,126 @@ namespace RubCompat
             catch { return null; }
         }
 
-        static void Run(string where)
+        static void RestoreFallbacks()
+        {
+            if (s_Hidden.Count == 0) return;
+            for (int i = s_Hidden.Count - 1; i >= 0; i--)
+            {
+                HiddenList h = s_Hidden[i];
+                if (h.Target != null && h.Saved != null)
+                {
+                    h.Target.Clear();
+                    h.Target.AddRange(h.Saved);
+                }
+            }
+            s_Hidden.Clear();
+        }
+
+        static void Run(string where, bool hideForPrewarm)
         {
             try
             {
+                // Always evaluate on the full, unmodified fallback graph.
+                RestoreFallbacks();
                 string code = CurrentCode();
                 if (string.IsNullOrEmpty(code)) return;
                 s_LastCode = code;
                 int foreign = ForeignScripts(code);
+                TMP_FontAsset[] primaries = Primaries();
+                var primaryIds = new HashSet<int>();
+                for (int i = 0; i < primaries.Length; i++)
+                    if (primaries[i] != null) primaryIds.Add(primaries[i].GetInstanceID());
                 TMP_FontAsset[] fonts = Resources.FindObjectsOfTypeAll<TMP_FontAsset>();
-                Dictionary<int, int> served = ServedScripts(Primaries());
+                Dictionary<int, int> served = ServedScripts(primaries);
+                HashSet<int> prunable = null;
                 for (int i = 0; i < fonts.Length; i++)
                 {
                     TMP_FontAsset font = fonts[i];
                     if (font == null || font.atlasPopulationMode != AtlasPopulationMode.Static) continue;
+                    int id = font.GetInstanceID();
                     int scripts;
                     // A font in no loaded text's chain stays: a text made later (a prefab) may use it.
-                    if (!served.TryGetValue(font.GetInstanceID(), out scripts)) continue;
-                    // A font that serves nothing in the loaded chains (every character it has comes from an earlier
-                    // font) stays too: it may be a later text's primary font. Only a font whose served characters are
-                    // all in scripts the language doesn't use goes.
-                    if (scripts != 0 && !CanDraw(scripts, foreign)) Unload(font, code, where);
+                    if (!served.TryGetValue(id, out scripts)) continue;
+                    bool foreignOnly = scripts != 0 && !CanDraw(scripts, foreign);
+                    bool shadowedNonPrimary = scripts == 0 && !primaryIds.Contains(id);
+                    if (!foreignOnly && !shadowedNonPrimary) continue;
+                    if (prunable == null) prunable = new HashSet<int>();
+                    prunable.Add(id);
+                    Unload(font, code, where, shadowedNonPrimary, hideForPrewarm);
                 }
+                if (hideForPrewarm && prunable != null && prunable.Count > 0)
+                    HideUnusedFallbacks(fonts, prunable, primaryIds);
             }
             catch (Exception e)
             {
+                RestoreFallbacks();
                 Debug.LogWarning("RUB_FONT_ATLASES failed: " + e.Message);
             }
         }
 
-        static void Unload(TMP_FontAsset font, string code, string where)
+        static void HideUnusedFallbacks(TMP_FontAsset[] fonts, HashSet<int> prunable, HashSet<int> primaryIds)
+        {
+            var hideable = new HashSet<int>();
+            var visited = new HashSet<int>();
+            for (int i = 0; i < fonts.Length; i++)
+            {
+                TMP_FontAsset f = fonts[i];
+                if (f == null) continue;
+                int id = f.GetInstanceID();
+                if (!prunable.Contains(id) || primaryIds.Contains(id)) continue;
+                visited.Clear();
+                if (SubtreeAllPrunable(f, prunable, primaryIds, visited)) hideable.Add(id);
+            }
+            if (hideable.Count == 0) return;
+            for (int i = 0; i < fonts.Length; i++)
+                if (fonts[i] != null) HideFromList(fonts[i].fallbackFontAssetTable, hideable);
+            HideFromList(TMP_Settings.fallbackFontAssets, hideable);
+        }
+
+        static bool SubtreeAllPrunable(TMP_FontAsset font, HashSet<int> prunable, HashSet<int> primaryIds, HashSet<int> visited)
+        {
+            if (font == null) return true;
+            int id = font.GetInstanceID();
+            if (!visited.Add(id)) return true;
+            if (!prunable.Contains(id) || primaryIds.Contains(id)) return false;
+            List<TMP_FontAsset> fallbacks = font.fallbackFontAssetTable;
+            if (fallbacks != null)
+            {
+                for (int i = 0; i < fallbacks.Count; i++)
+                    if (!SubtreeAllPrunable(fallbacks[i], prunable, primaryIds, visited)) return false;
+            }
+            return true;
+        }
+
+        static void HideFromList(List<TMP_FontAsset> list, HashSet<int> hideable)
+        {
+            if (list == null || list.Count == 0) return;
+            bool any = false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] != null && hideable.Contains(list[i].GetInstanceID()))
+                {
+                    any = true;
+                    break;
+                }
+            }
+            if (!any) return;
+            s_Hidden.Add(new HiddenList { Target = list, Saved = new List<TMP_FontAsset>(list) });
+            for (int i = list.Count - 1; i >= 0; i--)
+                if (list[i] != null && hideable.Contains(list[i].GetInstanceID())) list.RemoveAt(i);
+        }
+
+        static void Unload(TMP_FontAsset font, string code, string where, bool shadowed, bool hidForPrewarm)
         {
             Texture2D[] atlases = font.atlasTextures;
             if (atlases == null) return;
             for (int a = 0; a < atlases.Length; a++)
                 if (atlases[a] != null) Resources.UnloadAsset(atlases[a]);
             if (s_Logged.Add(font.GetInstanceID()))
-                Debug.Log("RUB_FONT_ATLASES language " + code + " " + where + ": unloaded the atlas of '" + font.name +
-                          "' (it serves no character of the language)");
+                Debug.Log("RUB_FONT_ATLASES language " + code + " " + where + ": " +
+                          (hidForPrewarm ? "hidden from prewarm and unloaded" : "unloaded") +
+                          " the atlas of '" + font.name + "' (" +
+                          (shadowed ? "fully shadowed non-primary fallback" : "it serves no character of the language") + ")");
         }
 
         // Whether a font whose served characters have these script bits (plus 16 when it serves common ones) draws
