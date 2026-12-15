@@ -161,16 +161,17 @@ class Rules(unittest.TestCase):
         # wrap_repeat=False from same-file Sprite detection.
         self.assertEqual(rules.decide("Magma2_Texture", 132, 132, 4, 1, rules.POINT, source=c60, wrap_repeat=False),
                          ("DXT1A", 128, 128, 1, "pot"))
-        # smooth/4 and smooth/8 with wrap_repeat=True must not emit NPOT linear-strided RGBA8 (forced Clamp on GXM).
+        # smooth/4 and smooth/8 with wrap_repeat=True (on > 256-color textures that don't fit lossless P8) must not
+        # emit NPOT linear-strided RGBA8 (forced Clamp on GXM).
         from unittest.mock import patch
-        opaque = np.full((64, 64, 4), 255, np.uint8)
+        rich_opaque = _many_colors(2000, alpha=255)
         with patch.object(rules, "smooth_factor", return_value=4):
             fmt, w, h, mips, why = rules.decide("ScrollGlow", 700, 500, 4, 1, rules.POINT,
-                                                rgba_at=lambda rw, rh: opaque, source=opaque, wrap_repeat=True)
+                                                rgba_at=lambda rw, rh: rich_opaque, source=rich_opaque, wrap_repeat=True)
             self.assertEqual((fmt, w, h, why), ("DXT1", 128, 128, "smooth/4"))
             # POT >= 8x8 smooth/4 stays swizzled RGBA8.
             fmt2, w2, h2, mips2, why2 = rules.decide("ScrollGlowPOT", 256, 256, 4, 1, rules.POINT,
-                                                     rgba_at=lambda rw, rh: opaque, source=opaque, wrap_repeat=True)
+                                                     rgba_at=lambda rw, rh: rich_opaque, source=rich_opaque, wrap_repeat=True)
             self.assertEqual((fmt2, w2, h2, why2), ("RGBA8", 64, 64, "smooth/4"))
 
     def test_resample_uses_nearest_for_point_textures(self):
@@ -184,14 +185,281 @@ class Rules(unittest.TestCase):
         self.assertGreater(rules.unique_colors(lanczos), 2)
 
     def test_smooth_factor_2_does_not_clamp_pot_below_target(self):
-        # Smooth factor 2 on a 436x477 texture halves to 218x238; POT rounding must clamp against the texture cap,
-        # not floor 238 to 128.
+        # Smooth factor 2 on a > 256-color 436x477 texture halves to 218x238; POT rounding must clamp against the
+        # texture cap, not floor 238 to 128.
         from unittest.mock import patch
-        opaque = np.full((64, 64, 4), 255, np.uint8)
+        rich_opaque = _many_colors(2000, alpha=255)
         with patch.object(rules, "smooth_factor", return_value=2):
             fmt, w, h, mips, why = rules.decide("sprite", 436, 477, 4, 1, rules.POINT,
-                                                rgba_at=lambda rw, rh: opaque, source=opaque)
+                                                rgba_at=lambda rw, rh: rich_opaque, source=rich_opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 256, 256, "smooth/2"))
+
+    def test_point_paletted_checked_before_smooth_factor(self):
+        # Low-color Point emission/dash masks (PerfectDash_Tex, WaterRipple_Tex, Ghost_Prince_*_EmissionMask) must
+        # become lossless P4_ABGR/P8_ABGR at native size instead of 2x-8x downscaled DXT/RGBA8, without calling smooth_factor.
+        from unittest.mock import patch
+        c2 = _many_colors(2, alpha=255)
+        c60 = _many_colors(60, binary_zero=True)
+        with patch.object(rules, "smooth_factor", side_effect=AssertionError("smooth_factor must not run before lossless paletted")):
+            self.assertEqual(rules.decide("Ghost_Prince_Out Red_Second", 774, 1190, 4, 1, rules.POINT,
+                                          rgba_at=lambda rw, rh: c2, source=c2),
+                             ("P4_ABGR", 774, 1190, 1, "p4"))
+            self.assertEqual(rules.decide("PerfectDash_Tex", 200, 200, 4, 1, rules.POINT,
+                                          rgba_at=lambda rw, rh: c60, source=c60),
+                             ("P8_ABGR", 200, 200, 1, "p8"))
+            self.assertEqual(rules.decide("WaterRipple_Tex_Transaprennt", 200, 200, 4, 1, rules.POINT,
+                                          rgba_at=lambda rw, rh: c60, source=c60),
+                             ("P8_ABGR", 200, 200, 1, "p8"))
+
+    def test_two_color_mipped_point_sprite_emits_1mip_p4(self):
+        # Tiny 2-color mipped non-Repeat Point sprites (WhiteLine 2048x16) drop unnecessary mips -> lossless 1-mip P4_ABGR.
+        c2 = _many_colors(1, binary_zero=True)  # 1 opaque color + transparent = 2 colors
+        c3 = _many_colors(2, binary_zero=True)  # 2 opaque colors + transparent = 3 colors
+        self.assertEqual(rules.decide("WhiteLine", 2048, 16, 4, 12, rules.POINT, source=c2),
+                         ("P4_ABGR", 2048, 16, 1, "p4"))
+        # Repeat-wrapped mipped 2-color Point texture (e.g. InkTexture with negative UV scale) stays POT DXT with mips
+        # because P4_ABGR is always linear-strided Clamp on GXM.
+        fmt, w, h, mips, why = rules.decide("InkTexture", 650, 81, 4, 10, rules.POINT, source=c2, wrap_repeat=True)
+        self.assertEqual((fmt, w, h), ("DXT1A", 1024, 128))
+        self.assertGreater(mips, 1)
+        # > 2 colors or > P4_MIP_DROP_MAX_PIXELS stay mipped DXT.
+        fmt3, _, _, mips3, _ = rules.decide("ThreeColorMipped", 128, 128, 4, 8, rules.POINT, source=c3)
+        self.assertEqual(fmt3, "DXT1A")
+        self.assertGreater(mips3, 1)
+        fmt_big, _, _, mips_big, _ = rules.decide("BigTwoColorMipped", 512, 512, 4, 10, rules.POINT, source=c2)
+        self.assertEqual(fmt_big, "DXT1A")
+        self.assertGreater(mips_big, 1)
+
+    def test_psnr_gated_p8_quant_and_p8_pixel_budget(self):
+        # > 1024-color pixel-art sheet where 256-color median-cut easily exceeds 42 dB and beats POT DXT by >= 3 dB.
+        # Construct a 150x100 NPOT pixel-art image with > 1200 colors: 64 crisp high-contrast palette clusters
+        # alternating pixel-by-pixel (so NPOT->POT resampling destroys 1-px detail) with +/- 1 LSB RGB perturbations
+        # (64 * 27 = 1728 unique colors, median-cut p8-quant > 50 dB vs POT DXT < 30 dB).
+        yy, xx = np.mgrid[0:100, 0:150]
+        cluster = ((xx % 8) + (yy % 8) * 8).astype(np.int32)
+        base_r = ((cluster & 7) * 32 + 16).astype(np.int32)
+        base_g = (((cluster >> 3) & 7) * 32 + 16).astype(np.int32)
+        base_b = (((cluster & 3) * 64) + 32).astype(np.int32)
+        dr = ((xx // 8) % 3) - 1
+        dg = ((yy // 8) % 3) - 1
+        db = (((xx // 8) + (yy // 8)) % 3) - 1
+        # Mix independent third axis via xx // 24 so all 27 (dr, dg, db) triples occur per cluster.
+        db = (((xx // 24) + (yy // 8)) % 3) - 1
+        img = np.stack([
+            (base_r + dr).astype(np.uint8),
+            (base_g + dg).astype(np.uint8),
+            (base_b + db).astype(np.uint8),
+            np.full((100, 150), 255, np.uint8),
+        ], axis=-1)
+        self.assertGreater(rules.unique_colors(img), 1024)
+        p8_cache = {}
+        fmt, w, h, mips, why = rules.decide("LOGO_v2_Synth", 150, 100, 4, 1, rules.POINT, source=img, p8_cache=p8_cache)
+        self.assertEqual((fmt, w, h, mips, why), ("P8_ABGR", 150, 100, 1, "p8-quant"))
+        self.assertGreaterEqual(p8_cache["psnr_p8"], rules.P8_QUANT_MIN_PSNR)
+        self.assertGreaterEqual(p8_cache["psnr_p8"] - p8_cache["psnr_dxt"], rules.P8_QUANT_MIN_GAIN_DB)
+        self.assertIn("bytes", p8_cache)
+        self.assertEqual(len(p8_cache["bytes"]), subst.level_bytes(subst.P8_ABGR, 150, 100))
+
+        # POT texture where both p8-quant and DXT1 exceed 42 dB but p8-quant doesn't beat DXT1 by >= 3 dB stays DXT1.
+        grad = np.zeros((128, 128, 4), np.uint8)
+        grad[..., 0] = np.arange(128, dtype=np.uint8)[None, :] * 2
+        grad[..., 1] = np.arange(128, dtype=np.uint8)[:, None] * 2
+        grad[..., 2] = 128
+        grad[..., 3] = 255
+        self.assertGreater(rules.unique_colors(grad), 1024)
+        p8_grad = {}
+        fmt_g, gw, gh, _, _ = rules.decide("SmoothGradPOT", 128, 128, 4, 1, rules.POINT, source=grad, p8_cache=p8_grad)
+        self.assertEqual((fmt_g, gw, gh), ("DXT1", 128, 128))
+        if "psnr_dxt" in p8_grad:
+            self.assertLess(p8_grad["psnr_p8"] - p8_grad["psnr_dxt"], rules.P8_QUANT_MIN_GAIN_DB)
+
+        # High-entropy photographic noise (> 1024 colors) fails the 42 dB p8-quant floor and stays on POT DXT1.
+        rng = np.random.default_rng(42)
+        photo = rng.integers(0, 256, (100, 150, 4), dtype=np.uint8)
+        photo[..., 3] = 255
+        p8_photo = {}
+        fmt_p, pw, ph, _, why_p = rules.decide("UI_MapSelect_Photo", 150, 100, 4, 1, rules.POINT, source=photo, p8_cache=p8_photo)
+        self.assertEqual((fmt_p, pw, ph, why_p), ("DXT1", 128, 128, "pot"))
+        self.assertLess(p8_photo["psnr_p8"], rules.P8_QUANT_MIN_PSNR)
+
+        # P8_MAX_PIXELS (4.6M) allows ThroneRoom_Curtain (2160x2112 = 4.56M) while keeping DragonBreath_Tongue (4.66M) on DXT.
+        c450 = _many_colors(450, binary_zero=True)
+        self.assertEqual(rules.decide("ThroneRoom_Curtain", 2160, 2112, 4, 1, rules.POINT, source=c450),
+                         ("P8_ABGR", 2160, 2112, 1, "p8-quant"))
+        c60 = _many_colors(60, binary_zero=True)
+        self.assertEqual(rules.decide("DragonBreath_Tongue", 1776, 2622, 4, 1, rules.POINT, source=c60),
+                         ("DXT1A", 2048, 2048, 1, "pot"))
+
+    def test_decode_bc3_matches_pillow(self):
+        from PIL import Image
+        rng = np.random.default_rng(13)
+        img = rng.integers(0, 256, (32, 48, 4), dtype=np.uint8)
+        img[:8, :, 3] = 200  # solid alpha block
+        img[8:16, :16, 3] = 0
+        img[8:16, 16:32, 3] = 255  # 6-value alpha interpolation range
+        bc3 = subst.encode(img, subst.DXT5)
+        got = rules.decode_bc3(bc3, 48, 32)
+        pil = np.asarray(Image.frombytes("RGBA", (48, 32), bc3, "bcn", 3), dtype=np.uint8)
+        # Allow <= 1 LSB rounding difference in RGB interpolation if Pillow rounds differently; alpha must be exact.
+        self.assertTrue(np.array_equal(got[..., 3], pil[..., 3]))
+        self.assertLessEqual(int(np.abs(got[..., :3].astype(np.int16) - pil[..., :3].astype(np.int16)).max()), 1)
+
+    def test_mask_outside_rects_zeros_dead_pixels_and_preserves_margin(self):
+        # 64x64 texture: active sprite rect [10..20, 10..20] has 2 colors; dead background outside has 2000 colors.
+        img = _many_colors(2000, alpha=255)
+        img[9:22, 9:22] = (200, 100, 50, 255)
+        img[12:18, 12:18] = (255, 255, 255, 255)
+        self.assertGreater(rules.unique_colors(img), 1000)
+        masked, dead = rules.mask_outside_rects(img, [(10.0, 10.0, 20.0, 20.0)], margin=1)
+        self.assertGreater(dead, 0)
+        # 1 px outward margin [9..21) is preserved, strictly outside is zeroed -> 2 visible + transparent = 3 colors!
+        self.assertEqual(rules.unique_colors(masked), 3)
+        self.assertTrue(np.array_equal(masked[9:21, 9:21], img[9:21, 9:21]))
+        self.assertTrue((masked[:9, :] == 0).all())
+        self.assertTrue((masked[21:, :] == 0).all())
+        # Empty box list leaves image untouched.
+        same, d0 = rules.mask_outside_rects(img, [])
+        self.assertIs(same, img)
+        self.assertEqual(d0, 0)
+
+    def test_extract_sprite_uv_box_respects_polygon_uvs_and_uv_transform(self):
+        import struct
+        tb = build_pack.texture_build
+        # 1) Explicit channel-4 UV stream extending past textureRect:
+        uvs = struct.pack("<8f", 0.05, 0.10, 0.50, 0.10, 0.50, 0.80, 0.05, 0.80)
+        pos = struct.pack("<12f", *([0.0] * 12))  # 4 vertices * 12 bytes = 48 bytes (16-byte aligned)
+        sprite_uv = {
+            "m_Rect": {"x": 20.0, "y": 20.0, "width": 10.0, "height": 10.0},
+            "m_RD": {
+                "textureRect": {"x": 20.0, "y": 20.0, "width": 10.0, "height": 10.0},
+                "uvTransform": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 0.0},
+                "settingsRaw": 0,
+                "m_VertexData": {
+                    "m_VertexCount": 4,
+                    "m_Channels": [
+                        {"stream": 0, "offset": 0, "format": 0, "dimension": 3},
+                        {"stream": 0, "offset": 0, "format": 0, "dimension": 0},
+                        {"stream": 0, "offset": 0, "format": 0, "dimension": 0},
+                        {"stream": 0, "offset": 0, "format": 0, "dimension": 0},
+                        {"stream": 1, "offset": 0, "format": 0, "dimension": 2},
+                    ],
+                    "m_DataSize": pos + uvs,
+                },
+            },
+        }
+        box = tb.extract_sprite_uv_box(sprite_uv, tw=100, th=200)
+        for got_v, exp_v in zip(box, (5.0, 20.0, 50.0, 160.0)):
+            self.assertAlmostEqual(got_v, exp_v, places=4)
+
+        # 2) Position stream + uvTransform extending past textureRect:
+        pos2 = struct.pack("<12f", -0.5, -0.5, 0.0, 0.5, -0.5, 0.0, 0.5, 0.5, 0.0, -0.5, 0.5, 0.0)
+        sprite_uvt = {
+            "m_Rect": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0},
+            "m_RD": {
+                "textureRect": {"x": 40.0, "y": 40.0, "width": 10.0, "height": 10.0},
+                "uvTransform": {"x": 100.0, "y": 60.0, "z": 100.0, "w": 70.0},
+                "settingsRaw": 0,
+                "m_VertexData": {
+                    "m_VertexCount": 4,
+                    "m_Channels": [{"stream": 0, "offset": 0, "format": 0, "dimension": 3}],
+                    "m_DataSize": pos2,
+                },
+            },
+        }
+        box2 = tb.extract_sprite_uv_box(sprite_uvt, tw=200, th=200)
+        # x in [60-50, 60+50] = [10, 110], y in [70-50, 70+50] = [20, 120]
+        self.assertEqual(box2, (10.0, 20.0, 110.0, 120.0))
+
+    def test_audit_sprite_textures_rejects_non_sprite_and_readable_and_merges_cross_file(self):
+        import struct
+        from unittest.mock import patch
+        tb = build_pack.texture_build
+
+        class FakeObj:
+            def __init__(self, fname, pid, tname, data=None, raw=b""):
+                self.assets_file = SimpleNamespace(name=fname)
+                self.path_id = pid
+                self.type = SimpleNamespace(name=tname)
+                self._data = data
+                self._raw = raw
+
+            def read(self):
+                return self._data
+
+            def read_typetree(self):
+                return self._data
+
+            def get_raw_data(self):
+                return self._raw
+
+        def mk_tex(fname, pid, filt=0, readable=False):
+            return FakeObj(fname, pid, "Texture2D", SimpleNamespace(
+                m_Width=100, m_Height=100, m_IsReadable=readable,
+                m_TextureSettings=SimpleNamespace(m_FilterMode=filt),
+            ))
+
+        def mk_spr(fname, pid, fid, tpid, x, y, w, h, sec=None):
+            rd = {"texture": {"m_FileID": fid, "m_PathID": tpid},
+                  "textureRect": {"x": x, "y": y, "width": w, "height": h}}
+            if sec:
+                rd["secondaryTextures"] = [{"texture": {"m_FileID": sec[0], "m_PathID": sec[1]}}]
+            return FakeObj(fname, pid, "Sprite", {"m_RD": rd})
+
+        # File A holds 6 textures:
+        #   1: Sprite-exclusive Point non-readable (also referenced by Sprite in File B!) -> ELIGIBLE
+        #   2: Referenced by Sprite AND Material -> REJECTED
+        #   3: Referenced by Sprite AND MonoBehaviour raw bytes (e.g. RawImage / TMP_SpriteAsset) -> REJECTED
+        #   4: Readable Point Sprite texture -> REJECTED
+        #   5: Bilinear Sprite texture -> REJECTED
+        #   6: Referenced by Sprite AND Sprite.secondaryTextures -> REJECTED
+        #   7: Referenced by Sprite AND ResourceManager.m_Container -> REJECTED
+        mb_raw = struct.pack("<iqiiii", 0, 0, 1, 0, 0, 0) + b"\0" * 4 + struct.pack("<iq", 0, 3)
+        # MonoBehaviour header: go(12) + enabled(4) + script(12) + name_len(4)=0 -> fields at 32
+        mb_hdr = struct.pack("<iqi i q i", 0, 0, 1, 0, 0, 0)
+        mb_raw = mb_hdr + struct.pack("<iq", 0, 3)
+
+        file_a_objs = [
+            mk_tex("a.assets", 1, filt=0, readable=False),
+            mk_tex("a.assets", 2, filt=0, readable=False),
+            mk_tex("a.assets", 3, filt=0, readable=False),
+            mk_tex("a.assets", 4, filt=0, readable=True),
+            mk_tex("a.assets", 5, filt=1, readable=False),
+            mk_tex("a.assets", 6, filt=0, readable=False),
+            mk_tex("a.assets", 7, filt=0, readable=False),
+            mk_spr("a.assets", 101, 0, 1, 10, 10, 20, 20),
+            mk_spr("a.assets", 102, 0, 2, 10, 10, 20, 20),
+            mk_spr("a.assets", 103, 0, 3, 10, 10, 20, 20),
+            mk_spr("a.assets", 104, 0, 4, 10, 10, 20, 20),
+            mk_spr("a.assets", 105, 0, 5, 10, 10, 20, 20),
+            mk_spr("a.assets", 106, 0, 6, 10, 10, 20, 20, sec=(0, 6)),
+            mk_spr("a.assets", 107, 0, 7, 10, 10, 20, 20),
+            FakeObj("a.assets", 200, "Material", {
+                "m_SavedProperties": {"m_TexEnvs": [("_MainTex", {"m_Texture": {"m_FileID": 0, "m_PathID": 2}})]}
+            }),
+            FakeObj("a.assets", 201, "MonoBehaviour", raw=mb_raw),
+            FakeObj("a.assets", 202, "ResourceManager", {
+                "m_Container": [("ui/icon", {"m_FileID": 0, "m_PathID": 7})],
+                "m_DependentAssets": [{"m_FileID": 0, "m_PathID": 1}],  # transitive preload must NOT disqualify tex 1
+            }),
+        ]
+        # File B has a cross-file Sprite referencing File A's tex 1 (m_FileID = 1 -> externals[0] = "a.assets")!
+        file_b_objs = [
+            mk_spr("b.assets", 301, 1, 1, 50, 60, 15, 25),
+        ]
+
+        def fake_load(_data_dir, fname):
+            if fname == "a.assets":
+                return SimpleNamespace(objects=file_a_objs), []
+            return SimpleNamespace(objects=file_b_objs), ["a.assets"]
+
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(subst, "serialized_files", return_value=["a.assets", "b.assets"]), \
+                 patch.object(tb, "_load_with_externals", side_effect=fake_load):
+                audit_res = tb.audit_sprite_textures(d, jobs=1)
+        self.assertEqual(set(audit_res["a.assets"]["mask_boxes"].keys()), {1})
+        self.assertEqual(sorted(audit_res["a.assets"]["mask_boxes"][1]),
+                         [(10.0, 10.0, 30.0, 30.0), (50.0, 60.0, 65.0, 85.0)])
+        self.assertEqual(audit_res["a.assets"]["sprite_ids"], {1, 2, 3, 4, 5, 6, 7})
 
     def test_textures_under_a_block_are_rgba8(self):
         opaque = np.full((4, 4, 4), 255, np.uint8)
