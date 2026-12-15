@@ -489,16 +489,22 @@ def slim(files, pack_dir, build_name):
         if r.asset.data_kind == subst.STREAM and (r.asset.stream_path or "").lower().endswith(".compact.ress")
     }
     ac_meta = staging.get("atlas_compact")
+    has_active_compaction = bool(required_compacted) or bool(staging.get("compacted"))
+    if has_active_compaction and ac_meta is None:
+        sys.exit("staging.json is missing atlas_compact metadata for a compacted pack: build the pack again")
     if ac_meta is not None:
         if not isinstance(ac_meta, dict):
             sys.exit("staging.json atlas_compact metadata is malformed: build the pack again")
         written_ser = ac_meta.get("written_serialized")
+        need_nonempty = has_active_compaction or bool(ac_meta.get("textures_compacted"))
         if written_ser is None:
-            if ac_meta.get("textures_compacted") or required_compacted:
+            if need_nonempty:
                 sys.exit("staging.json atlas_compact is missing written_serialized: build the pack again")
             written_ser = []
         elif not isinstance(written_ser, list):
             sys.exit("staging.json atlas_compact.written_serialized is malformed: build the pack again")
+        elif need_nonempty and not written_ser:
+            sys.exit("staging.json atlas_compact.written_serialized is empty for a compacted pack: build the pack again")
         for name in written_ser:
             if (not isinstance(name, str) or not name or name in (".", "..")
                     or "/" in name or "\\" in name or ":" in name):

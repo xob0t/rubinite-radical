@@ -231,8 +231,14 @@ def _extra_serialized_files(work_data_dir, scanned_top_lower):
     return out
 
 
-def _collect_streams_from_env(env, expected_file_name=None):
-    """Returns (tex_streams, other_streams) from a loaded UnityPy environment. Raises on unreadable objects."""
+def _collect_streams_from_env(env, expected_file_name=None, require_serialized=False):
+    """Returns (tex_streams, other_streams) from a loaded UnityPy environment. Raises on unreadable objects or,
+    when `require_serialized=True`, when UnityPy fails to parse the file as a SerializedFile (e.g. falls back
+    to a raw reader with zero objects)."""
+    if require_serialized:
+        files = getattr(env, "files", None)
+        if not files or not any(hasattr(f, "objects") for f in files.values()):
+            raise RuntimeError("UnityPy did not parse as a SerializedFile")
     tex_streams, other_streams = set(), set()
     for obj in env.objects:
         if expected_file_name is not None and obj.assets_file.name != expected_file_name:
@@ -256,12 +262,11 @@ def _collect_streams_from_env(env, expected_file_name=None):
 def reconcile_compact_streams(orig_data_dir, compacted_serialized, compact_streams, skippable, inv, orig_files,
                               work_data_dir=None):
     """Validates that every temporary `.compact.resS` stream is fully covered by the texture pack (fail-closed),
-    removes `.compact.resS` from `skippable`, and adds any original `.resS` streams orphaned because all their
-    referencing Texture2Ds in `compacted_serialized` moved to `.compact.resS`.
-
-    Also audits any extra serialized files under `work_data_dir` (such as `Resources/` built-ins) that
-    `subst.serialized_files()` skips; if any extra file cannot be parsed cleanly, orphan pruning fails closed
-    and retains all original streams."""
+    removes `.compact.resS` from `skippable`, audits any extra serialized files in `orig_data_dir` (including nested
+    subdirectories such as `Resources/`) that `subst.serialized_files()` skips (removing any stream they reference from
+    `skip_set`), and adds any original `.resS` streams orphaned because all their referencing Texture2Ds in
+    `compacted_serialized` moved to `.compact.resS`. If any extra file cannot be parsed as a SerializedFile, orphan
+    pruning fails closed and retains all original streams."""
     skip_set = set(skippable)
     compact_keys = {s.lower() for s in compact_streams}
     uncovered = sorted(k for k in compact_keys if k not in skip_set)
@@ -274,28 +279,36 @@ def reconcile_compact_streams(orig_data_dir, compacted_serialized, compact_strea
     if compacted_serialized:
         import UnityPy
 
-        # Find streams that were referenced in the original copies of `compacted_serialized`, and check whether any
-        # of them now have zero references anywhere in `inv["streams"]` OR in any extra serialized files under
-        # `work_data_dir` (e.g. `Resources/`).
+        # Find streams referenced in extra serialized files across the original data tree (including nested
+        # subdirectories such as `Resources/` that `build_overlay_view` and `subst.serialized_files` omit).
         still_used = {subst.stream_key(s["path"]) for s in inv["streams"]}
-        scan_root = Path(work_data_dir) if work_data_dir is not None else Path(orig_data_dir)
+        orig_root = Path(orig_data_dir)
+        scan_root = Path(work_data_dir) if work_data_dir is not None else orig_root
         scanned_top = {n.lower() for n in subst.serialized_files(scan_root)} if scan_root.is_dir() else set()
-        for extra_path in _extra_serialized_files(scan_root, scanned_top):
+        scanned_top |= {n.lower() for n in compacted_serialized}
+        orphan_audit_ok = True
+        for extra_path in _extra_serialized_files(orig_root, scanned_top):
             try:
                 env = UnityPy.load(str(extra_path))
-                tx_s, oth_s = _collect_streams_from_env(env)
+                tx_s, oth_s = _collect_streams_from_env(env, require_serialized=True)
             except Exception as e:  # noqa: BLE001
-                # Fail closed: if an unscanned file cannot be audited, retain all candidate orphaned streams.
+                # Fail closed: if an unscanned file cannot be parsed as a SerializedFile, retain all candidate
+                # orphaned streams (and keep auditing remaining extra files so any known readers still clear skip_set).
                 print(f"atlas-compact orphan check: retaining original streams ({extra_path.name} unreadable: {e})",
                       file=sys.stderr)
-                return sorted(skip_set)
-            still_used |= tx_s | oth_s
+                orphan_audit_ok = False
+                continue
+            extra_used = tx_s | oth_s
+            still_used |= extra_used
+            skip_set -= extra_used
+
+        if not orphan_audit_ok:
+            return sorted(skip_set)
 
         orig_tex_streams = set()
         orig_other_streams = set()
-        orig_data_dir = Path(orig_data_dir)
         for name in compacted_serialized:
-            env = UnityPy.load(str(orig_data_dir / name))
+            env = UnityPy.load(str(orig_root / name))
             tx_s, oth_s = _collect_streams_from_env(env, expected_file_name=name)
             orig_tex_streams |= tx_s
             orig_other_streams |= oth_s
