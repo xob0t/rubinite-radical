@@ -717,7 +717,7 @@ namespace RubCompat
         {
             EnsureInit();
             if (!s_GameOverSingleRender) return;
-            if (effectCamera == null) return;
+            if (effectCamera == null || !effectCamera.isActiveAndEnabled) return;
             Camera main = Camera.main;
             if (main == null || main == effectCamera) return;
             if (overriddenMainCamera != null)

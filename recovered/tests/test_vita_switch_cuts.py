@@ -139,6 +139,7 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("RUBINITE_GAMEOVER_SINGLE_RENDER", src)
         self.assertIn("GameOverApplySingleRender(", src)
         self.assertIn("GameOverRestoreSingleRender(", src)
+        self.assertIn("!effectCamera.isActiveAndEnabled", src)
         csc = find_csc()
         if csc is None:
             self.skipTest("csc not found")

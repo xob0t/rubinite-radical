@@ -577,6 +577,54 @@ static class Harness
                 RubSaveCrypto.InvalidateUnder(asyncDir);
                 Assert(!RubSaveCrypto.TrySkipEncryptedWrite(fGd, p3), "InvalidateUnder must clear async_save1");
                 Assert(RubSaveCrypto.TrySkipEncryptedWrite(fSib, p1), "InvalidateUnder(async_save1) must NOT clear async_save10");
+
+                // 15b. Failed async write must atomically invalidate cache BEFORE Flush wakes so immediate retry writes!
+                string retryEnc = asyncDir + "/RetryEnc.json";
+                string retryRaw = asyncDir + "/RetryRaw.json";
+                string staleEnc = "{\"saveNumber\":1,\"playtime\":1}";
+                string freshEnc = "{\"saveNumber\":1,\"playtime\":99}";
+                string staleRaw = "{\"lastSaveNumber\":1}";
+                string freshRaw = "{\"lastSaveNumber\":2}";
+
+                // Seed pre-existing stale files on disk (the exact case where a stale cache + File.Exists would skip retry).
+                System.IO.File.WriteAllText(retryEnc, RubSaveCrypto.Encrypt(staleEnc), utf8NoBom);
+                System.IO.File.WriteAllText(retryRaw, staleRaw, utf8NoBom);
+
+                // Block .tmp creation by placing directories at <path>.tmp so AtomicWriteToDisk fails deterministically.
+                System.IO.Directory.CreateDirectory(retryEnc + ".tmp");
+                System.IO.Directory.CreateDirectory(retryRaw + ".tmp");
+                int asyncErrors = 0;
+                RubSaveCrypto.OnAsyncWriteError = delegate(string msg) { System.Threading.Interlocked.Increment(ref asyncErrors); };
+                try
+                {
+                    RubSaveCrypto.WriteEncrypted(retryEnc, freshEnc);
+                    RubSaveCrypto.WriteRaw(retryRaw, freshRaw);
+                    RubSaveCrypto.FlushPath(retryEnc);
+                    RubSaveCrypto.FlushPath(retryRaw);
+
+                    Assert(asyncErrors >= 2, "failed async writes must invoke OnAsyncWriteError, got " + asyncErrors);
+                    // Cache MUST already be invalidated when Flush returns — never skip retry even though stale file exists!
+                    Assert(!RubSaveCrypto.TrySkipEncryptedWrite(retryEnc, freshEnc), "failed encrypted write must not be skipped on retry");
+                    Assert(!RubSaveCrypto.TrySkipRawWrite(retryRaw, freshRaw), "failed raw write must not be skipped on retry");
+                    Assert(RubSaveCrypto.Decrypt(System.IO.File.ReadAllText(retryEnc)) == staleEnc, "stale encrypted file untouched on failure");
+                    Assert(System.IO.File.ReadAllText(retryRaw) == staleRaw, "stale raw file untouched on failure");
+
+                    // Unblock .tmp and immediately retry identical payloads -> must actually write!
+                    System.IO.Directory.Delete(retryEnc + ".tmp");
+                    System.IO.Directory.Delete(retryRaw + ".tmp");
+                    RubSaveCrypto.WriteEncrypted(retryEnc, freshEnc);
+                    RubSaveCrypto.WriteRaw(retryRaw, freshRaw);
+                    RubSaveCrypto.FlushAll();
+
+                    Assert(RubSaveCrypto.Decrypt(System.IO.File.ReadAllText(retryEnc)) == freshEnc, "retried encrypted write must succeed");
+                    Assert(System.IO.File.ReadAllText(retryRaw) == freshRaw, "retried raw write must succeed");
+                }
+                finally
+                {
+                    RubSaveCrypto.OnAsyncWriteError = null;
+                    if (System.IO.Directory.Exists(retryEnc + ".tmp")) System.IO.Directory.Delete(retryEnc + ".tmp", true);
+                    if (System.IO.Directory.Exists(retryRaw + ".tmp")) System.IO.Directory.Delete(retryRaw + ".tmp", true);
+                }
             }
             finally
             {

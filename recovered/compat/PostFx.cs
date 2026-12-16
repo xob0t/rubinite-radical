@@ -135,7 +135,10 @@ namespace RubCompat
             {
                 Shader shader = Shader.Find("Hidden/Pug-PostProcessing/EdgeDetectionRoberts");
                 if (shader != null)
+                {
                     m_Material = new Material(shader);
+                    m_Material.hideFlags = HideFlags.HideAndDontSave;
+                }
             }
             catch
             {

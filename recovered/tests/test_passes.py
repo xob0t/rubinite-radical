@@ -215,6 +215,18 @@ static class PassTestDriver
                 MethodDefinition dsSaveGame = ds.Methods.Single(m => m.Name == "SaveGameData" && m.Parameters.Count == 1);
                 if (!dsSaveGame.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "SaveGameDataFiles"))
                     throw new Exception("DataSaver.SaveGameData(string) missing RubSaveHooks.SaveGameDataFiles call");
+                if (!dsSaveGame.Body.Instructions.Any(i => i.Operand is FieldReference && ((FieldReference)i.Operand).Name == "savingDisplay") ||
+                    !dsSaveGame.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "Display"))
+                    throw new Exception("DataSaver.SaveGameData(string) must preserve savingDisplay.Display()");
+                if (!dsSaveGame.Body.Instructions.Any(i => i.OpCode == OpCodes.Newobj && i.Operand is MethodReference && ((MethodReference)i.Operand).DeclaringType.Name == "GameData"))
+                    throw new Exception("DataSaver.SaveGameData(string) must preserve null-gameData fallback creation");
+                if (!dsSaveGame.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference && ((FieldReference)i.Operand).Name == "playtime") ||
+                    !dsSaveGame.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference && ((FieldReference)i.Operand).Name == "gameStartTime"))
+                    throw new Exception("DataSaver.SaveGameData(string) must preserve playtime and gameStartTime updates");
+                if (dsSaveGame.Body.Instructions.Any(i => i.Operand is MethodReference && (((MethodReference)i.Operand).Name == "WriteEncrypted" || ((MethodReference)i.Operand).Name == "SaveFlag")))
+                    throw new Exception("DataSaver.SaveGameData(string) should not keep redundant WriteEncrypted/SaveFlag calls");
+                if (dsSaveGame.Body.ExceptionHandlers.Count != 1 || dsSaveGame.Body.ExceptionHandlers[0].TryStart != dsSaveGame.Body.Instructions[0])
+                    throw new Exception("DataSaver.SaveGameData(string) try/catch must still span from IL_0000");
                 MethodDefinition dsSaveFlag = ds.Methods.Single(m => m.Name == "SaveFlag" && m.Parameters.Count == 1);
                 if (!dsSaveFlag.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "SaveFlag"))
                     throw new Exception("DataSaver.SaveFlag(string) missing RubSaveHooks.SaveFlag call");

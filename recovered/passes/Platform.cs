@@ -1257,7 +1257,9 @@ static class Platform
             sites++;
         }
 
-        // 4. DataSaver.SaveGameData(caller): replace try-body with single-pass RubSaveHooks.SaveGameDataFiles.
+        // 4. DataSaver.SaveGameData(caller): keep the try-prologue (savingDisplay.Display(), null-gameData
+        //    fallback, and playtime/gameStartTime update) intact and replace ONLY the file-write tail after
+        //    `stfld GamePlayCore::gameStartTime` with single-pass RubSaveHooks.SaveGameDataFiles.
         {
             ExceptionHandler eh = saveGameData.Body.ExceptionHandlers
                 .FirstOrDefault(h => h.HandlerType == ExceptionHandlerType.Catch);
@@ -1272,16 +1274,26 @@ static class Platform
                 Instruction afterTry = eh.TryEnd;
                 Instruction leaveTarget = eh.HandlerEnd;
 
-                // Remove old try-body instructions [TryStart .. TryEnd).
-                var oldTry = new List<Instruction>();
+                // Locate the unique `stfld GamePlayCore::gameStartTime` inside [TryStart .. TryEnd).
+                var startTimeStores = new List<Instruction>();
                 for (Instruction cur = eh.TryStart; cur != null && cur != afterTry; cur = cur.Next)
-                    oldTry.Add(cur);
-                if (oldTry.Count == 0)
                 {
-                    errors.Add("platform save-opt: DataSaver.SaveGameData(string) empty try block");
+                    var fr = cur.Operand as FieldReference;
+                    if (cur.OpCode == OpCodes.Stfld && fr != null && fr.Name == "gameStartTime" &&
+                        fr.DeclaringType != null && fr.DeclaringType.FullName == "GamePlayCore")
+                        startTimeStores.Add(cur);
+                }
+                if (startTimeStores.Count != 1 || startTimeStores[0].Next == null || startTimeStores[0].Next == afterTry)
+                {
+                    errors.Add("platform save-opt: expected 1 GamePlayCore.gameStartTime store inside SaveGameData try block, found " + startTimeStores.Count);
                 }
                 else
                 {
+                    Instruction cutStart = startTimeStores[0].Next;
+                    var oldTail = new List<Instruction>();
+                    for (Instruction cur = cutStart; cur != null && cur != afterTry; cur = cur.Next)
+                        oldTail.Add(cur);
+
                     Instruction firstNew = il.Create(OpCodes.Call, gpcInst);
                     il.InsertBefore(afterTry, firstNew);
                     il.InsertBefore(afterTry, il.Create(OpCodes.Ldfld, gpcGameData));
@@ -1289,16 +1301,36 @@ static class Platform
                     il.InsertBefore(afterTry, il.Create(OpCodes.Call, saveGameDataFilesRef));
                     il.InsertBefore(afterTry, il.Create(OpCodes.Leave, leaveTarget));
 
-                    // Redirect any branch targeting the old TryStart to firstNew.
-                    Instruction oldStart = eh.TryStart;
+                    // Redirect any branch targeting cutStart to firstNew; fail closed if any branch targets deeper inside oldTail.
+                    var innerRemoved = new HashSet<Instruction>(oldTail.Skip(1));
+                    bool badBranch = false;
                     foreach (Instruction ins in saveGameData.Body.Instructions)
-                        if (ins.Operand == oldStart) ins.Operand = firstNew;
-                    eh.TryStart = firstNew;
-
-                    foreach (Instruction rm in oldTry)
-                        il.Remove(rm);
-                    log.Add("PLATFORM save-opt " + saveGameData.FullName + " -> RubSaveHooks.SaveGameDataFiles");
-                    sites++;
+                    {
+                        if (oldTail.Contains(ins)) continue;
+                        var t = ins.Operand as Instruction;
+                        if (t == cutStart) ins.Operand = firstNew;
+                        else if (t != null && innerRemoved.Contains(t)) badBranch = true;
+                        var ts = ins.Operand as Instruction[];
+                        if (ts != null)
+                        {
+                            for (int k = 0; k < ts.Length; k++)
+                            {
+                                if (ts[k] == cutStart) ts[k] = firstNew;
+                                else if (innerRemoved.Contains(ts[k])) badBranch = true;
+                            }
+                        }
+                    }
+                    if (badBranch)
+                    {
+                        errors.Add("platform save-opt: unexpected branch into SaveGameData write tail");
+                    }
+                    else
+                    {
+                        foreach (Instruction rm in oldTail)
+                            il.Remove(rm);
+                        log.Add("PLATFORM save-opt " + saveGameData.FullName + " -> RubSaveHooks.SaveGameDataFiles");
+                        sites++;
+                    }
                 }
             }
         }

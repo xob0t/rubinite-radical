@@ -92,9 +92,11 @@ namespace RubCompat
         }
 
         static readonly object s_asyncLock = new object();
-        static volatile bool s_asyncEnabled;
-        static volatile bool s_compactJson;
-        static volatile int s_pendingCount;
+        // Atomic int flags/counters read via Interlocked.CompareExchange(ref x, 0, 0) / Interlocked.Exchange
+        // for guaranteed full-barrier ordering on ARMv7 under dn2cpp.
+        static int s_asyncEnabled;
+        static int s_compactJson;
+        static int s_pendingCount;
         static Thread s_workerThread;
         static readonly Queue<string> s_pendingOrder = new Queue<string>();
         static readonly Dictionary<string, PendingWrite> s_pendingByKey = new Dictionary<string, PendingWrite>(StringComparer.Ordinal);
@@ -114,18 +116,23 @@ namespace RubCompat
         public static int AsyncCompletedWrites;
         public static int AsyncFlushWaits;
 
-        public static bool AsyncWrites { get { return s_asyncEnabled; } }
-        public static bool CompactJson { get { return s_compactJson; } }
+        public static bool AsyncWrites { get { return Interlocked.CompareExchange(ref s_asyncEnabled, 0, 0) != 0; } }
+        public static bool CompactJson { get { return Interlocked.CompareExchange(ref s_compactJson, 0, 0) != 0; } }
+
+        static int ReadPendingCount()
+        {
+            return Interlocked.CompareExchange(ref s_pendingCount, 0, 0);
+        }
 
         public static void SetAsyncWrites(bool enabled)
         {
+            Interlocked.Exchange(ref s_asyncEnabled, enabled ? 1 : 0);
             if (!enabled) FlushAll();
-            s_asyncEnabled = enabled;
         }
 
         public static void SetCompactJson(bool compact)
         {
-            s_compactJson = compact;
+            Interlocked.Exchange(ref s_compactJson, compact ? 1 : 0);
         }
 
         static RubSaveCrypto()
@@ -712,9 +719,8 @@ namespace RubCompat
         public static void WriteEncryptedNoSkip(string path, string plainText)
         {
             if (string.IsNullOrEmpty(path)) return;
-            if (s_asyncEnabled)
+            if (AsyncWrites)
             {
-                RecordEncryptedWrite(path, plainText);
                 EnqueueAsyncWrite(path, plainText, null, true);
                 return;
             }
@@ -732,9 +738,8 @@ namespace RubCompat
         public static void WriteRawNoSkip(string path, string content)
         {
             if (string.IsNullOrEmpty(path)) return;
-            if (s_asyncEnabled)
+            if (AsyncWrites)
             {
-                RecordRawWrite(path, content);
                 EnqueueAsyncWrite(path, null, content, false);
                 return;
             }
@@ -777,6 +782,7 @@ namespace RubCompat
             }
         }
 
+        // Strict lock hierarchy throughout: s_asyncLock -> s_cacheLock (never reverse).
         static void EnqueueAsyncWrite(string path, string plainText, string rawContent, bool encrypt)
         {
             string key = NormalizePathKey(path);
@@ -802,7 +808,15 @@ namespace RubCompat
                     s_pendingByKey[key] = item;
                     s_pendingOrder.Enqueue(key);
                 }
-                s_pendingCount = s_pendingOrder.Count + (s_inFlight ? 1 : 0);
+                // Update write-coalescing cache atomically with queue & generation under s_asyncLock -> s_cacheLock.
+                lock (s_cacheLock)
+                {
+                    if (encrypt)
+                        RecordEncryptedWriteKeyLocked(key, plainText);
+                    else if (rawContent == null || !rawContent.StartsWith(Header, StringComparison.Ordinal))
+                        RecordRawWriteKeyLocked(key, rawContent);
+                }
+                Interlocked.Exchange(ref s_pendingCount, s_pendingOrder.Count + (s_inFlight ? 1 : 0));
                 Interlocked.Increment(ref AsyncEnqueuedWrites);
                 if (s_workerThread == null)
                 {
@@ -830,7 +844,7 @@ namespace RubCompat
                     s_pendingByKey.Remove(key);
                     s_inFlight = true;
                     s_inFlightKey = key;
-                    s_pendingCount = s_pendingOrder.Count + 1;
+                    Interlocked.Exchange(ref s_pendingCount, s_pendingOrder.Count + 1);
                 }
 
                 bool failed = false;
@@ -847,23 +861,27 @@ namespace RubCompat
                     errMsg = "[RubSaveCrypto] async save failed for " + item.RawPath + ": " + ex;
                 }
 
-                bool invalidate = false;
                 lock (s_asyncLock)
                 {
+                    // Invalidate stale cache entry BEFORE clearing s_inFlight / pulsing Flush waiters
+                    // so a thread waking from FlushPath/FlushAll can never skip an immediate retry.
                     if (failed)
                     {
                         long latest;
                         if (!s_latestGenByKey.TryGetValue(key, out latest) || latest == item.Gen)
-                            invalidate = true;
+                        {
+                            lock (s_cacheLock)
+                            {
+                                InvalidatePathKeyLocked(key);
+                            }
+                        }
                     }
                     s_inFlight = false;
                     s_inFlightKey = null;
-                    s_pendingCount = s_pendingOrder.Count;
+                    Interlocked.Exchange(ref s_pendingCount, s_pendingOrder.Count);
                     Monitor.PulseAll(s_asyncLock);
                 }
 
-                if (invalidate)
-                    InvalidatePath(item.RawPath);
                 if (errMsg != null)
                 {
                     Action<string> cb = OnAsyncWriteError;
@@ -876,14 +894,10 @@ namespace RubCompat
             }
         }
 
-        static bool IsPendingOrInFlightKey(string key)
+        static bool IsPendingOrInFlightKeyLocked(string key)
         {
-            if (s_pendingCount == 0) return false;
-            lock (s_asyncLock)
-            {
-                return s_pendingByKey.ContainsKey(key) ||
-                       (s_inFlight && string.Equals(s_inFlightKey, key, StringComparison.Ordinal));
-            }
+            return s_pendingByKey.ContainsKey(key) ||
+                   (s_inFlight && string.Equals(s_inFlightKey, key, StringComparison.Ordinal));
         }
 
         static bool HasPendingOrInFlightUnderKey(string normPrefix)
@@ -898,13 +912,12 @@ namespace RubCompat
 
         public static void FlushPath(string path)
         {
-            if (s_pendingCount == 0 || string.IsNullOrEmpty(path)) return;
+            if (ReadPendingCount() == 0 || string.IsNullOrEmpty(path)) return;
             string key = NormalizePathKey(path);
             bool waited = false;
             lock (s_asyncLock)
             {
-                while (s_pendingByKey.ContainsKey(key) ||
-                       (s_inFlight && string.Equals(s_inFlightKey, key, StringComparison.Ordinal)))
+                while (IsPendingOrInFlightKeyLocked(key))
                 {
                     waited = true;
                     Monitor.Wait(s_asyncLock);
@@ -915,7 +928,7 @@ namespace RubCompat
 
         public static void FlushUnder(string prefix)
         {
-            if (s_pendingCount == 0 || string.IsNullOrEmpty(prefix)) return;
+            if (ReadPendingCount() == 0 || string.IsNullOrEmpty(prefix)) return;
             string norm = NormalizePathKey(prefix);
             bool waited = false;
             lock (s_asyncLock)
@@ -931,7 +944,7 @@ namespace RubCompat
 
         public static void FlushAll()
         {
-            if (s_pendingCount == 0) return;
+            if (ReadPendingCount() == 0) return;
             bool waited = false;
             lock (s_asyncLock)
             {
@@ -984,18 +997,68 @@ namespace RubCompat
 
         // ---------------------------------------------------------------- per-path write coalescing
 
+        static void RecordEncryptedWriteKeyLocked(string key, string plainText)
+        {
+            string stored = plainText;
+            if (plainText != null)
+            {
+                // Share a single string instance when primary and backup saves write identical large JSON.
+                if (string.Equals(s_lastLargePlain, plainText, StringComparison.Ordinal))
+                    stored = s_lastLargePlain;
+                else if (plainText.Length >= 1024)
+                    s_lastLargePlain = plainText;
+            }
+            s_lastEncryptedPlain[key] = stored;
+            s_lastRawText.Remove(key);
+        }
+
+        static void RecordRawWriteKeyLocked(string key, string content)
+        {
+            s_lastRawText[key] = content;
+            s_lastEncryptedPlain.Remove(key);
+        }
+
+        static void InvalidatePathKeyLocked(string key)
+        {
+            string removed;
+            if (s_lastEncryptedPlain.TryGetValue(key, out removed))
+            {
+                s_lastEncryptedPlain.Remove(key);
+                if (ReferenceEquals(removed, s_lastLargePlain))
+                    s_lastLargePlain = null;
+            }
+            s_lastRawText.Remove(key);
+        }
+
         public static bool TrySkipEncryptedWrite(string path, string plainText)
         {
             if (string.IsNullOrEmpty(path)) return false;
             string key = NormalizePathKey(path);
             bool match;
-            lock (s_cacheLock)
+            bool pending = false;
+            if (AsyncWrites || ReadPendingCount() > 0)
             {
-                string prev;
-                match = s_lastEncryptedPlain.TryGetValue(key, out prev) && string.Equals(prev, plainText, StringComparison.Ordinal);
+                lock (s_asyncLock)
+                {
+                    lock (s_cacheLock)
+                    {
+                        string prev;
+                        match = s_lastEncryptedPlain.TryGetValue(key, out prev) && string.Equals(prev, plainText, StringComparison.Ordinal);
+                    }
+                    if (!match) return false;
+                    pending = IsPendingOrInFlightKeyLocked(key);
+                }
             }
-            if (!match) return false;
-            if (!IsPendingOrInFlightKey(key) && !File.Exists(path))
+            else
+            {
+                lock (s_cacheLock)
+                {
+                    string prev;
+                    match = s_lastEncryptedPlain.TryGetValue(key, out prev) && string.Equals(prev, plainText, StringComparison.Ordinal);
+                }
+                if (!match) return false;
+            }
+            if (!pending && !File.Exists(path))
             {
                 InvalidatePath(path);
                 return false;
@@ -1010,17 +1073,7 @@ namespace RubCompat
             string key = NormalizePathKey(path);
             lock (s_cacheLock)
             {
-                string stored = plainText;
-                if (plainText != null)
-                {
-                    // Share a single string instance when primary and backup saves write identical large JSON.
-                    if (string.Equals(s_lastLargePlain, plainText, StringComparison.Ordinal))
-                        stored = s_lastLargePlain;
-                    else if (plainText.Length >= 1024)
-                        s_lastLargePlain = plainText;
-                }
-                s_lastEncryptedPlain[key] = stored;
-                s_lastRawText.Remove(key);
+                RecordEncryptedWriteKeyLocked(key, plainText);
             }
         }
 
@@ -1030,13 +1083,30 @@ namespace RubCompat
             if (content != null && content.StartsWith(Header, StringComparison.Ordinal)) return false;
             string key = NormalizePathKey(path);
             bool match;
-            lock (s_cacheLock)
+            bool pending = false;
+            if (AsyncWrites || ReadPendingCount() > 0)
             {
-                string prev;
-                match = s_lastRawText.TryGetValue(key, out prev) && string.Equals(prev, content, StringComparison.Ordinal);
+                lock (s_asyncLock)
+                {
+                    lock (s_cacheLock)
+                    {
+                        string prev;
+                        match = s_lastRawText.TryGetValue(key, out prev) && string.Equals(prev, content, StringComparison.Ordinal);
+                    }
+                    if (!match) return false;
+                    pending = IsPendingOrInFlightKeyLocked(key);
+                }
             }
-            if (!match) return false;
-            if (!IsPendingOrInFlightKey(key) && !File.Exists(path))
+            else
+            {
+                lock (s_cacheLock)
+                {
+                    string prev;
+                    match = s_lastRawText.TryGetValue(key, out prev) && string.Equals(prev, content, StringComparison.Ordinal);
+                }
+                if (!match) return false;
+            }
+            if (!pending && !File.Exists(path))
             {
                 InvalidatePath(path);
                 return false;
@@ -1052,8 +1122,7 @@ namespace RubCompat
             string key = NormalizePathKey(path);
             lock (s_cacheLock)
             {
-                s_lastRawText[key] = content;
-                s_lastEncryptedPlain.Remove(key);
+                RecordRawWriteKeyLocked(key, content);
             }
         }
 
@@ -1063,14 +1132,7 @@ namespace RubCompat
             string key = NormalizePathKey(path);
             lock (s_cacheLock)
             {
-                string removed;
-                if (s_lastEncryptedPlain.TryGetValue(key, out removed))
-                {
-                    s_lastEncryptedPlain.Remove(key);
-                    if (ReferenceEquals(removed, s_lastLargePlain))
-                        s_lastLargePlain = null;
-                }
-                s_lastRawText.Remove(key);
+                InvalidatePathKeyLocked(key);
             }
         }
 
@@ -1091,23 +1153,28 @@ namespace RubCompat
         public static void ResetWriteCache()
         {
             FlushAll();
-            lock (s_cacheLock)
+            lock (s_asyncLock)
             {
-                s_lastEncryptedPlain.Clear();
-                s_lastRawText.Clear();
-                s_lastLargePlain = null;
-                s_recentPlain0 = null;
-                s_recentCipher0 = null;
-                s_recentPlain1 = null;
-                s_recentCipher1 = null;
-                s_recentSlot = 0;
-                CoalescedEncryptedWrites = 0;
-                CoalescedRawWrites = 0;
-                ReusedCiphertexts = 0;
-                AsyncEnqueuedWrites = 0;
-                CoalescedQueuedWrites = 0;
-                AsyncCompletedWrites = 0;
-                AsyncFlushWaits = 0;
+                s_latestGenByKey.Clear();
+                s_nextGen = 0;
+                lock (s_cacheLock)
+                {
+                    s_lastEncryptedPlain.Clear();
+                    s_lastRawText.Clear();
+                    s_lastLargePlain = null;
+                    s_recentPlain0 = null;
+                    s_recentCipher0 = null;
+                    s_recentPlain1 = null;
+                    s_recentCipher1 = null;
+                    s_recentSlot = 0;
+                    CoalescedEncryptedWrites = 0;
+                    CoalescedRawWrites = 0;
+                    ReusedCiphertexts = 0;
+                    AsyncEnqueuedWrites = 0;
+                    CoalescedQueuedWrites = 0;
+                    AsyncCompletedWrites = 0;
+                    AsyncFlushWaits = 0;
+                }
             }
             Action cb = OnDirCacheInvalidated;
             if (cb != null) cb();
