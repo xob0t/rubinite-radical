@@ -61,6 +61,8 @@ static class VitaLowCutsUnitDriver
         Assert(!vitaCfg.Grass, "Vita default must NOT hide grass (ShareGrass owns grass)");
         Assert(vitaCfg.Distort, "Vita default must draw large AllIn1 distortion overlays static");
         Assert(!pcCfg.Distort, "PC default must keep distortion");
+        Assert(vitaCfg.MeshParticles, "Vita default must enable mesh-particles cut");
+        Assert(!pcCfg.MeshParticles, "PC default must disable mesh-particles cut");
         Assert(VitaLowCuts.NeedsHook(vitaCfg, null, null), "Vita default needs hook");
 
         // 1b. Nestling-only light scoping & bidirectional env overrides.
@@ -307,6 +309,22 @@ static class VitaLowCutsUnitDriver
             "FeatherFX uses CutBurst");
 
         Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System", "InhalationFX", "CultLevel_GamePlay",
+            "CultLevel_GamePlay/PriestCore/Pivot/Animator/FXs/InhalationFX/Particle System",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "Priest InhalationFX uses CutBurst (density + NoiseModule off without stopping)");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System", "InhalationFX", "CultLevel_GamePlay",
+            "CultLevel_GamePlay/PriestCore/Pivot/Animator/FXs/InhalationFX/Particle System",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, false) == VitaLowCuts.ParticleCutKind.None,
+            "Priest InhalationFX stays untouched when bursts is off");
+
+        Assert(VitaLowCuts.ClassifyParticle(
             "ParticleSystem", "Mask_Left", "(singleton) ApplicationCore",
             "(singleton) ApplicationCore/GamePlayCore(Clone)/Player/UnscaleAction/AimingAction/MaskPivot/MaskAnimator/Left_Offset/Mask_Left/ParticleSystem",
             "2DxFX/AL/Color", true,
@@ -475,6 +493,76 @@ static class VitaLowCutsUnitDriver
             false, true, false, cut3OverlayMask, 0f, 2f, 0f, 5f, 0f, 0f, 1f, 1f) == 0,
             "different-position overlay rejected");
 
+        // 6e. "mesh-particles": low-poly extrudedSurface1 substitute + per-system triangle-budget emission cap.
+        Assert(VitaLowCuts.TryParsePreset("mesh-particles", out dcfg) && dcfg.MeshParticles && !dcfg.Glow && dcfg.PartsText == "mesh-particles",
+            "Parse mesh-particles");
+        Assert(VitaLowCuts.TryParsePreset("mesh-ps", out dcfg) && dcfg.MeshParticles, "Parse mesh-ps alias");
+        Assert(VitaLowCuts.TryParsePreset("on", out dcfg) && dcfg.MeshParticles, "on has mesh-particles");
+        Assert(VitaLowCuts.TryParsePreset("glow,ambient", out dcfg) && !dcfg.MeshParticles, "glow,ambient disables mesh-particles");
+
+        Assert(VitaLowCuts.ShouldReplaceSwirlParticleMesh("extrudedSurface1", 612), "extrudedSurface1 (612v) is replaced");
+        Assert(!VitaLowCuts.ShouldReplaceSwirlParticleMesh("extrudedSurface1", 68), "already low-poly mesh is not replaced");
+        Assert(!VitaLowCuts.ShouldReplaceSwirlParticleMesh("ShellQuad", 293), "ShellQuad cone is not replaced by swirl ribbon");
+        Assert(!VitaLowCuts.ShouldReplaceSwirlParticleMesh("Twist2", 68), "Twist2 is not replaced");
+        Assert(!VitaLowCuts.ShouldReplaceSwirlParticleMesh("Cube", 24), "Cube is not replaced");
+        Assert(!VitaLowCuts.ShouldReplaceSwirlParticleMesh(null, 612), "null mesh name rejected");
+        Assert(VitaLowCuts.ShouldRestoreMeshOnRevert(true), "revert restores our substitute mesh");
+        Assert(!VitaLowCuts.ShouldRestoreMeshOnRevert(false), "revert leaves a mesh the game replaced");
+
+        // Triangle-budget emission cap math.
+        Assert(VitaLowCuts.ComputeMeshParticleTargetLive(60f, 96) == 10, "WindSwirl (60 live x 96t) caps to 10 live");
+        Assert(Math.Abs(VitaLowCuts.ComputeMeshParticleRateScale(60f, 96) - (10f / 60f)) < 1e-4f, "WindSwirl rate scale = 10/60");
+        Assert(VitaLowCuts.ComputeMeshParticleTargetLive(120f, 96) == 10, "TornadoEffectInside (120 live x 96t) caps to 10 live");
+        Assert(VitaLowCuts.ComputeMeshParticleTargetLive(4f, 96) == 0, "Projectile (4 live x 96t = 384t) stays uncapped");
+        Assert(VitaLowCuts.ComputeMeshParticleRateScale(4f, 96) == 1f, "Projectile rate scale = 1");
+        Assert(VitaLowCuts.ComputeMeshParticleTargetLive(20f, 500) == 8, "Generic 500-tri high-rate system caps to minLive=8");
+        Assert(VitaLowCuts.ComputeMeshParticleTargetLive(4f, 500) == 0, "Low-live system below minLive is never scaled up");
+        Assert(VitaLowCuts.ComputeMeshParticleTargetLive(0f, 96) == 0, "Zero live returns 0");
+
+        // Procedural low-poly extrudedSurface1 geometry validation (exact production generator).
+        float[] posXyz;
+        float[] uvXy;
+        int[] tris;
+        VitaLowCuts.BuildExtrudedSurface1LowPolyData(out posXyz, out uvXy, out tris);
+        Assert(posXyz.Length == VitaLowCuts.SwirlLowPolyVertexCount * 3 && VitaLowCuts.SwirlLowPolyVertexCount == 68,
+            "68 vertices generated");
+        Assert(uvXy.Length == VitaLowCuts.SwirlLowPolyVertexCount * 2, "68 UVs generated");
+        Assert(tris.Length == VitaLowCuts.SwirlLowPolyTriangleCount * 3 && VitaLowCuts.SwirlLowPolyTriangleCount == 96,
+            "96 triangles generated");
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+        float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
+        for (int i = 0; i < VitaLowCuts.SwirlLowPolyVertexCount; i++)
+        {
+            float x = posXyz[i * 3], y = posXyz[i * 3 + 1], z = posXyz[i * 3 + 2];
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+            float u = uvXy[i * 2], v = uvXy[i * 2 + 1];
+            if (u < minU) minU = u; if (u > maxU) maxU = u;
+            if (v < minV) minV = v; if (v > maxV) maxV = v;
+        }
+        Assert(minX < -0.050f && maxX > 0.055f, "X bounds match extrudedSurface1");
+        Assert(minY < -0.005f && maxY > 0.040f, "Y bounds match extrudedSurface1");
+        Assert(minZ < -0.055f && maxZ > 0.055f, "Z bounds match extrudedSurface1");
+        Assert(Math.Abs(minU) < 1e-5f && Math.Abs(maxU - 1f) < 1e-5f, "U spans [0, 1]");
+        Assert(Math.Abs(minV) < 1e-5f && Math.Abs(maxV - 1f) < 1e-5f, "V spans [0, 1]");
+        for (int t = 0; t < VitaLowCuts.SwirlLowPolyTriangleCount; t++)
+        {
+            int ia = tris[t * 3], ib = tris[t * 3 + 1], ic = tris[t * 3 + 2];
+            Assert(ia >= 0 && ia < 68 && ib >= 0 && ib < 68 && ic >= 0 && ic < 68, "triangle index in range");
+            float ax = posXyz[ia * 3], ay = posXyz[ia * 3 + 1], az = posXyz[ia * 3 + 2];
+            float abx = posXyz[ib * 3] - ax, aby = posXyz[ib * 3 + 1] - ay, abz = posXyz[ib * 3 + 2] - az;
+            float acx = posXyz[ic * 3] - ax, acy = posXyz[ic * 3 + 1] - ay, acz = posXyz[ic * 3 + 2] - az;
+            float crx = aby * acz - abz * acy;
+            float cry = abz * acx - abx * acz;
+            float crz = abx * acy - aby * acx;
+            double area = 0.5 * Math.Sqrt((double)crx * crx + (double)cry * cry + (double)crz * crz);
+            Assert(area > 1e-6, "non-degenerate triangle " + t);
+            float cx = (ax + posXyz[ib * 3] + posXyz[ic * 3]) / 3f;
+            float cz = (az + posXyz[ib * 3 + 2] + posXyz[ic * 3 + 2]) / 3f;
+            Assert((crx * cx + crz * cz) > 0f || cry > 0f, "outward/upward winding on triangle " + t);
+        }
+
         // 7. Runner idle-parking, periodic camera gating, and fast particle/glow early-skip rules.
         Assert(VitaLowCuts.HasGlowName("Light_Glow_01"), "HasGlowName light/glow");
         Assert(VitaLowCuts.HasGlowName("FadeCircle_BG"), "HasGlowName FadeCircle");
@@ -559,6 +647,24 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("RevertLightState()", src)
         self.assertIn("KeepAimPostVolumesOff(", src)
         self.assertIn("s_OffAimVolumes", src)
+        self.assertIn("PruneMeshParticles()", src)
+        self.assertIn("RevertMeshParticles()", src)
+        self.assertIn("ScanAllMeshParticles()", src)
+        # Mutual exclusion: ProcessParticleSystem must skip ParticleSystems already capped by mesh-particles,
+        # and ScanAllMeshParticles owns all mesh particle cuts without redundant double-scanning in ProcessParticleSystem.
+        self.assertIn("s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)", src)
+        self.assertNotIn("TryCutMeshParticleSystem(", src)
+        mesh_src = (REPO / "recovered" / "compat" / "VitaLowMeshParticles.cs").read_text(encoding="utf-8")
+        self.assertNotIn(".UploadMeshData(", mesh_src)
+        self.assertIn("ShouldReplaceSwirlParticleMesh(", mesh_src)
+        self.assertIn("ComputeMeshParticleTargetLive(", mesh_src)
+        self.assertIn("ShouldRestoreMeshOnRevert(", mesh_src)
+        # Emission caps must stay restricted to scene instances (prefabs get mesh swap only),
+        # and unused rateOverDistanceMultiplier must not be saved/overwritten on revert.
+        self.assertIn("if (!ps.gameObject.scene.IsValid())", mesh_src)
+        self.assertNotIn("OrigRateDist", mesh_src)
+        revert_body = mesh_src.split("static void RevertMeshParticles()", 1)[1]
+        self.assertNotIn("ParticleSystemRenderMode.Mesh", revert_body)
 
     def test_low_preset_rules_and_revert_symmetry(self):
         csc = find_csc()
