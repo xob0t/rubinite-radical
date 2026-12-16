@@ -9,11 +9,13 @@
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_LOW_PRESET         = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui,particles,bursts,distort,
-//                                                 slice-water,mask-wave,overlay-cull); PC: "off"
+//                                                 slice-water,mask-wave,overlay-cull,mesh-particles); PC: "off"
 //                                                 Independently switchable parts:
 //                                                   glow, ambient (cosmetic env emitters + undrawable Vita distortion shaders),
 //                                                   particles (decorative allowlist density + NoiseModule off),
 //                                                   bursts / particle-bursts (lighter pooled blood/hit/splash/wake bursts; telegraphs untouched),
+//                                                   mesh-particles / mesh-ps (low-poly swirl mesh substitute + per-system triangle-budget
+//                                                   emission cap for 3D Mesh ParticleSystems; VitaLowMeshParticles.cs),
 //                                                   light-nestling (flat LUT + LightMask off in NestlingLevel only),
 //                                                   aim-ui (replace AimingEffectCore MaskCamera + AmplifyColor + PostProcessVolume with UICamera overlay),
 //                                                   distort / static-distort (large AllIn1 DISTORT_ON scene overlays draw
@@ -733,6 +735,7 @@ namespace RubCompat
             PruneDistortSwaps();
             PruneSliceWater();
             PruneMaskWave();
+            PruneMeshParticles();
             if (s_AimMaskAnim == null)
             {
                 s_AimSrcLeft = null;
@@ -795,7 +798,9 @@ namespace RubCompat
                 PrepareDistortScan();
             if (s_Config.MaskWave)
                 PrepareMaskWaveScan();
-            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
+            if (s_Config.MeshParticles)
+                ScanAllMeshParticles();
+            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts || s_Config.MeshParticles;
             if (!needRend && !needPs)
             {
                 double camMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -829,6 +834,7 @@ namespace RubCompat
                 " offC=" + (s_OffCameras.Count + s_UiFolds.Count) +
                 " cutPs=" + s_CutPs.Count +
                 " stopPs=" + s_StoppedPs.Count +
+                " meshPs=" + MeshParticlesCount() +
                 " maskWave=" + MaskWaveCount() +
                 " ms=" + ms.ToString("0.00", inv) +
                 " frames=" + frames +
@@ -1122,7 +1128,7 @@ namespace RubCompat
             if (s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id)) return;
 
             string psName = ps.name;
-            if (CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles, s_Config.Bursts))
+            if (CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles, s_Config.Bursts, s_Config.MeshParticles))
                 return;
 
             if (ps.gameObject.layer == 5) return;
@@ -1206,7 +1212,12 @@ namespace RubCompat
                 s_Config.Bursts,
                 s_Config.AimUi || s_Config.Aim);
 
-            if (kind == ParticleCutKind.None) return;
+            if (kind == ParticleCutKind.None)
+            {
+                if (s_Config.MeshParticles && psr != null)
+                    TryCutMeshParticleSystem(ps, psr);
+                return;
+            }
 
             ParticleSystem.EmissionModule emission = ps.emission;
             if (kind == ParticleCutKind.StopAmbient || kind == ParticleCutKind.StopUndrawable)
@@ -1785,6 +1796,7 @@ namespace RubCompat
             RevertDistort();
             RevertSliceWater();
             RevertMaskWave();
+            RevertMeshParticles();
             RestoreOverlayCull();
             DestroyAimUiOverlay();
             ClearScanState();

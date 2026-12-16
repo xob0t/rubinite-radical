@@ -149,6 +149,9 @@ namespace RubCompat
         int skipHoldFrames;
         float walkSlash = -1f;
         Vector2 dodgeDir;
+        bool windSwirlsActive;
+        int windSwirlsCount;
+        int inhalationEvadeFrames;
 
         // Process-clock GameSpeed + frame timing (Stopwatch)
         readonly Stopwatch clock = Stopwatch.StartNew();
@@ -486,6 +489,9 @@ namespace RubCompat
                 sensorWarped = false;
                 bossStartHP = 0f;
                 lastBossHP = -1f;
+                windSwirlsActive = false;
+                windSwirlsCount = 0;
+                inhalationEvadeFrames = 0;
             }
 
             // Warp to targetScene once ApplicationCore is ready (after frame 10).
@@ -618,6 +624,8 @@ namespace RubCompat
 
             bool inFight = player != null && target != null && target.gameObject.activeInHierarchy && !target.isDead;
             bool isWalkScene = targetScene == "NamelessChurch";
+
+            TrackPriestWindSwirls(boss, player);
 
             if (inFight && player != null && pad != null)
             {
@@ -848,6 +856,7 @@ namespace RubCompat
             EnemyCoreBase target = PickTarget(player, boss, level);
             if (target == null && player != null && !sensorWarped && nowSec - sceneLoadedAt > 1.5f)
                 WarpToSensor(player);
+            TrackPriestWindSwirls(boss, player);
             bool inFight = player != null && target != null && target.gameObject.activeInHierarchy && !target.isDead;
             if (inFight && fullKit)
             {
@@ -897,6 +906,8 @@ namespace RubCompat
             kit.ResetSegment();
             kitEffectForced = false;
             prereqDone = false;
+            windSwirlsActive = false;
+            inhalationEvadeFrames = 0;
             if (!transition) cover.BeginPhase();
             if (transition)
                 Debug.Log("RUB_BENCH_PHASE enter p" + (idx + 1) + "/" + phases.Count + " " + phases.Label(idx) + " at f=" + Time.frameCount +
@@ -929,7 +940,12 @@ namespace RubCompat
             }
             // A fight with one phase (PlagueLevel: its shadows and lunges come from timers and dice, not HP) runs it twice
             // as long, so its slower attacks come round.
-            if (phaseSegGame < (phases.Count == 1 ? phaseSeconds * 2f : phaseSeconds)) return;
+            float targetDur = phases.Count == 1 ? phaseSeconds * 2f : phaseSeconds;
+            if (phaseSegGame < targetDur) return;
+            // Don't cut CultLevel's phase short while Priest's Inhalation (16.3 s) -> WindSwirlsAttack (8.6 s) is running.
+            var priest = boss as PriestCore;
+            if (priest != null && phaseSegGame < targetDur + 25f && IsPriestWindSwirlBusy(priest))
+                return;
             FinishPhaseSegment(boss);
             if (phaseIdx + 1 < phases.Count)
             {
@@ -1221,10 +1237,12 @@ namespace RubCompat
                     if (t >= 1f) KitTo(KitStep.Retreat);
                     return true;
                 case KitStep.Retreat:
-                    // Back off from the boss for 2.5 s, as a player does between attacks: the bosses' ranged attacks
-                    // (the Master's knife throws, ...) wait for a player who isn't up close.
+                    // Back off from the boss for 4 s (dashing away while inside 7.5 units), as a player does between
+                    // attacks: ranged attacks (Master's IdleToThrowKnife* requires dist > 6) wait for a player outside
+                    // melee range.
                     pad.StickL = -aimDir;
-                    if (t >= 2.5f)
+                    if (dist < 7.5f && kitFrames % 30 < 3) pad.Cross = true;
+                    if (t >= 4f)
                     {
                         kitNextIsCharge = !kitNextIsCharge;
                         KitTo(KitStep.Melee);
@@ -1234,13 +1252,86 @@ namespace RubCompat
             return false;
         }
 
+        static bool IsPriestInhaling(PriestCore priest)
+        {
+            if (priest == null || !priest.gameObject.activeInHierarchy || priest.isDead) return false;
+            if (priest.animatorController != null)
+            {
+                EnemyAnimationType anim = priest.animatorController.CurrentAnimation(0);
+                if (anim == EnemyAnimationType.Special01 || anim == EnemyAnimationType.Special02)
+                    return true;
+            }
+            if (priest.eatBool != null && priest.eatBool.activeSelf) return true;
+            if (priest.inhalationArea != null && priest.inhalationArea.gameObject.activeInHierarchy) return true;
+            return false;
+        }
+
+        static bool IsPriestWindSwirlBusy(PriestCore priest)
+        {
+            if (priest == null || !priest.gameObject.activeInHierarchy || priest.isDead) return false;
+            if (IsPriestInhaling(priest)) return true;
+            if (priest.animatorController != null)
+            {
+                EnemyAnimationType anim = priest.animatorController.CurrentAnimation(0);
+                if (anim == EnemyAnimationType.Attack03 || anim == EnemyAnimationType.Special04)
+                    return true;
+            }
+            if (priest.WindSwirls_Left != null && priest.WindSwirls_Left.activeInHierarchy) return true;
+            if (priest.WindSwirls_Right != null && priest.WindSwirls_Right.activeInHierarchy) return true;
+            return false;
+        }
+
+        void TrackPriestWindSwirls(EnemyCoreBase boss, PlayerCore player)
+        {
+            var priest = boss as PriestCore;
+            if (priest == null) return;
+            bool left = priest.WindSwirls_Left != null && priest.WindSwirls_Left.activeInHierarchy;
+            bool right = priest.WindSwirls_Right != null && priest.WindSwirls_Right.activeInHierarchy;
+            bool active = left || right;
+            if (active && !windSwirlsActive)
+            {
+                windSwirlsActive = true;
+                windSwirlsCount++;
+                Vector3 pPos = player != null ? (player.center != null ? player.center.position : player.transform.position) : Vector3.zero;
+                Vector3 tPos = priest.center != null ? priest.center.position : priest.transform.position;
+                float dist = player != null ? Vector2.Distance(pPos, tPos) : -1f;
+                Debug.Log("RUB_BENCH_FIGHT WindSwirls active side=" + (left ? "Left" : "Right") +
+                          " count=" + windSwirlsCount +
+                          " phase=" + (phaseMode ? ("p" + (phaseIdx + 1)) : ("seg" + (segIndex + 1))) +
+                          " game_s=" + phaseSegGame.ToString("F1", Inv) +
+                          " dist=" + dist.ToString("F1", Inv) +
+                          " f=" + Time.frameCount);
+            }
+            else if (!active && windSwirlsActive)
+            {
+                windSwirlsActive = false;
+            }
+        }
+
         void DriveFight(PlayerCore player, EnemyCoreBase target, float now)
         {
+            var priest = target as PriestCore;
             Vector3 pPos = player.center != null ? player.center.position : player.transform.position;
-            Vector3 tPos = target.transform.position;
+            Vector3 tPos = (priest != null && priest.center != null) ? priest.center.position : target.transform.position;
             Vector2 delta = new Vector2(tPos.x - pPos.x, tPos.y - pPos.y);
             float dist = delta.magnitude;
             Vector2 dir = dist > 0.01f ? delta / dist : Vector2.right;
+
+            // During Priest's Inhalation (Special01/Special02), run and dash directly away to beat
+            // InhalationArea.power (7.5) and stay outside EatBool's 3.5-unit grab range so Inhalation
+            // completes and branches into 0_WindSwirlsAttack (WindSwirls_Left / WindSwirls_Right).
+            if (IsPriestInhaling(priest))
+            {
+                if (inhalationEvadeFrames == 0)
+                    Debug.Log("RUB_BENCH_FIGHT Priest inhalation evade start dist=" + dist.ToString("F1", Inv) + " f=" + Time.frameCount);
+                pad.StickL = -dir;
+                pad.StickR = dir;
+                if (dist < 7f && inhalationEvadeFrames % 25 < 3)
+                    pad.Cross = true;
+                inhalationEvadeFrames++;
+                return;
+            }
+            inhalationEvadeFrames = 0;
 
             // Move toward boss while outside melee range (~2.2 units), strafe slightly inside.
             if (dodgeFrames > 0)

@@ -10,7 +10,7 @@ namespace RubCompat
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
         public const string FlatLightDefaultScene = "NestlingLevel";
-        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water,mask-wave,overlay-cull";
+        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water,mask-wave,overlay-cull,mesh-particles";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -38,6 +38,7 @@ namespace RubCompat
             public bool SliceWater;
             public bool MaskWave;
             public bool OverlayCull;
+            public bool MeshParticles;
             public string Light; // game | flat | flat-nestling | off
             public string PartsText;
         }
@@ -110,9 +111,14 @@ namespace RubCompat
             return scanPending || scanActive || needPeriodicCamera;
         }
 
-        public static bool CanSkipParticleEarly(string psName, bool wantAmbient, bool wantParticles, bool wantBursts = false)
+        public static bool CanSkipParticleEarly(
+            string psName,
+            bool wantAmbient,
+            bool wantParticles,
+            bool wantBursts = false,
+            bool wantMeshParticles = false)
         {
-            return !wantAmbient && !wantParticles && !wantBursts;
+            return !wantAmbient && !wantParticles && !wantBursts && !wantMeshParticles;
         }
 
         public static bool HasGlowName(string name)
@@ -163,13 +169,15 @@ namespace RubCompat
                         case "slice-water": cfg.SliceWater = true; break;
                         case "mask-wave": cfg.MaskWave = true; break;
                         case "overlay-cull": cfg.OverlayCull = true; break;
+                        case "mesh-particles":
+                        case "mesh-ps": cfg.MeshParticles = true; break;
                         default: return false;
                     }
                 }
             }
             bool any = cfg.Grass || cfg.Glow || cfg.Ambient || cfg.Particles || cfg.Bursts ||
                        cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Distort || cfg.SliceWater || cfg.MaskWave ||
-                       cfg.OverlayCull || cfg.Light != "game";
+                       cfg.OverlayCull || cfg.MeshParticles || cfg.Light != "game";
             cfg.PartsText = (!any || text == "game" || text == "off") ? "off" : raw;
             return true;
         }
@@ -375,6 +383,7 @@ namespace RubCompat
                 ContainsCI(ancestorPath, "SmashOnWall") ||
                 ContainsCI(ancestorPath, "StuckOnWall") ||
                 ContainsCI(ancestorPath, "FeatherFX") ||
+                ContainsCI(ancestorPath, "InhalationFX") ||
                 ContainsCI(ancestorPath, "PlagueBird_JumpDownAttack_Particle") ||
                 ContainsCI(ancestorPath, "Eyestree_RootPoke"))
                 return true;
@@ -562,6 +571,127 @@ namespace RubCompat
         public static bool ShouldRestoreMaterialOnRevert(bool currentIsOurClone)
         {
             return currentIsOurClone;
+        }
+
+        // "mesh-particles" (VitaLowMeshParticles.cs):
+        // High-density 3D Mesh ParticleSystems (e.g. extrudedSurface1: 612 verts / 1,010 tris emitted at 60-120 live
+        // instances in CultLevel's WindSwirls and Tornado, plus 10 pooled projectile prefabs) overflow transient vertex
+        // and index rings and saturate SGX543 geometry/overdraw budgets.
+        // 1. Replace ultra-dense swirl meshes with a faithful low-poly procedural helical ribbon (68 verts / 96 tris).
+        // 2. Cap emission rate and maxParticles generically whenever steady-state live triangles exceed MeshPsMaxEffectiveTris.
+        public const int SwirlMeshMinVertices = 256;
+        public const int MeshPsMaxEffectiveTris = 960;
+        public const int MeshPsMinLiveParticles = 8;
+
+        public const int SwirlLowPolyUSteps = 4;
+        public const int SwirlLowPolyVSteps = 17;
+        public const int SwirlLowPolyVertexCount = SwirlLowPolyUSteps * SwirlLowPolyVSteps; // 68
+        public const int SwirlLowPolyTriangleCount = (SwirlLowPolyUSteps - 1) * (SwirlLowPolyVSteps - 1) * 2; // 96
+
+        static readonly float[] s_SwirlU = { 0.0f, 0.4713f, 0.8162f, 1.0f };
+        static readonly float[] s_SwirlDr = { -0.00710f, 0.00000f, 0.00104f, -0.00075f };
+        static readonly float[] s_SwirlDy = { -0.00079f, 0.00000f, -0.00698f, -0.01024f };
+
+        public static bool ShouldReplaceSwirlParticleMesh(string meshName, int vertexCount)
+        {
+            if (vertexCount < SwirlMeshMinVertices || string.IsNullOrEmpty(meshName)) return false;
+            return string.Equals(meshName, "extrudedSurface1", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ShouldRestoreMeshOnRevert(bool currentIsOurSubstitute)
+        {
+            return currentIsOurSubstitute;
+        }
+
+        // Returns the capped steady-state live particle count (> 0) when estLive * effectiveMeshTris exceeds
+        // maxEffectiveTris, or 0 when the system is already within budget (never scales up).
+        public static int ComputeMeshParticleTargetLive(
+            float estLive,
+            int effectiveMeshTris,
+            int maxEffectiveTris = MeshPsMaxEffectiveTris,
+            int minLive = MeshPsMinLiveParticles)
+        {
+            if (estLive <= 0f || effectiveMeshTris <= 0 || maxEffectiveTris <= 0) return 0;
+            if (estLive * effectiveMeshTris <= (float)maxEffectiveTris) return 0;
+            int target = maxEffectiveTris / effectiveMeshTris;
+            if (target < minLive) target = minLive;
+            if (target < 1) target = 1;
+            if (estLive <= (float)target) return 0;
+            return target;
+        }
+
+        // Rate multiplier in (0, 1) to reach the target live particle budget, or 1 when no cap is needed.
+        public static float ComputeMeshParticleRateScale(
+            float estLive,
+            int effectiveMeshTris,
+            int maxEffectiveTris = MeshPsMaxEffectiveTris,
+            int minLive = MeshPsMinLiveParticles)
+        {
+            int target = ComputeMeshParticleTargetLive(estLive, effectiveMeshTris, maxEffectiveTris, minLive);
+            if (target <= 0) return 1f;
+            return (float)target / estLive;
+        }
+
+        // Procedural low-poly substitute for extrudedSurface1 (612v/1,010t -> 68v/96t):
+        // 348.23-deg helical C-profile ribbon around Y, matching exact bounds, radial taper, rise, UV [0..1]^2,
+        // and outward/upward CW winding in Unity's left-handed local space.
+        public static void BuildExtrudedSurface1LowPolyData(out float[] posXyz, out float[] uvXy, out int[] triangles)
+        {
+            const float angStart = -1.4693927f; // -84.19 deg
+            const float angSweep = 6.0777599f;  // +348.23 deg
+            const float rStart = 0.06341f;
+            const float rEnd = 0.05412f;
+            const float yStart = 0.00333f;
+            const float yEnd = 0.04341f;
+
+            posXyz = new float[SwirlLowPolyVertexCount * 3];
+            uvXy = new float[SwirlLowPolyVertexCount * 2];
+            triangles = new int[SwirlLowPolyTriangleCount * 3];
+
+            int vi = 0;
+            for (int row = 0; row < SwirlLowPolyVSteps; row++)
+            {
+                float v = (float)row / (float)(SwirlLowPolyVSteps - 1);
+                double ang = (double)angStart + (double)angSweep * (double)v;
+                float ca = (float)Math.Cos(ang);
+                float sa = (float)Math.Sin(ang);
+                float rSpine = rStart + (rEnd - rStart) * v;
+                float ySpine = yStart + (yEnd - yStart) * v;
+
+                for (int col = 0; col < SwirlLowPolyUSteps; col++)
+                {
+                    float r = rSpine + s_SwirlDr[col];
+                    float y = ySpine + s_SwirlDy[col];
+                    int pOff = vi * 3;
+                    posXyz[pOff] = r * ca;
+                    posXyz[pOff + 1] = y;
+                    posXyz[pOff + 2] = r * sa;
+                    int uOff = vi * 2;
+                    uvXy[uOff] = s_SwirlU[col];
+                    uvXy[uOff + 1] = v;
+                    vi++;
+                }
+            }
+
+            int ti = 0;
+            for (int row = 0; row < SwirlLowPolyVSteps - 1; row++)
+            {
+                int row0 = row * SwirlLowPolyUSteps;
+                int row1 = (row + 1) * SwirlLowPolyUSteps;
+                for (int col = 0; col < SwirlLowPolyUSteps - 1; col++)
+                {
+                    int i00 = row0 + col;
+                    int i01 = row0 + col + 1;
+                    int i10 = row1 + col;
+                    int i11 = row1 + col + 1;
+                    triangles[ti++] = i00;
+                    triangles[ti++] = i10;
+                    triangles[ti++] = i01;
+                    triangles[ti++] = i10;
+                    triangles[ti++] = i11;
+                    triangles[ti++] = i01;
+                }
+            }
         }
 
         // "overlay-cull" (VitaLowOverlayCull.cs): never skip Layer 0 (world/mirror reflections) or Layer 5 (UI).

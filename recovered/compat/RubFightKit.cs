@@ -373,6 +373,9 @@ namespace RubCompat
                 var e = judge.conditionNodes[k];
                 Attack a;
                 if (e.Item1 == null || !attacks.TryGetValue(e.Item1, out a)) continue;
+                // DefaultCondition is an always-true else fallback: forcing it overrides higher-priority state gates
+                // (e.g. Nestling's IsShieldModeComdition -> RollAttack -> HurtWallAttack). Let JudgeNode pick it naturally.
+                if (e.Item1 is DefaultCondition) continue;
                 if (a.natural > 0 || a.forced > 0) continue;
                 bool holds = false;
                 for (int r = 0; r < Tries && !holds; r++)
