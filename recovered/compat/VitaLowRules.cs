@@ -470,6 +470,17 @@ namespace RubCompat
             return IsAllowedDecorativeParticleName(psName, rootName);
         }
 
+        // Lights attached to magic doors / barriers (Barrier/WallSprite/light, MagicDoorFrameFX/light)
+        // are gameplay state indicators using cheap BMOverlay hardware blending (no GrabPass), not
+        // background ambient room lights. Keep them visible under the glow cut.
+        public static bool IsPreservedGlowPath(string ancestorPath)
+        {
+            if (string.IsNullOrEmpty(ancestorPath)) return false;
+            return ContainsCI(ancestorPath, "MagicDoor") ||
+                   ContainsCI(ancestorPath, "MagicLockDoor") ||
+                   ContainsCI(ancestorPath, "Barrier");
+        }
+
         public static bool ShouldHideGlow(
             string name,
             string sortingLayer,
@@ -479,10 +490,12 @@ namespace RubCompat
             bool isParticleRenderer,
             bool hasBlendModeEffect,
             int layer,
-            bool hasExcludedHierarchy)
+            bool hasExcludedHierarchy,
+            string ancestorPath = null)
         {
             if (hasExcludedHierarchy || layer == 5) return false;
             if (string.IsNullOrEmpty(name) || ContainsCI(name, "mask")) return false;
+            if (IsPreservedGlowPath(ancestorPath)) return false;
 
             if (!isParticleRenderer && !string.IsNullOrEmpty(shader) && shader.StartsWith("BlendModes/", StringComparison.Ordinal))
             {

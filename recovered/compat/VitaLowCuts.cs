@@ -1034,7 +1034,9 @@ namespace RubCompat
                 }
             }
 
-            if (!ShouldHideGlow(rname, sortingLayer, shader, spriteName, isSr, false, hasBm, 0, false))
+            string rootName;
+            string ancestorPath = BuildPathScratch(r.transform, out rootName);
+            if (!ShouldHideGlow(rname, sortingLayer, shader, spriteName, isSr, false, hasBm, 0, false, ancestorPath))
                 return false;
             return !IsExcludedRendererHierarchy(r);
         }

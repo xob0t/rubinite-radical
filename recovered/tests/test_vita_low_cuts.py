@@ -344,6 +344,22 @@ static class VitaLowCutsUnitDriver
             true, false, true, 0, false), "mask-named sprite must NOT hide");
         Assert(!VitaLowCuts.ShouldHideGlow("LightParticle", "Near", "BlendModes/ParticleDefault/Grab", "",
             false, true, false, 0, false), "ParticleSystemRenderer must NOT hide as glow");
+        // Magic gate / barrier BMOverlay lights stay visible while ambient room/combat lights still hide.
+        Assert(!VitaLowCuts.ShouldHideGlow("light", "Near", "BlendModes/SpriteDefault/Grab", "512light_fade_circle",
+            true, false, true, 0, false, "MagicLockDoor/Barrier/WallSprite/light"),
+            "MagicLockDoor Barrier purple BMOverlay light must stay visible");
+        Assert(!VitaLowCuts.ShouldHideGlow("light", "Effect", "BlendModes/SpriteDefault/Grab", "512light_fade_circle",
+            true, false, true, 0, false, "[Area_Logic]/MagicLockDoor2/Barrier/WallSprite/light"),
+            "Garden Effect-layer MagicLockDoor Barrier light must stay visible");
+        Assert(!VitaLowCuts.ShouldHideGlow("light", "Near", "BlendModes/SpriteDefault/Grab", "512light_fade_circle",
+            true, false, true, 0, false, "Church/Sanctuary/InAreaObjects/Sanctuary_Art/AllDays/All_Night/MagicDoorFrameFX/light"),
+            "MagicDoorFrameFX purple BMOverlay light must stay visible");
+        Assert(VitaLowCuts.ShouldHideGlow("light (6)", "Near", "BlendModes/SpriteDefault/Grab", "light_fade",
+            true, false, true, 0, false, "BeastLevel_Art/Lights/Floor/light (6)"),
+            "BeastLevel ambient floor light must still hide");
+        Assert(VitaLowCuts.ShouldHideGlow("light (6)", "Near", "BlendModes/SpriteDefault/Grab", "512light_fade1",
+            true, false, true, 0, false, "Garden_Art/Lights/Floor/light (6)"),
+            "Garden ambient floor light must still hide");
 
         // 6. Revert symmetry (never force on renderers disabled by game or already re-enabled by game).
         Assert(VitaLowCuts.ShouldRestoreOnRevert(true, false, true), "restore renderer we disabled while still active");
