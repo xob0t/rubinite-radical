@@ -60,18 +60,21 @@ namespace RubCompat
         }
     }
 
-    sealed class RapidVignetteV2Effect : XEffect<RapidVignetteV2>
+    // Base for Vita-ported X-PostProcessing effects whose Cg vertex shader flips sampled V on negative
+    // _RenderViewportScaleFactor for direct-to-backbuffer draws (dst == null), eliminating an extra temp RT and blit.
+    abstract class VitaDirectXEffect<T> : XEffect<T> where T : PostProcessEffectSettings
     {
-        public RapidVignetteV2Effect() : base("Hidden/X-PostProcessing/RapidVignetteV2") { }
-
+        protected VitaDirectXEffect(string shader) : base(shader) { }
         public override bool CanDrawDirectToBackbuffer { get { return true; } }
-
-        // Negative _RenderViewportScaleFactor tells rapid-vignette-v2.vert.cg to flip sampled V for direct-to-backbuffer
-        // draws on Vita (dst == null), eliminating an extra full-screen temp RT and trailing Graphics.Blit.
         protected override float ViewportScale(RenderTexture dst)
         {
             return (dst == null && PostFxEffects.skipEmpty) ? -1f : 1f;
         }
+    }
+
+    sealed class RapidVignetteV2Effect : VitaDirectXEffect<RapidVignetteV2>
+    {
+        public RapidVignetteV2Effect() : base("Hidden/X-PostProcessing/RapidVignetteV2") { }
 
         protected override ParameterOverride[] Of(RapidVignetteV2 s)
         {
@@ -124,7 +127,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchAnalogNoiseEffect : XEffect<GlitchAnalogNoise>
+    sealed class GlitchAnalogNoiseEffect : VitaDirectXEffect<GlitchAnalogNoise>
     {
         float m_Time;
 
@@ -144,7 +147,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchDigitalStripeEffect : XEffect<GlitchDigitalStripe>
+    sealed class GlitchDigitalStripeEffect : VitaDirectXEffect<GlitchDigitalStripe>
     {
         Texture2D m_Noise;
         Color32[] m_Pixels;
@@ -203,7 +206,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchImageBlockEffect : XEffect<GlitchImageBlock>
+    sealed class GlitchImageBlockEffect : VitaDirectXEffect<GlitchImageBlock>
     {
         float m_Time = 1f;
 
@@ -226,7 +229,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchImageBlockV4Effect : XEffect<GlitchImageBlockV4>
+    sealed class GlitchImageBlockV4Effect : VitaDirectXEffect<GlitchImageBlockV4>
     {
         public GlitchImageBlockV4Effect() : base("Hidden/X-PostProcessing/Glitch/ImageBlockV4") { }
 
@@ -242,7 +245,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchScanLineJitterEffect : XEffect<GlitchScanLineJitter>
+    sealed class GlitchScanLineJitterEffect : VitaDirectXEffect<GlitchScanLineJitter>
     {
         public GlitchScanLineJitterEffect() : base("Hidden/X-PostProcessing/Glitch/ScanLineJitter") { }
 
@@ -263,7 +266,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchTileJitterEffect : XEffect<GlitchTileJitter>
+    sealed class GlitchTileJitterEffect : VitaDirectXEffect<GlitchTileJitter>
     {
         public GlitchTileJitterEffect() : base("Hidden/X-PostProcessing/Glitch/TileJitter") { }
 
@@ -298,9 +301,15 @@ namespace RubCompat
             PostFxEffects.Register(new GlitchTileJitterEffect());
         }
 
-        internal static void RegisterVignetteOnly()
+        internal static void RegisterVita()
         {
             PostFxEffects.Register(new RapidVignetteV2Effect());
+            PostFxEffects.Register(new GlitchAnalogNoiseEffect());
+            PostFxEffects.Register(new GlitchDigitalStripeEffect());
+            PostFxEffects.Register(new GlitchImageBlockEffect());
+            PostFxEffects.Register(new GlitchImageBlockV4Effect());
+            PostFxEffects.Register(new GlitchScanLineJitterEffect());
+            PostFxEffects.Register(new GlitchTileJitterEffect());
         }
     }
 }

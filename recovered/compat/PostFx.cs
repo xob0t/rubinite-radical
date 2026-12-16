@@ -3,10 +3,10 @@
 // ApplicationCore.Awake).
 //   - On PC (Radical.Runtime.Target() "pc"): full stack (Bloom, ColorGrading, Vignette, Grain, LensDistortion,
 //     EdgeDetectionRoberts, X-PostProcessing, dithering).
-//   - On non-PC targets (PS Vita): lightweight vignette-only subset (PPv2 Vignette via Radical's built-in
-//     Hidden/PostProcessing/Uber Cg program + X-PostProcessing RapidVignetteV2), skipping expensive effects
-//     (Bloom, ColorGrading, Grain, LensDistortion, EdgeDetectionRoberts, ColorReplace, Glitches, dithering) and
-//     disabling OnRenderImage on frames/cameras with no active vignette.
+//   - On non-PC targets (PS Vita): lightweight profile (PPv2 Vignette via Radical's built-in
+//     Hidden/PostProcessing/Uber Cg program + X-PostProcessing RapidVignetteV2 + EdgeDetectionRoberts + the 6
+//     X-PostProcessing Glitch shaders), skipping expensive effects (Bloom, ColorGrading, Grain, LensDistortion,
+//     ColorReplace, dithering) and disabling OnRenderImage on frames/cameras with no active effect (skipEmpty = true).
 //   - RUBINITE_POSTFX=0 / RADICAL_GAME_POSTFX=0 disables post-processing everywhere; =1 forces it on;
 //     RUBINITE_POSTFX_ONLY / RADICAL_GAME_POSTFX_ONLY, RUBINITE_POSTFX_TIMING=1 / RADICAL_GAME_POSTFX_TIMING=1,
 //     and RUBINITE_POSTFX_TEST / RADICAL_GAME_POSTFX_TEST are diagnostics (RADICAL_GAME_* works via Vita run.py --env).
@@ -24,7 +24,18 @@ namespace RubCompat
     public static class PostFx
     {
         static bool s_Installed;
-        static readonly string[] s_VitaWhitelist = { "Vignette", "RapidVignetteV2" };
+        static readonly string[] s_VitaWhitelist =
+        {
+            "Vignette",
+            "RapidVignetteV2",
+            "EdgeDetectionRoberts",
+            "GlitchAnalogNoise",
+            "GlitchDigitalStripe",
+            "GlitchImageBlock",
+            "GlitchImageBlockV4",
+            "GlitchScanLineJitter",
+            "GlitchTileJitter",
+        };
 
         static bool IsVitaWhitelisted(string name)
         {
@@ -42,7 +53,7 @@ namespace RubCompat
             catch { target = null; }
             bool isPc = string.Equals(target, "pc", StringComparison.OrdinalIgnoreCase);
             bool isVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
-            // Default: full stack on PC, lightweight vignette-only on Vita, fail closed (off) if Target() throws or is unknown.
+            // Default: full stack on PC, lightweight Vita profile on Vita, fail closed (off) if Target() throws or is unknown.
             bool on = isPc || isVita;
             string env = VitaPerf.ReadEnv("RUBINITE_POSTFX", "RADICAL_GAME_POSTFX");
             if (env == "0") on = false;
@@ -67,20 +78,22 @@ namespace RubCompat
                 }
                 else
                 {
-                    // Vita lightweight profile: register ONLY PPv2 Vignette + X-PostProcessing RapidVignetteV2,
-                    // skipping expensive passes (Bloom, ColorGrading, Grain, LensDistortion, EdgeDetection, Glitches,
-                    // dithering) and bypassing OnRenderImage whenever no vignette is active on the camera.
-                    PostFxEffects.edgeEnabled = false;
+                    // Vita lightweight profile: register PPv2 Vignette + EdgeDetectionRoberts + X-PostProcessing
+                    // RapidVignetteV2 and the 6 Glitch effects, skipping expensive passes (Bloom, ColorGrading, Grain,
+                    // LensDistortion, ColorReplace, dithering) and bypassing OnRenderImage whenever no effect is active.
+                    PostFxEffects.edgeEnabled = true;
                     PostFxEffects.dither = false;
                     PostFxEffects.skipEmpty = true;
                     string envQuad = VitaPerf.ReadEnv("RUBINITE_QUAD_VIGNETTE", "RADICAL_GAME_QUAD_VIGNETTE");
                     PostFxEffects.quadVignette = (envQuad != "0");
                     PostFxEffects.RegisterVitaBuiltins();
-                    PostFxX.RegisterVignetteOnly();
+                    PostFxEffects.Register(new EdgeDetectionRobertsEffect());
+                    PostFxX.RegisterVita();
                     if (string.IsNullOrEmpty(envOnly))
                     {
-                        PostFxEffects.SetAllowed(s_VitaWhitelist, "Vignette,RapidVignetteV2");
-                        label = "vignette-only (Vignette,RapidVignetteV2)";
+                        string defaultJoined = string.Join(",", s_VitaWhitelist);
+                        PostFxEffects.SetAllowed(s_VitaWhitelist, defaultJoined);
+                        label = "vita (" + defaultJoined + ")";
                     }
                     else
                     {
@@ -97,7 +110,7 @@ namespace RubCompat
                         }
                         string joined = string.Join(",", filtered.ToArray());
                         PostFxEffects.SetAllowed(filtered, joined);
-                        label = "vignette-only (" + (joined.Length > 0 ? joined : "none") + ")";
+                        label = "vita (" + (joined.Length > 0 ? joined : "none") + ")";
                     }
                 }
                 PostFxEffects.Enable();  // also catches up layers and volumes enabled before this ran
@@ -119,6 +132,15 @@ namespace RubCompat
             EdgeDetectionRoberts e = (EdgeDetectionRoberts)settings;
             return new ParameterOverride[] { e.enabled, e.edgeWidth, e.edgeColor, e.backgroundFade, e.backgroundColor, e.maskTexture,
                                              e.threshold1, e.threshold2, e.intensity1, e.intensity2 };
+        }
+
+        public override bool CanDrawDirectToBackbuffer { get { return true; } }
+
+        // Negative _RenderViewportScaleFactor tells edge-detection-roberts.vert.cg to flip sampled V for direct-to-
+        // backbuffer draws on Vita (dst == null), eliminating an extra full-screen temp RT and trailing Graphics.Blit.
+        static float ViewportScale(RenderTexture dst)
+        {
+            return (dst == null && PostFxEffects.skipEmpty) ? -1f : 1f;
         }
 
         public override bool IsActive(PostProcessEffectSettings blended) { return blended.enabled.value; }
@@ -143,7 +165,7 @@ namespace RubCompat
             m_Material.SetFloat("_FocusEdgeSkipOutsideMask", 0f);
             m_Material.SetFloat("_FocusAimShareMask", 0f);
             m_Material.SetFloat("_FocusSkipAimLutOutsideMask", 0f);
-            PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, 0);
+            PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, 0, ViewportScale(dst));
         }
     }
 }
