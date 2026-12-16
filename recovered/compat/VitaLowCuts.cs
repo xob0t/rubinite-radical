@@ -9,7 +9,7 @@
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_LOW_PRESET         = on|off|<parts>  Vita default: "on" (= glow,ambient,light-nestling,aim-ui,particles,bursts,distort,
-//                                                 slice-water,mask-wave); PC: "off"
+//                                                 slice-water,mask-wave,overlay-cull); PC: "off"
 //                                                 Independently switchable parts:
 //                                                   glow, ambient (cosmetic env emitters + undrawable Vita distortion shaders),
 //                                                   particles (decorative allowlist density + NoiseModule off),
@@ -663,6 +663,7 @@ namespace RubCompat
             }
 
             s_Suspended = false;
+            RestoreOverlayCull();
             PruneDeadTracked();
             string effLight = EffectiveLightMode(scene.name);
             if (effLight == "game")
@@ -788,6 +789,8 @@ namespace RubCompat
 
             bool needRend = s_Config.Grass || s_Config.Glow || s_Config.Distort || s_Config.SliceWater ||
                             s_Config.MaskWave || s_MaskTargets.Count > 0;
+            if (s_Config.OverlayCull)
+                EnsureOverlayCullHooked();
             if (s_Config.Distort)
                 PrepareDistortScan();
             if (s_Config.MaskWave)
@@ -802,7 +805,9 @@ namespace RubCompat
             }
 
             if (needRend)
-                s_ScanRenderers = UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+                s_ScanRenderers = UnityEngine.Object.FindObjectsByType<Renderer>(
+                    s_Config.Distort ? FindObjectsInactive.Include : FindObjectsInactive.Exclude,
+                    FindObjectsSortMode.None);
             if (needPs)
                 s_ScanSystems = UnityEngine.Object.FindObjectsByType<ParticleSystem>(FindObjectsInactive.Include, FindObjectsSortMode.None);
 
@@ -957,6 +962,20 @@ namespace RubCompat
         static void ProcessRenderer(Renderer r)
         {
             if (r == null || !r.enabled) return;
+            if (!r.gameObject.activeInHierarchy)
+            {
+                if (s_Config.Distort && r is SpriteRenderer)
+                {
+                    int iid = r.GetInstanceID();
+                    if (!s_OffRendererIds.Contains(iid))
+                    {
+                        Material im = r.sharedMaterial;
+                        if (im != null)
+                            TryStaticDistort(r, iid, im, GetShaderName(im));
+                    }
+                }
+                return;
+            }
             bool onlyGlow = s_Config.Glow && !s_Config.Grass && s_MaskTargets.Count == 0;
             if (onlyGlow && r is ParticleSystemRenderer) return;
 
@@ -1766,6 +1785,7 @@ namespace RubCompat
             RevertDistort();
             RevertSliceWater();
             RevertMaskWave();
+            RestoreOverlayCull();
             DestroyAimUiOverlay();
             ClearScanState();
             RefreshCameraKeepWork();

@@ -10,7 +10,7 @@ namespace RubCompat
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
         public const string FlatLightDefaultScene = "NestlingLevel";
-        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water,mask-wave";
+        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water,mask-wave,overlay-cull";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -37,6 +37,7 @@ namespace RubCompat
             public bool Distort;
             public bool SliceWater;
             public bool MaskWave;
+            public bool OverlayCull;
             public string Light; // game | flat | flat-nestling | off
             public string PartsText;
         }
@@ -161,13 +162,14 @@ namespace RubCompat
                         case "static-distort": cfg.Distort = true; break;
                         case "slice-water": cfg.SliceWater = true; break;
                         case "mask-wave": cfg.MaskWave = true; break;
+                        case "overlay-cull": cfg.OverlayCull = true; break;
                         default: return false;
                     }
                 }
             }
             bool any = cfg.Grass || cfg.Glow || cfg.Ambient || cfg.Particles || cfg.Bursts ||
                        cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Distort || cfg.SliceWater || cfg.MaskWave ||
-                       cfg.Light != "game";
+                       cfg.OverlayCull || cfg.Light != "game";
             cfg.PartsText = (!any || text == "game" || text == "off") ? "off" : raw;
             return true;
         }
@@ -523,8 +525,9 @@ namespace RubCompat
 
         // "distort": an AllIn1SpriteShader sprite with DISTORT_ON that covers at least DistortMinViewShare of the main
         // camera's view draws without the distortion (one texture fetch instead of two dependent ones per pixel; the
-        // sprite stops wobbling). Large scene overlays only: water layers, dark under-platform blurs, mist and
-        // reflections. Actors, pooled effects, UI, telegraphs and anything a mask camera draws keep their material.
+        // sprite stops wobbling). Large scene overlays only: water layers, dark under-platform blurs, mist, burnt ash
+        // and reflections. Actors, pooled effects, UI, telegraphs, transition masks, magic door barriers and anything
+        // only a mask camera draws keep their material.
         public static bool ShouldStaticDistort(
             string shader,
             bool distortOn,
@@ -534,20 +537,56 @@ namespace RubCompat
             string ancestorPath,
             int layer,
             bool hasExcludedHierarchy,
-            bool drawnByMainCamera)
+            bool drawnByMainCamera,
+            string materialName = null)
         {
-            if (!distortOn || hasExcludedHierarchy || layer == 5 || !drawnByMainCamera) return false;
+            if (!distortOn || hasExcludedHierarchy || layer == 5 || layer == 27 || !drawnByMainCamera) return false;
             if (string.IsNullOrEmpty(shader) || !shader.StartsWith("AllIn1SpriteShader/", StringComparison.Ordinal))
                 return false;
             if (viewArea <= 0f || boundsArea < DistortMinViewShare * viewArea) return false;
             if (IsTelegraphParticlePath(name, null, ancestorPath)) return false;
             if (ContainsCI(name, "mask") || ContainsCI(ancestorPath, "mask")) return false;
+            if (!string.IsNullOrEmpty(materialName))
+            {
+                if (ContainsCI(materialName, "MemoryTransition") ||
+                    materialName.StartsWith("DoorBarrier_", StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            if (ContainsCI(ancestorPath, "MagicLockDoor") ||
+                ContainsCI(ancestorPath, "BlockedDoor_MagicDoor") ||
+                ContainsCI(name, "MagicDoorFrameFX"))
+                return false;
             return true;
         }
 
         public static bool ShouldRestoreMaterialOnRevert(bool currentIsOurClone)
         {
             return currentIsOurClone;
+        }
+
+        // "overlay-cull" (VitaLowOverlayCull.cs): never skip Layer 0 (world/mirror reflections) or Layer 5 (UI).
+        public const int OverlayCullForbiddenMask = (1 << 0) | (1 << 5);
+
+        // Returns the bitmask of layers `cam` can safely skip during culling because `overlay` is an active
+        // screen-space orthographic camera that renders strictly after `cam` (`ovDepth > camDepth`) without clearing
+        // color and with matching framing (e.g. PlayerCamera_1 in Garden Cut3 redrawing Layers 8 & 9 on top of Main Camera).
+        public static int ComputeCoveredOverlayLayerMask(
+            bool camHasTarget, bool camOrtho, int camMask, float camDepth,
+            float camPosX, float camPosY, float camOrthoSize,
+            float camRectX, float camRectY, float camRectW, float camRectH,
+            bool ovHasTarget, bool ovOrtho, bool ovClearsColor, int ovMask, float ovDepth,
+            float ovPosX, float ovPosY, float ovOrthoSize,
+            float ovRectX, float ovRectY, float ovRectW, float ovRectH)
+        {
+            if (camHasTarget || !camOrtho || ovHasTarget || !ovOrtho || ovClearsColor) return 0;
+            if (ovDepth <= camDepth) return 0;
+            if ((ovMask & (1 << 0)) != 0) return 0;
+            if (Math.Abs(ovOrthoSize - camOrthoSize) > 0.05f) return 0;
+            if (Math.Abs(ovPosX - camPosX) > 0.5f || Math.Abs(ovPosY - camPosY) > 0.5f) return 0;
+            if (Math.Abs(ovRectX - camRectX) > 0.005f || Math.Abs(ovRectY - camRectY) > 0.005f ||
+                Math.Abs(ovRectW - camRectW) > 0.005f || Math.Abs(ovRectH - camRectH) > 0.005f)
+                return 0;
+            return (camMask & ovMask) & ~OverlayCullForbiddenMask;
         }
     }
 }

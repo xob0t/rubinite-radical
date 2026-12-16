@@ -81,13 +81,24 @@ namespace RubCompat
             if (!m.IsKeywordEnabled("DISTORT_ON")) return;
             Bounds b = r.bounds;
             float area = b.size.x * b.size.y;
+            if (area <= 0f)
+            {
+                SpriteRenderer sr = (SpriteRenderer)r;
+                Sprite sp = sr.sprite;
+                if (sp != null)
+                {
+                    Vector3 sb = sp.bounds.size;
+                    Vector3 ls = sr.transform.lossyScale;
+                    area = Mathf.Abs(sb.x * ls.x * sb.y * ls.y);
+                }
+            }
             int layer = r.gameObject.layer;
             bool mainDraws = (s_DistortCamMask & (1 << layer)) != 0;
             if (area < DistortMinViewShare * s_DistortViewArea || !mainDraws) return;
             string rootName;
             string path = BuildPathScratch(r.transform, out rootName);
             if (!ShouldStaticDistort(shader, true, area, s_DistortViewArea, r.name, path, layer,
-                                     IsExcludedRendererHierarchy(r), mainDraws))
+                                     IsExcludedRendererHierarchy(r), mainDraws, m.name))
                 return;
 
             int mid = m.GetInstanceID();

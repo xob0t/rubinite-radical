@@ -416,8 +416,64 @@ static class VitaLowCutsUnitDriver
             "PoisonWater", "Level_Effect/PoisonWater", 4, false, false), "sprites only a mask camera draws keep distortion");
         Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
             "PoisonWater_Mask", "Level_Effect/PoisonWater_Mask", 0, false, true), "mask sprites keep distortion");
+        Assert(VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 70f, view,
+            "Garden_Ash_Burt", "[MemoryArea]/Plot_InteractItem (3)_DefaultOff/Characters_OnPlace/Garden_Ash/Garden_Ash_Burt",
+            7, false, true, "Burnt_Grayscale"), "Cut3 inactive burnt ash overlay goes static");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "LightMask_Sprite_White", "TransitionObj/MaskCamera/LightMask_Sprite_White", 27, false, true, "MemoryTransitionMat"),
+            "Layer 27 MemoryTransitionMat keeps distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "TransitionSprite", "TransitionObj/TransitionSprite", 0, false, true, "MemoryTransitionMat"),
+            "MemoryTransitionMat keeps distortion even on layer 0");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "FirstDoor", "Sanctuary_Art/AllDays/Day1/BlockedDoor_MagicDoor/FirstDoor", 0, false, true, "DoorBarrier_HideEffect"),
+            "DoorBarrier_HideEffect keeps distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "WallSprite", "[Area_Logic]/MagicLockDoor2/Barrier/WallSprite", 0, false, true, "DoorBarrier_HideEffect_LineGlow"),
+            "DoorBarrier_HideEffect_LineGlow keeps distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "MagicDoorFrameFX2", "[Area_Logic]/MagicDoorFrameFX2", 0, false, true, "DoorBarrier_HideEffect_LineGlow_OnlyFrmaeLine"),
+            "MagicDoorFrameFX keeps distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "MainDoorSprite", "[Area_Logic]/MagicLockDoor2/Barrier/WallSprite/MainDoorSprite", 0, false, true, "DoorBarrier_InnerOne"),
+            "DoorBarrier_InnerOne keeps distortion");
         Assert(VitaLowCuts.ShouldRestoreMaterialOnRevert(true), "revert restores our copy");
         Assert(!VitaLowCuts.ShouldRestoreMaterialOnRevert(false), "revert leaves a material the game set");
+
+        // 6d. "overlay-cull": skip layers covered by a strictly higher-depth, same-framing screen-space overlay camera.
+        Assert(VitaLowCuts.TryParsePreset("overlay-cull", out dcfg) && dcfg.OverlayCull && dcfg.PartsText == "overlay-cull",
+            "Parse overlay-cull");
+        Assert(VitaLowCuts.TryParsePreset("on", out dcfg) && dcfg.OverlayCull, "on has overlay-cull");
+        Assert(VitaLowCuts.TryParsePreset("glow,ambient", out dcfg) && !dcfg.OverlayCull, "glow,ambient disables overlay-cull");
+        int mainMask = (1 << 0) | (1 << 7) | (1 << 8) | (1 << 9);
+        int cut3OverlayMask = (1 << 5) | (1 << 8) | (1 << 9);
+        // Cut3 PlayerCamera_1 (depth 0 > -1, layers 5|8|9) skips layers 8|9 on Main Camera (never layer 5 or 0).
+        int skip = VitaLowCuts.ComputeCoveredOverlayLayerMask(
+            false, true, mainMask, -1f, 0f, -9.48f, 3.92f, 0f, 0f, 1f, 1f,
+            false, true, false, cut3OverlayMask, 0f, 0f, -9.48f, 3.92f, 0f, 0f, 1f, 1f);
+        Assert(skip == ((1 << 8) | (1 << 9)), "Cut3 PlayerCamera_1 skips L8|L9 on Main Camera, got " + skip);
+        // Equal-depth camera (Camera_OnlyPlayer depth -1 == -1) is NOT skipped here (handled by SkipRenderersCoveredByOverlayCamera).
+        Assert(VitaLowCuts.ComputeCoveredOverlayLayerMask(
+            false, true, mainMask, -1f, 0f, 0f, 4.6f, 0f, 0f, 1f, 1f,
+            false, true, false, (1 << 7) | (1 << 8) | (1 << 9), -1f, 0f, 0f, 4.6f, 0f, 0f, 1f, 1f) == 0,
+            "equal-depth overlay camera not skipped");
+        // Overlay rendering Layer 0 (BGReflectionCamera) or clearing color or rendering to RT or mismatched pos/size is rejected.
+        Assert(VitaLowCuts.ComputeCoveredOverlayLayerMask(
+            false, true, mainMask, -1f, 0f, 0f, 5f, 0f, 0f, 1f, 1f,
+            false, true, false, (1 << 0) | (1 << 9), 0f, 0f, 0f, 5f, 0f, 0f, 1f, 1f) == 0,
+            "overlay with Layer 0 rejected");
+        Assert(VitaLowCuts.ComputeCoveredOverlayLayerMask(
+            false, true, mainMask, -1f, 0f, 0f, 5f, 0f, 0f, 1f, 1f,
+            false, true, true, cut3OverlayMask, 0f, 0f, 0f, 5f, 0f, 0f, 1f, 1f) == 0,
+            "color-clearing overlay rejected");
+        Assert(VitaLowCuts.ComputeCoveredOverlayLayerMask(
+            false, true, mainMask, -1f, 0f, 0f, 5f, 0f, 0f, 1f, 1f,
+            true, true, false, cut3OverlayMask, 0f, 0f, 0f, 5f, 0f, 0f, 1f, 1f) == 0,
+            "render-texture overlay rejected");
+        Assert(VitaLowCuts.ComputeCoveredOverlayLayerMask(
+            false, true, mainMask, -1f, 0f, 0f, 5f, 0f, 0f, 1f, 1f,
+            false, true, false, cut3OverlayMask, 0f, 2f, 0f, 5f, 0f, 0f, 1f, 1f) == 0,
+            "different-position overlay rejected");
 
         // 7. Runner idle-parking, periodic camera gating, and fast particle/glow early-skip rules.
         Assert(VitaLowCuts.HasGlowName("Light_Glow_01"), "HasGlowName light/glow");

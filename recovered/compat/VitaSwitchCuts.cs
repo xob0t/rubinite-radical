@@ -21,6 +21,10 @@
 //                                         overlay and particles) draws with its twin Shader Graphs/Fire_BakedNoise, one
 //                                         noise-texture lookup instead of procedural noise, as the Switch build's ground
 //                                         flames did (Vita default 1, PC default 0)
+//   RUBINITE_FIRE_CROP       = 1|0        Analytically crop full-quad SpriteRenderers using Shader Graphs/Fire(_BakedNoise)
+//                                         to the tight conservative UV rect where flame alpha can be non-zero, preserving
+//                                         exact world positions and UVs while cutting empty transparent quad overdraw
+//                                         (Vita default 1, PC default 0)
 //   RUBINITE_SWITCH_AB       = <mode>:<secs> Optional in-session A-B-B-A toggler (all, lightmask, focus, idlesleep, halfrate, maskcam)
 //   RUBINITE_SWITCH_WARP     = <SceneName>   Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
 
@@ -33,7 +37,7 @@ using UnityEngine.SceneManagement;
 
 namespace RubCompat
 {
-    public static class VitaSwitchCuts
+    public static partial class VitaSwitchCuts
     {
         static bool s_Installed;
         static bool s_IsVita;
@@ -48,10 +52,65 @@ namespace RubCompat
         static bool s_CroppedQuad;
         static int s_CroppedQuadCount;
         static bool s_FireBaked;
+        static bool s_FireCrop;
         static bool s_RingTolerance;
         static Shader s_BakedFireShader;
         static Texture s_BakedFireNoise;
         static bool s_BakedFireTried;
+
+        struct FireCropKey : IEquatable<FireCropKey>
+        {
+            public int TexId;
+            public int MatId;
+            public int PpuKey;
+            public int PivotXKey;
+            public int PivotYKey;
+
+            public bool Equals(FireCropKey other)
+            {
+                return TexId == other.TexId && MatId == other.MatId && PpuKey == other.PpuKey &&
+                       PivotXKey == other.PivotXKey && PivotYKey == other.PivotYKey;
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is FireCropKey && Equals((FireCropKey)obj);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = TexId;
+                    h = (h * 397) ^ MatId;
+                    h = (h * 397) ^ PpuKey;
+                    h = (h * 397) ^ PivotXKey;
+                    h = (h * 397) ^ PivotYKey;
+                    return h;
+                }
+            }
+        }
+
+        struct FireCropEntry
+        {
+            public Material Material;
+            public Texture2D Texture;
+            public Sprite Sprite;
+            public bool HasCrop;
+        }
+
+        static readonly Dictionary<FireCropKey, FireCropEntry> s_FireCropCache = new Dictionary<FireCropKey, FireCropEntry>();
+        static readonly List<FireCropKey> s_FireCropPruneKeys = new List<FireCropKey>();
+        static bool s_FirePropIdsReady;
+        static int s_IdSize;
+        static int s_IdScale;
+        static int s_IdOffset;
+        static int s_IdCircleMaskOffset;
+        static int s_IdAngle;
+        static int s_IdYStretch;
+        static int s_IdDistortionStrength;
+        static int s_IdFireBottomOffset;
+        static int s_IdPixelateAmount;
 
         // Cached main camera per frame (used by LightMaskThrottled).
         static Camera s_MainCam;
@@ -168,6 +227,7 @@ namespace RubCompat
             s_DisableCaustics = ParseBool(GetEnv("RUBINITE_CAUSTIC_DISABLE", "RADICAL_GAME_CAUSTIC_DISABLE"), s_IsVita);
             s_CroppedQuad = ParseBool(GetEnv("RUBINITE_CROPPED_QUAD", "RADICAL_GAME_CROPPED_QUAD"), s_IsVita);
             s_FireBaked = ParseBool(GetEnv("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED"), s_IsVita);
+            s_FireCrop = ParseBool(GetEnv("RUBINITE_FIRE_CROP", "RADICAL_GAME_FIRE_CROP"), s_IsVita);
             s_RingTolerance = ParseBool(GetEnv("RUBINITE_RING_TOLERANCE", "RADICAL_GAME_RING_TOLERANCE"), s_IsVita);
 
             string ab = GetEnv("RUBINITE_SWITCH_AB", "RADICAL_GAME_SWITCH_AB");
@@ -210,6 +270,7 @@ namespace RubCompat
                 " caustic_disable=" + (s_DisableCaustics ? "1" : "0") +
                 " cropped_quad=" + (s_CroppedQuad ? "1" : "0") +
                 " fire_baked=" + (s_FireBaked ? "1" : "0") +
+                " fire_crop=" + (s_FireCrop ? "1" : "0") +
                 " ring_tolerance=" + (s_RingTolerance ? "1" : "0") +
                 (string.IsNullOrEmpty(s_AbMode) ? "" : " ab=" + s_AbMode + ":" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
         }
@@ -227,6 +288,124 @@ namespace RubCompat
             s_MaskCamKinds.Clear();
             s_MaskLoggedId = -1;
             if (s_FireBaked) BakeFire(scene.name);
+            if (s_FireCrop) CropFireSprites(scene.name);
+        }
+
+        static void EnsureFirePropIds()
+        {
+            if (s_FirePropIdsReady) return;
+            s_FirePropIdsReady = true;
+            s_IdSize = Shader.PropertyToID("_Size");
+            s_IdScale = Shader.PropertyToID("_Scale");
+            s_IdOffset = Shader.PropertyToID("_Offset");
+            s_IdCircleMaskOffset = Shader.PropertyToID("_CircleMaskOffset");
+            s_IdAngle = Shader.PropertyToID("_Angle");
+            s_IdYStretch = Shader.PropertyToID("_YStretch");
+            s_IdDistortionStrength = Shader.PropertyToID("_DistortionStrength");
+            s_IdFireBottomOffset = Shader.PropertyToID("_FireBottomOffset");
+            s_IdPixelateAmount = Shader.PropertyToID("_PixelateAmount");
+        }
+
+        // RUBINITE_FIRE_CROP: analytically crops full-quad SpriteRenderers using Shader Graphs/Fire(_BakedNoise)
+        // to the tight conservative UV rect where flame alpha can be non-zero across all noise n in [0, 1] and
+        // FireFXController's _YStretch range. Replaces sr.sprite with a cached Sprite.Create sub-rect + un-clamped
+        // pivot that preserves exact world vertex positions and UVs while skipping permanently-transparent pixels.
+        static void CropFireSprites(string sceneName)
+        {
+            EnsureFirePropIds();
+            if (s_FireCropCache.Count > 0)
+            {
+                s_FireCropPruneKeys.Clear();
+                foreach (KeyValuePair<FireCropKey, FireCropEntry> kv in s_FireCropCache)
+                {
+                    if (kv.Value.Material == null || kv.Value.Texture == null ||
+                        (kv.Value.HasCrop && kv.Value.Sprite == null))
+                        s_FireCropPruneKeys.Add(kv.Key);
+                }
+                for (int i = 0; i < s_FireCropPruneKeys.Count; i++)
+                    s_FireCropCache.Remove(s_FireCropPruneKeys[i]);
+                s_FireCropPruneKeys.Clear();
+            }
+
+            SpriteRenderer[] renderers = UnityEngine.Object.FindObjectsByType<SpriteRenderer>(
+                FindObjectsInactive.Include, FindObjectsSortMode.None);
+            int cropped = 0;
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                SpriteRenderer sr = renderers[i];
+                if (sr == null || sr.drawMode != SpriteDrawMode.Simple || sr.flipX || sr.flipY) continue;
+                Material m = sr.sharedMaterial;
+                if (m == null) continue;
+                Shader sh = m.shader;
+                if (sh == null) continue;
+                string shName = sh.name;
+                if (shName != "Shader Graphs/Fire_BakedNoise" && shName != "Shader Graphs/Fire") continue;
+                Sprite sp = sr.sprite;
+                if (sp == null) continue;
+                Texture2D tex = sp.texture;
+                if (tex == null) continue;
+                int texW = tex.width;
+                int texH = tex.height;
+                if (texW <= 0 || texH <= 0) continue;
+                Rect r = sp.rect;
+                if (Mathf.Abs(r.x) > 0.5f || Mathf.Abs(r.y) > 0.5f ||
+                    Mathf.Abs(r.width - texW) > 0.5f || Mathf.Abs(r.height - texH) > 0.5f)
+                    continue;
+
+                float origPivotNormX = r.width > 0f ? sp.pivot.x / r.width : 0.5f;
+                float origPivotNormY = r.height > 0f ? sp.pivot.y / r.height : 0.5f;
+                float ppu = sp.pixelsPerUnit > 0f ? sp.pixelsPerUnit : 100f;
+                var key = new FireCropKey
+                {
+                    TexId = tex.GetInstanceID(),
+                    MatId = m.GetInstanceID(),
+                    PpuKey = Mathf.RoundToInt(ppu * 1000f),
+                    PivotXKey = Mathf.RoundToInt(origPivotNormX * 10000f),
+                    PivotYKey = Mathf.RoundToInt(origPivotNormY * 10000f),
+                };
+
+                FireCropEntry entry;
+                if (!s_FireCropCache.TryGetValue(key, out entry) || (entry.HasCrop && entry.Sprite == null))
+                {
+                    Vector4 sz = m.HasProperty(s_IdSize) ? m.GetVector(s_IdSize) : new Vector4(1f, 1f, 0f, 0f);
+                    Vector4 sc = m.HasProperty(s_IdScale) ? m.GetVector(s_IdScale) : new Vector4(1f, 1f, 0f, 0f);
+                    Vector4 off = m.HasProperty(s_IdOffset) ? m.GetVector(s_IdOffset) : Vector4.zero;
+                    Vector4 coff = m.HasProperty(s_IdCircleMaskOffset) ? m.GetVector(s_IdCircleMaskOffset) : Vector4.zero;
+                    float ang = m.HasProperty(s_IdAngle) ? m.GetFloat(s_IdAngle) : 0f;
+                    float ystr = m.HasProperty(s_IdYStretch) ? m.GetFloat(s_IdYStretch) : 1f;
+                    float dist = m.HasProperty(s_IdDistortionStrength) ? m.GetFloat(s_IdDistortionStrength) : 1f;
+                    float boff = m.HasProperty(s_IdFireBottomOffset) ? m.GetFloat(s_IdFireBottomOffset) : 1.3f;
+                    float pix = m.HasProperty(s_IdPixelateAmount) ? m.GetFloat(s_IdPixelateAmount) : 32f;
+
+                    float u0, v0, u1, v1;
+                    float rx, ry, rw, rh, px, py;
+                    if (ComputeFireCropUvRect(
+                            sz.x, sz.y, sc.x, sc.y, off.x, off.y, coff.x, coff.y, ang,
+                            ystr, Mathf.Max(ystr, FireFXControllerYStretchMax), dist, boff, pix,
+                            out u0, out v0, out u1, out v1) &&
+                        ComputeCroppedSpriteRectAndPivot(
+                            texW, texH, origPivotNormX, origPivotNormY, u0, v0, u1, v1,
+                            out rx, out ry, out rw, out rh, out px, out py))
+                    {
+                        Sprite cs = Sprite.Create(tex, new Rect(rx, ry, rw, rh), new Vector2(px, py), ppu);
+                        cs.name = sp.name + "_FireCrop";
+                        entry = new FireCropEntry { Material = m, Texture = tex, Sprite = cs, HasCrop = true };
+                    }
+                    else
+                    {
+                        entry = new FireCropEntry { Material = m, Texture = tex, Sprite = null, HasCrop = false };
+                    }
+                    s_FireCropCache[key] = entry;
+                }
+
+                if (entry.HasCrop && entry.Sprite != null)
+                {
+                    sr.sprite = entry.Sprite;
+                    cropped++;
+                }
+            }
+            if (cropped > 0)
+                Debug.Log("RubCompat.VitaSwitchCuts: " + sceneName + ": cropped " + cropped + " fire sprites");
         }
 
         // RUBINITE_FIRE_BAKED: the procedural flame (Shader Graphs/Fire: two octaves of ALU value noise a pixel) on

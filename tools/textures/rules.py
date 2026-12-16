@@ -67,6 +67,10 @@ VITA_MAX_ALPHA8 = 2048
 VITA_TEXTURE_CAPS = [
     ('water-splash', re.compile(r'^T_Water_Splash_', re.IGNORECASE), 1024),
 ]
+# Smooth bilinear radial glow textures (*light_fade*): cap to 256x256 and generate full mipmaps so
+# heavily minified fire/lantern lights (3.6:1 up to 131:1 in Garden MiddleMaze3) don't thrash SGX543's texture cache.
+VITA_LIGHT_FADE_CAP = 256
+LIGHT_FADE_PATTERNS = re.compile(r'light_fade', re.IGNORECASE)
 # Pixel-art UI/controller/input glyph and icon sheets (PSControllerIcon, XboxControllerIcon,
 # SwitchControllerIcon, KeyboardIcon_*, MouseIcon, SkillsTreeIcon*, ItemsIcon, TalismansIcon, etc.):
 # non-POT Lanczos resampling + 3-color DXT1A destroys 1 px outlines and button glyphs. Keep them
@@ -434,13 +438,20 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
         cap_limit = VITA_MAX_POINT_HUGE_TEXTURE if max(width, height) >= VITA_POINT_4096_MIN_SIDE else VITA_MAX_POINT_TEXTURE
     else:
         cap_limit = VITA_MAX_TEXTURE
+    is_light_fade = filter_mode != POINT and bool(LIGHT_FADE_PATTERNS.search(name))
+    if is_light_fade:
+        mips_wanted = True
     size, why = cap_limit, None
     cap_override = None
-    for cap_name, pattern, cap in VITA_TEXTURE_CAPS:
-        if cap < size and pattern.search(name):
-            size, why = cap, cap_name
-            cap_override = cap
-            break
+    if is_light_fade and VITA_LIGHT_FADE_CAP < size:
+        size, why = VITA_LIGHT_FADE_CAP, 'light-fade'
+        cap_override = VITA_LIGHT_FADE_CAP
+    else:
+        for cap_name, pattern, cap in VITA_TEXTURE_CAPS:
+            if cap < size and pattern.search(name):
+                size, why = cap, cap_name
+                cap_override = cap
+                break
     cap_limit = size
     # Check lossless paletted formats *before* smooth_factor on Point textures so low-color pixel-art emission/dash
     # masks and tiny 2-color mipped Point sprites (WhiteLine) become lossless P4_ABGR/P8_ABGR instead of 2x-8x
