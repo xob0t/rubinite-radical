@@ -1317,14 +1317,26 @@ namespace RubCompat
             float dist = delta.magnitude;
             Vector2 dir = dist > 0.01f ? delta / dist : Vector2.right;
 
-            // During Priest's Inhalation (Special01/Special02), run and dash directly away to beat
-            // InhalationArea.power (7.5) and stay outside EatBool's 3.5-unit grab range so Inhalation
+            // During Priest's Inhalation (Special01/Special02), run and dash away along the arena's X axis
+            // (blended with gentle Y centering toward the midline so Ruby doesn't get pinned in a top/bottom corner)
+            // to beat InhalationArea.power (7.5) and stay outside EatBool's 3.5-unit grab range so Inhalation
             // completes and branches into 0_WindSwirlsAttack (WindSwirls_Left / WindSwirls_Right).
             if (IsPriestInhaling(priest))
             {
                 if (inhalationEvadeFrames == 0)
                     Debug.Log("RUB_BENCH_FIGHT Priest inhalation evade start dist=" + dist.ToString("F1", Inv) + " f=" + Time.frameCount);
-                pad.StickL = -dir;
+                float dx = pPos.x - tPos.x;
+                float escX;
+                if (Mathf.Abs(dx) > 0.25f)
+                    escX = dx > 0f ? 1f : -1f;
+                else if (priest.centerPoint != null && Mathf.Abs(priest.centerPoint.position.x - tPos.x) > 0.25f)
+                    escX = priest.centerPoint.position.x > tPos.x ? 1f : -1f;
+                else
+                    escX = tPos.x >= 0f ? -1f : 1f;
+                float midY = priest.centerPoint != null ? priest.centerPoint.position.y : tPos.y;
+                float dyMid = midY - pPos.y;
+                float escY = Mathf.Abs(dyMid) > 1.5f ? Mathf.Clamp(dyMid * 0.25f, -0.4f, 0.4f) : 0f;
+                pad.StickL = new Vector2(escX, escY).normalized;
                 pad.StickR = dir;
                 if (dist < 7f && inhalationEvadeFrames % 25 < 3)
                     pad.Cross = true;

@@ -800,7 +800,7 @@ namespace RubCompat
                 PrepareMaskWaveScan();
             if (s_Config.MeshParticles)
                 ScanAllMeshParticles();
-            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts || s_Config.MeshParticles;
+            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
             if (!needRend && !needPs)
             {
                 double camMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -1125,10 +1125,10 @@ namespace RubCompat
         {
             if (ps == null) return;
             int id = ps.GetInstanceID();
-            if (s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id)) return;
+            if (s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)) return;
 
             string psName = ps.name;
-            if (CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles, s_Config.Bursts, s_Config.MeshParticles))
+            if (CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles, s_Config.Bursts))
                 return;
 
             if (ps.gameObject.layer == 5) return;
@@ -1212,12 +1212,7 @@ namespace RubCompat
                 s_Config.Bursts,
                 s_Config.AimUi || s_Config.Aim);
 
-            if (kind == ParticleCutKind.None)
-            {
-                if (s_Config.MeshParticles && psr != null)
-                    TryCutMeshParticleSystem(ps, psr);
-                return;
-            }
+            if (kind == ParticleCutKind.None) return;
 
             ParticleSystem.EmissionModule emission = ps.emission;
             if (kind == ParticleCutKind.StopAmbient || kind == ParticleCutKind.StopUndrawable)

@@ -499,10 +499,6 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("mesh-ps", out dcfg) && dcfg.MeshParticles, "Parse mesh-ps alias");
         Assert(VitaLowCuts.TryParsePreset("on", out dcfg) && dcfg.MeshParticles, "on has mesh-particles");
         Assert(VitaLowCuts.TryParsePreset("glow,ambient", out dcfg) && !dcfg.MeshParticles, "glow,ambient disables mesh-particles");
-        Assert(!VitaLowCuts.CanSkipParticleEarly("FX", false, false, false, true),
-            "mesh-particles enabled must not skip particles early");
-        Assert(VitaLowCuts.CanSkipParticleEarly("FX", false, false, false, false),
-            "all particle cuts off skips early");
 
         Assert(VitaLowCuts.ShouldReplaceSwirlParticleMesh("extrudedSurface1", 612), "extrudedSurface1 (612v) is replaced");
         Assert(!VitaLowCuts.ShouldReplaceSwirlParticleMesh("extrudedSurface1", 68), "already low-poly mesh is not replaced");
@@ -654,11 +650,21 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("PruneMeshParticles()", src)
         self.assertIn("RevertMeshParticles()", src)
         self.assertIn("ScanAllMeshParticles()", src)
+        # Mutual exclusion: ProcessParticleSystem must skip ParticleSystems already capped by mesh-particles,
+        # and ScanAllMeshParticles owns all mesh particle cuts without redundant double-scanning in ProcessParticleSystem.
+        self.assertIn("s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)", src)
+        self.assertNotIn("TryCutMeshParticleSystem(", src)
         mesh_src = (REPO / "recovered" / "compat" / "VitaLowMeshParticles.cs").read_text(encoding="utf-8")
         self.assertNotIn(".UploadMeshData(", mesh_src)
         self.assertIn("ShouldReplaceSwirlParticleMesh(", mesh_src)
         self.assertIn("ComputeMeshParticleTargetLive(", mesh_src)
         self.assertIn("ShouldRestoreMeshOnRevert(", mesh_src)
+        # Emission caps must stay restricted to scene instances (prefabs get mesh swap only),
+        # and unused rateOverDistanceMultiplier must not be saved/overwritten on revert.
+        self.assertIn("if (!ps.gameObject.scene.IsValid())", mesh_src)
+        self.assertNotIn("OrigRateDist", mesh_src)
+        revert_body = mesh_src.split("static void RevertMeshParticles()", 1)[1]
+        self.assertNotIn("ParticleSystemRenderMode.Mesh", revert_body)
 
     def test_low_preset_rules_and_revert_symmetry(self):
         csc = find_csc()

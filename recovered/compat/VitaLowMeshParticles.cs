@@ -37,7 +37,6 @@ namespace RubCompat
             public int Id;
             public int OrigMax;
             public float OrigRate;
-            public float OrigRateDist;
         }
 
         static readonly List<MeshPsSwap> s_MeshPsSwaps = new List<MeshPsSwap>();
@@ -165,6 +164,11 @@ namespace RubCompat
                 }
             }
 
+            // Restrict emission capping to scene instances so prefab mutation stays mesh-swap only
+            // (reverting a prefab can't undo emission edits copied onto clones instantiated post-scan).
+            if (!ps.gameObject.scene.IsValid())
+                return;
+
             int psId = ps.GetInstanceID();
             if (s_MeshPsCapIds.Contains(psId) || s_CutPsIds.Contains(psId) || s_StoppedPsIds.Contains(psId))
                 return;
@@ -184,7 +188,6 @@ namespace RubCompat
             float scale = ComputeMeshParticleRateScale(estLive, effTris);
             int origMax = main.maxParticles;
             float origRate = emission.rateOverTimeMultiplier;
-            float origRateDist = emission.rateOverDistanceMultiplier;
 
             int cappedMax = origMax > targetLive ? targetLive : origMax;
             if (cappedMax < 1) cappedMax = 1;
@@ -198,7 +201,6 @@ namespace RubCompat
                 Id = psId,
                 OrigMax = origMax,
                 OrigRate = origRate,
-                OrigRateDist = origRateDist,
             });
             if (s_DumpGlow)
             {
@@ -254,14 +256,15 @@ namespace RubCompat
                 if (s.Renderer != null && ShouldRestoreMeshOnRevert(s.Renderer.mesh == s.Substitute))
                     s.Renderer.mesh = s.Original;
             }
-            // Also restore any pooled clones instantiated from a swapped prefab between ScanAll and RevertLow.
+            // Also restore any pooled clones instantiated from a swapped prefab between ScanAll and RevertLow
+            // (regardless of current renderMode, so no live renderer references a substitute mesh before Destroy).
             if (s_MeshPsSubToOrig.Count > 0)
             {
                 ParticleSystemRenderer[] all = Resources.FindObjectsOfTypeAll<ParticleSystemRenderer>();
                 for (int i = 0; i < all.Length; i++)
                 {
                     ParticleSystemRenderer psr = all[i];
-                    if (psr == null || psr.renderMode != ParticleSystemRenderMode.Mesh) continue;
+                    if (psr == null) continue;
                     Mesh cur = psr.mesh;
                     if (cur == null) continue;
                     Mesh orig;
@@ -281,7 +284,6 @@ namespace RubCompat
                 ParticleSystem.EmissionModule emission = c.Ps.emission;
                 main.maxParticles = c.OrigMax;
                 emission.rateOverTimeMultiplier = c.OrigRate;
-                emission.rateOverDistanceMultiplier = c.OrigRateDist;
             }
             s_MeshPsCaps.Clear();
             s_MeshPsCapIds.Clear();

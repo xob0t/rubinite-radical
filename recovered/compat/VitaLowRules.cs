@@ -111,14 +111,9 @@ namespace RubCompat
             return scanPending || scanActive || needPeriodicCamera;
         }
 
-        public static bool CanSkipParticleEarly(
-            string psName,
-            bool wantAmbient,
-            bool wantParticles,
-            bool wantBursts = false,
-            bool wantMeshParticles = false)
+        public static bool CanSkipParticleEarly(string psName, bool wantAmbient, bool wantParticles, bool wantBursts = false)
         {
-            return !wantAmbient && !wantParticles && !wantBursts && !wantMeshParticles;
+            return !wantAmbient && !wantParticles && !wantBursts;
         }
 
         public static bool HasGlowName(string name)
