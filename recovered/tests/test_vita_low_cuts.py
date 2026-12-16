@@ -485,6 +485,8 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("UpdateRunnerEnabled(", src)
         self.assertIn("SceneManager.sceneUnloaded += OnSceneUnloaded", src)
         self.assertIn("RevertLightState()", src)
+        self.assertIn("KeepAimPostVolumesOff(", src)
+        self.assertIn("s_OffAimVolumes", src)
 
     def test_low_preset_rules_and_revert_symmetry(self):
         csc = find_csc()

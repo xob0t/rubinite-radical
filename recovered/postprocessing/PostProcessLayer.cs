@@ -104,7 +104,7 @@ namespace UnityEngine.Rendering.PostProcessing
         // Off unless the port turns it on (fail closed) through Enable, which also catches up layers and volumes enabled
         // before it ran.
         public static bool enabled;
-        // True when EdgeDetectionRoberts is active (PC full stack; false on Vita vignette-only so PugPostProcessingEdgeValueChange stays guarded).
+        // True when EdgeDetectionRoberts is registered (PC full stack and Vita lightweight profile) so PugPostProcessingEdgeValueChange runs.
         public static bool edgeEnabled;
         // Vita-only fast path: render analytic vignettes (Vignette Classic, RapidVignetteV2) as a single alpha-blended
         // SpriteRenderer quad on the camera instead of running OnRenderImage (eliminates own_src temp RT + extra GXM scenes).

@@ -15,7 +15,7 @@
 //                                                   particles (decorative allowlist density + NoiseModule off),
 //                                                   bursts / particle-bursts (lighter pooled blood/hit/splash/wake bursts; telegraphs untouched),
 //                                                   light-nestling (flat LUT + LightMask off in NestlingLevel only),
-//                                                   aim-ui (replace AimingEffectCore MaskCamera + AmplifyColor with UICamera overlay),
+//                                                   aim-ui (replace AimingEffectCore MaskCamera + AmplifyColor + PostProcessVolume with UICamera overlay),
 //                                                   distort / static-distort (large AllIn1 DISTORT_ON scene overlays draw
 //                                                   without the distortion; VitaLowDistort.cs),
 //                                                   slice-water (the slice screen's second render draws water without
@@ -45,6 +45,7 @@ using BlendModes;
 using UnityEngine;
 using UnityEngine.LowLevel;
 using UnityEngine.PlayerLoop;
+using UnityEngine.Rendering.PostProcessing;
 using UnityEngine.SceneManagement;
 
 namespace RubCompat
@@ -125,6 +126,14 @@ namespace RubCompat
         }
         static readonly List<TrackedCamera> s_OffCameras = new List<TrackedCamera>();
         static readonly HashSet<int> s_OffCameraIds = new HashSet<int>();
+        sealed class TrackedAimVolume
+        {
+            public PostProcessVolume Vol;
+            public int Id;
+            public bool WasEnabled;
+        }
+        static readonly List<TrackedAimVolume> s_OffAimVolumes = new List<TrackedAimVolume>();
+        static readonly HashSet<int> s_OffAimVolumeIds = new HashSet<int>();
         static readonly List<TrackedCamera> s_PoisonCameras = new List<TrackedCamera>();
         static readonly HashSet<int> s_PoisonCameraIds = new HashSet<int>();
         static readonly List<Texture> s_MaskTargets = new List<Texture>();
@@ -325,7 +334,7 @@ namespace RubCompat
 
         static void RefreshCameraKeepWork()
         {
-            s_HasCameraKeepWork = s_OffCameras.Count > 0 || s_UiFolds.Count > 0 || s_PoisonCameras.Count > 0;
+            s_HasCameraKeepWork = s_OffCameras.Count > 0 || s_OffAimVolumes.Count > 0 || s_UiFolds.Count > 0 || s_PoisonCameras.Count > 0;
             if (s_HasCameraKeepWork && !s_PostLateTried && FrameClock.Count >= 5)
                 EnsurePostLateHook();
         }
@@ -1258,6 +1267,25 @@ namespace RubCompat
             if (c.enabled) c.enabled = false;
         }
 
+        static void KeepAimPostVolumesOff(Transform aimCore)
+        {
+            if (aimCore == null) return;
+            PostProcessVolume[] vols = aimCore.GetComponentsInChildren<PostProcessVolume>(true);
+            for (int i = 0; i < vols.Length; i++)
+            {
+                PostProcessVolume v = vols[i];
+                if (v == null) continue;
+                int id = v.GetInstanceID();
+                if (s_OffAimVolumeIds.Add(id))
+                {
+                    s_OffAimVolumes.Add(new TrackedAimVolume { Vol = v, Id = id, WasEnabled = v.enabled });
+                    RefreshCameraKeepWork();
+                }
+                if (v.weight != 0f) v.weight = 0f;
+                if (v.enabled) v.enabled = false;
+            }
+        }
+
         static void InspectCamera(Camera c, string effLight)
         {
             if (c == null || !c.gameObject.scene.IsValid()) return;
@@ -1293,7 +1321,10 @@ namespace RubCompat
             {
                 Transform pt = c.transform.parent;
                 if (pt != null && pt.name.StartsWith("AimingEffectCore", StringComparison.Ordinal))
+                {
                     KeepCameraOff(c, true, false);
+                    KeepAimPostVolumesOff(pt);
+                }
             }
             else if (s_Config.MaskCams && (cname == "ShadowInWaterMaskCamera" || cname == "ShadowInPlatformMaskCamera"))
             {
@@ -1564,6 +1595,39 @@ namespace RubCompat
                 }
                 else if (c.enabled) c.enabled = false;
             }
+            for (int i = s_OffAimVolumes.Count - 1; i >= 0; i--)
+            {
+                TrackedAimVolume tv = s_OffAimVolumes[i];
+                PostProcessVolume v = tv.Vol;
+                if (v == null)
+                {
+                    s_OffAimVolumeIds.Remove(tv.Id);
+                    s_OffAimVolumes.RemoveAt(i);
+                    removed = true;
+                }
+                else if (aimUi)
+                {
+                    if (v.enabled && !gameOverChecked)
+                    {
+                        gameOver = IsGameOverEffectActive();
+                        gameOverChecked = true;
+                    }
+                    if (gameOver)
+                    {
+                        if (tv.WasEnabled && !v.enabled) v.enabled = true;
+                    }
+                    else
+                    {
+                        if (v.enabled) v.enabled = false;
+                        if (v.weight != 0f) v.weight = 0f;
+                    }
+                }
+                else
+                {
+                    if (v.enabled) v.enabled = false;
+                    if (v.weight != 0f) v.weight = 0f;
+                }
+            }
             if (aimUi && (aimCamActive || s_AimUiLastAlphaL > 0f || s_AimUiLastAlphaR > 0f))
                 UpdateAimUiOverlay(gameOver);
             for (int i = s_UiFolds.Count - 1; i >= 0; i--)
@@ -1626,6 +1690,15 @@ namespace RubCompat
             }
             s_OffCameras.Clear();
             s_OffCameraIds.Clear();
+
+            for (int i = 0; i < s_OffAimVolumes.Count; i++)
+            {
+                TrackedAimVolume tv = s_OffAimVolumes[i];
+                if (tv.Vol != null && tv.WasEnabled && ShouldRestoreOnRevert(true, tv.Vol.enabled, tv.Vol.gameObject.activeInHierarchy))
+                    tv.Vol.enabled = true;
+            }
+            s_OffAimVolumes.Clear();
+            s_OffAimVolumeIds.Clear();
 
             for (int i = 0; i < s_PoisonCameras.Count; i++)
                 if (s_PoisonCameras[i].Cam != null && s_PoisonCameras[i].WasEnabled) s_PoisonCameras[i].Cam.enabled = true;

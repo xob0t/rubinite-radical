@@ -1,0 +1,34 @@
+// Hidden/X-PostProcessing/Glitch/ImageBlockV4 pass 0 fragment program (exact translation of shipped DXBC).
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__Params
+uniform float4 _Params;
+#else
+#define _Params float4(10.0, 8.0, 0.5, 0.5)
+#endif
+float randomNoise(float2 seed) {
+    return frac(sin(dot(seed, float2(17.13, 3.71))) * 43758.5453);
+}
+half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
+    float t = floor(_Time.y * _Params.x);
+    float2 block = floor(uv * _Params.y);
+    float h = randomNoise(block * t);
+    float h2 = h * h;
+    float h3 = h2 * h;
+    float h4 = h2 * h2;
+    float h8 = h4 * h4;
+    float h11 = h8 * h3;
+    float p17 = pow(max(randomNoise(float2(7.2341, 1.0) * t), 1e-6), 17.0);
+    float2 split = float2(p17 * _Params.z, p17 * _Params.w);
+    float2 line_noise = float2(h11, h11) - split;
+    float2 off = float2(randomNoise(float2(13.0, 1.0) * t) * line_noise.x,
+                        randomNoise(float2(7.0, 1.0) * t) * line_noise.y) * 0.05;
+    half4 sr = (half4)tex2D(_MainTex, uv_stereo);
+    half4 sg = (half4)tex2D(_MainTex, uv_stereo + off);
+    half4 sb = (half4)tex2D(_MainTex, uv_stereo - off);
+    return half4(sr.r, sg.g, sb.b, sr.a + sg.a + sb.a);
+}

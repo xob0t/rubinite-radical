@@ -1,0 +1,71 @@
+// Hidden/Pug-PostProcessing/EdgeDetectionRoberts pass 0 fragment program (translation of shipped DXBC).
+// 4-tap Roberts cross edge detection masked by _MaskTex.b; unused Focus LUT branches omitted for SGX543.
+uniform sampler2D _MainTex;
+uniform sampler2D _MaskTex;
+#ifdef HAS__ScreenParams
+uniform float4 _ScreenParams;
+#else
+#define _ScreenParams float4(960.0, 544.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Params
+uniform float2 _Params;
+#else
+#define _Params float2(0.3, 1.0)
+#endif
+#ifdef HAS__EdgeColor
+uniform float4 _EdgeColor;
+#else
+#define _EdgeColor float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__BackgroundColor
+uniform float4 _BackgroundColor;
+#else
+#define _BackgroundColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Threshold1
+uniform float _Threshold1;
+#else
+#define _Threshold1 0.15
+#endif
+#ifdef HAS__Threshold2
+uniform float _Threshold2;
+#else
+#define _Threshold2 0.08
+#endif
+#ifdef HAS__Intensity1
+uniform float _Intensity1;
+#else
+#define _Intensity1 0.5
+#endif
+#ifdef HAS__Intensity2
+uniform float _Intensity2;
+#else
+#define _Intensity2 0.2
+#endif
+half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
+    half4 src = (half4)tex2D(_MainTex, uv_stereo);
+    half mask = (half)tex2D(_MaskTex, uv_stereo).b;
+    if (mask <= (half)0.0) {
+        return src;
+    }
+    float2 step_uv = float2(_Params.x, _Params.x) / _ScreenParams.xy;
+    half3 c0 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x,  step_uv.y)).rgb;
+    half3 c1 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x, -step_uv.y)).rgb;
+    half3 c2 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x,  step_uv.y)).rgb;
+    half3 c3 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x, -step_uv.y)).rgb;
+    half gx = sqrt(dot(c3, c3)) - sqrt(dot(c0, c0));
+    half gy = sqrt(dot(c1, c1)) - sqrt(dot(c2, c2));
+    half edge = sqrt(gx * gx + gy * gy);
+    half3 bg = lerp(src.rgb, (half3)_BackgroundColor.rgb, (half)_Params.y);
+    half3 edge_col = (half3)_EdgeColor.rgb;
+    half3 scaled = edge * edge_col;
+    half t1 = (half)_Threshold1;
+    half t2 = (half)_Threshold2;
+    half3 hi = edge_col * (half)_Intensity1;
+    half3 lo = edge_col * (half)_Intensity2;
+    half3 out_rgb;
+    out_rgb.r = scaled.r > t1 ? hi.r : (scaled.r > t2 ? lo.r : bg.r);
+    out_rgb.g = scaled.g > t1 ? hi.g : (scaled.g > t2 ? lo.g : bg.g);
+    out_rgb.b = scaled.b > t1 ? hi.b : (scaled.b > t2 ? lo.b : bg.b);
+    return lerp(src, half4(out_rgb, (half)1.0), mask);
+}

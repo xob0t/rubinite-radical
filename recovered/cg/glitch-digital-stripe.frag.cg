@@ -1,0 +1,34 @@
+// Hidden/X-PostProcessing/Glitch/DigitalStripe pass 0 fragment program (exact translation of shipped DXBC,
+// with optional NEED_TRASH_FRAME tint branch).
+uniform sampler2D _MainTex;
+uniform sampler2D _NoiseTex;
+#ifdef HAS__Indensity
+uniform float _Indensity;
+#else
+#define _Indensity 0.25
+#endif
+#ifdef NEED_TRASH_FRAME
+#ifdef HAS__StripColorAdjustColor
+uniform float4 _StripColorAdjustColor;
+#else
+#define _StripColorAdjustColor float4(0.1, 0.1, 0.1, 1.0)
+#endif
+#ifdef HAS__StripColorAdjustIndensity
+uniform float _StripColorAdjustIndensity;
+#else
+#define _StripColorAdjustIndensity 2.0
+#endif
+#endif
+half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
+    float threshold = 1.001 - _Indensity * 1.001;
+    float4 noise = tex2D(_NoiseTex, uv);
+    float a = abs(noise.r);
+    float strip_noise = a * a * a;
+    float uv_shift = strip_noise >= threshold ? 1.0 : 0.0;
+    float2 sample_uv = frac(uv_stereo + noise.gb * uv_shift);
+    half4 col = (half4)tex2D(_MainTex, sample_uv);
+#ifdef NEED_TRASH_FRAME
+    col.rgb = lerp(col.rgb, (half3)_StripColorAdjustColor.rgb, (half)(uv_shift * _StripColorAdjustIndensity));
+#endif
+    return col;
+}
