@@ -86,6 +86,33 @@ class Rules(unittest.TestCase):
         soft[..., 3] = 128
         self.assertEqual(rules.decide("s", 100, 60, 4, 1, 1, source=soft)[0], "DXT5")
 
+    def test_bilinear_light_fade_textures_are_capped_at_256_with_mipmaps(self):
+        from unittest.mock import patch
+        soft = np.full((64, 64, 4), 255, np.uint8)
+        soft[..., 3] = 128
+        # Unmipped 2048x2048 bilinear light_fade caps to 256x256 with full mip chain (9 levels).
+        self.assertEqual(
+            rules.decide("2048light_fade_circle", 2048, 2048, 29, 1, 1, source=soft),
+            ("DXT5", 256, 256, 9, "light-fade"),
+        )
+        # Smooth bilinear light_fade (smooth/4 -> 64x64 RGBA8) still generates full mip chain (7 levels).
+        with patch.object(rules, "smooth_factor", return_value=4):
+            self.assertEqual(
+                rules.decide("512light_fade2", 512, 512, 29, 1, 1, rgba_at=lambda w, h: soft, source=soft),
+                ("RGBA8", 64, 64, 7, "smooth/4"),
+            )
+        # Smaller bilinear light_fade (128x128) keeps size <= 256 and enables mipmaps (8 levels).
+        self.assertEqual(
+            rules.decide("512light_fade_circle", 128, 128, 29, 1, 1, source=soft),
+            ("DXT5", 128, 128, 8, "light-fade"),
+        )
+        # Point-filtered texture is unaffected by the bilinear light_fade cap/mip rule.
+        c2 = _many_colors(2, binary_zero=True)
+        self.assertEqual(
+            rules.decide("pixel_light_fade_test", 512, 512, 4, 1, rules.POINT, source=c2),
+            ("P4_ABGR", 512, 512, 1, "p4"),
+        )
+
     def test_point_pixel_art_uses_native_npot_paletted_formats(self):
         c10 = _many_colors(10, binary_zero=True)   # 10 opaque + transparent = 11 <= 16
         c60 = _many_colors(60, binary_zero=True)   # 61 <= 256

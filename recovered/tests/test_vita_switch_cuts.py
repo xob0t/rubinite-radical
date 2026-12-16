@@ -15,6 +15,7 @@ CSC_PATHS = (
 
 HARNESS = r"""
 using System;
+using RubCompat;
 
 static class Harness
 {
@@ -48,6 +49,56 @@ static class Harness
         // Legacy snap=0 redraws on any sub-pixel pan.
         Assert(ShouldRedraw(11, 10, 2, false, 0.001f, 0f, 0f, 0f, 0f), "snap=0 redraws on sub-pixel motion");
         Assert(!ShouldRedraw(11, 10, 2, false, 0f, 0f, 0f, 0f, 0f), "snap=0 skips still camera");
+
+        // Analytic fire quad cropping (VitaSwitchFireCropRules.cs).
+        float u0, v0, u1, v1;
+        // Memory3_MazeFire: flame confined to ~13% of quad -> crops under 20% area.
+        Assert(VitaSwitchCuts.ComputeFireCropUvRect(
+            0.19f, 0.26f, 1.27f, 1.03f, 0f, -0.15f, 0f, -0.70f, 0f,
+            1.28f, 3.0f, 1.05f, 1.27f, 180f, out u0, out v0, out u1, out v1), "Memory3_MazeFire crops");
+        float areaMaze = (u1 - u0) * (v1 - v0);
+        Assert(areaMaze < 0.22f && areaMaze > 0.12f, "Memory3_MazeFire area in expected tight range, got " + areaMaze);
+        Assert(u0 < 0.38f && u1 > 0.62f && v0 < 0.42f && v1 > 0.99f, "Memory3_MazeFire covers full flame");
+
+        // Memory3_Fire (Cut3, animated by FireFXController up to _YStretch=3.0).
+        Assert(VitaSwitchCuts.ComputeFireCropUvRect(
+            0.19f, 0.26f, 1.27f, 1.03f, 0f, -0.15f, 0f, -0.65f, 0f,
+            1.22f, 3.0f, 1.08f, 1.30f, 100f, out u0, out v0, out u1, out v1), "Memory3_Fire crops");
+        Assert((u1 - u0) * (v1 - v0) < 0.25f, "Memory3_Fire area < 0.25");
+
+        // Non-zero _Angle must NOT crop.
+        Assert(!VitaSwitchCuts.ComputeFireCropUvRect(
+            0.19f, 0.26f, 1.27f, 1.03f, 0f, -0.15f, 0f, -0.70f, 15f,
+            1.28f, 3.0f, 1.05f, 1.27f, 180f, out u0, out v0, out u1, out v1), "rotated fire rejected");
+
+        // Wide ground fire (>= 0.70 area) stays uncropped.
+        Assert(!VitaSwitchCuts.ComputeFireCropUvRect(
+            0.96f, 0.86f, 0.93f, 1.0f, 0f, 0.39f, 0f, -0.91f, 0f,
+            1.44f, 3.0f, 1.31f, 1.30f, 100f, out u0, out v0, out u1, out v1), "wide ground fire stays uncropped");
+
+        // Cropped Sprite rect & un-clamped pivot preserve exact world bounds & UVs.
+        float rx, ry, rw, rh, px, py;
+        Assert(VitaSwitchCuts.ComputeCroppedSpriteRectAndPivot(
+            256, 256, 0.5f, 0.5f, 0.35f, 0.40f, 0.65f, 1.0f,
+            out rx, out ry, out rw, out rh, out px, out py), "rect & pivot valid");
+        Assert(rx >= 0f && ry >= 0f && rx + rw <= 256.001f && ry + rh <= 256.001f, "subRect inside texture");
+        float ppu = 100f;
+        float origW = 256f / ppu, origH = 256f / ppu;
+        float x0 = -px * (rw / ppu);
+        float y0 = -py * (rh / ppu);
+        float x1 = x0 + (rw / ppu);
+        float y1 = y0 + (rh / ppu);
+        Assert(Math.Abs(x0 - (rx / 256f - 0.5f) * origW) < 1e-4f, "x0 matches original world quad");
+        Assert(Math.Abs(x1 - ((rx + rw) / 256f - 0.5f) * origW) < 1e-4f, "x1 matches original world quad");
+        Assert(Math.Abs(y0 - (ry / 256f - 0.5f) * origH) < 1e-4f, "y0 matches original world quad");
+        Assert(Math.Abs(y1 - ((ry + rh) / 256f - 0.5f) * origH) < 1e-4f, "y1 matches original world quad");
+        // Verify un-clamped pivot works when origin (0.5) lies outside [v0..v1] (e.g. v0=0.60..1.00 -> py < 0).
+        Assert(VitaSwitchCuts.ComputeCroppedSpriteRectAndPivot(
+            256, 256, 0.5f, 0.5f, 0.35f, 0.60f, 0.65f, 1.0f,
+            out rx, out ry, out rw, out rh, out px, out py), "off-origin pivot valid");
+        Assert(py < 0f, "pivot can be negative (unclamped)");
+        Assert(Math.Abs((-py * (rh / ppu)) - (ry / 256f - 0.5f) * origH) < 1e-4f, "negative pivot preserves y0");
+
         Console.WriteLine("VITA_SWITCH_CUTS_UNIT_OK");
         return 0;
     }
@@ -67,6 +118,8 @@ class VitaSwitchCutsTest(unittest.TestCase):
     def test_source_and_rules(self):
         src = (REPO / "recovered" / "compat" / "VitaSwitchCuts.cs").read_text(encoding="utf-8")
         self.assertIn("RUBINITE_LIGHTMASK_SNAP", src)
+        self.assertIn("RUBINITE_FIRE_CROP", src)
+        self.assertIn("CropFireSprites(", src)
         self.assertIn("ShouldRedrawLightMask(", src)
         self.assertIn("st.LastPos = pos;", src)
         csc = find_csc()
@@ -76,7 +129,11 @@ class VitaSwitchCutsTest(unittest.TestCase):
             cs = Path(td) / "t.cs"
             exe = Path(td) / "t.exe"
             cs.write_text(HARNESS, encoding="utf-8")
-            r = subprocess.run([str(csc), "-nologo", f"-out:{exe}", str(cs)], capture_output=True, text=True)
+            rules_cs = REPO / "recovered" / "compat" / "VitaSwitchFireCropRules.cs"
+            r = subprocess.run(
+                [str(csc), "-nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"-out:{exe}", str(rules_cs), str(cs)],
+                capture_output=True, text=True,
+            )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r2 = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)

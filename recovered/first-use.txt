@@ -5755,6 +5755,108 @@ GameStartup	obj	sharedassets0.assets	44	L	213	504	UI_SavingIcon_14
 GameStartup	obj	sharedassets0.assets	43	L	213	504	UI_SavingIcon_15
 GameStartup	obj	sharedassets0.assets	46	L	213	504	UI_SavingIcon_16
 GameStartup	obj	sharedassets0.assets	33	L	213	504	UI_SavingIcon_17
+Garden	bank	Memory.bank	0	L	0	184	
+Garden	bank	Campfire.bank	0	L	0	49	
+Garden	tex	sharedassets31.assets	29	L	28	176	Memory2_Belfry_Plot2_AlcinaHandUp
+Garden	tex	sharedassets31.assets	26	L	28	180	Memory2_Belfry_Plot1_AlcinaLookAround
+Garden	tex	sharedassets31.assets	28	L	28	168	Memory2_Belfry_PlotSprite 4
+Garden	tex	sharedassets31.assets	16	L	28	168	Belfry_Objects_WaterCover
+Garden	tex	sharedassets31.assets	41	L	28	168	Garden_WallFill_DoorShape
+Garden	tex	sharedassets31.assets	15	L	28	180	Memory3_Garden_PlotSprite_ClaraStruggle
+Garden	tex	sharedassets31.assets	37	L	28	160	Belfry_Objects_Split
+Garden	tex	sharedassets31.assets	14	L	28	184	Memory3_Garden_PlotSprite_ClaraBurningBook
+Garden	tex	sharedassets31.assets	35	L	28	184	Memory3_Garden_PlotSprite_ClaraTearPaper 1
+Garden	tex	sharedassets31.assets	33	L	28	164	Belfry_Sketch_WindowMask
+Garden	tex	sharedassets31.assets	30	L	28	164	Belfry_Objects_FadeCover
+Garden	tex	sharedassets31.assets	22	L	28	168	Memory2_Belfry_PlotSprite
+Garden	tex	sharedassets31.assets	12	L	28	168	Memory3_Garden_PlotSprite_2
+Garden	tex	sharedassets31.assets	42	L	28	168	Memory3_Garden_PlotSprite
+Garden	tex	sharedassets31.assets	18	L	28	176	Memory2_Belfry_Scene_ObjectsOnTable
+Garden	tex	sharedassets31.assets	13	L	28	164	Memory3_Garden_BooksWall
+Garden	tex	sharedassets31.assets	23	L	28	164	Memory3_Garden_Objects
+Garden	tex	sharedassets31.assets	11	L	28	156	Belfry_Objects
+Garden	tex	sharedassets31.assets	43	L	28	168	Belfry_Sketch_Memory_Cut3
+Garden	tex	sharedassets31.assets	25	L	28	172	Sanctuary_WallFloor ClearFloor
+Garden	tex	resources.assets	336	L	28	152	Sprite_Square
+Garden	tex	resources.assets	671	L	28	164	Focus_MiddleCrystal_Split
+Garden	tex	resources.assets	198	L	28	144	UISprite
+Garden	tex	resources.assets	645	L	28	148	GetItemBall
+Garden	tex	sharedassets4.assets	97	L	28	156	Garden_Ash_Clara
+Garden	tex	resources.assets	266	L	28	164	Ruby_Idle_F_EmissionAlpha
+Garden	tex	resources.assets	548	L	28	3016	512light_fade_circle
+Garden	tex	sharedassets1.assets	322	L	28	160	ScenesEdge_Vertical
+Garden	tex	sharedassets4.assets	37	L	28	168	ScenesEdge_Vertical_LoopSet
+Garden	tex	resources.assets	505	L	28	164	Ruby_Idle_S_EmissionAlpha
+Garden	tex	resources.assets	201	L	28	140	Knob
+Garden	tex	sharedassets1.assets	309	L	28	176	Memory1_Hall_PlotSprite Flower_Sheet
+Garden	tex	sharedassets1.assets	228	L	28	152	WallMask_1
+Garden	tex	resources.assets	534	L	28	27172	Ruby_Idle_F
+Garden	tex	resources.assets	476	L	28	36844	Ruby_Idle_S
+Garden	tex	sharedassets1.assets	196	L	28	152	light_fade3
+Garden	tex	sharedassets1.assets	310	L	28	148	lit_fade
+Garden	tex	sharedassets1.assets	299	L	28	184	Corridor_1_WallFill_DoorShape OutLineOnly
+Garden	tex	sharedassets8.assets	10	L	28	156	Ground_Tilemap
+Garden	tex	resources.assets	546	L	28	164	Sanctuary_WoodBroken_Parts
+Garden	tex	resources.assets	314	L	28	152	Sanctuary_Moon
+Garden	tex	sharedassets4.assets	95	L	28	172	Memory2_Belfry_PlotSprite_2 1
+Garden	tex	sharedassets27.assets	105	L	28	168	Sanctuary_WitchLevel_Railing
+Garden	tex	resources.assets	629	L	28	156	XboxControllerIcon
+Garden	tex	sharedassets1.assets	197	L	28	156	Sanctuary_Wall_1
+Garden	tex	resources.assets	451	L	28	300948	2048light_fade_circle 2
+Garden	tex	resources.assets	525	L	28	144	Circle
+Garden	tex	sharedassets1.assets	85	L	28	156	2048light_fade1
+Garden	tex	sharedassets1.assets	89	L	28	164	512light_fade2_center
+Garden	tex	sharedassets1.assets	144	L	28	156	512light_fade2
+Garden	tex	sharedassets1.assets	208	L	28	148	9Sliced
+Garden	tex	sharedassets2.assets	17	L	28	156	512light_fade3
+Garden	tex	sharedassets1.assets	206	L	28	168	Sanctuary_WichiwiAreaItems
+Garden	tex	sharedassets30.assets	19	L	28	164	Memory_HallScene_Vine
+Garden	tex	sharedassets1.assets	280	L	28	152	EyeBarrier
+Garden	tex	sharedassets1.assets	100	L	28	160	AllGoddessCandles
+Garden	tex	sharedassets1.assets	321	L	28	168	Sanctuary_LuggageAreaItems
+Garden	tex	sharedassets1.assets	121	L	28	160	nunnery_furniture
+Garden	tex	sharedassets30.assets	16	L	28	168	Memory_HallScene_WallVine
+Garden	tex	resources.assets	215	L	28	156	Sanctuary_Laboratory
+Garden	tex	resources.assets	422	L	28	172	Sanctuary_WichiwiArea_LargeContainer
+Garden	tex	sharedassets30.assets	26	L	28	156	Hall_Furnishing
+Garden	tex	sharedassets1.assets	66	L	28	156	Sanctuary_Sky
+Garden	tex	resources.assets	263	L	28	144	Capsule
+Garden	tex	sharedassets1.assets	267	L	28	164	Office_Furniture_Damage
+Garden	tex	sharedassets1.assets	283	L	28	152	Hall_Flower
+Garden	tex	sharedassets4.assets	51	L	28	152	Garden_Ash
+Garden	tex	sharedassets4.assets	89	L	28	156	Garden_AshOnly
+Garden	tex	sharedassets4.assets	114	L	28	160	PrinceLevel_Cloud
+Garden	tex	resources.assets	467	L	28	144	512Light
+Garden	tex	sharedassets1.assets	102	L	28	160	512light_fade1_tilt
+Garden	tex	resources.assets	617	L	28	156	Sanctuary_Campfire
+Garden	tex	sharedassets1.assets	67	L	28	164	Sanctuary_GoddessStatue
+Garden	tex	sharedassets1.assets	65	L	28	160	BedRoom_Furnishing
+Garden	tex	sharedassets1.assets	230	L	28	156	Office_Furniture
+Garden	tex	sharedassets1.assets	255	L	28	156	CultLevel_Vendor
+Garden	tex	sharedassets1.assets	138	L	28	156	Sanctuary_Wooden
+Garden	tex	sharedassets1.assets	261	L	28	156	Sanctuary_Sketch
+Garden	tex	resources.assets	204	L	28	156	UI_Dia_ChooseMunu
+Garden	tex	sharedassets4.assets	76	L	28	152	library_B1
+Garden	tex	sharedassets1.assets	72	L	28	160	Sanctuary_WallFloor
+Garden	tex	sharedassets4.assets	74	L	28	156	Garden_Sketch
+Garden	tex	sharedassets31.assets	34	L	28	168	MemoryScreenshot_Garden_01
+Garden	tex	sharedassets31.assets	32	L	28	168	MemoryScreenshot_Garden_02
+Garden	tex	sharedassets31.assets	20	L	28	168	MemoryScreenshot_Garden_03
+Garden	tex	sharedassets31.assets	21	L	28	168	MemoryScreenshot_Garden_04
+Garden	tex	sharedassets31.assets	19	L	28	168	MemoryScreenshot_Garden_05
+Garden	tex	sharedassets31.assets	24	L	28	168	MemoryScreenshot_Garden_06
+Garden	tex	sharedassets31.assets	39	L	28	168	MemoryScreenshot_Garden_07
+Garden	tex	sharedassets31.assets	10	L	28	168	MemoryScreenshot_Belfry_03
+Garden	tex	sharedassets31.assets	38	L	28	168	MemoryScreenshot_Belfry_04
+Garden	tex	sharedassets31.assets	40	L	28	168	MemoryScreenshot_Belfry_05
+Garden	tex	sharedassets31.assets	31	L	28	168	MemoryScreenshot_Belfry_07
+Garden	tex	sharedassets31.assets	36	L	28	168	MemoryScreenshot_Belfry_13
+Garden	tex	sharedassets31.assets	17	L	28	168	MemoryScreenshot_Belfry_14
+Garden	tex	sharedassets31.assets	27	L	28	168	MemoryScreenshot_Belfry_15
+Garden	var	resources.assets	867	L	48	0	vs ATLAS_ON FADE_ON GREYSCALE_ON INNEROUTLINE_ON
+Garden	var	resources.assets	867	L	48	0	ps ATLAS_ON FADE_ON GREYSCALE_ON INNEROUTLINE_ON
+Garden	var	resources.assets	867	L	48	0	vs GRADIENT2COL_ON OVERLAYMULT_ON WIND_ON
+Garden	var	resources.assets	867	L	48	0	ps GRADIENT2COL_ON OVERLAYMULT_ON WIND_ON
 GhostLevel	tex	resources.assets	430	LP	28	144	rainbow
 GhostLevel	tex	resources.assets	442	LP	28	152	seamlessNoise
 GhostLevel	tex	resources.assets	400	LP	28	144	fire2
@@ -11054,6 +11156,10 @@ MasterSceneCamp	var	resources.assets	769	L	48	0	ps BLOOM VIGNETTE FINALPASS COLO
 MasterSceneCamp	var	sharedassets1.assets	328	L	48	0	ps DIRECTIONAL LIGHTPROBE_SH
 MasterSceneCamp	var	sharedassets1.assets	328	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH
 MasterSceneCamp	var	sharedassets1.assets	328	L	48	0	vs DIRECTIONAL LIGHTPROBE_SH VERTEXLIGHT_ON
+NamelessChurch	bank	Campfire.bank	0	L	0	49	
+NamelessChurch	bank	Memory.bank	0	L	0	184	
+NamelessChurch	var	resources.assets	867	L	48	0	vs ATLAS_ON FADE_ON GREYSCALE_ON INNEROUTLINE_ON
+NamelessChurch	var	resources.assets	867	L	48	0	ps ATLAS_ON FADE_ON GREYSCALE_ON INNEROUTLINE_ON
 NestlingLevel	tex	resources.assets	197	LP	28	160	Default-ParticleSystem
 NestlingLevel	tex	resources.assets	430	LP	28	144	rainbow
 NestlingLevel	tex	resources.assets	442	LP	28	152	seamlessNoise
