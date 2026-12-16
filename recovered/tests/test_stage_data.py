@@ -3,7 +3,9 @@ command under flock on the port's lock, a single stage request, rename-safe repa
 Nothing here talks to the Vita host; scripts/vita/publish_check.py runs the publish program there, in a scratch folder."""
 
 import importlib.util
+import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -107,10 +109,79 @@ class PortFilesAfterSlimming(unittest.TestCase):
                     mock.patch.object(stage, "slim", side_effect=slim), \
                     mock.patch.object(stage, "unplayed_banks", side_effect=lambda files, ev: (files, 0)), \
                     mock.patch.object(stage, "write_local", side_effect=write_local):
-                stage.main(["--game", str(d), "--first-use", str(first_use), "--local", str(d / "out")])
+                stage.main(["--game", str(d), "--first-use", str(first_use), "--local", str(d / "out"),
+                            "--no-scene-cuts"])
             self.assertEqual(seen["slim"], ["globalgamemanagers"])
             self.assertEqual(sorted(seen["staged"]),
                              sorted(["globalgamemanagers", stage.FMOD_EVENTS_NAME, stage.FIRST_USE_NAME]))
+
+
+class SceneCuts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.game = Path(tmp.name)
+        self.level = self.game / "Rubinite_Data" / "level23"
+        self.level.parent.mkdir()
+        self.level.write_bytes(b"whole level")
+        self.cuts = self.game / "cuts"
+        self.args = ["--game", str(self.game), "--schemas", str(self.game)]
+        for ver in stage.SCHEMAS:
+            (self.game / (ver + ".bin")).write_bytes(b"schema")
+
+    def test_missing_manifest_stops_before_publish_or_version_reuse(self):
+        sizes = dict.fromkeys(("after", "before", "left_out", "stripped", "pack", "textures"), 0)
+        with mock.patch.object(stage, "SCENE_CUTS", self.cuts), \
+                mock.patch.object(stage.port_build, "verify_build_pins", return_value=("test", {})), \
+                mock.patch.object(stage, "fmod_events"), mock.patch.object(stage, "port_files", return_value=[]), \
+                mock.patch.object(stage, "slim", side_effect=lambda files, *args: (files, sizes)), \
+                mock.patch.object(stage, "unplayed_banks", side_effect=lambda files, ev: (files, 0)), \
+                mock.patch.object(stage, "inside_lock", return_value=True), mock.patch.object(stage, "send") as send, \
+                mock.patch.object(stage, "console_stage") as console, mock.patch.object(stage, "write_local") as local:
+            for args in (["--dry-run"], ["--console", "h", "--probe", "--dry-run"],
+                         ["--local", "out", "--full", "--scene-cuts", str(self.game / "missing")]):
+                with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "scene-cuts.json"):
+                    stage.main(self.args + args)
+            send.assert_not_called()
+            console.assert_not_called()
+            local.assert_not_called()
+            stage.main(self.args + ["--local", "out", "--no-scene-cuts"])
+            self.assertEqual(local.call_args.args[0], [(self.level.resolve(), "level23")])
+            stage.main(self.args + ["--console", "h", "--only", "schemas"])
+            console.assert_called_once()
+
+    def test_proof_and_both_hashes_still_required(self):
+        copy = self.cuts / "files" / "level23"
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(b"cut")
+        files = [(self.level, "level23")]
+        entry = dict(stage.manifest(files)["files"][0], objects=3, cut=2,
+                     cut_size=3, cut_sha256=stage.file_sha256(copy))
+        manifest = self.cuts / "scene-cuts.json"
+        tool = mock.Mock()
+        tool.stale_inputs.return_value = []
+        with mock.patch.dict(sys.modules, {"cuts": mock.Mock(tool=mock.Mock(return_value=tool))}):
+            manifest.write_text('{"files":[]}', encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "level23"):
+                stage.scene_cuts(files, self.cuts, self.game)
+            unchanged = dict(entry, cut_size=entry["size"], cut_sha256=entry["sha256"])
+            manifest.write_text(json.dumps({"files": [unchanged]}), encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "level23"):
+                stage.scene_cuts(files, self.cuts, self.game)
+            manifest.write_text(json.dumps({"files": [entry]}), encoding="utf-8")
+            out, _ = stage.scene_cuts(files, self.cuts, self.game)
+            self.assertEqual(out, [(copy.resolve(), "level23")])
+            self.assertNotEqual(stage.manifest(out)["digest"], stage.manifest(files)["digest"])
+            tool.stale_inputs.return_value = ["rules"]
+            with self.assertRaisesRegex(SystemExit, "rules"):
+                stage.scene_cuts(files, self.cuts, self.game)
+            tool.stale_inputs.return_value = []
+            copy.write_bytes(b"bad")
+            with self.assertRaisesRegex(SystemExit, "isn't the copy"):
+                stage.scene_cuts(files, self.cuts, self.game)
+            self.level.write_bytes(b"other level")
+            with self.assertRaisesRegex(SystemExit, "isn't the file"):
+                stage.scene_cuts(files, self.cuts, self.game)
 
 
 class Publish(unittest.TestCase):
@@ -322,15 +393,20 @@ class Console(unittest.TestCase):
 
     def test_the_run_inside_the_lock_gets_absolute_paths(self):
         a = mock.Mock(console="h", keep=2, schemas="sch", game=None, full=False, texture_pack=Path("pk"),
+                      sprite_skins=None, first_use=None, video_stills=None, scene_cuts=Path("cuts"), no_scene_cuts=False,
                       dry_run=False, probe=False, force=True)
         args = stage.console_args(a, Path("ev.json"))
         self.assertEqual(args[:2], ["--console", "h"])
-        for flag, rel in (("--fmod-events", "ev.json"), ("--schemas", "sch"), ("--texture-pack", "pk")):
+        for flag, rel in (("--fmod-events", "ev.json"), ("--schemas", "sch"), ("--texture-pack", "pk"),
+                          ("--scene-cuts", "cuts")):
             self.assertEqual(Path(args[args.index(flag) + 1]), Path(rel).resolve())
         self.assertIn("--force", args)
         self.assertNotIn("--full", args)
-        a.full = True
-        self.assertNotIn("--texture-pack", stage.console_args(a, Path("ev.json")))
+        self.assertNotIn("--no-scene-cuts", args)
+        a.full = a.no_scene_cuts = True
+        args = stage.console_args(a, Path("ev.json"))
+        self.assertNotIn("--texture-pack", args)
+        self.assertIn("--no-scene-cuts", args)
 
     def test_inside_lock_reads_either_receipt(self):
         with mock.patch.dict(stage.os.environ, {"RADICAL_LOCKS": "vita-device"}, clear=True):

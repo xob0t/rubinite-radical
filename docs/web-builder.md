@@ -109,6 +109,10 @@ RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-l
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged work/stage-local [--serve 8080]
 ```
 
+Only the browser builder needs `--no-scene-cuts` here. It copies whole scenes from the user's game and cannot
+reconstruct the cut files. Whole scenes can exhaust the Vita heap on fight restart. Keep this staging directory
+separate from the external data installation, which uses verified scene cuts.
+
 Staging encrypts the base's game-derived files ("Encrypted base" below) and needs the Python package `cryptography`.
 
 `plan.json` holds names, sizes and SHA-256s, and the base holds the eboot (the port's dn2cpp build, with the game's

@@ -10,11 +10,10 @@ Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget
 ## Repeat it
 
 ```
-# the user's data, the FMOD events table (made from the install's banks) and the 6000.3.23f1 schema to the Vita host
-# (build identity check first)
-RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
 # the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 and generates LiveArea art for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
+# Stage after the build so the verified scene cuts are available.
+RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
 # standalone LiveArea generation or injection into an already-built VPK
 # (also needed after `colab_build.py vita`, which bypasses `recovered/build.py`):
 RADICAL_ROOT=<radical> python -I tools/rubinite_livearea.py [--pack-vpk work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk]
@@ -37,8 +36,8 @@ loads TitleMenu; frames 700 on show the title.
 ## The data
 
 `scripts/vita/stage_data.py` (adapted from t2d-radical's, MIT) puts `Rubinite_Data` without `Managed` and `Plugins`
-at `ux0:radical-data/rubinite/Data`, slim with the texture pack ("Textures", below: 747.0 MiB; `--full` sends the
-game's 3.9 GB as it is), the FMOD
+at `ux0:radical-data/rubinite/Data`. By default it uses the slim texture pack (see "Textures" below).
+`--full` keeps the original textures. Both modes require the verified scene cuts by default. The stager puts the FMOD
 events table at `StreamingAssets/FmodData/events.json` inside it, and the `6000.3.23f1` schema at
 `ux0:radical-data/rubinite/typetrees`. Radical's Vita host looks each Unity version up in that folder beside the data
 first, then in the shared `ux0:radical-data/typetrees` (which T2D's stager publishes with its own two schemas only),
@@ -61,8 +60,8 @@ The publish step ignores a hang-up, so a dropped ssh session can't stop it half 
 version, and a publish whose session drops while it checks a 3 GiB version under the lock.
 
 - **The events table** is made by the stager from the verified install's banks (`recovered/build.py`'s
-  `export_fmod_events`, into `work/fmod/events.json`), so staging needn't wait for a build. Without banks it stops
-  rather than stage data the FMOD shim would play nothing from. `--fmod-events <file>` sends a given table.
+  `export_fmod_events`, into `work/fmod/events.json`), independently of the scene export.
+  Without banks it stops. `--fmod-events <file>` sends a given table.
 - **A version already on the Vita host** isn't sent again. With `--force` it is sent, and the version folder there is
   checked against its manifest under the lock; one that passes is kept. One that fails is never moved away: the fresh
   copy goes in under a new name (`Data.v-<digest>.r<random>`), the request switches to it, and the damaged folder
@@ -250,8 +249,14 @@ to `work/scene-cuts/files/` with `work/scene-cuts/scene-cuts.json` (the SHA-256 
 the rules, the scan, the game's serialized files, the assemblies). The stager sends them in place of the game's level
 files only when every proof input is still the one recorded and each game file the one the cut was made from
 (`--no-scene-cuts` sends the whole files), and PC runs and the engine gate take them through `RADICAL_DATA_OVERLAY`.
-A failed export (a new site in a game update the rules don't cover) fails the build and removes `work/scene-cuts`, so
-nothing runs stale cuts; a Radical without scene cuts leaves the level files whole.
+A failed proof removes `work/scene-cuts` and fails the build. Older engines without the scene cuts API
+can still build the executable. Data staging requires the manifest and a smaller `level23` even with `--full`.
+After repair, regenerate missing or partial cuts with `python -I tools/scene_cuts/cuts.py --force`.
+Reserve `--no-scene-cuts` for development. Restarting Plague Bearer with the original scene can exhaust the Vita heap.
+
+Stage the data before installing a release that uses external data. An existing stage can pass its own integrity
+checks with whole levels. Compare its full stage digest with the expected data manifest for that release.
+For Steam build 27284952 the verified export covers 48 levels and reduces `level23` from 22,752,996 to 9,491,892 bytes.
 
 The rules started from the earlier Unity 2018.2 port's review (`rubinite-vita` `tools/downgrade/scene_rules.py`) and
 were checked against this build's IL; every site the scan lists is a walker there or has its reason under `reviewed`.

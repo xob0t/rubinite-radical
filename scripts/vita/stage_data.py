@@ -7,6 +7,7 @@ without T2D's texture pack format.
 
     python -I scripts/vita/stage_data.py [--game "<Rubinite folder>"] [--schemas <radical>/work/typetrees]
                                          [--fmod-events <events.json>] [--texture-pack <dir> | --full]
+                                         [--scene-cuts <dir> | --no-scene-cuts]
                                          [--console <host> [--probe]] [--dry-run] [--force] [--keep N]
 
 First the build identity check (recovered/build.py verify_build_pins, this repo's game pack): every file the pack pins
@@ -15,7 +16,7 @@ must match a build it lists, by SHA-256. If it fails, nothing is read or sent. T
   port's managed shim) goes where the game pack's vita.data says, ux0:radical-data/rubinite/Data
   (<root>/data/Vita3K/ux0/radical-data/rubinite/Data on the Vita host). The port's FMOD events table goes with it as
   StreamingAssets/FmodData/events.json, where the shim looks on the Vita. This tool makes it from the verified install's
-  banks (recovered/build.py's export_fmod_events, into work/fmod/events.json), so it needn't run after a build;
+  banks (recovered/build.py's export_fmod_events, into work/fmod/events.json), independently of the scene export.
   --fmod-events sends a given table instead. Without banks or the given file it stops: the shim would have no events.
 - The 6000.3.23f1 schema (the game's; its built-in resources' 6000.3.19f1 has none and the engine uses 6000.3.23f1)
   goes to ux0:radical-data/rubinite/typetrees, beside the data: Radical's Vita host takes a typetrees folder beside
@@ -40,8 +41,8 @@ the table.
 Checked first: the pack (every stored range's SHA-256, the manifest's against staging.json, the build the identity
 check found), and every file right in Rubinite_Data against the size and SHA-256 the pack's builder recorded
 ("files"): the lists of what to leave out hold only for those files, so another file, a missing one or a changed one
-stops the copy. Names compare without letter case, as Radical opens them. --full sends the game's data as it is,
-with no pack. Both print the sizes.
+stops the copy. Names compare without letter case, as Radical opens them. --full omits the texture pack.
+Both modes require the verified scene cuts from recovered/build.py unless --no-scene-cuts is explicit.
 --local <folder> writes the same files into <folder>/Rubinite_Data instead of sending them (a new folder under this
 repo's work/), for a PC run of exactly what the Vita gets.
 
@@ -575,7 +576,11 @@ def scene_cuts(files, cuts_dir, game):
     sys.path.insert(0, str(REPO / "tools" / "scene_cuts"))
     import cuts  # noqa: E402
 
-    doc = json.loads((Path(cuts_dir) / "scene-cuts.json").read_text(encoding="utf-8"))
+    manifest = Path(cuts_dir) / "scene-cuts.json"
+    if not manifest.is_file():
+        sys.exit(f"missing {manifest}: run tools/scene_cuts/cuts.py after repair, or explicitly pass "
+                 "--no-scene-cuts for uncut development data")
+    doc = json.loads(manifest.read_text(encoding="utf-8"))
     try:
         sc = cuts.tool()
         stale = sc.stale_inputs(doc, cuts.proof_inputs(game, sc, Path(cuts_dir) / "walkers.tsv"))
@@ -586,6 +591,10 @@ def scene_cuts(files, cuts_dir, game):
         sys.exit(f"the scene cuts were proven from other inputs than these ({', '.join(stale[:5])}"
                  f"{', ...' if len(stale) > 5 else ''}): run tools/scene_cuts/cuts.py again")
     cuts = {e["name"].lower(): e for e in doc["files"]}
+    # A partial export can have identical proof inputs. The whole PlagueRootLevel can exhaust the Vita heap on retry.
+    plague_root = cuts.get("level23")
+    if not plague_root or plague_root["cut_size"] >= plague_root["size"]:
+        sys.exit(f"{manifest} lacks the required level23 cut: run tools/scene_cuts/cuts.py --force")
     out, saved = [], 0
     for f, name in files:
         e = cuts.pop(name.lower(), None) if "/" not in name else None
@@ -1184,11 +1193,11 @@ def main(argv=None):
                                            "build)")
     ap.add_argument("--texture-pack", type=Path, default=TEXTURE_PACK,
                     help="the texture substitution pack folder build_pack.py wrote (default work/textures/pack)")
-    ap.add_argument("--full", action="store_true", help="the game's data as it is, without a texture pack")
+    ap.add_argument("--full", action="store_true", help="omit the texture pack, still applying scene cuts by default")
     ap.add_argument("--scene-cuts", type=Path, default=SCENE_CUTS,
                     help="the level files without their dead subtrees, from tools/scene_cuts/cuts.py (default "
                          "work/scene-cuts; recovered/build.py makes it)")
-    ap.add_argument("--no-scene-cuts", action="store_true", help="stage the game's whole level files")
+    ap.add_argument("--no-scene-cuts", action="store_true", help="stage whole levels for development (risk of Vita OOM)")
     ap.add_argument("--local", type=Path, help="write the data into <folder>/Rubinite_Data (under work/), not to the Vita host")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true")
@@ -1239,13 +1248,9 @@ def main(argv=None):
         print(f"{mib(banks)} of FMOD banks no clip plays left out: {mib(sum(f.stat().st_size for f, _ in files))}")
 
     if files is not None and not a.no_scene_cuts:
-        if (a.scene_cuts / "scene-cuts.json").is_file():
-            files, cut = scene_cuts(files, a.scene_cuts, game)
-            print(f"scene cuts: {cut['cut']} of {cut['objects']} objects out of {cut['files']} level files, "
-                  f"{mib(cut['saved'])} smaller: {mib(sum(f.stat().st_size for f, _ in files))}")
-        else:
-            print(f"NO SCENE CUTS in {a.scene_cuts}: staging the game's whole level files (run tools/scene_cuts/cuts.py, "
-                  "or pass --no-scene-cuts to mean it)")
+        files, cut = scene_cuts(files, a.scene_cuts, game)
+        print(f"scene cuts: {cut['cut']} of {cut['objects']} objects out of {cut['files']} level files, "
+              f"{mib(cut['saved'])} smaller: {mib(sum(f.stat().st_size for f, _ in files))}")
 
     if a.local:
         write_local(files, a.local)
