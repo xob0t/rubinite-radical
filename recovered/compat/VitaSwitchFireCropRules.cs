@@ -178,5 +178,20 @@ namespace RubCompat
             pivotY = (origPivotNormY - ev0) / (ev1 - ev0);
             return true;
         }
+
+        // Pure bitmask math for GameOverEffect single-render (matches GameOverEffect.KeepSingleRender).
+        // Strips layers already rendered by EffectCamera from Main Camera while preserving any layer
+        // bits toggled externally during Game Over.
+        public static int ComputeGameOverSingleRenderMask(int mainMask, int effectMask)
+        {
+            return mainMask & ~effectMask;
+        }
+
+        public static int ComputeGameOverRestoreMask(int currentMask, int originMask, int targetMask)
+        {
+            if (currentMask == targetMask || currentMask == originMask)
+                return originMask;
+            return originMask ^ (currentMask ^ targetMask);
+        }
     }
 }

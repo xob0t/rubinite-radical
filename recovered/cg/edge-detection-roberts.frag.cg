@@ -53,8 +53,11 @@ half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
     half3 c1 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x, -step_uv.y)).rgb;
     half3 c2 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x,  step_uv.y)).rgb;
     half3 c3 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x, -step_uv.y)).rgb;
-    half gx = sqrt(dot(c3, c3)) - sqrt(dot(c0, c0));
-    half gy = sqrt(dot(c1, c1)) - sqrt(dot(c2, c2));
+    // Equal-weight 1/sqrt(3) projection preserves exact grayscale magnitude (sqrt(3)*v == length(v,v,v))
+    // and threshold scaling while eliminating 4 per-tap sqrt() calls and halving dot products on SGX543.
+    const half3 lum_w = half3(0.57735, 0.57735, 0.57735);
+    half gx = dot(c3 - c0, lum_w);
+    half gy = dot(c1 - c2, lum_w);
     half edge = sqrt(gx * gx + gy * gy);
     half3 bg = lerp(src.rgb, (half3)_BackgroundColor.rgb, (half)_Params.y);
     half3 edge_col = (half3)_EdgeColor.rgb;

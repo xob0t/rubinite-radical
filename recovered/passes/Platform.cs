@@ -102,6 +102,7 @@ static class Platform
         sites += RewireNewtonsoftJson(module, log, errors);
         sites += RewireSaveCrypto(module, log, errors);
         sites += CoalesceDataSaverWrites(module, log, errors);
+        sites += OptimizeDataSaver(module, log, errors);
 
         if (errors.Count > 0) return sites;
 
@@ -1098,20 +1099,17 @@ static class Platform
         trySkipEnc.Parameters.Add(new ParameterDefinition(strT));
         trySkipEnc.Parameters.Add(new ParameterDefinition(strT));
 
-        var encryptRef = new MethodReference("Encrypt", strT, rubCrypto) { HasThis = false };
-        encryptRef.Parameters.Add(new ParameterDefinition(strT));
-
-        var recordEnc = new MethodReference("RecordEncryptedWrite", voidT, rubCrypto) { HasThis = false };
-        recordEnc.Parameters.Add(new ParameterDefinition(strT));
-        recordEnc.Parameters.Add(new ParameterDefinition(strT));
+        var writeEncNoSkip = new MethodReference("WriteEncryptedNoSkip", voidT, rubCrypto) { HasThis = false };
+        writeEncNoSkip.Parameters.Add(new ParameterDefinition(strT));
+        writeEncNoSkip.Parameters.Add(new ParameterDefinition(strT));
 
         var trySkipRaw = new MethodReference("TrySkipRawWrite", boolT, rubCrypto) { HasThis = false };
         trySkipRaw.Parameters.Add(new ParameterDefinition(strT));
         trySkipRaw.Parameters.Add(new ParameterDefinition(strT));
 
-        var recordRaw = new MethodReference("RecordRawWrite", voidT, rubCrypto) { HasThis = false };
-        recordRaw.Parameters.Add(new ParameterDefinition(strT));
-        recordRaw.Parameters.Add(new ParameterDefinition(strT));
+        var writeRawNoSkip = new MethodReference("WriteRawNoSkip", voidT, rubCrypto) { HasThis = false };
+        writeRawNoSkip.Parameters.Add(new ParameterDefinition(strT));
+        writeRawNoSkip.Parameters.Add(new ParameterDefinition(strT));
 
         var invalidatePath = new MethodReference("InvalidatePath", voidT, rubCrypto) { HasThis = false };
         invalidatePath.Parameters.Add(new ParameterDefinition(strT));
@@ -1119,7 +1117,8 @@ static class Platform
         var invalidateUnder = new MethodReference("InvalidateUnder", voidT, rubCrypto) { HasThis = false };
         invalidateUnder.Parameters.Add(new ParameterDefinition(strT));
 
-        // 1. WriteEncrypted(path, content): skip if identical plaintext is already on disk; record after atomic write succeeds.
+        // 1. WriteEncrypted(path, content): skip if identical plaintext is already on disk/queued;
+        // otherwise invalidate bundle cache on main thread and hand off to RubSaveCrypto (sync on PC, async on Vita).
         {
             ILProcessor il = ResetBody(writeEnc);
             Instruction doWrite = il.Create(OpCodes.Ldarg_0);
@@ -1129,40 +1128,31 @@ static class Platform
             il.Emit(OpCodes.Brfalse, doWrite);
             il.Emit(OpCodes.Ret);
             il.Append(doWrite);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, encryptRef);
-            il.Emit(OpCodes.Call, atomicWrite);
+            il.Emit(OpCodes.Call, invPath);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, recordEnc);
+            il.Emit(OpCodes.Call, writeEncNoSkip);
             il.Emit(OpCodes.Ret);
             log.Add("PLATFORM save-coalesce " + writeEnc.FullName);
         }
 
-        // 2. AtomicWriteAllText(path, content): skip identical unencrypted writes; record on clean return.
+        // 2. AtomicWriteAllText(path, content): skip identical unencrypted writes;
+        // otherwise invalidate bundle cache on main thread and hand off to RubSaveCrypto.WriteRawNoSkip.
         {
-            ExpandShortBranches(atomicWrite.Body);
-            ILProcessor il = atomicWrite.Body.GetILProcessor();
-            List<Instruction> origRets = atomicWrite.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
-            Instruction firstOrig = atomicWrite.Body.Instructions[0];
-            il.InsertBefore(firstOrig, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(firstOrig, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(firstOrig, il.Create(OpCodes.Call, trySkipRaw));
-            il.InsertBefore(firstOrig, il.Create(OpCodes.Brfalse, firstOrig));
-            il.InsertBefore(firstOrig, il.Create(OpCodes.Ret));
-            foreach (Instruction retIns in origRets)
-            {
-                // Mutate ret in-place to ldarg.0 so every branch / leave / handler end targeting it stays valid.
-                retIns.OpCode = OpCodes.Ldarg_0;
-                retIns.Operand = null;
-                Instruction ld1 = il.Create(OpCodes.Ldarg_1);
-                Instruction callRec = il.Create(OpCodes.Call, recordRaw);
-                Instruction newRet = il.Create(OpCodes.Ret);
-                il.InsertAfter(retIns, ld1);
-                il.InsertAfter(ld1, callRec);
-                il.InsertAfter(callRec, newRet);
-            }
-            log.Add("PLATFORM save-coalesce " + atomicWrite.FullName + " (" + origRets.Count + " returns)");
+            ILProcessor il = ResetBody(atomicWrite);
+            Instruction doWrite = il.Create(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, trySkipRaw);
+            il.Emit(OpCodes.Brfalse, doWrite);
+            il.Emit(OpCodes.Ret);
+            il.Append(doWrite);
+            il.Emit(OpCodes.Call, invPath);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, writeRawNoSkip);
+            il.Emit(OpCodes.Ret);
+            log.Add("PLATFORM save-coalesce " + atomicWrite.FullName);
         }
 
         // 3. InvalidateFlagsBundleCache(path) -> also invalidate write coalescer entry for path.
@@ -1186,6 +1176,203 @@ static class Platform
         }
 
         return 4;
+    }
+
+    // ---------------------------------------------------------------- 8c. Systemic save optimization & Vita async flush guards
+
+    static int OptimizeDataSaver(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition ds = module.GetType("DataSaver");
+        TypeDefinition core = module.GetType("ApplicationCore");
+        TypeDefinition gpc = module.GetType("GamePlayCore");
+        TypeDefinition gdType = module.GetType("GameData");
+        if (ds == null || core == null || gpc == null || gdType == null)
+        {
+            errors.Add("platform save-opt: DataSaver, ApplicationCore, GamePlayCore, or GameData not found");
+            return 0;
+        }
+
+        FieldDefinition cacheField = ds.Fields.FirstOrDefault(f => f.Name == "_flagsBundleCache");
+        MethodDefinition saveGameData = ds.Methods.FirstOrDefault(m => m.Name == "SaveGameData" && m.Parameters.Count == 1 && m.HasBody);
+        MethodDefinition saveFlag = ds.Methods.FirstOrDefault(m => m.Name == "SaveFlag" && m.Parameters.Count == 1 && m.HasBody);
+        MethodDefinition appAwake = core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        MethodDefinition appQuit = core.Methods.FirstOrDefault(m => m.Name == "QuitGame" && !m.HasParameters && m.HasBody);
+        MethodDefinition gpcInst = gpc.Methods.FirstOrDefault(m => m.Name == "get_Instance" && !m.HasParameters);
+        FieldDefinition gpcGameData = gpc.Fields.FirstOrDefault(f => f.Name == "gameData");
+        if (cacheField == null || saveGameData == null || saveFlag == null || appAwake == null || appQuit == null ||
+            gpcInst == null || gpcGameData == null)
+        {
+            errors.Add("platform save-opt: expected DataSaver/ApplicationCore/GamePlayCore members not found");
+            return 0;
+        }
+
+        TypeReference rubCrypto = FindOrMakeCompatType(module, "RubSaveCrypto");
+        TypeReference rubHooks = FindOrMakeCompatType(module, "RubSaveHooks");
+        TypeReference strT = module.TypeSystem.String;
+        TypeReference voidT = module.TypeSystem.Void;
+
+        var installRef = new MethodReference("Install", voidT, rubHooks) { HasThis = false };
+        var flushAllRef = new MethodReference("FlushAll", voidT, rubCrypto) { HasThis = false };
+        var flushPathRef = new MethodReference("FlushPath", voidT, rubCrypto) { HasThis = false };
+        flushPathRef.Parameters.Add(new ParameterDefinition(strT));
+        var flushUnderRef = new MethodReference("FlushUnder", voidT, rubCrypto) { HasThis = false };
+        flushUnderRef.Parameters.Add(new ParameterDefinition(strT));
+
+        var saveFlagRef = new MethodReference("SaveFlag", voidT, rubHooks) { HasThis = false };
+        saveFlagRef.Parameters.Add(new ParameterDefinition(strT));
+        saveFlagRef.Parameters.Add(new ParameterDefinition(cacheField.FieldType));
+
+        var saveGameDataFilesRef = new MethodReference("SaveGameDataFiles", voidT, rubHooks) { HasThis = false };
+        saveGameDataFilesRef.Parameters.Add(new ParameterDefinition(gdType));
+        saveGameDataFilesRef.Parameters.Add(new ParameterDefinition(cacheField.FieldType));
+
+        int sites = 0;
+
+        // 1. ApplicationCore.Awake -> RubSaveHooks.Install()
+        {
+            ExpandShortBranches(appAwake.Body);
+            ILProcessor il = appAwake.Body.GetILProcessor();
+            il.InsertBefore(appAwake.Body.Instructions[0], il.Create(OpCodes.Call, installRef));
+            log.Add("PLATFORM save-opt " + appAwake.FullName + " -> RubSaveHooks.Install");
+            sites++;
+        }
+
+        // 2. ApplicationCore.QuitGame -> RubSaveCrypto.FlushAll()
+        {
+            ExpandShortBranches(appQuit.Body);
+            ILProcessor il = appQuit.Body.GetILProcessor();
+            il.InsertBefore(appQuit.Body.Instructions[0], il.Create(OpCodes.Call, flushAllRef));
+            log.Add("PLATFORM save-opt " + appQuit.FullName + " -> RubSaveCrypto.FlushAll");
+            sites++;
+        }
+
+        // 3. DataSaver.SaveFlag(folderPath) -> RubSaveHooks.SaveFlag(folderPath, _flagsBundleCache)
+        {
+            ILProcessor il = ResetBody(saveFlag);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldsfld, cacheField);
+            il.Emit(OpCodes.Call, saveFlagRef);
+            il.Emit(OpCodes.Ret);
+            log.Add("PLATFORM save-opt " + saveFlag.FullName + " -> RubSaveHooks.SaveFlag");
+            sites++;
+        }
+
+        // 4. DataSaver.SaveGameData(caller): keep the try-prologue (savingDisplay.Display(), null-gameData
+        //    fallback, and playtime/gameStartTime update) intact and replace ONLY the file-write tail after
+        //    `stfld GamePlayCore::gameStartTime` with single-pass RubSaveHooks.SaveGameDataFiles.
+        {
+            ExceptionHandler eh = saveGameData.Body.ExceptionHandlers
+                .FirstOrDefault(h => h.HandlerType == ExceptionHandlerType.Catch);
+            if (eh == null || eh.TryStart == null || eh.TryEnd == null || eh.HandlerEnd == null)
+            {
+                errors.Add("platform save-opt: DataSaver.SaveGameData(string) missing expected try/catch handler");
+            }
+            else
+            {
+                ExpandShortBranches(saveGameData.Body);
+                ILProcessor il = saveGameData.Body.GetILProcessor();
+                Instruction afterTry = eh.TryEnd;
+                Instruction leaveTarget = eh.HandlerEnd;
+
+                // Locate the unique `stfld GamePlayCore::gameStartTime` inside [TryStart .. TryEnd).
+                var startTimeStores = new List<Instruction>();
+                for (Instruction cur = eh.TryStart; cur != null && cur != afterTry; cur = cur.Next)
+                {
+                    var fr = cur.Operand as FieldReference;
+                    if (cur.OpCode == OpCodes.Stfld && fr != null && fr.Name == "gameStartTime" &&
+                        fr.DeclaringType != null && fr.DeclaringType.FullName == "GamePlayCore")
+                        startTimeStores.Add(cur);
+                }
+                if (startTimeStores.Count != 1 || startTimeStores[0].Next == null || startTimeStores[0].Next == afterTry)
+                {
+                    errors.Add("platform save-opt: expected 1 GamePlayCore.gameStartTime store inside SaveGameData try block, found " + startTimeStores.Count);
+                }
+                else
+                {
+                    Instruction cutStart = startTimeStores[0].Next;
+                    var oldTail = new List<Instruction>();
+                    for (Instruction cur = cutStart; cur != null && cur != afterTry; cur = cur.Next)
+                        oldTail.Add(cur);
+
+                    Instruction firstNew = il.Create(OpCodes.Call, gpcInst);
+                    il.InsertBefore(afterTry, firstNew);
+                    il.InsertBefore(afterTry, il.Create(OpCodes.Ldfld, gpcGameData));
+                    il.InsertBefore(afterTry, il.Create(OpCodes.Ldsfld, cacheField));
+                    il.InsertBefore(afterTry, il.Create(OpCodes.Call, saveGameDataFilesRef));
+                    il.InsertBefore(afterTry, il.Create(OpCodes.Leave, leaveTarget));
+
+                    // Redirect any branch targeting cutStart to firstNew; fail closed if any branch targets deeper inside oldTail.
+                    var innerRemoved = new HashSet<Instruction>(oldTail.Skip(1));
+                    bool badBranch = false;
+                    foreach (Instruction ins in saveGameData.Body.Instructions)
+                    {
+                        if (oldTail.Contains(ins)) continue;
+                        var t = ins.Operand as Instruction;
+                        if (t == cutStart) ins.Operand = firstNew;
+                        else if (t != null && innerRemoved.Contains(t)) badBranch = true;
+                        var ts = ins.Operand as Instruction[];
+                        if (ts != null)
+                        {
+                            for (int k = 0; k < ts.Length; k++)
+                            {
+                                if (ts[k] == cutStart) ts[k] = firstNew;
+                                else if (innerRemoved.Contains(ts[k])) badBranch = true;
+                            }
+                        }
+                    }
+                    if (badBranch)
+                    {
+                        errors.Add("platform save-opt: unexpected branch into SaveGameData write tail");
+                    }
+                    else
+                    {
+                        foreach (Instruction rm in oldTail)
+                            il.Remove(rm);
+                        log.Add("PLATFORM save-opt " + saveGameData.FullName + " -> RubSaveHooks.SaveGameDataFiles");
+                        sites++;
+                    }
+                }
+            }
+        }
+
+        // 5. Flush async writes before any DataSaver IO read / stat / delete / direct write.
+        string[] pathFlushMethods = { "IO_ReadFile", "IO_FileExists", "IO_DeleteFile", "IO_WriteFile" };
+        foreach (string name in pathFlushMethods)
+        {
+            MethodDefinition m = ds.Methods.FirstOrDefault(x => x.Name == name && x.Parameters.Count >= 1 && x.HasBody);
+            if (m == null)
+            {
+                errors.Add("platform save-opt: DataSaver." + name + " not found");
+                continue;
+            }
+            ExpandShortBranches(m.Body);
+            ILProcessor il = m.Body.GetILProcessor();
+            Instruction first = m.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, flushPathRef));
+            log.Add("PLATFORM save-opt " + m.FullName + " -> RubSaveCrypto.FlushPath");
+            sites++;
+        }
+
+        string[] underFlushMethods = { "IO_DirExists", "IO_DeleteDir", "IO_GetDirectories" };
+        foreach (string name in underFlushMethods)
+        {
+            MethodDefinition m = ds.Methods.FirstOrDefault(x => x.Name == name && x.Parameters.Count >= 1 && x.HasBody);
+            if (m == null)
+            {
+                errors.Add("platform save-opt: DataSaver." + name + " not found");
+                continue;
+            }
+            ExpandShortBranches(m.Body);
+            ILProcessor il = m.Body.GetILProcessor();
+            Instruction first = m.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, flushUnderRef));
+            log.Add("PLATFORM save-opt " + m.FullName + " -> RubSaveCrypto.FlushUnder");
+            sites++;
+        }
+
+        return sites;
     }
 
     // ---------------------------------------------------------------- IL helpers
