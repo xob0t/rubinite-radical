@@ -99,6 +99,20 @@ static class Harness
         Assert(py < 0f, "pivot can be negative (unclamped)");
         Assert(Math.Abs((-py * (rh / ppu)) - (ry / 256f - 0.5f) * origH) < 1e-4f, "negative pivot preserves y0");
 
+        // GameOverEffect single-render culling mask math (matches Rubinite Main Camera 0x07fb6fdf & EffectCamera 0xe7fb6ddf).
+        int mainMask = 0x07fb6fdf;
+        int effectMask = unchecked((int)0xe7fb6ddf);
+        int targetMask = VitaSwitchCuts.ComputeGameOverSingleRenderMask(mainMask, effectMask);
+        Assert(targetMask == 0x200, "Main Camera should keep only Enemy layer (0x200), got 0x" + targetMask.ToString("x"));
+        Assert(VitaSwitchCuts.ComputeGameOverRestoreMask(targetMask, mainMask, targetMask) == mainMask,
+            "normal restore returns exact mainMaskOrigin");
+        Assert(VitaSwitchCuts.ComputeGameOverRestoreMask(mainMask, mainMask, targetMask) == mainMask,
+            "restore when already at origin returns mainMaskOrigin");
+        // External script toggles layer 10 (0x400) while single-render is active -> restore preserves the toggle.
+        int toggledCur = targetMask | 0x400;
+        int restored = VitaSwitchCuts.ComputeGameOverRestoreMask(toggledCur, mainMask, targetMask);
+        Assert(restored == (mainMask ^ 0x400), "external layer toggle preserved on restore");
+
         Console.WriteLine("VITA_SWITCH_CUTS_UNIT_OK");
         return 0;
     }
@@ -122,6 +136,9 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("CropFireSprites(", src)
         self.assertIn("ShouldRedrawLightMask(", src)
         self.assertIn("st.LastPos = pos;", src)
+        self.assertIn("RUBINITE_GAMEOVER_SINGLE_RENDER", src)
+        self.assertIn("GameOverApplySingleRender(", src)
+        self.assertIn("GameOverRestoreSingleRender(", src)
         csc = find_csc()
         if csc is None:
             self.skipTest("csc not found")

@@ -69,13 +69,64 @@ namespace RubCompat
         // Per-path write coalescing cache for DataSaver.WriteEncrypted and DataSaver.AtomicWriteAllText.
         // Safe because every save-file write/delete in Rubinite funnels through DataSaver (which calls
         // InvalidatePath / InvalidateUnder on IO_WriteFile, IO_DeleteFile, IO_DeleteDir and AtomicWriteAllText),
-        // no code inspects file mtimes, and every skip verifies File.Exists(path) before returning true.
+        // no code inspects file mtimes, and every skip verifies File.Exists(path) (or an active async write)
+        // before returning true.
         static readonly object s_cacheLock = new object();
         static readonly Dictionary<string, string> s_lastEncryptedPlain = new Dictionary<string, string>(StringComparer.Ordinal);
         static readonly Dictionary<string, string> s_lastRawText = new Dictionary<string, string>(StringComparer.Ordinal);
         static string s_lastLargePlain;
+        // 2-slot ciphertext reuse cache so primary + backup writes of the same save snapshot
+        // (GameData.json + Flags.json) run AES-256 + Base64 once instead of twice.
+        static string s_recentPlain0, s_recentCipher0;
+        static string s_recentPlain1, s_recentCipher1;
+        static int s_recentSlot;
+
+        // Serialized single background save worker (enabled on PS Vita via RubSaveHooks.Install; PC stays sync).
+        struct PendingWrite
+        {
+            public string RawPath;
+            public string PlainText;
+            public string RawContent;
+            public bool Encrypt;
+            public long Gen;
+        }
+
+        static readonly object s_asyncLock = new object();
+        static volatile bool s_asyncEnabled;
+        static volatile bool s_compactJson;
+        static volatile int s_pendingCount;
+        static Thread s_workerThread;
+        static readonly Queue<string> s_pendingOrder = new Queue<string>();
+        static readonly Dictionary<string, PendingWrite> s_pendingByKey = new Dictionary<string, PendingWrite>(StringComparer.Ordinal);
+        static readonly Dictionary<string, long> s_latestGenByKey = new Dictionary<string, long>(StringComparer.Ordinal);
+        static long s_nextGen;
+        static bool s_inFlight;
+        static string s_inFlightKey;
+
+        public static Action<string> OnAsyncWriteError;
+        public static Action OnDirCacheInvalidated;
+
         public static int CoalescedEncryptedWrites;
         public static int CoalescedRawWrites;
+        public static int ReusedCiphertexts;
+        public static int AsyncEnqueuedWrites;
+        public static int CoalescedQueuedWrites;
+        public static int AsyncCompletedWrites;
+        public static int AsyncFlushWaits;
+
+        public static bool AsyncWrites { get { return s_asyncEnabled; } }
+        public static bool CompactJson { get { return s_compactJson; } }
+
+        public static void SetAsyncWrites(bool enabled)
+        {
+            if (!enabled) FlushAll();
+            s_asyncEnabled = enabled;
+        }
+
+        public static void SetCompactJson(bool compact)
+        {
+            s_compactJson = compact;
+        }
 
         static RubSaveCrypto()
         {
@@ -613,19 +664,338 @@ namespace RubCompat
             return outPos;
         }
 
+        // ---------------------------------------------------------------- ciphertext reuse & serialized save writes
+
+        public static string EncryptOrReuse(string plainText)
+        {
+            if (string.IsNullOrEmpty(plainText)) return plainText;
+            lock (s_cacheLock)
+            {
+                if (s_recentCipher0 != null &&
+                    (ReferenceEquals(s_recentPlain0, plainText) || string.Equals(s_recentPlain0, plainText, StringComparison.Ordinal)))
+                {
+                    Interlocked.Increment(ref ReusedCiphertexts);
+                    return s_recentCipher0;
+                }
+                if (s_recentCipher1 != null &&
+                    (ReferenceEquals(s_recentPlain1, plainText) || string.Equals(s_recentPlain1, plainText, StringComparison.Ordinal)))
+                {
+                    Interlocked.Increment(ref ReusedCiphertexts);
+                    return s_recentCipher1;
+                }
+            }
+            string cipher = Encrypt(plainText);
+            lock (s_cacheLock)
+            {
+                if (s_recentSlot == 0)
+                {
+                    s_recentPlain0 = plainText;
+                    s_recentCipher0 = cipher;
+                    s_recentSlot = 1;
+                }
+                else
+                {
+                    s_recentPlain1 = plainText;
+                    s_recentCipher1 = cipher;
+                    s_recentSlot = 0;
+                }
+            }
+            return cipher;
+        }
+
+        public static void WriteEncrypted(string path, string plainText)
+        {
+            if (TrySkipEncryptedWrite(path, plainText)) return;
+            WriteEncryptedNoSkip(path, plainText);
+        }
+
+        public static void WriteEncryptedNoSkip(string path, string plainText)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            if (s_asyncEnabled)
+            {
+                RecordEncryptedWrite(path, plainText);
+                EnqueueAsyncWrite(path, plainText, null, true);
+                return;
+            }
+            string cipher = EncryptOrReuse(plainText);
+            AtomicWriteToDisk(path, cipher);
+            RecordEncryptedWrite(path, plainText);
+        }
+
+        public static void WriteRaw(string path, string content)
+        {
+            if (TrySkipRawWrite(path, content)) return;
+            WriteRawNoSkip(path, content);
+        }
+
+        public static void WriteRawNoSkip(string path, string content)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            if (s_asyncEnabled)
+            {
+                RecordRawWrite(path, content);
+                EnqueueAsyncWrite(path, null, content, false);
+                return;
+            }
+            AtomicWriteToDisk(path, content);
+            RecordRawWrite(path, content);
+        }
+
+        public static void AtomicWriteToDisk(string path, string content)
+        {
+            string dir = System.IO.Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, content);
+            if (!File.Exists(path))
+            {
+                File.Move(tmp, path);
+                return;
+            }
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Replace(tmp, path, null, true);
+                    return;
+                }
+                catch
+                {
+                    if (attempt < 5)
+                    {
+                        Thread.Sleep(40);
+                    }
+                    else
+                    {
+                        File.Delete(path);
+                        File.Move(tmp, path);
+                        return;
+                    }
+                }
+            }
+        }
+
+        static void EnqueueAsyncWrite(string path, string plainText, string rawContent, bool encrypt)
+        {
+            string key = NormalizePathKey(path);
+            lock (s_asyncLock)
+            {
+                long gen = ++s_nextGen;
+                var item = new PendingWrite
+                {
+                    RawPath = path,
+                    PlainText = plainText,
+                    RawContent = rawContent,
+                    Encrypt = encrypt,
+                    Gen = gen,
+                };
+                s_latestGenByKey[key] = gen;
+                if (s_pendingByKey.ContainsKey(key))
+                {
+                    s_pendingByKey[key] = item;
+                    Interlocked.Increment(ref CoalescedQueuedWrites);
+                }
+                else
+                {
+                    s_pendingByKey[key] = item;
+                    s_pendingOrder.Enqueue(key);
+                }
+                s_pendingCount = s_pendingOrder.Count + (s_inFlight ? 1 : 0);
+                Interlocked.Increment(ref AsyncEnqueuedWrites);
+                if (s_workerThread == null)
+                {
+                    s_workerThread = new Thread(SaveWorkerLoop);
+                    s_workerThread.IsBackground = true;
+                    s_workerThread.Name = "RubSaveWorker";
+                    s_workerThread.Start();
+                }
+                Monitor.PulseAll(s_asyncLock);
+            }
+        }
+
+        static void SaveWorkerLoop()
+        {
+            while (true)
+            {
+                string key;
+                PendingWrite item;
+                lock (s_asyncLock)
+                {
+                    while (s_pendingOrder.Count == 0)
+                        Monitor.Wait(s_asyncLock);
+                    key = s_pendingOrder.Dequeue();
+                    item = s_pendingByKey[key];
+                    s_pendingByKey.Remove(key);
+                    s_inFlight = true;
+                    s_inFlightKey = key;
+                    s_pendingCount = s_pendingOrder.Count + 1;
+                }
+
+                bool failed = false;
+                string errMsg = null;
+                try
+                {
+                    string payload = item.Encrypt ? EncryptOrReuse(item.PlainText) : item.RawContent;
+                    AtomicWriteToDisk(item.RawPath, payload);
+                    Interlocked.Increment(ref AsyncCompletedWrites);
+                }
+                catch (Exception ex)
+                {
+                    failed = true;
+                    errMsg = "[RubSaveCrypto] async save failed for " + item.RawPath + ": " + ex;
+                }
+
+                bool invalidate = false;
+                lock (s_asyncLock)
+                {
+                    if (failed)
+                    {
+                        long latest;
+                        if (!s_latestGenByKey.TryGetValue(key, out latest) || latest == item.Gen)
+                            invalidate = true;
+                    }
+                    s_inFlight = false;
+                    s_inFlightKey = null;
+                    s_pendingCount = s_pendingOrder.Count;
+                    Monitor.PulseAll(s_asyncLock);
+                }
+
+                if (invalidate)
+                    InvalidatePath(item.RawPath);
+                if (errMsg != null)
+                {
+                    Action<string> cb = OnAsyncWriteError;
+                    if (cb != null)
+                    {
+                        try { cb(errMsg); }
+                        catch { }
+                    }
+                }
+            }
+        }
+
+        static bool IsPendingOrInFlightKey(string key)
+        {
+            if (s_pendingCount == 0) return false;
+            lock (s_asyncLock)
+            {
+                return s_pendingByKey.ContainsKey(key) ||
+                       (s_inFlight && string.Equals(s_inFlightKey, key, StringComparison.Ordinal));
+            }
+        }
+
+        static bool HasPendingOrInFlightUnderKey(string normPrefix)
+        {
+            if (s_inFlight && PathIsUnder(s_inFlightKey, normPrefix)) return true;
+            foreach (string k in s_pendingByKey.Keys)
+            {
+                if (PathIsUnder(k, normPrefix)) return true;
+            }
+            return false;
+        }
+
+        public static void FlushPath(string path)
+        {
+            if (s_pendingCount == 0 || string.IsNullOrEmpty(path)) return;
+            string key = NormalizePathKey(path);
+            bool waited = false;
+            lock (s_asyncLock)
+            {
+                while (s_pendingByKey.ContainsKey(key) ||
+                       (s_inFlight && string.Equals(s_inFlightKey, key, StringComparison.Ordinal)))
+                {
+                    waited = true;
+                    Monitor.Wait(s_asyncLock);
+                }
+            }
+            if (waited) Interlocked.Increment(ref AsyncFlushWaits);
+        }
+
+        public static void FlushUnder(string prefix)
+        {
+            if (s_pendingCount == 0 || string.IsNullOrEmpty(prefix)) return;
+            string norm = NormalizePathKey(prefix);
+            bool waited = false;
+            lock (s_asyncLock)
+            {
+                while (HasPendingOrInFlightUnderKey(norm))
+                {
+                    waited = true;
+                    Monitor.Wait(s_asyncLock);
+                }
+            }
+            if (waited) Interlocked.Increment(ref AsyncFlushWaits);
+        }
+
+        public static void FlushAll()
+        {
+            if (s_pendingCount == 0) return;
+            bool waited = false;
+            lock (s_asyncLock)
+            {
+                while (s_pendingOrder.Count > 0 || s_inFlight)
+                {
+                    waited = true;
+                    Monitor.Wait(s_asyncLock);
+                }
+            }
+            if (waited) Interlocked.Increment(ref AsyncFlushWaits);
+        }
+
+        static string NormalizePathKey(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            string s = path.IndexOf('\\') >= 0 ? path.Replace('\\', '/') : path;
+            if (s.IndexOf("//", StringComparison.Ordinal) >= 0)
+            {
+                var sb = new StringBuilder(s.Length);
+                bool prevSlash = false;
+                for (int i = 0; i < s.Length; i++)
+                {
+                    char c = s[i];
+                    if (c == '/')
+                    {
+                        if (!prevSlash) sb.Append(c);
+                        prevSlash = true;
+                    }
+                    else
+                    {
+                        sb.Append(c);
+                        prevSlash = false;
+                    }
+                }
+                s = sb.ToString();
+            }
+            int end = s.Length;
+            while (end > 1 && s[end - 1] == '/') end--;
+            return end == s.Length ? s : s.Substring(0, end);
+        }
+
+        static bool PathIsUnder(string key, string normPrefix)
+        {
+            if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(normPrefix)) return false;
+            if (string.Equals(key, normPrefix, StringComparison.Ordinal)) return true;
+            return key.Length > normPrefix.Length &&
+                   key[normPrefix.Length] == '/' &&
+                   key.StartsWith(normPrefix, StringComparison.Ordinal);
+        }
+
         // ---------------------------------------------------------------- per-path write coalescing
 
         public static bool TrySkipEncryptedWrite(string path, string plainText)
         {
             if (string.IsNullOrEmpty(path)) return false;
+            string key = NormalizePathKey(path);
             bool match;
             lock (s_cacheLock)
             {
                 string prev;
-                match = s_lastEncryptedPlain.TryGetValue(path, out prev) && string.Equals(prev, plainText, StringComparison.Ordinal);
+                match = s_lastEncryptedPlain.TryGetValue(key, out prev) && string.Equals(prev, plainText, StringComparison.Ordinal);
             }
             if (!match) return false;
-            if (!File.Exists(path))
+            if (!IsPendingOrInFlightKey(key) && !File.Exists(path))
             {
                 InvalidatePath(path);
                 return false;
@@ -637,6 +1007,7 @@ namespace RubCompat
         public static void RecordEncryptedWrite(string path, string plainText)
         {
             if (string.IsNullOrEmpty(path)) return;
+            string key = NormalizePathKey(path);
             lock (s_cacheLock)
             {
                 string stored = plainText;
@@ -648,8 +1019,8 @@ namespace RubCompat
                     else if (plainText.Length >= 1024)
                         s_lastLargePlain = plainText;
                 }
-                s_lastEncryptedPlain[path] = stored;
-                s_lastRawText.Remove(path);
+                s_lastEncryptedPlain[key] = stored;
+                s_lastRawText.Remove(key);
             }
         }
 
@@ -657,14 +1028,15 @@ namespace RubCompat
         {
             if (string.IsNullOrEmpty(path)) return false;
             if (content != null && content.StartsWith(Header, StringComparison.Ordinal)) return false;
+            string key = NormalizePathKey(path);
             bool match;
             lock (s_cacheLock)
             {
                 string prev;
-                match = s_lastRawText.TryGetValue(path, out prev) && string.Equals(prev, content, StringComparison.Ordinal);
+                match = s_lastRawText.TryGetValue(key, out prev) && string.Equals(prev, content, StringComparison.Ordinal);
             }
             if (!match) return false;
-            if (!File.Exists(path))
+            if (!IsPendingOrInFlightKey(key) && !File.Exists(path))
             {
                 InvalidatePath(path);
                 return false;
@@ -677,59 +1049,77 @@ namespace RubCompat
         {
             if (string.IsNullOrEmpty(path)) return;
             if (content != null && content.StartsWith(Header, StringComparison.Ordinal)) return;
+            string key = NormalizePathKey(path);
             lock (s_cacheLock)
             {
-                s_lastRawText[path] = content;
-                s_lastEncryptedPlain.Remove(path);
+                s_lastRawText[key] = content;
+                s_lastEncryptedPlain.Remove(key);
             }
         }
 
         public static void InvalidatePath(string path)
         {
             if (string.IsNullOrEmpty(path)) return;
+            string key = NormalizePathKey(path);
             lock (s_cacheLock)
             {
                 string removed;
-                if (s_lastEncryptedPlain.TryGetValue(path, out removed))
+                if (s_lastEncryptedPlain.TryGetValue(key, out removed))
                 {
-                    s_lastEncryptedPlain.Remove(path);
+                    s_lastEncryptedPlain.Remove(key);
                     if (ReferenceEquals(removed, s_lastLargePlain))
                         s_lastLargePlain = null;
                 }
-                s_lastRawText.Remove(path);
+                s_lastRawText.Remove(key);
             }
         }
 
         public static void InvalidateUnder(string prefix)
         {
             if (string.IsNullOrEmpty(prefix)) return;
+            string norm = NormalizePathKey(prefix);
             lock (s_cacheLock)
             {
-                RemoveKeysWithPrefix(s_lastEncryptedPlain, prefix);
-                RemoveKeysWithPrefix(s_lastRawText, prefix);
+                RemoveKeysUnder(s_lastEncryptedPlain, norm);
+                RemoveKeysUnder(s_lastRawText, norm);
                 s_lastLargePlain = null;
             }
+            Action cb = OnDirCacheInvalidated;
+            if (cb != null) cb();
         }
 
         public static void ResetWriteCache()
         {
+            FlushAll();
             lock (s_cacheLock)
             {
                 s_lastEncryptedPlain.Clear();
                 s_lastRawText.Clear();
                 s_lastLargePlain = null;
+                s_recentPlain0 = null;
+                s_recentCipher0 = null;
+                s_recentPlain1 = null;
+                s_recentCipher1 = null;
+                s_recentSlot = 0;
                 CoalescedEncryptedWrites = 0;
                 CoalescedRawWrites = 0;
+                ReusedCiphertexts = 0;
+                AsyncEnqueuedWrites = 0;
+                CoalescedQueuedWrites = 0;
+                AsyncCompletedWrites = 0;
+                AsyncFlushWaits = 0;
             }
+            Action cb = OnDirCacheInvalidated;
+            if (cb != null) cb();
         }
 
-        static void RemoveKeysWithPrefix(Dictionary<string, string> dict, string prefix)
+        static void RemoveKeysUnder(Dictionary<string, string> dict, string normPrefix)
         {
             if (dict.Count == 0) return;
             List<string> toRemove = null;
             foreach (string k in dict.Keys)
             {
-                if (k.StartsWith(prefix, StringComparison.Ordinal))
+                if (PathIsUnder(k, normPrefix))
                 {
                     if (toRemove == null) toRemove = new List<string>();
                     toRemove.Add(k);

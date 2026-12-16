@@ -5755,6 +5755,21 @@ GameStartup	obj	sharedassets0.assets	44	L	213	504	UI_SavingIcon_14
 GameStartup	obj	sharedassets0.assets	43	L	213	504	UI_SavingIcon_15
 GameStartup	obj	sharedassets0.assets	46	L	213	504	UI_SavingIcon_16
 GameStartup	obj	sharedassets0.assets	33	L	213	504	UI_SavingIcon_17
+GameStartup	tex	resources.assets	571	L	28	99196	Ruby_Death
+GameStartup	tex	resources.assets	208	L	28	160	Ruby_Death_EmissionAlpha
+GameStartup	tex	resources.assets	280	L	28	168	BlackBlockAround_MissionFailed
+GameStartup	tex	resources.assets	467	L	28	144	512Light
+GameStartup	tex	resources.assets	502	L	28	144	UI_Skill
+GameStartup	obj	resources.assets	1190	L	74	3808	GameOverMask
+GameStartup	obj	resources.assets	1233	L	74	3988	Girl_Dead
+GameStartup	obj	resources.assets	1431	L	74	2392	DustTips
+GameStartup	obj	resources.assets	1432	L	74	2988	MissionFailed_Select_On
+GameStartup	obj	resources.assets	1486	S	84	100	AimingMask_MissionFailed
+GameStartup	obj	resources.assets	54089	S	114	68	AimingPostEffect_Red
+GameStartup	obj	resources.assets	54997	S	114	172	EdgeDetectionRoberts
+GameStartup	obj	globalgamemanagers.assets	6	L	48	8716	Hidden/Pug-PostProcessing/EdgeDetectionRoberts
+GameStartup	var	globalgamemanagers.assets	6	L	48	0	vs
+GameStartup	var	globalgamemanagers.assets	6	L	48	0	ps
 Garden	bank	Memory.bank	0	L	0	184	
 Garden	bank	Campfire.bank	0	L	0	49	
 Garden	tex	sharedassets31.assets	29	L	28	176	Memory2_Belfry_Plot2_AlcinaHandUp

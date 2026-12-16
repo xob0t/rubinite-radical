@@ -25,6 +25,8 @@
 //                                         to the tight conservative UV rect where flame alpha can be non-zero, preserving
 //                                         exact world positions and UVs while cutting empty transparent quad overdraw
 //                                         (Vita default 1, PC default 0)
+//   RUBINITE_GAMEOVER_SINGLE_RENDER = 1|0 Restore Switch GameOverEffect single-render culling mask override so Main Camera
+//                                         skips layers already drawn by EffectCamera during Game Over (Vita default 1, PC default 0)
 //   RUBINITE_SWITCH_AB       = <mode>:<secs> Optional in-session A-B-B-A toggler (all, lightmask, focus, idlesleep, halfrate, maskcam)
 //   RUBINITE_SWITCH_WARP     = <SceneName>   Optional clean scene warp via ApplicationCore.LoadLevel after TitleMenu
 
@@ -54,6 +56,7 @@ namespace RubCompat
         static bool s_FireBaked;
         static bool s_FireCrop;
         static bool s_RingTolerance;
+        static bool s_GameOverSingleRender;
         static Shader s_BakedFireShader;
         static Texture s_BakedFireNoise;
         static bool s_BakedFireTried;
@@ -229,6 +232,7 @@ namespace RubCompat
             s_FireBaked = ParseBool(GetEnv("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED"), s_IsVita);
             s_FireCrop = ParseBool(GetEnv("RUBINITE_FIRE_CROP", "RADICAL_GAME_FIRE_CROP"), s_IsVita);
             s_RingTolerance = ParseBool(GetEnv("RUBINITE_RING_TOLERANCE", "RADICAL_GAME_RING_TOLERANCE"), s_IsVita);
+            s_GameOverSingleRender = ParseBool(GetEnv("RUBINITE_GAMEOVER_SINGLE_RENDER", "RADICAL_GAME_GAMEOVER_SINGLE_RENDER"), s_IsVita);
 
             string ab = GetEnv("RUBINITE_SWITCH_AB", "RADICAL_GAME_SWITCH_AB");
             if (!string.IsNullOrEmpty(ab))
@@ -272,6 +276,7 @@ namespace RubCompat
                 " fire_baked=" + (s_FireBaked ? "1" : "0") +
                 " fire_crop=" + (s_FireCrop ? "1" : "0") +
                 " ring_tolerance=" + (s_RingTolerance ? "1" : "0") +
+                " gameover_single_render=" + (s_GameOverSingleRender ? "1" : "0") +
                 (string.IsNullOrEmpty(s_AbMode) ? "" : " ab=" + s_AbMode + ":" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
         }
 
@@ -699,6 +704,60 @@ namespace RubCompat
 
             if (s_CroppedQuadCount++ < 4)
                 Debug.Log("RubCompat.VitaSwitchCuts: cropped quad " + croppedQuad.name + " on " + self.gameObject.name);
+        }
+
+        // Restores Switch's GameOverEffect.ApplySingleRender() so Main Camera skips layers already rendered
+        // by EffectCamera during the Game Over sequence (avoiding drawing the entire boss arena twice per frame).
+        // Matches GameOverEffect.KeepSingleRender's overriddenMainCamera / mainMaskOrigin / mainMaskTarget contract.
+        public static void GameOverApplySingleRender(
+            Camera effectCamera,
+            ref Camera overriddenMainCamera,
+            ref int mainMaskOrigin,
+            ref int mainMaskTarget)
+        {
+            EnsureInit();
+            if (!s_GameOverSingleRender) return;
+            if (effectCamera == null) return;
+            Camera main = Camera.main;
+            if (main == null || main == effectCamera) return;
+            if (overriddenMainCamera != null)
+            {
+                if (overriddenMainCamera == main)
+                {
+                    int cur = main.cullingMask;
+                    if (cur != mainMaskTarget && cur != mainMaskOrigin)
+                        mainMaskOrigin ^= (cur ^ mainMaskTarget);
+                    int updatedTarget = ComputeGameOverSingleRenderMask(mainMaskOrigin, effectCamera.cullingMask);
+                    mainMaskTarget = updatedTarget;
+                    if (main.cullingMask != updatedTarget)
+                        main.cullingMask = updatedTarget;
+                    return;
+                }
+                GameOverRestoreSingleRender(ref overriddenMainCamera, ref mainMaskOrigin, ref mainMaskTarget);
+            }
+            int origin = main.cullingMask;
+            int target = ComputeGameOverSingleRenderMask(origin, effectCamera.cullingMask);
+            if (target == origin) return;
+            overriddenMainCamera = main;
+            mainMaskOrigin = origin;
+            mainMaskTarget = target;
+            main.cullingMask = target;
+        }
+
+        // Restores Main Camera's original culling mask (preserving any external layer toggles).
+        public static void GameOverRestoreSingleRender(
+            ref Camera overriddenMainCamera,
+            ref int mainMaskOrigin,
+            ref int mainMaskTarget)
+        {
+            Camera main = overriddenMainCamera;
+            int origin = mainMaskOrigin;
+            int target = mainMaskTarget;
+            overriddenMainCamera = null;
+            mainMaskOrigin = 0;
+            mainMaskTarget = 0;
+            if (main != null)
+                main.cullingMask = ComputeGameOverRestoreMask(main.cullingMask, origin, target);
         }
 
         sealed class AbRunner : MonoBehaviour

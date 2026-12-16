@@ -123,6 +123,26 @@ namespace RubCompat
     {
         Material m_Material;
 
+        public EdgeDetectionRobertsEffect()
+        {
+            Prewarm();
+        }
+
+        internal void Prewarm()
+        {
+            if (m_Material != null) return;
+            try
+            {
+                Shader shader = Shader.Find("Hidden/Pug-PostProcessing/EdgeDetectionRoberts");
+                if (shader != null)
+                    m_Material = new Material(shader);
+            }
+            catch
+            {
+                // Keep lazy creation in Render() as fallback if called before shaders are ready.
+            }
+        }
+
         public override Type SettingsType { get { return typeof(EdgeDetectionRoberts); } }
 
         public override PostProcessEffectSettings CreateSettings() { return ScriptableObject.CreateInstance<EdgeDetectionRoberts>(); }

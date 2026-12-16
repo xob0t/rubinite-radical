@@ -15,6 +15,7 @@
 //   7. PlagueRootCausticDisable.Start:            call Rescan() + SetVisible(false) when DisableCaustics(hideOnSwitch)
 //   8. SwitchParticleCroppedQuad.Awake (added):   call CroppedQuad(this, this.croppedQuad)
 //   9. EllipsePolygonCollider.EffectiveTolerance: prepend `if (RingTolerance()) return rebuildTolerance;` (the Switch build's)
+//  10. GameOverEffect.ApplySingleRender / RestoreSingleRender: restore Switch single-render main-camera culling mask override
 
 using System;
 using System.Collections.Generic;
@@ -54,6 +55,7 @@ static class VitaSwitchCuts
         sites += PatchPlagueRootCaustics(module, compatTypeRef, log, errors);
         sites += PatchParticleCroppedQuad(module, compatTypeRef, log, errors);
         sites += PatchRingTolerance(module, compatTypeRef, log, errors);
+        sites += PatchGameOverSingleRender(module, compatTypeRef, log, errors);
         return sites;
     }
 
@@ -538,5 +540,60 @@ static class VitaSwitchCuts
         il.InsertBefore(first, il.Create(OpCodes.Ret));
         log.Add("VITASWITCH: EllipsePolygonCollider.EffectiveTolerance -> RingTolerance()");
         return 1;
+    }
+
+    // Restores GameOverEffect.ApplySingleRender and RestoreSingleRender (compiled out by #if UNITY_SWITCH on PC).
+    // GameOverEffect.KeepSingleRender, EnableMask, DisableMask, Reset and OnDestroy are already intact in Assembly-CSharp.
+    static int PatchGameOverSingleRender(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
+    {
+        TypeDefinition t = module.GetType("GameOverEffect");
+        if (t == null) { errors.Add("VitaSwitchCuts: GameOverEffect not found"); return 0; }
+        MethodDefinition apply = t.Methods.FirstOrDefault(m => m.Name == "ApplySingleRender" && !m.HasParameters && m.HasBody);
+        MethodDefinition restore = t.Methods.FirstOrDefault(m => m.Name == "RestoreSingleRender" && !m.HasParameters && m.HasBody);
+        FieldDefinition cam = t.Fields.FirstOrDefault(f => f.Name == "camera");
+        FieldDefinition overridden = t.Fields.FirstOrDefault(f => f.Name == "overriddenMainCamera");
+        FieldDefinition origin = t.Fields.FirstOrDefault(f => f.Name == "mainMaskOrigin");
+        FieldDefinition target = t.Fields.FirstOrDefault(f => f.Name == "mainMaskTarget");
+        if (apply == null || restore == null || cam == null || overridden == null || origin == null || target == null)
+        {
+            errors.Add("VitaSwitchCuts: GameOverEffect missing ApplySingleRender/RestoreSingleRender or camera/mask fields");
+            return 0;
+        }
+        int patched = 0;
+        if (!HasCallTo(apply, CompatType, "GameOverApplySingleRender"))
+        {
+            MethodReference applyCall = MakeCompatCall(
+                module, compatTypeRef, "GameOverApplySingleRender", module.TypeSystem.Void,
+                cam.FieldType,
+                new ByReferenceType(overridden.FieldType),
+                new ByReferenceType(module.TypeSystem.Int32),
+                new ByReferenceType(module.TypeSystem.Int32));
+            ReplaceBody(apply,
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, cam),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, overridden),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, origin),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, target),
+                Instruction.Create(OpCodes.Call, applyCall),
+                Instruction.Create(OpCodes.Ret));
+            log.Add("VITASWITCH: GameOverEffect.ApplySingleRender restored");
+            patched++;
+        }
+        if (!HasCallTo(restore, CompatType, "GameOverRestoreSingleRender"))
+        {
+            MethodReference restoreCall = MakeCompatCall(
+                module, compatTypeRef, "GameOverRestoreSingleRender", module.TypeSystem.Void,
+                new ByReferenceType(overridden.FieldType),
+                new ByReferenceType(module.TypeSystem.Int32),
+                new ByReferenceType(module.TypeSystem.Int32));
+            ReplaceBody(restore,
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, overridden),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, origin),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, target),
+                Instruction.Create(OpCodes.Call, restoreCall),
+                Instruction.Create(OpCodes.Ret));
+            log.Add("VITASWITCH: GameOverEffect.RestoreSingleRender restored");
+            patched++;
+        }
+        return patched;
     }
 }

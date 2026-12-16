@@ -112,6 +112,7 @@ class VitaPostFxTest(unittest.TestCase):
             self.assertIn(f'"{eff}"', postfx, f"{eff} missing from PostFx.cs Vita whitelist")
         self.assertNotIn("PostFxEffects.edgeEnabled = false", postfx)
         self.assertIn("PostFxEffects.Register(new EdgeDetectionRobertsEffect());", postfx)
+        self.assertIn("Prewarm();", postfx)
         self.assertIn("PostFxX.RegisterVita();", postfx)
         self.assertIn("CanDrawDirectToBackbuffer", postfx)
         self.assertIn("ViewportScale(dst)", postfx)

@@ -62,6 +62,8 @@ static class PassTestDriver
             if (guards != 6) throw new Exception("Expected 6 PPv2 driver guards, got " + guards);
             int coalesced = log.Count(l => l.StartsWith("PLATFORM save-coalesce "));
             if (coalesced != 4) throw new Exception("Expected 4 DataSaver save-coalesce sites, got " + coalesced);
+            int saveOpt = log.Count(l => l.StartsWith("PLATFORM save-opt "));
+            if (saveOpt != 11) throw new Exception("Expected 11 DataSaver save-opt sites, got " + saveOpt);
         }
         foreach (string e in errors) Console.WriteLine("  ERROR: " + e);
         if (errors.Count > 0) throw new Exception(name + " failed with " + errors.Count + " errors");
@@ -95,7 +97,7 @@ static class PassTestDriver
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 4) throw new Exception("Expected 4 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
-            if (vsSites != 10) throw new Exception("Expected 10 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
+            if (vsSites != 12) throw new Exception("Expected 12 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
             if (scSites < 14) throw new Exception("Expected >= 14 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
@@ -201,6 +203,31 @@ static class PassTestDriver
                 throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
             if (RunPass("VitaSwitchCuts(Assembly-CSharp, again)", check, VitaSwitchCuts.Run) != 0)
                 throw new Exception("VitaSwitchCuts on Assembly-CSharp must be idempotent");
+            {
+                TypeDefinition goe = check.GetType("GameOverEffect");
+                MethodDefinition goeApply = goe.Methods.Single(m => m.Name == "ApplySingleRender" && !m.HasParameters);
+                MethodDefinition goeRestore = goe.Methods.Single(m => m.Name == "RestoreSingleRender" && !m.HasParameters);
+                if (!goeApply.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "GameOverApplySingleRender"))
+                    throw new Exception("GameOverEffect.ApplySingleRender missing VitaSwitchCuts.GameOverApplySingleRender call");
+                if (!goeRestore.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "GameOverRestoreSingleRender"))
+                    throw new Exception("GameOverEffect.RestoreSingleRender missing VitaSwitchCuts.GameOverRestoreSingleRender call");
+                TypeDefinition ds = check.GetType("DataSaver");
+                MethodDefinition dsSaveGame = ds.Methods.Single(m => m.Name == "SaveGameData" && m.Parameters.Count == 1);
+                if (!dsSaveGame.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "SaveGameDataFiles"))
+                    throw new Exception("DataSaver.SaveGameData(string) missing RubSaveHooks.SaveGameDataFiles call");
+                MethodDefinition dsSaveFlag = ds.Methods.Single(m => m.Name == "SaveFlag" && m.Parameters.Count == 1);
+                if (!dsSaveFlag.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "SaveFlag"))
+                    throw new Exception("DataSaver.SaveFlag(string) missing RubSaveHooks.SaveFlag call");
+                MethodDefinition dsRead = ds.Methods.Single(m => m.Name == "IO_ReadFile" && m.Parameters.Count == 1);
+                if (!dsRead.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FlushPath"))
+                    throw new Exception("DataSaver.IO_ReadFile missing RubSaveCrypto.FlushPath call");
+                MethodDefinition dsDirExists = ds.Methods.Single(m => m.Name == "IO_DirExists" && m.Parameters.Count == 1);
+                if (!dsDirExists.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FlushUnder"))
+                    throw new Exception("DataSaver.IO_DirExists missing RubSaveCrypto.FlushUnder call");
+                MethodDefinition appQuit = check.GetType("ApplicationCore").Methods.Single(m => m.Name == "QuitGame" && !m.HasParameters);
+                if (!appQuit.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FlushAll"))
+                    throw new Exception("ApplicationCore.QuitGame missing RubSaveCrypto.FlushAll call");
+            }
             if (RunPass("VitaScriptCuts(Assembly-CSharp, again)", check, VitaScriptCuts.Run) != 0)
                 throw new Exception("VitaScriptCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaRenderCuts(Assembly-CSharp, again)", check, VitaRenderCuts.Run) != 0)

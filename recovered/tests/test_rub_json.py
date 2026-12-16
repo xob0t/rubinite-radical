@@ -504,6 +504,87 @@ static class Harness
             RubSaveCrypto.ResetWriteCache();
         }
 
+        // 14. Ciphertext reuse (primary + backup 2-slot cache) & compact JSON round-trip
+        {
+            RubSaveCrypto.ResetWriteCache();
+            string gdCompact = RubJson.SerializeGameData(new GameData(1) { playtime = 777 }, false);
+            Assert(!gdCompact.Contains("\n"), "compact GameData must have no newlines");
+            GameData gdRt = RubJson.DeserializeGameData(gdCompact);
+            Assert(gdRt.saveNumber == 1 && gdRt.playtime == 777, "compact GameData round-trip");
+
+            string cGd1 = RubSaveCrypto.EncryptOrReuse(gdCompact);
+            string cFlags1 = RubSaveCrypto.EncryptOrReuse(fbJson);
+            Assert(RubSaveCrypto.ReusedCiphertexts == 0, "first two distinct plaintexts must not reuse");
+            string cGd2 = RubSaveCrypto.EncryptOrReuse(gdCompact);
+            string cFlags2 = RubSaveCrypto.EncryptOrReuse(fbJson);
+            Assert(cGd2 == cGd1, "backup GameData must reuse primary ciphertext");
+            Assert(cFlags2 == cFlags1, "backup Flags must reuse primary ciphertext");
+            Assert(RubSaveCrypto.ReusedCiphertexts == 2, "expected 2 reused ciphertexts, got " + RubSaveCrypto.ReusedCiphertexts);
+            Assert(RubSaveCrypto.Decrypt(cGd2) == gdCompact, "reused GameData ciphertext decrypt");
+            Assert(RubSaveCrypto.Decrypt(cFlags2) == fbJson, "reused Flags ciphertext decrypt");
+        }
+
+        // 15. Serialized async background save worker, coalescing, and FlushPath/FlushUnder/FlushAll
+        {
+            RubSaveCrypto.ResetWriteCache();
+            RubSaveCrypto.SetAsyncWrites(true);
+            try
+            {
+                string asyncDir = outDir + "/async_save1";
+                string asyncBackup = outDir + "/async_save1_backup";
+                string asyncSibling = outDir + "/async_save10";
+                string fGd = asyncDir + "/GameData.json";
+                string fFlags = asyncDir + "/Flags.json";
+                string fBakGd = asyncBackup + "/GameData.json";
+                string fBakFlags = asyncBackup + "/Flags.json";
+                string fRaw = asyncDir + "/SettingData.json";
+                string fSib = asyncSibling + "/GameData.json";
+
+                // Enqueue primary + backup pair plus rapid overwrites to the same path.
+                string p1 = "{\"saveNumber\":1,\"playtime\":10}";
+                string p2 = "{\"saveNumber\":1,\"playtime\":20}";
+                string p3 = "{\"saveNumber\":1,\"playtime\":30}";
+                RubSaveCrypto.WriteEncrypted(fGd, p1);
+                RubSaveCrypto.WriteEncrypted(fGd, p2);
+                RubSaveCrypto.WriteEncrypted(fGd, p3);
+                // Identical write while queued/in-flight must coalesce cleanly.
+                Assert(RubSaveCrypto.TrySkipEncryptedWrite(fGd, p3), "identical encrypted write while queued/in-flight must skip");
+
+                RubSaveCrypto.WriteEncrypted(fFlags, fbJson);
+                RubSaveCrypto.WriteEncrypted(fBakGd, p3);
+                RubSaveCrypto.WriteEncrypted(fBakFlags, fbJson);
+                RubSaveCrypto.WriteRaw(fRaw, "{\"lastSaveNumber\":1}");
+                RubSaveCrypto.WriteEncrypted(fSib, p1);
+
+                // Path-targeted flush ensures immediate read consistency.
+                RubSaveCrypto.FlushPath(fGd);
+                Assert(System.IO.File.Exists(fGd), "FlushPath must materialize GameData.json");
+                Assert(RubSaveCrypto.Decrypt(System.IO.File.ReadAllText(fGd)) == p3, "latest overwritten GameData must win");
+
+                // Directory-prefix flush must materialize all files under async_save1 (with trailing slash & backslash).
+                RubSaveCrypto.FlushUnder(asyncDir.Replace('/', '\\') + "\\");
+                Assert(RubSaveCrypto.Decrypt(System.IO.File.ReadAllText(fFlags)) == fbJson, "FlushUnder must materialize Flags.json");
+                Assert(System.IO.File.ReadAllText(fRaw) == "{\"lastSaveNumber\":1}", "FlushUnder must materialize SettingData.json");
+
+                // FlushAll drains backup + sibling too.
+                RubSaveCrypto.FlushAll();
+                Assert(RubSaveCrypto.Decrypt(System.IO.File.ReadAllText(fBakGd)) == p3, "backup GameData written");
+                Assert(RubSaveCrypto.Decrypt(System.IO.File.ReadAllText(fBakFlags)) == fbJson, "backup Flags written");
+                Assert(RubSaveCrypto.Decrypt(System.IO.File.ReadAllText(fSib)) == p1, "sibling GameData written");
+                Assert(RubSaveCrypto.ReusedCiphertexts >= 2, "async backup writes must reuse ciphertexts");
+
+                // InvalidateUnder(async_save1) must NOT invalidate async_save10!
+                RubSaveCrypto.InvalidateUnder(asyncDir);
+                Assert(!RubSaveCrypto.TrySkipEncryptedWrite(fGd, p3), "InvalidateUnder must clear async_save1");
+                Assert(RubSaveCrypto.TrySkipEncryptedWrite(fSib, p1), "InvalidateUnder(async_save1) must NOT clear async_save10");
+            }
+            finally
+            {
+                RubSaveCrypto.SetAsyncWrites(false);
+                RubSaveCrypto.ResetWriteCache();
+            }
+        }
+
         Console.WriteLine("ALL_OK");
         return 0;
     }
