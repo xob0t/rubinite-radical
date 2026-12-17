@@ -7,8 +7,9 @@ Radical's shared `tools/web-builder/` (`export_base.py`, `livearea.py`, `zip_str
 `base_crypto.py`/`base_crypto.js`). The base's game-derived files are served encrypted, with a key only the player's
 own copy of the game gives ("Encrypted base" below).
 
-Status: an MVP. The browser path builds and checks everything below except the tutorial videos' stills ("Not yet").
-Nothing is deployed yet: no Pages site, no release asset.
+Status: ready for GitHub Pages deployment at **[https://xob0t.github.io/rubinite-radical/](https://xob0t.github.io/rubinite-radical/)**
+(`.github/workflows/web-builder.yml` + `web/base-release.txt`). The browser path builds and checks everything below
+except the tutorial videos' stills ("Not yet").
 
 ## What differs from T2D, and how the browser handles each part
 
@@ -105,8 +106,10 @@ RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cp
     --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-local --no-scene-cuts --schemas <radical>/work/typetrees
 # the site: web/ + Radical's helpers + the port's Python + the verified base (eboot, param.sfo, cg/, shader cache,
-# schema, app0 radical-game.txt) + plan.json
-RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged work/stage-local [--serve 8080]
+# schema, app0 radical-game.txt) + plan.json.
+# Add `--bundle` to also write a deterministic work/web-base/rubinite-web-base.tar.gz (+ .sha256)
+# for GitHub Releases / GitHub Pages deployment (refused with --allow-stale-radical).
+RADICAL_ROOT=<radical> python -I scripts/vita/stage_web.py --staged work/stage-local --schemas <radical>/work/typetrees [--bundle] [--serve 8080]
 ```
 
 Only the browser builder needs `--no-scene-cuts` here. It copies whole scenes from the user's game and cannot
@@ -296,6 +299,20 @@ installed file by SHA-256 over FTP (`--deploy auto` or `--no-install`) took 212-
 **Nothing broken found** in what these runs covered: boot, title, the bench's warp and the Beast fight. They didn't
 reach the tutorial windows, whose stills the browser VPK lacks ("Not yet").
 
+## GitHub Pages deployment
+
+The Pages workflow (`.github/workflows/web-builder.yml`) publishes **[https://xob0t.github.io/rubinite-radical/](https://xob0t.github.io/rubinite-radical/)** without storing any binaries or game-derived files in git:
+
+1. Runs Radical's `tools/web-builder/tests` and Rubinite's `recovered/tests/test_web_builder.py` + `node --check`.
+2. Runs `scripts/vita/stage_web.py --assemble-site site --radical <radical>` to assemble the clean static UI and `web/py/` bundle.
+3. Reads the pinned release tag from `web/base-release.txt` (semantic version `vMAJOR.MINOR.PATCH`), downloads `rubinite-web-base.tar.gz` and `rubinite-web-base.tar.gz.sha256` from that GitHub Release, and verifies and extracts them into `site/web/base` via `scripts/vita/stage_web.py --verify-bundle ... --sha256-file ... --extract-to site/web/base --radical <radical>`.
+4. Uploads and deploys `site/` to GitHub Pages.
+
+To ship a new base release:
+1. Build and stage with `--bundle` (`scripts/vita/stage_web.py --staged work/stage-local --schemas <radical>/work/typetrees --bundle`), which verifies the store image pins, validates every encrypted/plain base invariant, and writes `work/web-base/rubinite-web-base.tar.gz` + `.sha256`.
+2. Upload `rubinite-web-base.tar.gz` and `rubinite-web-base.tar.gz.sha256` to the next `vX.Y.Z` GitHub Release (keep it a draft if it requires a `web/` change not yet on `main`).
+3. Update `web/base-release.txt` on `main` and publish the release. Publishing triggers the workflow to verify and deploy the pinned base.
+
 ## Not yet
 
 - **A browser run.** Only headless under Node so far.
@@ -305,7 +322,3 @@ reach the tutorial windows, whose stills the browser VPK lacks ("Not yet").
   with the browser's own `<video>`/WebCodecs into the same RVID archives (JPEG stills won't be ffmpeg's bytes, so
   `plan.json` would check their count and sizes, not hashes).
 - **One worker.** The textures run on one Pyodide worker; several workers would divide the time.
-- **Release flow.** T2D publishes its base as a release asset and the Pages deploy fetches it (`base-release.txt`,
-  `stage_web.py --bundle`); this port has no release or deploy yet. Whatever it becomes, the step that assembles the
-  Pages site runs `stage_web.py`'s store-image check (or stages the store images with it), so a changed image fails
-  the deploy.

@@ -2,11 +2,28 @@
 
 [Rubinite](https://store.steampowered.com/app/1845250/) on [Radical](https://github.com/xob0t/radical), for PC and the PS Vita.
 
+> **Play on PS Vita — [Open the Browser VPK Builder](https://xob0t.github.io/rubinite-radical/)**
+>
+> Build a self-contained `Rubinite.vpk` directly in your browser from your own Steam PC copy — no compiler, no Unity editor, and no uploads.
+
 Rubinite ships on **Unity 6000.3.23f1 (Mono, Built-in Render Pipeline)** with **FMOD Studio 2.3.8**. The earlier Unity 2018.2 downgrade port (`xob0t/rubinite-vita`, MIT) runs all boss fights on the PS Vita, but hits a hard CPU wall on Unity 2018.2's runtime (18.8–39.3 fps in fights due to 50 µs IL2CPP locks, UniTask runner overhead, `GetComponent` cost, Animator/Director, and 2018.2's render thread).
 
 `rubinite-radical` runs Rubinite's own shipped Mono IL compiled cleanly to C++17 via Radical's clean-room zero-Unity `dn2cpp` AOT backend and open C++ engine — reusing the proven MIT FMOD Studio shim, gameplay fixes, Vita performance presets, and boss-fight autoplay harness from `rubinite-vita`, with zero Unity 2018.2 downgrade and zero Sony SDK.
 
-**Status:** Fully playable on PS Vita and PC — title menu, story/tutorial, church hub, memory sequences, and all fourteen boss fights ([docs/fights.md](docs/fights.md)), with precompiled Cg shaders, whole-texture substitution, native Vita pad input, LiveArea, and 33 native PS Vita trophies ([docs/trophies.md](docs/trophies.md)).
+## Browser VPK Builder (PS Vita)
+
+**[https://xob0t.github.io/rubinite-radical/](https://xob0t.github.io/rubinite-radical/)**
+
+Build a self-contained `Rubinite.vpk` directly in desktop Chrome, Edge, or another Chromium browser from your own Steam PC copy — no compiler, no Unity editor, and no uploads:
+
+- Everything runs locally in your browser via Pyodide Web Workers, `WORKERFS`, and the File System Access API. **Nothing leaves your computer.**
+- Game-derived base files (`eboot.bin`, `shader-cache.bin`, `plan.json`, and `first-use.txt`) are served encrypted and decrypted locally with a key derived from your shipped Steam `Managed/*.dll` files (`recovered/game-pack.json`).
+- Rebuilds the texture substitution pack, cuts inline texels, generates FMOD/SpriteSkin/video tables, composes LiveArea art and `TROPHY.TRP`, and writes `Rubinite.vpk`.
+- Copy `Rubinite.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (~1.2 GB free while installing, ~600 MB installed). Precompiled Cg shaders ship inside the VPK (`shader-cache.bin`), so `libshacccg.suprx`, `kubridge`, and `FdFix` are not required.
+
+GitHub Pages fetches and SHA-256/manifest-verifies `rubinite-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/rubinite-radical/releases) at deploy time (pinned by `web/base-release.txt`). See [docs/web-builder.md](docs/web-builder.md) to stage a local site (`python -I scripts/vita/stage_web.py --serve`) or produce a release base bundle (`--bundle`).
+
+**Status:** Fully playable on PS Vita and PC — title menu, story/tutorial, church hub, memory sequences, and all fourteen boss fights ([docs/fights.md](docs/fights.md)), with precompiled Cg shaders, whole-texture substitution, native Vita pad input, LiveArea, and 39 native PS Vita trophies (1 Platinum + 38 Steam achievements; [docs/trophies.md](docs/trophies.md)).
 
 ## PS Vita performance
 

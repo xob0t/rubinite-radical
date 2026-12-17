@@ -7,6 +7,7 @@
 <meta name="description" content="Build the Rubinite PS Vita VPK from your own PC copy of the game. Everything happens in your browser.">
 <meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 </head>
 <body>
 <main>
@@ -30,16 +31,18 @@
   <section>
     <h2>Install</h2>
     <ol>
-      <li>The Vita needs HENkaku or Ensō, VitaShell, and <code>libshacccg.suprx</code>
-        (<a href="https://samilops2.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx">how to get it</a>).</li>
+      <li>The Vita needs HENkaku or Ensō and VitaShell. Precompiled Cg shaders ship inside the VPK
+        (<code>shader-cache.bin</code>), so <code>libshacccg.suprx</code>, <code>kubridge</code>, and <code>FdFix</code>
+        are not required.</li>
       <li>Copy <code>Rubinite.vpk</code> to <code>ux0:VPK/</code> over USB or FTP. Installing needs about 1.2 GB free on the
         memory card (the VPK and its installed copy); once installed and the VPK deleted, about 600 MB.</li>
       <li>In VitaShell, press cross on <code>Rubinite.vpk</code> to install it, then delete the VPK.</li>
       <li>Saves go to <code>ux0:data/radical-game/RUBI00001/</code>. To update, build a new VPK and install it over the old one;
         the saves stay.</li>
-      <li>Native PS Vita trophies (<code>RUBI00001_00</code>) are packed into the VPK and require the
-        <code>NoTrpDrm</code> taiHEN plugin under <code>*main</code> in <code>ur0:tai/config.txt</code>. Keep homebrew
-        trophies local-only — never sync them to PSN.</li>
+      <li><strong>Native Trophies (optional):</strong> all 39 PS Vita trophies (<code>RUBI00001_00</code>: 1 Platinum +
+        38 Steam achievements) are packed into the VPK. On retail firmware, install the <code>NoTrpDrm</code> taiHEN
+        plugin under <code>*main</code> in <code>ur0:tai/config.txt</code> for native trophy popups (without it,
+        gameplay continues normally). Keep homebrew trophies local-only — never sync them to PSN.</li>
     </ol>
     <p class="dim">The builder supports one Steam build of Rubinite: the newest the port supports. If your copy is older,
       update it in Steam. When Steam ships a new build, the page says so until the site catches up.</p>
@@ -51,7 +54,7 @@
       <li>Rubinite by its developers and publisher; this fan port is not affiliated with them.</li>
       <li>Radical runtime and the Rubinite port by <a href="https://github.com/xob0t/rubinite-radical">xob0t</a></li>
       <li><a href="https://vitasdk.org">VitaSDK</a>, VitaShell by TheFloW, HENkaku &amp; Ensō by Team Molecule</li>
-      <li>Runs on <a href="https://pyodide.org">Pyodide</a>, NumPy, Pillow, python-lz4 and UnityPy</li>
+      <li>Runs on <a href="https://pyodide.org">Pyodide</a>, NumPy, Pillow, python-lz4, brotli and UnityPy</li>
     </ul>
   </section>
 
