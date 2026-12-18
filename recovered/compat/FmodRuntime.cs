@@ -110,17 +110,21 @@ namespace RubFmod
         internal AudioSource Source;
         internal FmodInstance Owner;
         internal int Placement;
+        internal int Occurrence;
+        internal int LeafInstrument = -1;
+        internal int Trim;
+        internal float StartOffset;
         internal int TrackDynamics = -1;
         internal int BusId;
         internal float BusInputScale = 1f;
         internal bool Stream;
         internal bool Sync;
-        internal double StartDsp, EndDsp;
+        internal double StartDsp, EndDsp, AttackStartDsp, PlayOffset;
         internal double FadeInEnd, FadeOutStart, FadeOutEnd;
         internal float Db;
         internal float Pitch;
         internal float Attack;
-        internal float Volume, AudibleVolume, Pan, Ratio;
+        internal float Volume, AudibleVolume, CompareVolume, Pan, Ratio;
         internal int Clip;
     }
 
@@ -841,7 +845,7 @@ namespace RubFmod
             {
                 FmodVoice candidate = usedVoices[i];
                 if (stream && streams >= MaxStreams && !candidate.Stream) continue;
-                if (quietest == null || candidate.AudibleVolume < quietest.AudibleVolume) quietest = candidate;
+                if (quietest == null || candidate.CompareVolume < quietest.CompareVolume) quietest = candidate;
             }
             return quietest;
         }
@@ -849,8 +853,8 @@ namespace RubFmod
         static bool ExceedsQuietest(FmodVoice quietest, float gain, bool reviving)
         {
             if (quietest == null) return false;
-            if (reviving) return gain > quietest.AudibleVolume * 1.05f && gain > quietest.AudibleVolume + 1e-4f;
-            return gain > quietest.AudibleVolume;
+            if (reviving) return gain > quietest.CompareVolume * 1.05f && gain > quietest.CompareVolume + 1e-4f;
+            return gain > quietest.CompareVolume;
         }
 
         internal static bool CanAllocate(bool stream, float gain, bool reviving)
@@ -879,7 +883,7 @@ namespace RubFmod
                     if (!reviving && FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice dropped (gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
                     return null;
                 }
-                if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice stolen from " + (quietest.Owner != null ? quietest.Owner.Event.Data.path : "?") + " (" + quietest.AudibleVolume.ToString("0.0000") + " < " + gain.ToString("0.0000") + ")");
+                if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice stolen from " + (quietest.Owner != null ? quietest.Owner.Event.Data.path : "?") + " (" + quietest.CompareVolume.ToString("0.0000") + " < " + gain.ToString("0.0000") + ")");
                 if (quietest.Owner != null) quietest.Owner.Lose(quietest);
                 Free(quietest);
                 freeVoices.Remove(quietest);
@@ -896,6 +900,13 @@ namespace RubFmod
             if (voice.Source != null) voice.Source.Stop();
             RouteVoice(voice, 0, 1f);
             voice.TrackDynamics = -1;
+            voice.Occurrence = 0;
+            voice.LeafInstrument = -1;
+            voice.Trim = 0;
+            voice.StartOffset = 0f;
+            voice.AttackStartDsp = 0;
+            voice.PlayOffset = 0;
+            voice.CompareVolume = 0f;
             if (voice.Stream) streams--;
             voice.Owner = null;
             freeVoices.Add(voice);

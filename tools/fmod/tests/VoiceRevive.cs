@@ -548,6 +548,446 @@ namespace RubFmod
             Assert(VoicesOf(eq2).Count == 1 && VoicesOf(eq1).Count == 0, "louder virtualized voice stole quieter voice");
         }
 
+        // Scenario 6 (Blocking #1): Loop transition with outgoing crossfade voice at MaxStreams cap (MemoryScene-style).
+        // When a stream slot frees up before the crossfade finishes, the incoming epoch voice must revive without being
+        // masked by the outgoing crossfade voice, and stay audible past crossfade end.
+        static void TestLoopTransitionCrossfadeReviveAtStreamCap()
+        {
+            // MemoryScene: sync streaming placement [0, 110.45s], loop transition at 107.4s -> 0 with 3.05s fadeOut & 1.0s fadeIn.
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":5301600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":5760000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":62400,""rate"":48000,""channels"":2,""stream"":true}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/MemorySceneMusic"",""snapshot"":-1,""length"":5301600,""volume"":-6,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":5301600,""async"":false,""volume"":0}],
+                     ""transitions"":[{""start"":5155200,""end"":5155200,""destination"":0,""fadeOut"":146400,""fadeIn"":48000,""chance"":100}]},
+                    {""path"":""event:/LongStreamBlocker"",""snapshot"":-1,""length"":5760000,""volume"":0,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":5760000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/ShortStreamBlocker"",""snapshot"":-1,""length"":62400,""volume"":0,
+                     ""placements"":[{""instrument"":2,""start"":0,""length"":62400,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 5301600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 5760000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 62400, frequency = 48000 },
+            };
+            // Plenty of voice slots (24), so only MaxStreams (12) constrains stream allocation.
+            SetupPool(24, data, clips);
+
+            FmodInstance music = StartEvent(0, 0.0);
+            Assert(VoicesOf(music).Count == 1, "music started with 1 voice");
+            int epoch1 = VoicesOf(music)[0].Occurrence;
+
+            // At t=106.0s, fill the remaining 11 stream slots (10 long blockers + 1 short blocker ending at 107.3s).
+            UnityEngine.AudioSettings.dspTime = 106.0;
+            Assert(music.Update(106.0), "music alive at 106.0");
+            int longCount = FmodRuntime.MaxStreams - 2;
+            var longBlockers = new FmodInstance[longCount];
+            for (int i = 0; i < longCount; i++) longBlockers[i] = StartEvent(1, 106.0);
+            FmodInstance shortBlocker = StartEvent(2, 106.0);
+            Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == FmodRuntime.MaxStreams, "at MaxStreams cap");
+
+            // At t=107.0s (within 0.5s StreamLookahead of 107.4s loop jump), outgoing voice gets fadeOut [107.4..110.45],
+            // while incoming epoch 2 voice fails to allocate due to stream cap.
+            UnityEngine.AudioSettings.dspTime = 107.0;
+            Assert(music.Update(107.0), "music alive at 107.0");
+            Assert(VoicesOf(music).Count == 1, "only outgoing crossfade voice exists at 107.0");
+            Assert(VoicesOf(music)[0].Occurrence == epoch1 && VoicesOf(music)[0].FadeOutEnd > 110.4, "outgoing voice fading out");
+
+            // Step another frame while still capped (107.1s): HasVoice must NOT miscount outgoing voice and clear needsRevive!
+            UnityEngine.AudioSettings.dspTime = 107.1;
+            Assert(music.Update(107.1), "music alive at 107.1");
+            Assert(VoicesOf(music).Count == 1, "still only outgoing voice at 107.1");
+
+            // At t=107.32s, shortBlocker finishes and frees 1 stream slot! Incoming epoch 2 voice MUST revive!
+            UnityEngine.AudioSettings.dspTime = 107.32;
+            Assert(!shortBlocker.Update(107.32), "shortBlocker ended at 107.32");
+            Assert(music.Update(107.32), "music alive at 107.32");
+            Assert(VoicesOf(music).Count == 2, "incoming loop voice revived alongside outgoing crossfade, count=" + VoicesOf(music).Count);
+            FmodVoice incoming = VoicesOf(music)[1];
+            Assert(incoming.Occurrence > epoch1, "incoming voice has newer epoch");
+            Assert(incoming.Source.timeSamples == 0, "incoming voice starts at sample 0");
+            Assert(Math.Abs(incoming.StartDsp - 107.4) < 0.002, "incoming voice scheduled at jumpDsp 107.4, got " + incoming.StartDsp);
+            Assert(Math.Abs(incoming.FadeInEnd - 108.4) < 0.002, "incoming voice preserves jump fadeIn, got " + incoming.FadeInEnd);
+
+            // Advance past crossfade end (110.45s) and through 120.0s: outgoing ends, incoming stays audible!
+            double[] times = { 108.5, 110.5, 115.0, 120.0 };
+            for (int t = 0; t < times.Length; t++)
+            {
+                double now = times[t];
+                UnityEngine.AudioSettings.dspTime = now;
+                for (int i = 0; i < longBlockers.Length; i++) longBlockers[i].Update(now);
+                Assert(music.Update(now), "music alive at " + now);
+                if (now >= 110.5)
+                {
+                    Assert(VoicesOf(music).Count == 1, "exactly 1 live voice after crossfade at " + now + ", got " + VoicesOf(music).Count);
+                    Assert(VoicesOf(music)[0] == incoming, "incoming voice survived past crossfade at " + now);
+                    Assert(incoming.Source.isPlaying && incoming.AudibleVolume > 0.1f, "incoming voice audible at " + now);
+                }
+            }
+        }
+
+        // Scenario 7 (Blocking #2): Two equal-gain instances with attack > 0 competing for 1 slot never ping-pong,
+        // and reviving a voice stolen mid-attack preserves elapsed attack progress instead of resetting to 0.
+        static void TestAttackEnvelopeHysteresisNoPingPong()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":240000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":48000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""attack"":0.2,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/ET_Attack_Kernal_StartUp"",""snapshot"":-1,""length"":240000,""volume"":0,""attack"":0.2,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":240000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/LoudInterrupt"",""snapshot"":-1,""length"":2880,""volume"":6,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":2880,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 240000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 48000, frequency = 48000 },
+            };
+            SetupPool(1, data, clips);
+
+            FmodInstance instA = StartEvent(0, 0.0);
+            Assert(VoicesOf(instA).Count == 1, "instA acquires sole slot");
+            UnityEngine.AudioSource soleSource = VoicesOf(instA)[0].Source;
+            Assert(soleSource.playCount == 1, "initial playCount == 1");
+
+            // Second identical instance starts during instA's attack envelope (t=0.01s).
+            UnityEngine.AudioSettings.dspTime = 0.01;
+            Assert(instA.Update(0.01), "instA alive at 0.01");
+            FmodInstance instB = StartEvent(0, 0.01);
+            Assert(VoicesOf(instA).Count == 1 && VoicesOf(instB).Count == 0, "instB must NOT steal instA during attack");
+
+            // Step 12 frames over 120 ms: zero ping-pong, playCount stays 1, instA's attack ramps monotonically.
+            float prevVol = soleSource.volume;
+            for (int step = 2; step <= 14; step++)
+            {
+                double now = step * 0.01;
+                UnityEngine.AudioSettings.dspTime = now;
+                Assert(instA.Update(now), "instA alive at " + now);
+                Assert(instB.Update(now), "instB alive at " + now);
+                Assert(VoicesOf(instA).Count == 1 && VoicesOf(instB).Count == 0, "no ping-pong at t=" + now);
+                Assert(soleSource.playCount == 1, "zero extra starts at t=" + now + ", got " + soleSource.playCount);
+                Assert(soleSource.volume >= prevVol, "attack volume ramps monotonically at t=" + now);
+                prevVol = soleSource.volume;
+            }
+            Assert(soleSource.volume > 0.4f, "instA actually ramped up, vol=" + soleSource.volume);
+
+            // Part B: Steal instA mid-attack (t=0.04s) with louder interrupt (ends at 0.10s), then verify revival at 0.11s
+            // continues attack from ~55% instead of resetting attack to 0!
+            SetupPool(1, data, clips);
+            FmodInstance attacker = StartEvent(0, 0.0);
+            Assert(VoicesOf(attacker).Count == 1, "attacker started");
+
+            UnityEngine.AudioSettings.dspTime = 0.04;
+            Assert(attacker.Update(0.04), "attacker alive at 0.04");
+            FmodInstance loud = StartEvent(1, 0.04); // length 2880 samples = 0.06s -> ends at 0.10s
+            Assert(VoicesOf(attacker).Count == 0 && VoicesOf(loud).Count == 1, "loud stole attacker at 0.04");
+
+            for (int step = 5; step <= 11; step++)
+            {
+                double now = step * 0.01;
+                UnityEngine.AudioSettings.dspTime = now;
+                loud.Update(now);
+                Assert(attacker.Update(now), "attacker alive at " + now);
+            }
+            Assert(VoicesOf(attacker).Count == 1, "attacker revived at 0.11");
+            FmodVoice revived = VoicesOf(attacker)[0];
+            Assert(Math.Abs(revived.AttackStartDsp - 0.0) < 1e-4, "instrument AttackStartDsp preserved at 0.0, got " + revived.AttackStartDsp);
+            // Both event attack (0.11/0.2 = 0.55) and instrument attack (0.11/0.2 = 0.55) -> combined ~0.3025 (not 0!).
+            Assert(revived.Source.volume > 0.25f, "attack did not reset to 0 on revival, vol=" + revived.Source.volume);
+        }
+
+        // Scenario 8 (Blocking #3): Multi-instrument revival mid-clip preserves picked leaf, rolled randoms, and elapsed offset.
+        static void TestMultiInstrumentRevivePreservesLeafRandomsAndOffset()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":240000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":240000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":240000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":21600,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":1,""clip"":-1,""loopCount"":0,""volume"":0,""volumeRandom"":6,""pitch"":0,""pitchRandom"":4,""startOffset"":5,""startOffsetRandom"":10,""shuffle"":false,""children"":[1,2,3],""probability"":100},
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":-1,""volumeRandom"":3,""pitch"":1,""pitchRandom"":2,""trim"":240,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":-2,""volumeRandom"":3,""pitch"":-1,""pitchRandom"":2,""trim"":480,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":-3,""volumeRandom"":3,""pitch"":2,""pitchRandom"":2,""trim"":720,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/CampfireHatFlyMulti"",""snapshot"":-1,""length"":240000,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":240000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/LoudShort"",""snapshot"":-1,""length"":21600,""volume"":12,
+                     ""placements"":[{""instrument"":4,""start"":0,""length"":21600,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 240000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 240000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 240000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 21600, frequency = 48000 },
+            };
+            SetupPool(1, data, clips);
+
+            FmodInstance multi = StartEvent(0, 0.0);
+            Assert(VoicesOf(multi).Count == 1, "multi started");
+            FmodVoice orig = VoicesOf(multi)[0];
+            int origClip = orig.Clip;
+            int origLeaf = orig.LeafInstrument;
+            float origDb = orig.Db;
+            float origPitch = orig.Pitch;
+            float origRatio = orig.Ratio;
+            float origStartOffset = orig.StartOffset;
+            int origSample0 = orig.Source.timeSamples;
+
+            // Steal at t=0.20s with 0.45s loud blocker (ends at 0.65s).
+            UnityEngine.AudioSettings.dspTime = 0.20;
+            Assert(multi.Update(0.20), "multi alive at 0.20");
+            FmodInstance loud = StartEvent(1, 0.20);
+            Assert(VoicesOf(multi).Count == 0 && VoicesOf(loud).Count == 1, "multi stolen at 0.20");
+
+            // At t=0.66s, loud finishes -> multi revives!
+            UnityEngine.AudioSettings.dspTime = 0.66;
+            Assert(!loud.Update(0.66), "loud finished at 0.66");
+            Assert(multi.Update(0.66), "multi alive at 0.66");
+            Assert(VoicesOf(multi).Count == 1, "multi revived at 0.66");
+
+            FmodVoice revived = VoicesOf(multi)[0];
+            Assert(revived.Clip == origClip, "revival kept same clip: " + revived.Clip + " vs " + origClip);
+            Assert(revived.LeafInstrument == origLeaf, "revival kept same leaf: " + revived.LeafInstrument + " vs " + origLeaf);
+            Assert(Math.Abs(revived.Db - origDb) < 1e-5f, "revival kept same rolled Db");
+            Assert(Math.Abs(revived.Pitch - origPitch) < 1e-5f, "revival kept same rolled Pitch");
+            Assert(Math.Abs(revived.StartOffset - origStartOffset) < 1e-5f, "revival kept same rolled StartOffset");
+            int expectedSample = origSample0 + (int)(0.66 * 48000.0 * origRatio);
+            Assert(Math.Abs(revived.Source.timeSamples - expectedSample) <= 64,
+                "revival resumed at elapsed offset (" + expectedSample + "), got " + revived.Source.timeSamples);
+        }
+
+        // Scenario 9 (Blocking #4): Pausing & resuming an async one-shot (Arm_Grow-style) BOTH before deferred playback
+        // (pendingStart) AND mid-playback resumes audibly at the paused position and finishes cleanly without replaying finished ones.
+        static void TestAsyncOneShotPauseAndResume()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":48000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":1,""clip"":-1,""loopCount"":0,""volume"":0,""shuffle"":false,""children"":[1,2],""probability"":100},
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":-1,""volumeRandom"":2,""pitch"":0,""pitchRandom"":1,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":-2,""volumeRandom"":2,""pitch"":0,""pitchRandom"":1,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/Arm_Grow"",""snapshot"":-1,""length"":96000,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":96000,""async"":true,""volume"":0}]},
+                    {""path"":""event:/LongTimelineShortAsync"",""snapshot"":-1,""length"":240000,""volume"":0,
+                     ""placements"":[{""instrument"":3,""start"":0,""length"":240000,""async"":true,""volume"":0}]},
+                    {""path"":""event:/ShortBoxLongAsyncTail"",""snapshot"":-1,""length"":19200,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":19200,""async"":true,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 48000, frequency = 48000 },
+            };
+            SetupPool(4, data, clips);
+
+            // Part A: Pause BEFORE deferred playback (pendingStart == true), then unpause -> must start from sample 0!
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            var arm = new FmodInstance();
+            arm.Reset(FmodRuntime.Events[0]);
+            arm.Start();
+            Assert(arm.PendingStart, "arm is pendingStart after Start()");
+            arm.SetPaused(true);
+
+            // First Update runs BeginDeferredPlayback while paused.
+            Assert(arm.Update(0.0), "arm stays alive paused on BeginDeferredPlayback");
+            Assert(!arm.PendingStart && arm.EffectivePaused, "arm deferred-paused cleanly");
+            Assert(VoicesOf(arm).Count == 0, "no voices while paused before first run");
+
+            // Remain paused for 2s, then unpause at t=2.0s.
+            UnityEngine.AudioSettings.dspTime = 1.0;
+            Assert(arm.Update(1.0), "arm stays paused at 1.0");
+            arm.SetPaused(false);
+            UnityEngine.AudioSettings.dspTime = 2.0;
+            Assert(arm.Update(2.0), "arm starts playing on unpause from pendingStart");
+            Assert(!arm.EffectivePaused, "arm unpaused");
+            Assert(VoicesOf(arm).Count == 1, "arm spawned its async one-shot voice on first unpause!");
+
+            FmodVoice firstVoice = VoicesOf(arm)[0];
+            int origClip = firstVoice.Clip;
+            int origLeaf = firstVoice.LeafInstrument;
+            float origDb = firstVoice.Db;
+            float origRatio = firstVoice.Ratio;
+            Assert(firstVoice.Source.isPlaying && firstVoice.Source.timeSamples == 0, "arm started at sample 0");
+
+            // Part B: Pause MID-PLAYBACK at t=2.6s (0.6s elapsed), stay paused until t=10.0s, then resume!
+            UnityEngine.AudioSettings.dspTime = 2.6;
+            arm.SetPaused(true);
+            Assert(arm.Update(2.6), "arm paused mid-playback at 2.6");
+            Assert(arm.EffectivePaused && VoicesOf(arm).Count == 0, "arm voice freed on pause");
+
+            UnityEngine.AudioSettings.dspTime = 6.0;
+            Assert(arm.Update(6.0), "arm still paused at 6.0");
+
+            arm.SetPaused(false);
+            UnityEngine.AudioSettings.dspTime = 10.0;
+            Assert(arm.Update(10.0), "arm resumed mid-playback at 10.0");
+            Assert(VoicesOf(arm).Count == 1, "arm restored async one-shot voice on resume!");
+            FmodVoice resumed1 = VoicesOf(arm)[0];
+            Assert(resumed1.Source.isPlaying, "resumed voice is playing");
+            Assert(resumed1.Clip == origClip && resumed1.LeafInstrument == origLeaf, "resumed voice kept exact leaf");
+            Assert(Math.Abs(resumed1.Db - origDb) < 1e-5f, "resumed voice kept exact rolled Db");
+            int expectedSample1 = (int)(0.6 * 48000.0 * origRatio);
+            Assert(Math.Abs(resumed1.Source.timeSamples - expectedSample1) <= 64,
+                "resumed at 0.6s (" + expectedSample1 + "), got " + resumed1.Source.timeSamples);
+
+            // Pause a SECOND time at t=10.5s (+0.5s -> 1.1s total elapsed) and resume at t=15.0s!
+            UnityEngine.AudioSettings.dspTime = 10.5;
+            arm.SetPaused(true);
+            Assert(arm.Update(10.5), "arm paused second time at 10.5");
+            Assert(VoicesOf(arm).Count == 0, "voice freed on second pause");
+
+            arm.SetPaused(false);
+            UnityEngine.AudioSettings.dspTime = 15.0;
+            Assert(arm.Update(15.0), "arm resumed second time at 15.0");
+            Assert(VoicesOf(arm).Count == 1, "arm restored voice on second resume");
+            FmodVoice resumed2 = VoicesOf(arm)[0];
+            int expectedSample2 = (int)(1.1 * 48000.0 * origRatio);
+            Assert(Math.Abs(resumed2.Source.timeSamples - expectedSample2) <= 64,
+                "resumed at 1.1s (" + expectedSample2 + "), got " + resumed2.Source.timeSamples);
+
+            // Simulate natural clip completion in Unity (remaining ~0.9s finishes by t=16.5s) -> finishes cleanly!
+            resumed2.Source.isPlaying = false;
+            UnityEngine.AudioSettings.dspTime = 16.5;
+            Assert(!arm.Update(16.5), "arm finishes cleanly after resumed voice ends");
+            Assert(arm.State == FmodInstance.STOPPED && VoicesOf(arm).Count == 0, "arm STOPPED cleanly");
+
+            // Part C: An async one-shot that ALREADY finished before pause must NOT replay on resume.
+            UnityEngine.AudioSettings.dspTime = 20.0;
+            FmodInstance doneShot = StartEvent(1, 20.0);
+            Assert(VoicesOf(doneShot).Count == 1, "doneShot started");
+            VoicesOf(doneShot)[0].Source.isPlaying = false;
+            UnityEngine.AudioSettings.dspTime = 21.2;
+            Assert(doneShot.Update(21.2), "doneShot timeline still running after 1s clip finished");
+            Assert(VoicesOf(doneShot).Count == 0, "finished async voice removed");
+
+            doneShot.SetPaused(true);
+            UnityEngine.AudioSettings.dspTime = 22.0;
+            Assert(doneShot.Update(22.0), "doneShot paused at 22.0");
+            doneShot.SetPaused(false);
+            UnityEngine.AudioSettings.dspTime = 23.0;
+            Assert(doneShot.Update(23.0), "doneShot resumed at 23.0");
+            Assert(VoicesOf(doneShot).Count == 0, "already-finished async one-shot must NOT replay on resume");
+
+            // Part D: Async one-shot paused in its tail (past placement.end and event.length) still restores & finishes cleanly.
+            UnityEngine.AudioSettings.dspTime = 30.0;
+            FmodInstance tailShot = StartEvent(2, 30.0);
+            Assert(VoicesOf(tailShot).Count == 1, "tailShot started");
+            float tailRatio = VoicesOf(tailShot)[0].Ratio;
+            int tailClip = VoicesOf(tailShot)[0].Clip;
+            UnityEngine.AudioSettings.dspTime = 30.6;
+            Assert(tailShot.Update(30.6), "tailShot still alive past 0.4s placement end while 2.0s clip plays");
+            tailShot.SetPaused(true);
+            Assert(tailShot.Update(30.6), "tailShot paused in tail at 30.6");
+            Assert(VoicesOf(tailShot).Count == 0, "tailShot voice freed on pause");
+
+            tailShot.SetPaused(false);
+            UnityEngine.AudioSettings.dspTime = 35.0;
+            Assert(tailShot.Update(35.0), "tailShot must NOT finish prematurely on resume in tail");
+            Assert(VoicesOf(tailShot).Count == 1, "tailShot restored voice in tail");
+            Assert(VoicesOf(tailShot)[0].Clip == tailClip, "tailShot kept exact clip");
+            int expectedTailSample = (int)(0.6 * 48000.0 * tailRatio);
+            Assert(Math.Abs(VoicesOf(tailShot)[0].Source.timeSamples - expectedTailSample) <= 64,
+                "tailShot resumed at 0.6s (" + expectedTailSample + "), got " + VoicesOf(tailShot)[0].Source.timeSamples);
+            VoicesOf(tailShot)[0].Source.isPlaying = false;
+            UnityEngine.AudioSettings.dspTime = 36.5;
+            Assert(!tailShot.Update(36.5), "tailShot finishes cleanly after tail clip ends");
+            Assert(tailShot.State == FmodInstance.STOPPED, "tailShot STOPPED");
+        }
+
+        // Scenario 10 (Non-blocking Nit): Stolen long stream with 350 ms remaining in StreamLookahead tail revives cleanly
+        // when a slot frees up even though Placements() already crossed placement.end at the lookahead horizon.
+        static void TestStolenStreamRevivesInLookaheadTail()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":31200,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/Memory04_Scene01"",""snapshot"":-1,""length"":480000,""volume"":-6,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":480000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/ShortLoudBlocker"",""snapshot"":-1,""length"":31200,""volume"":3,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":31200,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 31200, frequency = 48000 },
+            };
+            SetupPool(1, data, clips);
+
+            FmodInstance track = StartEvent(0, 0.0);
+            Assert(VoicesOf(track).Count == 1, "Memory04_Scene01 started");
+
+            // Steal at t=9.0s with 0.65s blocker (ends at 9.65s, leaving 350 ms before 10.0s).
+            UnityEngine.AudioSettings.dspTime = 9.0;
+            Assert(track.Update(9.0), "track alive at 9.0");
+            FmodInstance blocker = StartEvent(1, 9.0);
+            Assert(VoicesOf(track).Count == 0, "track stolen at 9.0");
+
+            // At t=9.55s, StreamLookahead (0.5s) crosses 10.0s -> Placements() runs EndPlacement(0, 10.0, 0) & clears active[0]!
+            UnityEngine.AudioSettings.dspTime = 9.55;
+            Assert(blocker.Update(9.55), "blocker alive at 9.55");
+            Assert(track.Update(9.55), "track stays alive in lookahead tail at 9.55");
+            Assert(VoicesOf(track).Count == 0, "still virtual while blocked at 9.55");
+
+            // At t=9.65s (350 ms left!), blocker finishes and frees the slot -> track MUST revive!
+            UnityEngine.AudioSettings.dspTime = 9.65;
+            Assert(!blocker.Update(9.65), "blocker finished at 9.65");
+            Assert(track.Update(9.65), "track alive at 9.65");
+            Assert(VoicesOf(track).Count == 1, "track revived in last 350 ms of lookahead tail!");
+            FmodVoice revived = VoicesOf(track)[0];
+            int expectedSample = (int)(9.65 * 48000.0);
+            Assert(Math.Abs(revived.Source.timeSamples - expectedSample) <= 64,
+                "revived at 9.65s (" + expectedSample + "), got " + revived.Source.timeSamples);
+            Assert(Math.Abs(revived.EndDsp - 10.0) < 0.005, "revived voice ends cleanly at 10.0s, got " + revived.EndDsp);
+
+            // At t=10.05s, track finishes cleanly.
+            UnityEngine.AudioSettings.dspTime = 10.05;
+            Assert(!track.Update(10.05), "track finished at 10.05");
+            Assert(track.State == FmodInstance.STOPPED && VoicesOf(track).Count == 0, "track STOPPED cleanly");
+        }
+
         static int Main()
         {
             try
@@ -557,6 +997,11 @@ namespace RubFmod
                 TestFutureScheduledPlacementRevive();
                 TestPartialPlacementReviveNoDuplicate();
                 TestOneShotNoRestartAndHysteresis();
+                TestLoopTransitionCrossfadeReviveAtStreamCap();
+                TestAttackEnvelopeHysteresisNoPingPong();
+                TestMultiInstrumentRevivePreservesLeafRandomsAndOffset();
+                TestAsyncOneShotPauseAndResume();
+                TestStolenStreamRevivesInLookaheadTail();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }
