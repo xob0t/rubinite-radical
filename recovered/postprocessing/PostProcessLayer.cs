@@ -467,7 +467,8 @@ namespace UnityEngine.Rendering.PostProcessing
         int m_LastDrawnMask;
         int m_EvalFrame = -1;
         int m_QuadFrame = -1;
-        int m_QuadMode; // 0 = none, 1 = quad replaced m_ActiveUber[0], 2 = quad replaced m_ActiveAfter[0]
+        int m_QuadMode; // 0 = none, 1 = quad replaced m_ActiveUber[0], 2 = quad replaced m_QuadAfterEffect
+        PostFxEffect m_QuadAfterEffect;
         readonly List<PostFxEffect> m_ActiveUber = new List<PostFxEffect>(2);
         readonly List<PostProcessEffectSettings> m_ActiveUberSettings = new List<PostProcessEffectSettings>(2);
         readonly List<PostFxEffect> m_ActiveAfter = new List<PostFxEffect>(2);
@@ -505,12 +506,15 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadPixels = null;
             m_QuadHasBaked = false;
             m_QuadLastAspect = -1f;
+            m_QuadMode = 0;
+            m_QuadAfterEffect = null;
         }
 
         void HideQuadVignette()
         {
             if (m_QuadSr != null && m_QuadSr.enabled) m_QuadSr.enabled = false;
             m_QuadMode = 0;
+            m_QuadAfterEffect = null;
         }
 
         static int FirstSetLayer(int mask)
@@ -583,9 +587,10 @@ namespace UnityEngine.Rendering.PostProcessing
         // the camera's own scene pass before OnRenderImage runs, it preserves exact Unity stack ordering even when
         // after-stack effects (e.g. GlitchAnalogNoise in MemorySceneGrayScale) also run, saving one full-screen
         // GXM pass and temp RenderTexture per frame.
-        bool TryUpdateQuadVignette(out int quadMode)
+        bool TryUpdateQuadVignette(out int quadMode, out PostFxEffect quadAfterEffect)
         {
             quadMode = 0;
+            quadAfterEffect = null;
             if (!PostFxEffects.quadVignette) return false;
             PostFxEffect eff = null;
             PostProcessEffectSettings set = null;
@@ -623,6 +628,7 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadGo.transform.localScale = new Vector3(sx, sy, 1f);
             if (!m_QuadSr.enabled) m_QuadSr.enabled = true;
             quadMode = candidateMode;
+            quadAfterEffect = (candidateMode == 2) ? eff : null;
             return true;
         }
 
@@ -673,10 +679,12 @@ namespace UnityEngine.Rendering.PostProcessing
             if (!PostFxEffects.skipEmpty || m_Render == null) return;
             bool any = EvaluateLightweight();
             int quadMode;
-            if (any && TryUpdateQuadVignette(out quadMode))
+            PostFxEffect quadAfterEffect;
+            if (any && TryUpdateQuadVignette(out quadMode, out quadAfterEffect))
             {
                 m_QuadFrame = Time.frameCount;
                 m_QuadMode = quadMode;
+                m_QuadAfterEffect = quadAfterEffect;
                 bool needRender = quadMode == 1 ? (m_ActiveAfter.Count > 0) : (m_ActiveAfter.Count > 1);
                 if (m_Render.enabled != needRender) m_Render.enabled = needRender;
                 return;
@@ -695,8 +703,16 @@ namespace UnityEngine.Rendering.PostProcessing
                 if (m_EvalFrame != Time.frameCount || s_LastBlendedLayer != this)
                     EvaluateLightweight();
                 int quadMode = (m_QuadFrame == Time.frameCount) ? m_QuadMode : 0;
+                PostFxEffect quadAfter = (quadMode == 2) ? m_QuadAfterEffect : null;
                 bool skipUber = (quadMode == 1);
-                int afterStart = (quadMode == 2 && m_ActiveAfter.Count > 0) ? 1 : 0;
+                int skipAfterIdx = -1;
+                if (quadAfter != null)
+                {
+                    for (int i = 0; i < m_ActiveAfter.Count; i++)
+                    {
+                        if (m_ActiveAfter[i] == quadAfter) { skipAfterIdx = i; break; }
+                    }
+                }
                 int drawnMask = 0;
                 if (quadMode != 0) drawnMask |= 1 << 30;
                 bool uberActive = !skipUber && m_ActiveUber.Count > 0;
@@ -714,7 +730,7 @@ namespace UnityEngine.Rendering.PostProcessing
                 {
                     uberActive = false;
                 }
-                int remainingAfter = m_ActiveAfter.Count - afterStart;
+                int remainingAfter = m_ActiveAfter.Count - (skipAfterIdx >= 0 ? 1 : 0);
                 // On Vita, Main Camera's HDR src.format (B10G11R11_UFloatPack32) is unsupported for temporary RTs
                 // and falls back to R8G8B8A8_UNorm with a warning on every GetTemporary; request ARGB32 directly.
                 RenderTextureFormat tempFormat = PostFxEffects.vitaDirectFlip ? RenderTextureFormat.ARGB32 : src.format;
@@ -745,12 +761,15 @@ namespace UnityEngine.Rendering.PostProcessing
                         }
                     }
                     bool needFinalBlit = false;
-                    for (int i = afterStart; i < m_ActiveAfter.Count; i++)
+                    int drawnAfter = 0;
+                    for (int i = 0; i < m_ActiveAfter.Count; i++)
                     {
+                        if (i == skipAfterIdx) continue;
                         PostFxEffect after = m_ActiveAfter[i];
+                        drawnAfter++;
                         int idx = PostFxEffects.list.IndexOf(after);
                         if (idx >= 0 && idx < 30) drawnMask |= 1 << idx;
-                        bool last = (i + 1 == m_ActiveAfter.Count);
+                        bool last = (drawnAfter == remainingAfter);
                         bool directToDst = last && (dst != null || (after.CanDrawDirectToBackbuffer && PostFxEffects.vitaDirectFlip));
                         RenderTexture target = directToDst ? dst : RenderTexture.GetTemporary(src.width, src.height, 0, tempFormat);
                         if (!directToDst) s_Temps.Add(target);
@@ -770,7 +789,7 @@ namespace UnityEngine.Rendering.PostProcessing
                     for (int i = 0; i < m_ActiveUber.Count; i++)
                         drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveUber[i].SettingsType.Name + (skipUber ? "(quad)" : "");
                     for (int i = 0; i < m_ActiveAfter.Count; i++)
-                        drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveAfter[i].SettingsType.Name + (i < afterStart ? "(quad)" : "");
+                        drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveAfter[i].SettingsType.Name + (i == skipAfterIdx ? "(quad)" : "");
                     string vols = "";
                     for (int i = 0; i < s_Volumes.Count; i++)
                         vols += (i > 0 ? ", " : "") + s_Volumes[i].name + " (" + s_Volumes[i].profileRef.name + ", " + s_Weights[i] + ")";

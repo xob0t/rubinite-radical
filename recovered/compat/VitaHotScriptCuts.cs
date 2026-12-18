@@ -820,8 +820,8 @@ namespace RubCompat
                     }
                     s_MirrorCapturesThisFrame++;
                     if (s_MirrorLog) s_MirrorLogActiveTicks++;
-                    // Fall through to Mirror.LateUpdate() which sets initCameraRender = true and runs
-                    // our patched downscaled RenderCameraToSprite().
+                    // Fall through to Mirror.LateUpdate(), which sets initCameraRender = true BEFORE calling
+                    // our patched RenderCameraToSprite() (preventing infinite per-frame retries on capture error).
                     return false;
                 }
             }
@@ -865,25 +865,38 @@ namespace RubCompat
                 reflectionTexture = null;
             }
 
+            RenderTexture prevCamTarget = cam.targetTexture;
+            RenderTexture prevActive = RenderTexture.active;
             RenderTexture temp = RenderTexture.GetTemporary(size, size, 24);
-            cam.targetTexture = temp;
-            cam.Render();
-            RenderTexture prev = RenderTexture.active;
-            RenderTexture.active = temp;
-
-            if (reflectionTexture == null)
+            if (temp == null) return;
+            Texture2D createdTex = null;
+            try
             {
-                reflectionTexture = new Texture2D(cropW, cropH, TextureFormat.RGBA32, false);
-                reflectionTexture.wrapMode = TextureWrapMode.Clamp;
-                reflectionTexture.name = "MirrorReflection";
+                cam.targetTexture = temp;
+                cam.Render();
+                RenderTexture.active = temp;
+
+                Texture2D tex = reflectionTexture;
+                if (tex == null)
+                {
+                    createdTex = new Texture2D(cropW, cropH, TextureFormat.RGBA32, false);
+                    createdTex.wrapMode = TextureWrapMode.Clamp;
+                    createdTex.name = "MirrorReflection";
+                    tex = createdTex;
+                }
+                tex.ReadPixels(new Rect((float)x0, (float)y0, (float)cropW, (float)cropH), 0, 0, false);
+                tex.Apply(false, true);
+                reflectionTexture = tex;
+                createdTex = null;
             }
-            reflectionTexture.ReadPixels(new Rect((float)x0, (float)y0, (float)cropW, (float)cropH), 0, 0, false);
-
-            cam.targetTexture = null;
-            RenderTexture.active = prev;
-            RenderTexture.ReleaseTemporary(temp);
-
-            reflectionTexture.Apply(false, true);
+            finally
+            {
+                cam.targetTexture = prevCamTarget;
+                RenderTexture.active = prevActive;
+                RenderTexture.ReleaseTemporary(temp);
+                if (createdTex != null)
+                    UnityEngine.Object.Destroy(createdTex);
+            }
 
             if (reflectionSprite == null)
             {

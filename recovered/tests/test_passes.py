@@ -139,7 +139,9 @@ static class PassTestDriver
             }
             int vhSites = RunPass("VitaHotScriptCuts(Assembly-CSharp)", mod, VitaHotScriptCuts.Run);
             if (vhSites != 30) throw new Exception("Expected 30 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
-            // Verify PC zero-overhead guard on every Mirror patch (ldsfld s_Mirror + brfalse before args).
+            // Verify PC zero-overhead guard on every Mirror patch (ldsfld s_Mirror + brfalse before args),
+            // and verify Mirror.LateUpdate sets initCameraRender = true BEFORE calling RenderCameraToSprite
+            // so a capture exception cannot trigger an infinite per-frame retry loop.
             {
                 TypeDefinition mir = mod.GetType("Mirror");
                 foreach (string mname in new[] { "OnEnable", "LateUpdate", "RenderCameraToSprite", "SetAnimatorDirection" })
@@ -151,6 +153,21 @@ static class PassTestDriver
                         ins[1].OpCode != OpCodes.Brfalse)
                         throw new Exception("Mirror." + mname + " must start with ldsfld s_Mirror + brfalse fast-path guard");
                 }
+                MethodDefinition late = mir.Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
+                var lins = late.Body.Instructions;
+                int setInitIdx = -1, callRenderIdx = -1;
+                for (int idx = 0; idx < lins.Count; idx++)
+                {
+                    var fr = lins[idx].Operand as FieldReference;
+                    if (setInitIdx < 0 && lins[idx].OpCode == OpCodes.Stfld && fr != null && fr.Name == "initCameraRender")
+                        setInitIdx = idx;
+                    var mr = lins[idx].Operand as MethodReference;
+                    if (callRenderIdx < 0 && (lins[idx].OpCode == OpCodes.Call || lins[idx].OpCode == OpCodes.Callvirt) &&
+                        mr != null && mr.Name == "RenderCameraToSprite")
+                        callRenderIdx = idx;
+                }
+                if (setInitIdx < 0 || callRenderIdx < 0 || setInitIdx >= callRenderIdx)
+                    throw new Exception("Mirror.LateUpdate must set initCameraRender = true before calling RenderCameraToSprite");
             }
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
             if (vbSites != 31) throw new Exception("Expected 31 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);

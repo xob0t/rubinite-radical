@@ -135,6 +135,19 @@ class VitaHotScriptCutsTest(unittest.TestCase):
         for stale in ("LastSprite", "LastFlipX", "LastFlipY", "LastMask", "LastLocalY", "c.Valid", "c.Cleared"):
             self.assertNotIn(stale, sync)
 
+    def test_mirror_render_camera_to_sprite_try_finally_cleanup(self):
+        src = COMPAT.read_text(encoding="utf-8")
+        mirror_render = handler_body(src, "HandleMirrorRenderCameraToSprite")
+        self.assertIn("RenderTexture prevCamTarget = cam.targetTexture;", mirror_render)
+        self.assertIn("RenderTexture prevActive = RenderTexture.active;", mirror_render)
+        self.assertIn("try", mirror_render)
+        self.assertIn("finally", mirror_render)
+        finally_block = mirror_render.split("finally", 1)[1]
+        self.assertIn("cam.targetTexture = prevCamTarget;", finally_block)
+        self.assertIn("RenderTexture.active = prevActive;", finally_block)
+        self.assertIn("RenderTexture.ReleaseTemporary(temp);", finally_block)
+        self.assertIn("UnityEngine.Object.Destroy(createdTex);", finally_block)
+
     def test_frame_order(self):
         csc = find_csc()
         if csc is None:

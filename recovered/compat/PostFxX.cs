@@ -88,8 +88,8 @@ namespace RubCompat
             return new ParameterOverride[] { s.enabled, s.vignetteType, s.vignetteIndensity, s.vignetteSharpness, s.vignetteCenter, s.vignetteColor, s.grident1 };
         }
 
-        protected override bool Active(RapidVignetteV2 s) { return s.vignetteIndensity.value > 0f; }
-
+        // Do not gate on vignetteIndensity > 0: rapid-vignette-v2-color.frag.cg still shades pixels when
+        // vignetteIndensity == 0 with an off-center vignetteCenter and positive vignetteSharpness.
         protected override int Setup(RapidVignetteV2 s, Material m, RenderTexture src)
         {
             m.SetFloat("_VignetteIndensity", s.vignetteIndensity.value);
@@ -186,6 +186,12 @@ namespace RubCompat
 
         protected override bool Active(GlitchDigitalStripe s) { return s.intensity.value > 0f; }
 
+        static Color32 RandomColor()
+        {
+            return new Color32((byte)(UnityEngine.Random.value * 255f), (byte)(UnityEngine.Random.value * 255f),
+                               (byte)(UnityEngine.Random.value * 255f), (byte)(UnityEngine.Random.value * 255f));
+        }
+
         uint NextRand()
         {
             uint x = m_Rng;
@@ -203,14 +209,15 @@ namespace RubCompat
         }
 
         // A new strip pattern every `frequncy` frames: runs of one random colour, a new colour where a draw passes the
-        // strip length. Uses a deterministic managed xorshift32 PRNG (zero per-pixel native Random icalls) and caps
-        // the stripe noise texture on Vita where horizontal glitch blocks don't need 160x256 resolution.
+        // strip length. Preserves exact upstream UnityEngine.Random draws on PC (!skipEmpty) so PC visuals and
+        // subsequent gameplay RNG state stay bit-identical; uses managed xorshift32 + 32x64 cap on Vita (skipEmpty).
         void UpdateNoise(int frequency, int width, int height, float stripLength)
         {
             if (frequency > 0 && Time.frameCount % frequency != 0 && m_Noise != null) return;
             width = Mathf.Max(1, width);
             height = Mathf.Max(1, height);
-            if (PostFxEffects.skipEmpty)
+            bool vitaFast = PostFxEffects.skipEmpty;
+            if (vitaFast)
             {
                 if (width > VitaMaxNoiseWidth) width = VitaMaxNoiseWidth;
                 if (height > VitaMaxNoiseHeight) height = VitaMaxNoiseHeight;
@@ -223,12 +230,24 @@ namespace RubCompat
                 m_Noise.filterMode = FilterMode.Point;
                 m_Pixels = new Color32[width * height];
             }
-            uint threshold = (uint)(Mathf.Clamp01(stripLength) * 4294967295.0);
-            Color32 color = NextColor();
-            for (int i = 0; i < m_Pixels.Length; i++)
+            if (vitaFast)
             {
-                if (NextRand() > threshold) color = NextColor();
-                m_Pixels[i] = color;
+                uint threshold = (uint)(Mathf.Clamp01(stripLength) * 4294967295.0);
+                Color32 color = NextColor();
+                for (int i = 0; i < m_Pixels.Length; i++)
+                {
+                    if (NextRand() > threshold) color = NextColor();
+                    m_Pixels[i] = color;
+                }
+            }
+            else
+            {
+                Color32 color = RandomColor();
+                for (int i = 0; i < m_Pixels.Length; i++)
+                {
+                    if (UnityEngine.Random.value > stripLength) color = RandomColor();
+                    m_Pixels[i] = color;
+                }
             }
             m_Noise.SetPixels32(m_Pixels);
             m_Noise.Apply();
