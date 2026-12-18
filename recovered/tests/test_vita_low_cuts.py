@@ -458,6 +458,26 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.ShouldRestoreMaterialOnRevert(true), "revert restores our copy");
         Assert(!VitaLowCuts.ShouldRestoreMaterialOnRevert(false), "revert leaves a material the game set");
 
+        // 6b2. "distort" shared-material aggregate group rule (e.g. Memory4_AlcinaWatcher 136 sprites / 30.7% view,
+        //      Mira_InfiniteCorridor 84 sprites / 93.8% view) while respecting all existing exclusions.
+        Assert(VitaLowCuts.IsStaticDistortEligible("AllIn1SpriteShader/AllIn1SpriteShader", true,
+            "EyeSprite", "[MemoryArea]/Memory_Collect_DefaultOff/[Cutscene]/Memory4_Cut1_Cutscene_DefaultOff/AlcinaEyes_Collect_DefaultOff/Collect1/SpellEye/Animator/EyeSprite",
+            0, false, true, "Memory4_AlcinaWatcher"), "AlcinaWatcher eye sprite is distort-eligible");
+        Assert(VitaLowCuts.IsStaticDistortEligible("AllIn1SpriteShader/AllIn1SpriteShader", true,
+            "Mira", "[PuzzleMirrorRoom]/MirrorMaze_DefaultOff/[InteractItem]/5_Room_doff/Mirror/Final_Mirror_F/MirrorCore/ScaryMira/Mira",
+            0, false, true, "Mira_InfiniteCorridor"), "Mira_InfiniteCorridor sprite is distort-eligible");
+        Assert(!VitaLowCuts.IsStaticDistortEligible("AllIn1SpriteShader/AllIn1SpriteShader", true,
+            "TransitionSprite", "TransitionObj/TransitionSprite", 0, false, true, "MemoryTransitionMat"),
+            "MemoryTransitionMat remains excluded from group distort");
+        Assert(!VitaLowCuts.IsStaticDistortEligible("AllIn1SpriteShader/AllIn1SpriteShader", true,
+            "WallSprite", "[Area_Logic]/MagicLockDoor2/Barrier/WallSprite", 0, false, true, "DoorBarrier_HideEffect"),
+            "DoorBarrier remains excluded from group distort");
+        Assert(VitaLowCuts.ShouldStaticDistortGroup(136, 66.0f, 215.1f), "136 AlcinaWatcher sprites (30.7% view) trigger group static-distort");
+        Assert(VitaLowCuts.ShouldStaticDistortGroup(84, 201.9f, 215.1f), "84 Mira_InfiniteCorridor sprites (93.8% view) trigger group static-distort");
+        Assert(!VitaLowCuts.ShouldStaticDistortGroup(7, 80.0f, 215.1f), "fewer than 8 sprites do not trigger group rule");
+        Assert(!VitaLowCuts.ShouldStaticDistortGroup(20, 40.0f, 215.1f), "total area below 25% of view does not trigger group rule");
+        Assert(!VitaLowCuts.ShouldStaticDistortGroup(20, 80.0f, 0f), "zero viewArea rejected");
+
         // 6d. "overlay-cull": skip layers covered by a strictly higher-depth, same-framing screen-space overlay camera.
         Assert(VitaLowCuts.TryParsePreset("overlay-cull", out dcfg) && dcfg.OverlayCull && dcfg.PartsText == "overlay-cull",
             "Parse overlay-cull");

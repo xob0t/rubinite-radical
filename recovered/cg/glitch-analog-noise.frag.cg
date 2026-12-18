@@ -1,4 +1,7 @@
-// Hidden/X-PostProcessing/Glitch/AnalogNoise pass 0 fragment program (exact translation of shipped DXBC).
+// Hidden/X-PostProcessing/Glitch/AnalogNoise pass 0 fragment program (SGX543-optimized translation of DXBC).
+// Replaces 3x per-pixel sin() transcendentals with Dave Hoskins' transcendental-free hash12 (uniform on both
+// integer and fractional seeds, with pixel-scale UV coords so adjacent pixels decorrelate cleanly) and guards
+// the uniform luminance jitter branch so MemorySceneGrayScale (_Params.z == 1.0) skips the luminance dot + 3rd hash.
 uniform sampler2D _MainTex;
 #ifdef HAS__Params
 uniform float4 _Params;
@@ -6,17 +9,22 @@ uniform float4 _Params;
 #define _Params float4(1.0, 0.5, 0.8, 0.0)
 #endif
 float randomNoise(float2 seed) {
-    return frac(sin(dot(seed, float2(12.9898, 78.233))) * 43758.5453);
+    float3 p3 = frac(float3(seed.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
 }
 half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
     float t = _Params.w * _Params.x;
-    float nr = randomNoise(t + uv * float2(-0.0046948357, 0.18083183));
-    float nb = randomNoise(t + uv * float2(0.0046948357, 0.18083183));
+    float nr = randomNoise(uv * float2(-960.0, 544.0) + t * float2(17.3, 31.7));
+    float nb = randomNoise(uv * float2(960.0, 544.0) + t * float2(29.1, 47.3));
     half3 noise = (half3)(float3(nr, nr, nb) * 0.25 - 0.125);
     half4 src = (half4)tex2D(_MainTex, uv_stereo);
-    half lum = dot(src.rgb, half3(0.22, 0.707, 0.071));
-    bool jitter = randomNoise(float2(t, t)) > _Params.z;
-    half4 base_col = jitter ? half4(lum, lum, lum, lum) : src;
-    base_col.rgb += noise;
-    return lerp(src, base_col, (half)_Params.y);
+    half fade = (half)_Params.y;
+    if (_Params.z < 1.0 && randomNoise(float2(t, t)) > _Params.z) {
+        half lum = dot(src.rgb, half3(0.22, 0.707, 0.071));
+        half4 base_col = half4(lum, lum, lum, lum);
+        base_col.rgb += noise;
+        return lerp(src, base_col, fade);
+    }
+    return half4(src.rgb + noise * fade, src.a);
 }

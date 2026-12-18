@@ -16,7 +16,9 @@ uniform float3 _Params3;
 #define _Params3 float3(0.5, 8.0, 4.0)
 #endif
 float randomNoise(float2 seed) {
-    return frac(sin(dot(seed, float2(127.1, 311.7))) * 43758.5453);
+    float3 p3 = frac(float3(seed.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
 }
 half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
     float t = floor(_Params.x * 30.0);

@@ -12,6 +12,8 @@
 //   RUBINITE_HOT_MASK_THROTTLE = 1|0  PlagueRootMaskCameraThrottle O(1) PoisonWaterLifecycle tracking (default: master)
 //   RUBINITE_HOT_FMOD          = 1|0  FmodRuntime dirty buses + RuntimeUtils position-only 3D + Fmod_DistancePanObjects cache (default: master)
 //   RUBINITE_HOT_PLAGUE_FLIP   = 1|0  PlagueRootBody.SetFlip write-on-change + UpdatePath position hoist (default: master)
+//   RUBINITE_HOT_MIRROR        = 1|0  Mirror off-camera LateUpdate cull + lazy downscaled RenderCameraToSprite + hashed Animator IDs (default: master)
+//   RUBINITE_MIRROR_SIZE       = 64..500  Mirror reflection capture resolution on Vita (default: 192)
 
 using System;
 using System.Collections.Generic;
@@ -32,9 +34,25 @@ namespace RubCompat
         public static bool s_MaskThrottle;
         public static bool s_Fmod;
         public static bool s_PlagueFlip;
+        public static bool s_Mirror;
 
         static bool s_Installed;
         static bool s_IsVita;
+        static int s_MirrorSize = VitaMirrorRules.DefaultVitaSize;
+        static bool s_MirrorLog;
+
+        // Per-frame cached camera frustum and capture budget for Mirror cuts.
+        static int s_MirrorCamFrame = -1;
+        static bool s_MirrorHasCam;
+        static float s_MirrorCamX;
+        static float s_MirrorCamY;
+        static float s_MirrorCamHalfW;
+        static float s_MirrorCamHalfH;
+        static int s_MirrorCapturesThisFrame;
+        static int s_MirrorLogLastFrame = -1;
+        static int s_MirrorLogActiveTicks;
+        static int s_MirrorLogCulledTicks;
+        static int s_MirrorLogCaptures;
 
         // Per-frame cached state for SortOrderSetter.HubUpdate.
         static int s_SortFrame = -1;
@@ -99,9 +117,13 @@ namespace RubCompat
             s_MaskThrottle = ParseBool(GetEnv("RUBINITE_HOT_MASK_THROTTLE", "RADICAL_GAME_HOT_MASK_THROTTLE"), master);
             s_Fmod = ParseBool(GetEnv("RUBINITE_HOT_FMOD", "RADICAL_GAME_HOT_FMOD"), master);
             s_PlagueFlip = ParseBool(GetEnv("RUBINITE_HOT_PLAGUE_FLIP", "RADICAL_GAME_HOT_PLAGUE_FLIP"), master);
+            s_Mirror = ParseBool(GetEnv("RUBINITE_HOT_MIRROR", "RADICAL_GAME_HOT_MIRROR"), master);
+            s_MirrorSize = VitaMirrorRules.ResolveMirrorSize(
+                s_IsVita || s_Mirror, GetEnv("RUBINITE_MIRROR_SIZE", "RADICAL_GAME_MIRROR_SIZE"));
+            s_MirrorLog = ParseBool(GetEnv("RUBINITE_MIRROR_LOG", "RADICAL_GAME_MIRROR_LOG"), false);
 
             bool any = s_SpriteSync || s_SortOrder || s_InControl || s_GamePlayCore ||
-                       s_MaskThrottle || s_Fmod || s_PlagueFlip;
+                       s_MaskThrottle || s_Fmod || s_PlagueFlip || s_Mirror;
             if (!any) return;
 
             SceneManager.sceneLoaded += OnSceneLoaded;
@@ -114,7 +136,8 @@ namespace RubCompat
                 " gp=" + (s_GamePlayCore ? "1" : "0") +
                 " mask=" + (s_MaskThrottle ? "1" : "0") +
                 " fmod=" + (s_Fmod ? "1" : "0") +
-                " flip=" + (s_PlagueFlip ? "1" : "0"));
+                " flip=" + (s_PlagueFlip ? "1" : "0") +
+                " mirror=" + (s_Mirror ? s_MirrorSize.ToString() : "0"));
         }
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -124,6 +147,13 @@ namespace RubCompat
             s_SortPlayerTransform = null;
             s_SortHasPlayerPos = false;
             s_FmodPlayerPosFrame = -1;
+            s_MirrorCamFrame = -1;
+            s_MirrorHasCam = false;
+            s_MirrorCapturesThisFrame = 0;
+            s_MirrorLogLastFrame = -1;
+            s_MirrorLogActiveTicks = 0;
+            s_MirrorLogCulledTicks = 0;
+            s_MirrorLogCaptures = 0;
             if (s_ActivePoisonWater.Count > 0)
                 s_ActivePoisonWater.Clear();
         }
@@ -684,6 +714,217 @@ namespace RubCompat
                 mgr.pathPositions.AddFirst(headPos);
                 lastPos = headPos2;
             }
+        }
+
+        // ------------------------------------------------------------ 8. Mirror (off-camera cull, lazy downscaled capture, hashed Animator IDs)
+
+        sealed class MirrorCache
+        {
+            public Transform PosTransform;
+            public GameObject AnimGo;
+            public bool CheckedAnimGo;
+        }
+
+        static void RefreshMirrorFrame()
+        {
+            int frame = FrameClock.Count;
+            if (s_MirrorLog && s_MirrorCamFrame >= 0 && frame - s_MirrorLogLastFrame >= 60)
+            {
+                if (s_MirrorLogActiveTicks > 0 || s_MirrorLogCulledTicks > 0 || s_MirrorLogCaptures > 0)
+                {
+                    Debug.Log("RUB_MIRROR frame=" + frame +
+                        " active_ticks=" + s_MirrorLogActiveTicks +
+                        " culled_ticks=" + s_MirrorLogCulledTicks +
+                        " captures=" + s_MirrorLogCaptures +
+                        " size=" + s_MirrorSize);
+                }
+                s_MirrorLogLastFrame = frame;
+                s_MirrorLogActiveTicks = 0;
+                s_MirrorLogCulledTicks = 0;
+                s_MirrorLogCaptures = 0;
+            }
+            s_MirrorCamFrame = frame;
+            s_MirrorCapturesThisFrame = 0;
+            Camera cam = Camera.main;
+            if (cam != null && cam.isActiveAndEnabled && cam.orthographic)
+            {
+                Vector3 p = cam.transform.position;
+                float hh = cam.orthographicSize;
+                float aspect = cam.aspect;
+                if (aspect <= 0.01f) aspect = 16f / 9f;
+                s_MirrorHasCam = true;
+                s_MirrorCamX = p.x;
+                s_MirrorCamY = p.y;
+                s_MirrorCamHalfH = hh;
+                s_MirrorCamHalfW = hh * aspect;
+            }
+            else
+            {
+                s_MirrorHasCam = false;
+            }
+        }
+
+        static void ParkMirrorAnim(Mirror self, MirrorCache c)
+        {
+            if (!c.CheckedAnimGo)
+            {
+                c.CheckedAnimGo = true;
+                if (self.playerReflectionAnimator != null)
+                    c.AnimGo = self.playerReflectionAnimator.gameObject;
+            }
+            if (c.AnimGo != null && c.AnimGo.activeSelf)
+                c.AnimGo.SetActive(false);
+        }
+
+        public static bool ShouldSkipMirrorLateUpdate(Mirror self, ref bool initCameraRender, ref object cacheObj)
+        {
+            if (s_MirrorCamFrame != FrameClock.Count) RefreshMirrorFrame();
+
+            var c = cacheObj as MirrorCache;
+            if (c == null)
+            {
+                c = new MirrorCache();
+                c.PosTransform = self.pivot != null ? self.pivot : self.transform;
+                cacheObj = c;
+            }
+
+            int vis = VitaMirrorRules.VisibilityOnScreen;
+            if (s_MirrorHasCam && c.PosTransform != null)
+            {
+                Vector3 mp = c.PosTransform.position;
+                vis = VitaMirrorRules.ClassifyMirrorVisibility(
+                    mp.x, mp.y, s_MirrorCamX, s_MirrorCamY, s_MirrorCamHalfW, s_MirrorCamHalfH);
+            }
+
+            if (vis == VitaMirrorRules.VisibilityOffCamera)
+            {
+                ParkMirrorAnim(self, c);
+                if (s_MirrorLog) s_MirrorLogCulledTicks++;
+                return true;
+            }
+
+            if (!initCameraRender)
+            {
+                if (self.disableCameraRender)
+                {
+                    initCameraRender = true;
+                }
+                else
+                {
+                    if (!VitaMirrorRules.CanCaptureMirror(vis, s_MirrorCapturesThisFrame))
+                    {
+                        if (vis == VitaMirrorRules.VisibilityWarmMargin)
+                            ParkMirrorAnim(self, c);
+                        if (s_MirrorLog) s_MirrorLogCulledTicks++;
+                        return true;
+                    }
+                    s_MirrorCapturesThisFrame++;
+                    if (s_MirrorLog) s_MirrorLogActiveTicks++;
+                    // Fall through to Mirror.LateUpdate(), which sets initCameraRender = true BEFORE calling
+                    // our patched RenderCameraToSprite() (preventing infinite per-frame retries on capture error).
+                    return false;
+                }
+            }
+
+            // Already captured in the off-screen warm-up margin: skip per-frame Animator sync until approaching view.
+            if (vis == VitaMirrorRules.VisibilityWarmMargin)
+            {
+                ParkMirrorAnim(self, c);
+                if (s_MirrorLog) s_MirrorLogCulledTicks++;
+                return true;
+            }
+
+            if (s_MirrorLog) s_MirrorLogActiveTicks++;
+            return false;
+        }
+
+        public static void HandleMirrorRenderCameraToSprite(
+            Mirror self,
+            ref Texture2D reflectionTexture,
+            ref Sprite reflectionSprite,
+            Sprite originalBGSprite)
+        {
+            if (self.disableCameraRender) return;
+            Camera cam = self.targetCamera;
+            SpriteRenderer bgsr = self.BGSR;
+            if (cam == null || bgsr == null) return;
+
+            int size = s_MirrorSize;
+            int cropW, cropH, x0, y0;
+            float ppu;
+            VitaMirrorRules.ComputeMirrorCrop(self.BGSize.x, self.BGSize.y, size, out cropW, out cropH, out x0, out y0, out ppu);
+
+            if (reflectionTexture != null &&
+                (!reflectionTexture.isReadable || reflectionTexture.width != cropW || reflectionTexture.height != cropH))
+            {
+                if (reflectionSprite != null && bgsr.sprite == reflectionSprite)
+                    bgsr.sprite = originalBGSprite;
+                if (reflectionSprite != null) UnityEngine.Object.Destroy(reflectionSprite);
+                UnityEngine.Object.Destroy(reflectionTexture);
+                reflectionSprite = null;
+                reflectionTexture = null;
+            }
+
+            RenderTexture prevCamTarget = cam.targetTexture;
+            RenderTexture prevActive = RenderTexture.active;
+            RenderTexture temp = RenderTexture.GetTemporary(size, size, 24);
+            if (temp == null) return;
+            Texture2D createdTex = null;
+            try
+            {
+                cam.targetTexture = temp;
+                cam.Render();
+                RenderTexture.active = temp;
+
+                Texture2D tex = reflectionTexture;
+                if (tex == null)
+                {
+                    createdTex = new Texture2D(cropW, cropH, TextureFormat.RGBA32, false);
+                    createdTex.wrapMode = TextureWrapMode.Clamp;
+                    createdTex.name = "MirrorReflection";
+                    tex = createdTex;
+                }
+                tex.ReadPixels(new Rect((float)x0, (float)y0, (float)cropW, (float)cropH), 0, 0, false);
+                tex.Apply(false, true);
+                reflectionTexture = tex;
+                createdTex = null;
+            }
+            finally
+            {
+                cam.targetTexture = prevCamTarget;
+                RenderTexture.active = prevActive;
+                RenderTexture.ReleaseTemporary(temp);
+                if (createdTex != null)
+                    UnityEngine.Object.Destroy(createdTex);
+            }
+
+            if (reflectionSprite == null)
+            {
+                reflectionSprite = Sprite.Create(
+                    reflectionTexture,
+                    new Rect(0f, 0f, (float)cropW, (float)cropH),
+                    new Vector2(0.5f, 0.5f),
+                    ppu,
+                    0u,
+                    SpriteMeshType.FullRect,
+                    Vector4.zero,
+                    false);
+                reflectionSprite.name = "MirrorReflection";
+            }
+            bgsr.sprite = reflectionSprite;
+            if (s_MirrorLog) s_MirrorLogCaptures++;
+        }
+
+        public static void HandleMirrorSetAnimatorDirection(Mirror self)
+        {
+            Animator anim = self.playerReflectionAnimator;
+            if (anim == null) return;
+            Vector2 d4 = self.Get4Direction();
+            Vector2 d8 = self.Get8Direction();
+            anim.SetFloat(k_MoveX4D, d4.x);
+            anim.SetFloat(k_MoveY4D, d4.y);
+            anim.SetFloat(k_MoveX8D, d8.x);
+            anim.SetFloat(k_MoveY8D, d8.y);
         }
     }
 }

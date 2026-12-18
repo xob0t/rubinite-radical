@@ -67,6 +67,8 @@ namespace UnityEngine.Rendering.PostProcessing
         public abstract void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst);
         // Whether Render() handles direct-to-backbuffer (dst == null) Y-orientation itself on Vita.
         public virtual bool CanDrawDirectToBackbuffer { get { return false; } }
+        // Whether this after-stack effect counts toward PostFxEffects.maxGlitchPasses on Vita.
+        public virtual bool IsGlitch { get { return false; } }
         // Vita quad-overlay fast path: populates analytic vignette parameters so PostProcessLayer can draw
         // a single alpha-blended quad inside the camera's own scene instead of running OnRenderImage.
         public virtual bool TryGetQuadVignette(PostProcessEffectSettings blended, out QuadVignetteParams p)
@@ -109,6 +111,8 @@ namespace UnityEngine.Rendering.PostProcessing
         // Vita-only fast path: render analytic vignettes (Vignette Classic, RapidVignetteV2) as a single alpha-blended
         // SpriteRenderer quad on the camera instead of running OnRenderImage (eliminates own_src temp RT + extra GXM scenes).
         public static bool quadVignette;
+        // Vita cap on simultaneous stacked Glitch* after-stack passes per frame (0 = unlimited).
+        public static int maxGlitchPasses;
 
         // Turns post-processing on and runs the enable path of every layer and volume already enabled: those whose
         // OnEnable ran while it was off (before the port's start-up hook) would otherwise never draw or register.
@@ -177,6 +181,8 @@ namespace UnityEngine.Rendering.PostProcessing
         // frames/cameras with no active effect (avoiding an extra full-screen RT + blit), and draw the last pass
         // directly into dst without a trailing Graphics.Blit.
         public static bool skipEmpty = false;
+        // True only on Vita where our Cg fullscreen vertex shaders flip sampled V on negative _RenderViewportScaleFactor.
+        public static bool vitaDirectFlip = false;
         // Diagnostics (RUBINITE_POSTFX_TIMING=1): the layers log their main-thread time every 500 frames.
         public static bool timing;
         // Diagnostics (set by the port from RUBINITE_POSTFX_TEST): effects (settings class names, comma-separated)
@@ -460,6 +466,9 @@ namespace UnityEngine.Rendering.PostProcessing
         string m_LastDrawn = "";
         int m_LastDrawnMask;
         int m_EvalFrame = -1;
+        int m_QuadFrame = -1;
+        int m_QuadMode; // 0 = none, 1 = quad replaced m_ActiveUber[0], 2 = quad replaced m_QuadAfterEffect
+        PostFxEffect m_QuadAfterEffect;
         readonly List<PostFxEffect> m_ActiveUber = new List<PostFxEffect>(2);
         readonly List<PostProcessEffectSettings> m_ActiveUberSettings = new List<PostProcessEffectSettings>(2);
         readonly List<PostFxEffect> m_ActiveAfter = new List<PostFxEffect>(2);
@@ -497,11 +506,15 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadPixels = null;
             m_QuadHasBaked = false;
             m_QuadLastAspect = -1f;
+            m_QuadMode = 0;
+            m_QuadAfterEffect = null;
         }
 
         void HideQuadVignette()
         {
             if (m_QuadSr != null && m_QuadSr.enabled) m_QuadSr.enabled = false;
+            m_QuadMode = 0;
+            m_QuadAfterEffect = null;
         }
 
         static int FirstSetLayer(int mask)
@@ -569,13 +582,32 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadHasBaked = true;
         }
 
-        bool TryUpdateQuadVignette()
+        // Offloads the leading analytic vignette (the sole active Uber Vignette, or the first AfterStack
+        // RapidVignetteV2 when Uber is empty) onto a single alpha-blended camera quad. Because the quad draws inside
+        // the camera's own scene pass before OnRenderImage runs, it preserves exact Unity stack ordering even when
+        // after-stack effects (e.g. GlitchAnalogNoise in MemorySceneGrayScale) also run, saving one full-screen
+        // GXM pass and temp RenderTexture per frame.
+        bool TryUpdateQuadVignette(out int quadMode, out PostFxEffect quadAfterEffect)
         {
+            quadMode = 0;
+            quadAfterEffect = null;
             if (!PostFxEffects.quadVignette) return false;
-            int total = m_ActiveUber.Count + m_ActiveAfter.Count;
-            if (total != 1) return false;
-            PostFxEffect eff = m_ActiveUber.Count == 1 ? m_ActiveUber[0] : m_ActiveAfter[0];
-            PostProcessEffectSettings set = m_ActiveUber.Count == 1 ? m_ActiveUberSettings[0] : m_ActiveAfterSettings[0];
+            PostFxEffect eff = null;
+            PostProcessEffectSettings set = null;
+            int candidateMode = 0;
+            if (m_ActiveUber.Count == 1)
+            {
+                eff = m_ActiveUber[0];
+                set = m_ActiveUberSettings[0];
+                candidateMode = 1;
+            }
+            else if (m_ActiveUber.Count == 0 && m_ActiveAfter.Count >= 1)
+            {
+                eff = m_ActiveAfter[0];
+                set = m_ActiveAfterSettings[0];
+                candidateMode = 2;
+            }
+            if (eff == null) return false;
             QuadVignetteParams qp;
             if (!eff.TryGetQuadVignette(set, out qp)) return false;
             if (m_Cam == null) m_Cam = GetComponent<Camera>();
@@ -595,6 +627,8 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadGo.transform.localRotation = Quaternion.identity;
             m_QuadGo.transform.localScale = new Vector3(sx, sy, 1f);
             if (!m_QuadSr.enabled) m_QuadSr.enabled = true;
+            quadMode = candidateMode;
+            quadAfterEffect = (candidateMode == 2) ? eff : null;
             return true;
         }
 
@@ -611,10 +645,13 @@ namespace UnityEngine.Rendering.PostProcessing
             GatherVolumes(true);
             if (s_Volumes.Count == 0 && !PostFxEffects.hasForced) return false;
             List<PostFxEffect> effects = PostFxEffects.list;
+            int glitchCap = PostFxEffects.maxGlitchPasses;
+            int glitchCount = 0;
             for (int i = 0; i < effects.Count; i++)
             {
                 PostFxEffect effect = effects[i];
                 if (!PostFxEffects.Allowed(effect.CachedTypeName())) continue;
+                if (glitchCap > 0 && effect.IsGlitch && glitchCount >= glitchCap) continue;
                 PostProcessEffectSettings blended = Blend(effect);
                 if (blended == null || !effect.IsActive(blended)) continue;
                 if (effect.InUber)
@@ -624,6 +661,7 @@ namespace UnityEngine.Rendering.PostProcessing
                 }
                 else
                 {
+                    if (effect.IsGlitch) glitchCount++;
                     m_ActiveAfter.Add(effect);
                     m_ActiveAfterSettings.Add(blended);
                 }
@@ -640,9 +678,15 @@ namespace UnityEngine.Rendering.PostProcessing
         {
             if (!PostFxEffects.skipEmpty || m_Render == null) return;
             bool any = EvaluateLightweight();
-            if (any && TryUpdateQuadVignette())
+            int quadMode;
+            PostFxEffect quadAfterEffect;
+            if (any && TryUpdateQuadVignette(out quadMode, out quadAfterEffect))
             {
-                if (m_Render.enabled) m_Render.enabled = false;
+                m_QuadFrame = Time.frameCount;
+                m_QuadMode = quadMode;
+                m_QuadAfterEffect = quadAfterEffect;
+                bool needRender = quadMode == 1 ? (m_ActiveAfter.Count > 0) : (m_ActiveAfter.Count > 1);
+                if (m_Render.enabled != needRender) m_Render.enabled = needRender;
                 return;
             }
             HideQuadVignette();
@@ -654,12 +698,24 @@ namespace UnityEngine.Rendering.PostProcessing
             if (PostFxEffects.skipEmpty)
             {
                 // Lightweight path (Vita): reuse LateUpdate's single-pass evaluation when still valid, only run Uber
-                // when an Uber effect is active, never dither, and draw directly into dst (zero redundant temp RT and
-                // zero trailing Graphics.Blit).
+                // when an Uber effect is active and not already drawn by the vignette quad, never dither, and draw
+                // directly into dst (zero redundant temp RT and zero trailing Graphics.Blit).
                 if (m_EvalFrame != Time.frameCount || s_LastBlendedLayer != this)
                     EvaluateLightweight();
+                int quadMode = (m_QuadFrame == Time.frameCount) ? m_QuadMode : 0;
+                PostFxEffect quadAfter = (quadMode == 2) ? m_QuadAfterEffect : null;
+                bool skipUber = (quadMode == 1);
+                int skipAfterIdx = -1;
+                if (quadAfter != null)
+                {
+                    for (int i = 0; i < m_ActiveAfter.Count; i++)
+                    {
+                        if (m_ActiveAfter[i] == quadAfter) { skipAfterIdx = i; break; }
+                    }
+                }
                 int drawnMask = 0;
-                bool uberActive = m_ActiveUber.Count > 0;
+                if (quadMode != 0) drawnMask |= 1 << 30;
+                bool uberActive = !skipUber && m_ActiveUber.Count > 0;
                 Material uber = uberActive ? PostFxEffects.Uber() : null;
                 if (uber != null)
                 {
@@ -667,15 +723,19 @@ namespace UnityEngine.Rendering.PostProcessing
                     {
                         m_ActiveUber[i].SetupUber(m_ActiveUberSettings[i], uber, src);
                         int idx = PostFxEffects.list.IndexOf(m_ActiveUber[i]);
-                        if (idx >= 0 && idx < 31) drawnMask |= 1 << idx;
+                        if (idx >= 0 && idx < 30) drawnMask |= 1 << idx;
                     }
                 }
                 else
                 {
                     uberActive = false;
                 }
+                int remainingAfter = m_ActiveAfter.Count - (skipAfterIdx >= 0 ? 1 : 0);
+                // On Vita, Main Camera's HDR src.format (B10G11R11_UFloatPack32) is unsupported for temporary RTs
+                // and falls back to R8G8B8A8_UNorm with a warning on every GetTemporary; request ARGB32 directly.
+                RenderTextureFormat tempFormat = PostFxEffects.vitaDirectFlip ? RenderTextureFormat.ARGB32 : src.format;
                 Texture current = src;
-                if (!uberActive && m_ActiveAfter.Count == 0)
+                if (!uberActive && remainingAfter <= 0)
                 {
                     Graphics.Blit(src, dst);
                 }
@@ -683,7 +743,7 @@ namespace UnityEngine.Rendering.PostProcessing
                 {
                     if (uberActive)
                     {
-                        if (m_ActiveAfter.Count == 0)
+                        if (remainingAfter <= 0)
                         {
                             // When writing directly to the backbuffer (dst == null), Radical's RenderTexture source
                             // has v=0 at the bottom while the backbuffer has clip y=+1 at the top, so disable the RT
@@ -694,21 +754,24 @@ namespace UnityEngine.Rendering.PostProcessing
                         }
                         else
                         {
-                            RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                            RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, tempFormat);
                             s_Temps.Add(next);
                             PostFxEffects.BlitFullscreenTriangle(src, next, uber, 0);
                             current = next;
                         }
                     }
                     bool needFinalBlit = false;
+                    int drawnAfter = 0;
                     for (int i = 0; i < m_ActiveAfter.Count; i++)
                     {
+                        if (i == skipAfterIdx) continue;
                         PostFxEffect after = m_ActiveAfter[i];
+                        drawnAfter++;
                         int idx = PostFxEffects.list.IndexOf(after);
-                        if (idx >= 0 && idx < 31) drawnMask |= 1 << idx;
-                        bool last = (i + 1 == m_ActiveAfter.Count);
-                        bool directToDst = last && (dst != null || after.CanDrawDirectToBackbuffer);
-                        RenderTexture target = directToDst ? dst : RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                        if (idx >= 0 && idx < 30) drawnMask |= 1 << idx;
+                        bool last = (drawnAfter == remainingAfter);
+                        bool directToDst = last && (dst != null || (after.CanDrawDirectToBackbuffer && PostFxEffects.vitaDirectFlip));
+                        RenderTexture target = directToDst ? dst : RenderTexture.GetTemporary(src.width, src.height, 0, tempFormat);
                         if (!directToDst) s_Temps.Add(target);
                         after.Render(m_ActiveAfterSettings[i], current as RenderTexture, target);
                         current = target;
@@ -724,9 +787,9 @@ namespace UnityEngine.Rendering.PostProcessing
                     m_LastDrawnMask = drawnMask;
                     string drawnNames = "";
                     for (int i = 0; i < m_ActiveUber.Count; i++)
-                        drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveUber[i].SettingsType.Name;
+                        drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveUber[i].SettingsType.Name + (skipUber ? "(quad)" : "");
                     for (int i = 0; i < m_ActiveAfter.Count; i++)
-                        drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveAfter[i].SettingsType.Name;
+                        drawnNames += (drawnNames.Length > 0 ? ", " : "") + m_ActiveAfter[i].SettingsType.Name + (i == skipAfterIdx ? "(quad)" : "");
                     string vols = "";
                     for (int i = 0; i < s_Volumes.Count; i++)
                         vols += (i > 0 ? ", " : "") + s_Volumes[i].name + " (" + s_Volumes[i].profileRef.name + ", " + s_Weights[i] + ")";

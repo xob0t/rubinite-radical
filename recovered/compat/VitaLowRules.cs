@@ -526,17 +526,18 @@ namespace RubCompat
 
         // Share of the camera view a sprite must cover before its AllIn1 distortion is dropped ("distort" part).
         public const float DistortMinViewShare = 0.10f;
+        // Aggregate coverage threshold for swarms of smaller sprites sharing one AllIn1 DISTORT_ON material
+        // (e.g. 116 Alcina watcher eyes or 84 infinite-corridor figures that individually cover < 10% of the view
+        // but collectively cover >= 25% with expensive dependent texture reads).
+        public const int DistortGroupMinCount = 8;
+        public const float DistortGroupMinViewShare = 0.25f;
 
-        // "distort": an AllIn1SpriteShader sprite with DISTORT_ON that covers at least DistortMinViewShare of the main
-        // camera's view draws without the distortion (one texture fetch instead of two dependent ones per pixel; the
-        // sprite stops wobbling). Large scene overlays only: water layers, dark under-platform blurs, mist, burnt ash
-        // and reflections. Actors, pooled effects, UI, telegraphs, transition masks, magic door barriers and anything
+        // Shared eligibility guard for both single-sprite and shared-material group static-distort swaps:
+        // Actors, pooled effects, UI, telegraphs, transition masks, magic door barriers and anything
         // only a mask camera draws keep their material.
-        public static bool ShouldStaticDistort(
+        public static bool IsStaticDistortEligible(
             string shader,
             bool distortOn,
-            float boundsArea,
-            float viewArea,
             string name,
             string ancestorPath,
             int layer,
@@ -547,7 +548,6 @@ namespace RubCompat
             if (!distortOn || hasExcludedHierarchy || layer == 5 || layer == 27 || !drawnByMainCamera) return false;
             if (string.IsNullOrEmpty(shader) || !shader.StartsWith("AllIn1SpriteShader/", StringComparison.Ordinal))
                 return false;
-            if (viewArea <= 0f || boundsArea < DistortMinViewShare * viewArea) return false;
             if (IsTelegraphParticlePath(name, null, ancestorPath)) return false;
             if (ContainsCI(name, "mask") || ContainsCI(ancestorPath, "mask")) return false;
             if (!string.IsNullOrEmpty(materialName))
@@ -561,6 +561,31 @@ namespace RubCompat
                 ContainsCI(name, "MagicDoorFrameFX"))
                 return false;
             return true;
+        }
+
+        // "distort": an AllIn1SpriteShader sprite with DISTORT_ON that covers at least DistortMinViewShare of the main
+        // camera's view draws without the distortion (one texture fetch instead of two dependent ones per pixel; the
+        // sprite stops wobbling). Large scene overlays only: water layers, dark under-platform blurs, mist, burnt ash
+        // and reflections.
+        public static bool ShouldStaticDistort(
+            string shader,
+            bool distortOn,
+            float boundsArea,
+            float viewArea,
+            string name,
+            string ancestorPath,
+            int layer,
+            bool hasExcludedHierarchy,
+            bool drawnByMainCamera,
+            string materialName = null)
+        {
+            if (viewArea <= 0f || boundsArea < DistortMinViewShare * viewArea) return false;
+            return IsStaticDistortEligible(shader, distortOn, name, ancestorPath, layer, hasExcludedHierarchy, drawnByMainCamera, materialName);
+        }
+
+        public static bool ShouldStaticDistortGroup(int eligibleCount, float totalBoundsArea, float viewArea)
+        {
+            return eligibleCount >= DistortGroupMinCount && viewArea > 0f && totalBoundsArea >= DistortGroupMinViewShare * viewArea;
         }
 
         public static bool ShouldRestoreMaterialOnRevert(bool currentIsOurClone)

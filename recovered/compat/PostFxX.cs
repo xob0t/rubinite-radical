@@ -68,7 +68,20 @@ namespace RubCompat
         public override bool CanDrawDirectToBackbuffer { get { return true; } }
         protected override float ViewportScale(RenderTexture dst)
         {
-            return (dst == null && PostFxEffects.skipEmpty) ? -1f : 1f;
+            return (dst == null && PostFxEffects.vitaDirectFlip) ? -1f : 1f;
+        }
+    }
+
+    // Base for the 6 X-PostProcessing Glitch effects so PostProcessLayer can cap stacked glitch passes on Vita.
+    // Parameter-based Active() guards apply only on the Vita lightweight profile (PostFxEffects.skipEmpty) so the
+    // default PC profile preserves upstream UnityEngine.Random consumption and effect clocks even at zero intensity.
+    abstract class VitaGlitchXEffect<T> : VitaDirectXEffect<T> where T : PostProcessEffectSettings
+    {
+        protected VitaGlitchXEffect(string shader) : base(shader) { }
+        public override bool IsGlitch { get { return true; } }
+        public override bool IsActive(PostProcessEffectSettings blended)
+        {
+            return blended.enabled.value && (!PostFxEffects.skipEmpty || Active((T)blended));
         }
     }
 
@@ -81,6 +94,8 @@ namespace RubCompat
             return new ParameterOverride[] { s.enabled, s.vignetteType, s.vignetteIndensity, s.vignetteSharpness, s.vignetteCenter, s.vignetteColor, s.grident1 };
         }
 
+        // Do not gate on vignetteIndensity > 0: rapid-vignette-v2-color.frag.cg still shades pixels when
+        // vignetteIndensity == 0 with an off-center vignetteCenter and positive vignetteSharpness.
         protected override int Setup(RapidVignetteV2 s, Material m, RenderTexture src)
         {
             m.SetFloat("_VignetteIndensity", s.vignetteIndensity.value);
@@ -127,7 +142,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchAnalogNoiseEffect : VitaDirectXEffect<GlitchAnalogNoise>
+    sealed class GlitchAnalogNoiseEffect : VitaGlitchXEffect<GlitchAnalogNoise>
     {
         float m_Time;
 
@@ -136,6 +151,17 @@ namespace RubCompat
         protected override ParameterOverride[] Of(GlitchAnalogNoise s)
         {
             return new ParameterOverride[] { s.enabled, s.NoiseSpeed, s.NoiseFading, s.LuminanceJitterThreshold };
+        }
+
+        protected override bool Active(GlitchAnalogNoise s)
+        {
+            if (s.NoiseFading.value <= 0f) return false;
+            // On Vita, LuminanceJitterThreshold >= 1 disables luminance jitter, leaving only subtle film grain
+            // (equivalent to PPv2 Grain, which Vita already skips). Skip it unless forced via ONLY/TEST so
+            // grain-only memory profiles (e.g. MemorySceneGrayScale) avoid a full-screen OnRenderImage RT pass.
+            if (PostFxEffects.skipEmpty && PostFx.SkipGrainOnlyAnalogNoise && s.LuminanceJitterThreshold.value >= 1f)
+                return false;
+            return true;
         }
 
         protected override int Setup(GlitchAnalogNoise s, Material m, RenderTexture src)
@@ -147,10 +173,14 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchDigitalStripeEffect : VitaDirectXEffect<GlitchDigitalStripe>
+    sealed class GlitchDigitalStripeEffect : VitaGlitchXEffect<GlitchDigitalStripe>
     {
+        const int VitaMaxNoiseWidth = 32;
+        const int VitaMaxNoiseHeight = 64;
+
         Texture2D m_Noise;
         Color32[] m_Pixels;
+        uint m_Rng = 0x6d2b79f5u;
 
         public GlitchDigitalStripeEffect() : base("Hidden/X-PostProcessing/Glitch/DigitalStripe") { }
 
@@ -160,19 +190,44 @@ namespace RubCompat
                                              s.needStripColorAdjust, s.StripColorAdjustColor, s.StripColorAdjustIndensity };
         }
 
+        protected override bool Active(GlitchDigitalStripe s) { return s.intensity.value > 0f; }
+
         static Color32 RandomColor()
         {
             return new Color32((byte)(UnityEngine.Random.value * 255f), (byte)(UnityEngine.Random.value * 255f),
                                (byte)(UnityEngine.Random.value * 255f), (byte)(UnityEngine.Random.value * 255f));
         }
 
+        uint NextRand()
+        {
+            uint x = m_Rng;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            m_Rng = x;
+            return x;
+        }
+
+        Color32 NextColor()
+        {
+            uint x = NextRand();
+            return new Color32((byte)x, (byte)(x >> 8), (byte)(x >> 16), (byte)(x >> 24));
+        }
+
         // A new strip pattern every `frequncy` frames: runs of one random colour, a new colour where a draw passes the
-        // strip length.
+        // strip length. Preserves exact upstream UnityEngine.Random draws on PC (!skipEmpty) so PC visuals and
+        // subsequent gameplay RNG state stay bit-identical; uses managed xorshift32 + 32x64 cap on Vita (skipEmpty).
         void UpdateNoise(int frequency, int width, int height, float stripLength)
         {
             if (frequency > 0 && Time.frameCount % frequency != 0 && m_Noise != null) return;
             width = Mathf.Max(1, width);
             height = Mathf.Max(1, height);
+            bool vitaFast = PostFxEffects.skipEmpty;
+            if (vitaFast)
+            {
+                if (width > VitaMaxNoiseWidth) width = VitaMaxNoiseWidth;
+                if (height > VitaMaxNoiseHeight) height = VitaMaxNoiseHeight;
+            }
             if (m_Noise == null || m_Noise.width != width || m_Noise.height != height)
             {
                 if (m_Noise != null) UnityEngine.Object.Destroy(m_Noise);
@@ -181,11 +236,24 @@ namespace RubCompat
                 m_Noise.filterMode = FilterMode.Point;
                 m_Pixels = new Color32[width * height];
             }
-            Color32 color = RandomColor();
-            for (int i = 0; i < m_Pixels.Length; i++)
+            if (vitaFast)
             {
-                if (UnityEngine.Random.value > stripLength) color = RandomColor();
-                m_Pixels[i] = color;
+                uint threshold = (uint)(Mathf.Clamp01(stripLength) * 4294967295.0);
+                Color32 color = NextColor();
+                for (int i = 0; i < m_Pixels.Length; i++)
+                {
+                    if (NextRand() > threshold) color = NextColor();
+                    m_Pixels[i] = color;
+                }
+            }
+            else
+            {
+                Color32 color = RandomColor();
+                for (int i = 0; i < m_Pixels.Length; i++)
+                {
+                    if (UnityEngine.Random.value > stripLength) color = RandomColor();
+                    m_Pixels[i] = color;
+                }
             }
             m_Noise.SetPixels32(m_Pixels);
             m_Noise.Apply();
@@ -206,7 +274,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchImageBlockEffect : VitaDirectXEffect<GlitchImageBlock>
+    sealed class GlitchImageBlockEffect : VitaGlitchXEffect<GlitchImageBlock>
     {
         float m_Time = 1f;
 
@@ -217,6 +285,8 @@ namespace RubCompat
             return new ParameterOverride[] { s.enabled, s.Fade, s.Speed, s.Amount, s.BlockLayer1_U, s.BlockLayer1_V, s.BlockLayer2_U, s.BlockLayer2_V,
                                              s.BlockLayer1_Indensity, s.BlockLayer2_Indensity, s.RGBSplitIndensity, s.BlockVisualizeDebug };
         }
+
+        protected override bool Active(GlitchImageBlock s) { return s.BlockVisualizeDebug.value || s.Fade.value > 0f; }
 
         protected override int Setup(GlitchImageBlock s, Material m, RenderTexture src)
         {
@@ -229,13 +299,19 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchImageBlockV4Effect : VitaDirectXEffect<GlitchImageBlockV4>
+    sealed class GlitchImageBlockV4Effect : VitaGlitchXEffect<GlitchImageBlockV4>
     {
         public GlitchImageBlockV4Effect() : base("Hidden/X-PostProcessing/Glitch/ImageBlockV4") { }
 
         protected override ParameterOverride[] Of(GlitchImageBlockV4 s)
         {
             return new ParameterOverride[] { s.enabled, s.Speed, s.BlockSize, s.MaxRGBSplitX, s.MaxRGBSplitY };
+        }
+
+        protected override bool Active(GlitchImageBlockV4 s)
+        {
+            return s.Speed.value != 0f &&
+                   (s.BlockSize.value > 0f || s.MaxRGBSplitX.value != 0f || s.MaxRGBSplitY.value != 0f);
         }
 
         protected override int Setup(GlitchImageBlockV4 s, Material m, RenderTexture src)
@@ -245,7 +321,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchScanLineJitterEffect : VitaDirectXEffect<GlitchScanLineJitter>
+    sealed class GlitchScanLineJitterEffect : VitaGlitchXEffect<GlitchScanLineJitter>
     {
         public GlitchScanLineJitterEffect() : base("Hidden/X-PostProcessing/Glitch/ScanLineJitter") { }
 
@@ -253,6 +329,8 @@ namespace RubCompat
         {
             return new ParameterOverride[] { s.enabled, s.JitterDirection, s.intervalType, s.frequency, s.JitterIndensity };
         }
+
+        protected override bool Active(GlitchScanLineJitter s) { return s.JitterIndensity.value > 0f; }
 
         protected override int Setup(GlitchScanLineJitter s, Material m, RenderTexture src)
         {
@@ -266,7 +344,7 @@ namespace RubCompat
         }
     }
 
-    sealed class GlitchTileJitterEffect : VitaDirectXEffect<GlitchTileJitter>
+    sealed class GlitchTileJitterEffect : VitaGlitchXEffect<GlitchTileJitter>
     {
         public GlitchTileJitterEffect() : base("Hidden/X-PostProcessing/Glitch/TileJitter") { }
 
@@ -275,6 +353,8 @@ namespace RubCompat
             return new ParameterOverride[] { s.enabled, s.jitterDirection, s.intervalType, s.frequency, s.splittingDirection, s.splittingNumber,
                                              s.amount, s.speed };
         }
+
+        protected override bool Active(GlitchTileJitter s) { return s.amount.value != 0f; }
 
         protected override int Setup(GlitchTileJitter s, Material m, RenderTexture src)
         {
