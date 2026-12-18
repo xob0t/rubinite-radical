@@ -28,8 +28,38 @@ namespace RubFmod
         internal int ParentPlacement = -1;
         internal IntPtr UserData;
 
-        bool released, paused, effectivePaused, started, pendingStart, virtualVoices, stopping, fading, resuming;
-        float gain = 1f, audibleGain = 1f, pan, distance;
+        struct PlacementState
+        {
+            public int Epoch;
+            public int Leaf;
+            public float Db;
+            public float Pitch;
+            public float StartOffset;
+            public float Attack;
+            public int Trim;
+            public double AttackStartDsp;
+            public double OriginOffset;
+            public double FadeInEnd;
+            public double EndDsp;
+            public bool Triggered;
+        }
+
+        struct PausedAsyncVoice
+        {
+            public int Placement;
+            public int LeafInstrument;
+            public float Db;
+            public float Pitch;
+            public float StartOffset;
+            public float Attack;
+            public int Trim;
+            public double ElapsedOffset;
+            public double RemainingDelay;
+            public double AttackElapsed;
+        }
+
+        bool released, paused, effectivePaused, started, pendingStart, hasRunPlayback, soughtWhilePaused, virtualVoices, needsRevive, stopping, fading, resuming;
+        float gain = 1f, audibleGain = 1f, compareGain = 1f, pan, distance;
         float localGain = 1f, routedLocalGain = 1f, routedLocalGainBase = 1f, effectiveBusGain = 1f, effectiveBelowBusGain = 1f;
         int effectiveMixerBusId, eventBusId;
         bool eventBusTried;
@@ -40,12 +70,14 @@ namespace RubFmod
         bool[] active = new bool[0];
         double[] spawnAt = new double[0];
         FmodSnapshotUse[] snapshotUses = new FmodSnapshotUse[0];
+        PlacementState[] placementState = new PlacementState[0];
         readonly List<FmodVoice> voices = new List<FmodVoice>();
+        readonly List<PausedAsyncVoice> pausedAsyncVoices = new List<PausedAsyncVoice>();
         readonly List<FmodInstance> children = new List<FmodInstance>();
         readonly List<int> childGenerations = new List<int>(), childPlacements = new List<int>();
         FmodSnapshotUse ownSnapshot;
         float randomDb, randomPitch;
-        double startDsp, fadeStart, fadeEnd, pendingStartPos, lastEnvDsp;
+        double startDsp, fadeStart, fadeEnd, pendingStartPos, lastEnvDsp, pausedAtDsp;
         float silentFor, stoppingFor, attackElapsed;
 
         readonly double[] segmentDsp = new double[8], segmentPos = new double[8];
@@ -86,6 +118,17 @@ namespace RubFmod
             return Parent != null ? e * Parent.ChildEnvelopeAt(at) : e;
         }
 
+        internal float OwnFadeOutAt(double at)
+        {
+            return fading ? Mathf.Clamp01((float)((fadeEnd - at) / Math.Max(1e-4, fadeEnd - fadeStart))) : 1f;
+        }
+
+        internal float ChildFadeOutAt(double at)
+        {
+            float e = OwnFadeOutAt(at);
+            return Parent != null ? e * Parent.ChildFadeOutAt(at) : e;
+        }
+
         internal float ChildRoutedGainAt(double at)
         {
             return eventBusId > 0 ? 1f : routedLocalGainBase * OwnEnvAt(at);
@@ -101,10 +144,12 @@ namespace RubFmod
             Parent = null;
             ParentPlacement = -1;
             UserData = IntPtr.Zero;
-            released = paused = effectivePaused = started = pendingStart = stopping = fading = resuming = virtualVoices = false;
+            released = paused = effectivePaused = started = pendingStart = hasRunPlayback = soughtWhilePaused = stopping = fading = resuming = virtualVoices = needsRevive = false;
             pendingStartPos = 0;
             lastEnvDsp = 0;
+            pausedAtDsp = 0;
             attackElapsed = 0f;
+            compareGain = 1f;
             int count = ev.Data.parameters.Length;
             if (parameters.Length != count) parameters = new float[count];
             for (int i = 0; i < count; i++) parameters[i] = FmodRuntime.Data.parameters[ev.Data.parameters[i]].defaultValue;
@@ -114,12 +159,15 @@ namespace RubFmod
                 active = new bool[placements];
                 spawnAt = new double[placements];
                 snapshotUses = new FmodSnapshotUse[placements];
+                placementState = new PlacementState[placements];
             }
             for (int i = 0; i < placements; i++)
             {
                 active[i] = false;
                 snapshotUses[i] = null;
+                placementState[i] = new PlacementState { Leaf = -1 };
             }
+            pausedAsyncVoices.Clear();
             children.Clear();
             childGenerations.Clear();
             childPlacements.Clear();
@@ -127,6 +175,19 @@ namespace RubFmod
             ReleaseDynamicBuses();
             effectiveMixerBusId = 0;
             localGain = routedLocalGain = routedLocalGainBase = effectiveBusGain = effectiveBelowBusGain = 1f;
+        }
+
+        void ClearPlacementState()
+        {
+            for (int i = 0; i < placementState.Length; i++)
+            {
+                placementState[i].Leaf = -1;
+                placementState[i].OriginOffset = 0;
+                placementState[i].FadeInEnd = 0;
+                placementState[i].AttackStartDsp = 0;
+                placementState[i].EndDsp = 0;
+                placementState[i].Triggered = false;
+            }
         }
 
         void ReleaseDynamicBuses()
@@ -274,10 +335,18 @@ namespace RubFmod
             FmodRuntime.Track(this);
             startDsp = Math.Max(dsp, AudioSettings.dspTime);
             lastEnvDsp = startDsp;
+            pausedAtDsp = 0;
             attackElapsed = 0f;
+            hasRunPlayback = false;
+            pausedAsyncVoices.Clear();
+            ClearPlacementState();
             effectivePaused = WantsPause();
             if (effectivePaused) planPos = position;
-            else Restart(Math.Max(dsp, AudioSettings.dspTime), position, true);
+            else
+            {
+                hasRunPlayback = true;
+                Restart(Math.Max(dsp, AudioSettings.dspTime), position, true);
+            }
         }
 
         bool BeginDeferredPlayback(double now)
@@ -310,13 +379,18 @@ namespace RubFmod
             randomPitch = RandomCentered(data.pitchRandom);
             startDsp = now;
             lastEnvDsp = now;
+            pausedAtDsp = 0;
             attackElapsed = 0f;
+            hasRunPlayback = false;
+            pausedAsyncVoices.Clear();
+            ClearPlacementState();
             effectivePaused = WantsPause();
             if (effectivePaused)
             {
                 planPos = pos;
                 return true;
             }
+            hasRunPlayback = true;
             segments = 1;
             segmentDsp[0] = now;
             segmentPos[0] = pos;
@@ -337,11 +411,15 @@ namespace RubFmod
                 pendingStartPos = position;
                 return;
             }
+            pausedAsyncVoices.Clear();
+            ClearPlacementState();
             if (effectivePaused)
             {
                 planPos = position;
+                soughtWhilePaused = true;
                 return;
             }
+            soughtWhilePaused = false;
             StopEverything();
             Restart(AudioSettings.dspTime, position, true);
         }
@@ -362,7 +440,12 @@ namespace RubFmod
             landed = true;
             includeStart = atStart;
             timelineDone = false;
-            for (int i = 0; i < active.Length; i++) active[i] = false;
+            for (int i = 0; i < active.Length; i++)
+            {
+                active[i] = false;
+                placementState[i].EndDsp = 0;
+                placementState[i].Triggered = false;
+            }
         }
 
         internal void SetPaused(bool value) { paused = value; }
@@ -425,14 +508,20 @@ namespace RubFmod
             StopEverything();
             started = false;
             pendingStart = false;
+            hasRunPlayback = false;
+            soughtWhilePaused = false;
             pendingStartPos = 0;
-            stopping = fading = false;
+            pausedAtDsp = 0;
+            stopping = fading = virtualVoices = needsRevive = false;
+            pausedAsyncVoices.Clear();
+            ClearPlacementState();
             State = STOPPED;
             Event.Playing.Remove(this);
         }
 
         void StopEverything()
         {
+            needsRevive = false;
             for (int i = voices.Count - 1; i >= 0; i--) FmodRuntime.Free(voices[i]);
             voices.Clear();
             for (int c = 0; c < children.Count; c++)
@@ -452,7 +541,151 @@ namespace RubFmod
             snapshotUses[placement] = null;
         }
 
-        internal void Lose(FmodVoice voice) { voices.Remove(voice); }
+        internal void Lose(FmodVoice voice)
+        {
+            if (voices.Remove(voice) && State != STOPPED && !virtualVoices &&
+                voice.Placement >= 0 && voice.Placement < placementState.Length &&
+                voice.Occurrence == placementState[voice.Placement].Epoch &&
+                voice.FadeOutEnd <= 0 &&
+                IsRevivable(voice.Placement))
+                needsRevive = true;
+        }
+
+        bool IsRevivable(int placement)
+        {
+            if (placement < 0 || placement >= active.Length) return false;
+            FmodPlacementData p = Event.Data.placements[placement];
+            FmodInstrumentData inst = Instrument(placement);
+            if (inst.kind > 1) return false;
+            if (!(p.async || p.sheet)) return true;
+            if (inst.loopCount != 0) return true;
+            return placementState[placement].Leaf >= 0 && FmodRuntime.Data.instruments[placementState[placement].Leaf].loopCount != 0;
+        }
+
+        bool IsPlacementLiveForRevive(int placement, double evalNow)
+        {
+            if (!placementState[placement].Triggered) return false;
+            if (active[placement]) return true;
+            FmodPlacementData p = Event.Data.placements[placement];
+            if (p.async || p.sheet) return false;
+            return placementState[placement].EndDsp > evalNow;
+        }
+
+        bool HasVoice(int placement)
+        {
+            int epoch = placementState[placement].Epoch;
+            for (int v = 0; v < voices.Count; v++)
+                if (voices[v].Placement == placement && voices[v].Occurrence == epoch && voices[v].FadeOutEnd <= 0)
+                    return true;
+            return false;
+        }
+
+        bool PlacementStreams(FmodInstrumentData inst)
+        {
+            if (inst.clip >= 0) return FmodRuntime.Data.clips[inst.clip].stream;
+            if (inst.children != null && inst.children.Length > 0)
+            {
+                for (int c = 0; c < inst.children.Length; c++)
+                {
+                    int clipIdx = FmodRuntime.Data.instruments[inst.children[c]].clip;
+                    if (clipIdx >= 0 && !FmodRuntime.Data.clips[clipIdx].stream) return false;
+                }
+                return true;
+            }
+            return Event.Streams;
+        }
+
+        float PlacementMaxLeafDb(FmodInstrumentData inst)
+        {
+            if (inst.children == null || inst.children.Length == 0) return 0f;
+            float best = float.NegativeInfinity;
+            for (int c = 0; c < inst.children.Length; c++)
+            {
+                float v = FmodRuntime.Data.instruments[inst.children[c]].volume;
+                if (v > best) best = v;
+            }
+            return best > float.NegativeInfinity ? best : 0f;
+        }
+
+        float VoiceRequestGain(int placement, double dsp, float db)
+        {
+            FmodEventData data = Event.Data;
+            int[] automation = data.placements[placement].automation;
+            float fade = 1f;
+            if (automation.Length > 0)
+            {
+                double cursor = Cursor(dsp);
+                for (int i = 0; i < automation.Length; i++)
+                {
+                    FmodAutomationData curve = data.automation[automation[i]];
+                    if (curve.property == 3) continue;
+                    float x = curve.parameter < 0 ? (float)cursor : Parameter(curve.parameter);
+                    float y = Evaluate(curve, x);
+                    if (curve.property == 0) db += y;
+                    else if (curve.property != 1) fade *= Mathf.Clamp01(y);
+                }
+            }
+            return compareGain * fade * FmodRuntime.Decibels(db) / FmodRuntime.VoiceHeadroom;
+        }
+
+        bool CanRevive(double now)
+        {
+            if (segments > 0 && segmentDsp[segments - 1] > now) now = segmentDsp[segments - 1];
+            double cursor = Cursor(now);
+            FmodPlacementData[] placements = Event.Data.placements;
+            bool anyMissing = false;
+            for (int i = 0; i < placements.Length; i++)
+            {
+                if (!IsPlacementLiveForRevive(i, now) || !IsRevivable(i) || HasVoice(i)) continue;
+                FmodPlacementData p = placements[i];
+                bool async = p.async || p.sheet;
+                double spawnDsp = now;
+                double offset = 0;
+                if (!async)
+                {
+                    offset = cursor - p.start;
+                    if (offset < 0)
+                    {
+                        spawnDsp = now - offset / Rate;
+                        offset = 0;
+                    }
+                    else if (p.length - offset < MinVoice) continue;
+                }
+                FmodInstrumentData inst = Instrument(i);
+                float db;
+                bool stream;
+                if (placementState[i].Leaf >= 0)
+                {
+                    FmodInstrumentData leaf = FmodRuntime.Data.instruments[placementState[i].Leaf];
+                    if (leaf.clip < 0) continue;
+                    FmodClipData clipData = FmodRuntime.Data.clips[leaf.clip];
+                    bool loop = leaf.loopCount != 0 || inst.loopCount != 0;
+                    if (!async && !loop && clipData.samples > 0 && clipData.rate > 0)
+                    {
+                        double clipOffset = Math.Max(0, offset - placementState[i].OriginOffset);
+                        float ratio = Mathf.Pow(2f, (placementState[i].Pitch + randomPitch + Event.Data.pitch) / 12f) * Pitch;
+                        long sample = (long)((clipOffset * ratio + placementState[i].Trim) * clipData.rate / Rate);
+                        if (placementState[i].StartOffset > 0f)
+                            sample += (long)(clipData.samples * Mathf.Clamp(placementState[i].StartOffset, 0f, 100f) / 100f);
+                        if (sample >= clipData.samples - MinVoice * clipData.rate / Rate) continue;
+                    }
+                    db = placementState[i].Db;
+                    if (clipData.channels == 1) db -= MonoCentreDb;
+                    stream = clipData.stream;
+                }
+                else
+                {
+                    db = p.volume + inst.volume + PlacementMaxLeafDb(inst);
+                    if (inst.clip >= 0 && FmodRuntime.Data.clips[inst.clip].channels == 1) db -= MonoCentreDb;
+                    stream = PlacementStreams(inst);
+                }
+                anyMissing = true;
+                float estGain = VoiceRequestGain(i, spawnDsp, db);
+                if (FmodRuntime.CanAllocate(stream, estGain, true)) return true;
+            }
+            if (!anyMissing) needsRevive = false;
+            return false;
+        }
 
         bool ChildAlive(int c)
         {
@@ -488,17 +721,195 @@ namespace RubFmod
             effectivePaused = wanted;
             if (wanted)
             {
+                hasRunPlayback = true;
+                pausedAtDsp = now;
                 planPos = Cursor(now);
+                SavePauseState(now);
                 StopEverything();
                 return true;
             }
 
+            lastEnvDsp = now;
+            if (!hasRunPlayback || soughtWhilePaused)
+            {
+                bool fresh = !hasRunPlayback;
+                hasRunPlayback = true;
+                soughtWhilePaused = false;
+                if (fresh)
+                {
+                    startDsp = now;
+                    attackElapsed = 0f;
+                }
+                ResetTimeline(now, planPos, true);
+                return Advance(now);
+            }
+
+            ShiftPausedPlacementTimers(now);
             // Advance once on resume. Restart would run a nested Update that can finish an
             // expired fade, leaving the outer update to schedule voices on a stopped instance.
             ResetTimeline(now, planPos, false);
             resuming = true;
             try { return Advance(now); }
-            finally { resuming = false; }
+            finally
+            {
+                resuming = false;
+                pausedAsyncVoices.Clear();
+            }
+        }
+
+        void SavePauseState(double now)
+        {
+            pausedAsyncVoices.Clear();
+            FmodData data = FmodRuntime.Data;
+            for (int i = 0; i < placementState.Length; i++)
+            {
+                // StopEverything() discards any outgoing crossfade partner on pause (and stolen crossfade voices
+                // also rebuild as a single voice at planPos), so never carry a jump FadeInEnd across pause.
+                placementState[i].FadeInEnd = 0;
+                // Snapshot the voice that is actually audible at `now` (StartDsp <= now < EndDsp), NOT a future
+                // lookahead occurrence (such as an upcoming loop-crossfade incoming voice) that already overwrote
+                // placementState[i].
+                FmodVoice liveVoice = null;
+                for (int v = 0; v < voices.Count; v++)
+                {
+                    FmodVoice candidate = voices[v];
+                    if (candidate.Placement != i || candidate.StartDsp > now || candidate.EndDsp <= now) continue;
+                    if (liveVoice == null || (liveVoice.FadeOutEnd > 0 && candidate.FadeOutEnd <= 0))
+                        liveVoice = candidate;
+                }
+                if (liveVoice != null)
+                {
+                    placementState[i].AttackStartDsp = liveVoice.AttackStartDsp;
+                    if (liveVoice.LeafInstrument >= 0)
+                    {
+                        placementState[i].Leaf = liveVoice.LeafInstrument;
+                        float restoredDb = liveVoice.Db;
+                        int clipIdx = data.instruments[liveVoice.LeafInstrument].clip;
+                        if (clipIdx >= 0 && data.clips[clipIdx].channels == 1) restoredDb += MonoCentreDb;
+                        placementState[i].Db = restoredDb;
+                        placementState[i].Pitch = liveVoice.Pitch;
+                        placementState[i].StartOffset = liveVoice.StartOffset;
+                        placementState[i].Attack = liveVoice.Attack;
+                        placementState[i].Trim = liveVoice.Trim;
+                    }
+                }
+                else if (!active[i] && !(placementState[i].EndDsp > now))
+                {
+                    placementState[i].Leaf = -1;
+                    placementState[i].OriginOffset = 0;
+                    placementState[i].AttackStartDsp = 0;
+                }
+                else if (placementState[i].AttackStartDsp > now)
+                {
+                    // Placement state belonged to a future lookahead occurrence (e.g., upcoming loop crossfade
+                    // while the outgoing voice was stolen): clear its future attack start too.
+                    placementState[i].AttackStartDsp = 0;
+                }
+            }
+            if (fading) return;
+            for (int i = 0; i < voices.Count; i++)
+            {
+                FmodVoice voice = voices[i];
+                if (voice.Sync || voice.Source == null || voice.Source.loop || voice.FadeOutEnd > 0) continue;
+                if (voice.Placement < 0 || voice.Placement >= Event.Data.placements.Length || voice.LeafInstrument < 0) continue;
+                if (now >= voice.EndDsp || (now > voice.StartDsp + 0.1 && !voice.Source.isPlaying)) continue;
+                double remainingDelay = voice.StartDsp > now ? voice.StartDsp - now : 0.0;
+                double rateScale = voice.Ratio > 0f ? voice.Ratio : 1.0;
+                double elapsed = voice.PlayOffset + (remainingDelay > 0.0 ? 0.0 : (now - voice.StartDsp) * Rate * rateScale);
+                double attackElapsedSec = voice.Attack > 0f ? Math.Max(0.0, now - voice.AttackStartDsp) : 0.0;
+                pausedAsyncVoices.Add(new PausedAsyncVoice
+                {
+                    Placement = voice.Placement,
+                    LeafInstrument = voice.LeafInstrument,
+                    Db = voice.Db,
+                    Pitch = voice.Pitch,
+                    StartOffset = voice.StartOffset,
+                    Attack = voice.Attack,
+                    Trim = voice.Trim,
+                    ElapsedOffset = elapsed,
+                    RemainingDelay = remainingDelay,
+                    AttackElapsed = attackElapsedSec,
+                });
+            }
+        }
+
+        void ShiftPausedPlacementTimers(double now)
+        {
+            double pauseDelta = Math.Max(0.0, now - pausedAtDsp);
+            if (pauseDelta <= 0.0) return;
+            for (int i = 0; i < placementState.Length; i++)
+            {
+                if (placementState[i].Leaf < 0) continue;
+                placementState[i].AttackStartDsp += pauseDelta;
+            }
+        }
+
+        void RestorePausedAsyncVoices(double now)
+        {
+            if (virtualVoices || fading || pausedAsyncVoices.Count == 0) return;
+            FmodData data = FmodRuntime.Data;
+            for (int i = 0; i < pausedAsyncVoices.Count; i++)
+            {
+                PausedAsyncVoice saved = pausedAsyncVoices[i];
+                if (saved.Placement < 0 || saved.Placement >= Event.Data.placements.Length) continue;
+                if (saved.LeafInstrument < 0 || saved.LeafInstrument >= data.instruments.Length) continue;
+                FmodPlacementData where = Event.Data.placements[saved.Placement];
+                FmodInstrumentData leaf = data.instruments[saved.LeafInstrument];
+                if (leaf.clip < 0) continue;
+                AudioClip clip = FmodRuntime.Clip(leaf.clip);
+                if (clip == null) continue;
+                FmodClipData clipData = data.clips[leaf.clip];
+                long frames = clipData.samples > 0 ? clipData.samples : clip.samples;
+                int freq = clipData.rate > 0 ? clipData.rate : clip.frequency;
+                long sample = (long)((saved.ElapsedOffset + saved.Trim) * freq / Rate);
+                if (saved.StartOffset > 0f) sample += (long)(frames * Mathf.Clamp(saved.StartOffset, 0f, 100f) / 100f);
+                if (sample >= frames - MinVoice * freq / Rate) continue;
+                double dsp = now + saved.RemainingDelay;
+                bool stream = clipData.stream;
+                float requestGain = VoiceRequestGain(saved.Placement, dsp, saved.Db);
+                FmodVoice voice = FmodRuntime.Allocate(stream, requestGain, false);
+                if (voice == null) continue;
+                voice.Owner = this;
+                voice.Placement = saved.Placement;
+                voice.Occurrence = placementState[saved.Placement].Epoch;
+                voice.LeafInstrument = saved.LeafInstrument;
+                voice.Trim = saved.Trim;
+                voice.StartOffset = saved.StartOffset;
+                int targetBus = 0;
+                int tdIdx = -1;
+                if (FmodRuntime.BusDspAvailable)
+                {
+                    int trackBus = where.trackDynamics >= 0 ? EnsureTrackBus(where.trackDynamics) : 0;
+                    if (trackBus > 0) { targetBus = trackBus; tdIdx = where.trackDynamics; }
+                    else if (eventBusId > 0) targetBus = eventBusId;
+                    else if (effectiveMixerBusId > 0) targetBus = effectiveMixerBusId;
+                }
+                voice.TrackDynamics = tdIdx;
+                FmodRuntime.RouteVoice(voice, targetBus, targetBus > 0 ? FmodRuntime.VoiceHeadroom : 1f);
+                voice.Stream = stream;
+                voice.Sync = false;
+                voice.Db = saved.Db;
+                voice.Pitch = saved.Pitch;
+                voice.Attack = saved.Attack;
+                voice.AttackStartDsp = dsp - saved.AttackElapsed;
+                voice.PlayOffset = saved.ElapsedOffset;
+                voice.Ratio = 0f;
+                voice.Volume = -1f;
+                voice.Pan = 2f;
+                voice.StartDsp = dsp;
+                voice.EndDsp = double.MaxValue;
+                voice.FadeOutStart = voice.FadeOutEnd = 0;
+                voice.FadeInEnd = 0;
+                voice.Clip = leaf.clip;
+                AudioSource source = voice.Source;
+                source.clip = clip;
+                source.loop = false;
+                source.timeSamples = (int)sample;
+                Mix(voice, Cursor(dsp), dsp);
+                if (dsp <= now + 0.005) source.Play();
+                else source.PlayScheduled(dsp);
+                voices.Add(voice);
+            }
         }
 
         bool Advance(double now)
@@ -532,12 +943,17 @@ namespace RubFmod
             if (!audible && !virtualVoices && (audibleGain == 0f || silentFor > 0.25f))
             {
                 virtualVoices = true;
+                needsRevive = false;
                 for (int i = voices.Count - 1; i >= 0; i--) FmodRuntime.Free(voices[i]);
                 voices.Clear();
             }
             else if (audible && virtualVoices)
             {
                 virtualVoices = false;
+                if (!fading) Revive(now);
+            }
+            else if (audible && !virtualVoices && !fading && needsRevive && CanRevive(now))
+            {
                 Revive(now);
             }
             if (!fading)
@@ -545,6 +961,7 @@ namespace RubFmod
                 Plan(now + (Event.Streams ? FmodRuntime.StreamLookahead : FmodRuntime.Lookahead));
                 Sheets(now);
                 Scatter(now);
+                if (resuming && pausedAsyncVoices.Count > 0) RestorePausedAsyncVoices(now);
             }
             double cursor = Cursor(now);
             UpdateSnapshots(cursor);
@@ -559,7 +976,7 @@ namespace RubFmod
                 }
                 Mix(voice, cursor, now);
             }
-            if (timelineDone && voices.Count == 0 && LiveChildren() == 0 && !LoopingSheetActive())
+            if (timelineDone && cursor >= Event.Data.length && voices.Count == 0 && LiveChildren() == 0 && !LoopingSheetActive())
             {
                 Finish();
                 return false;
@@ -572,18 +989,24 @@ namespace RubFmod
             FmodEventData data = Event.Data;
             float g = Event.Gain * Volume * FmodRuntime.Decibels(randomDb);
             float parentEnvelope = 1f;
+            float parentFadeOut = 1f;
             float busGain = 1f;
             float belowBusGain = 1f;
             pan = 0f;
             effectiveMixerBusId = 0;
             float ownEnv = 1f;
+            float ownFadeOut = 1f;
             if (now > lastEnvDsp)
             {
                 attackElapsed += Mathf.Min((float)(now - lastEnvDsp), 0.05f);
                 lastEnvDsp = now;
             }
             if (data.attack > 0f) ownEnv *= Mathf.Clamp01(attackElapsed / data.attack);
-            if (fading) ownEnv *= Mathf.Clamp01((float)((fadeEnd - now) / Math.Max(1e-4, fadeEnd - fadeStart)));
+            if (fading)
+            {
+                ownFadeOut = Mathf.Clamp01((float)((fadeEnd - now) / Math.Max(1e-4, fadeEnd - fadeStart)));
+                ownEnv *= ownFadeOut;
+            }
             if (Parent != null)
             {
                 double evalAt = Math.Max(now, startDsp);
@@ -591,6 +1014,7 @@ namespace RubFmod
                 float ownLocal = g * placeGain;
                 g = ownLocal * Parent.ChildAudibleGain;
                 parentEnvelope = Parent.ChildEnvelopeAt(evalAt);
+                parentFadeOut = Parent.ChildFadeOutAt(evalAt);
                 pan = Parent.ChildPan;
                 effectiveMixerBusId = Parent.ChildBusId;
                 busGain = Parent.ChildBusGain;
@@ -630,6 +1054,7 @@ namespace RubFmod
                 if (p.distance) parameters[s] = Mathf.Clamp(distance, p.minimum, p.maximum);
             }
             audibleGain = g;
+            compareGain = g * parentFadeOut * ownFadeOut;
             gain = g * parentEnvelope * ownEnv;
             SyncDynamicBuses();
         }
@@ -751,7 +1176,7 @@ namespace RubFmod
         {
             FmodEventData data = Event.Data;
             FmodPlacementData placement = data.placements[voice.Placement];
-            float db = voice.Db, semitones = voice.Pitch, fade = 1f;
+            float db = voice.Db, semitones = voice.Pitch, autoFade = 1f;
             int[] automation = placement.automation;
             for (int i = 0; i < automation.Length; i++)
             {
@@ -761,13 +1186,16 @@ namespace RubFmod
                 float y = Evaluate(curve, x);
                 if (curve.property == 0) db += y;
                 else if (curve.property == 1) semitones += y;
-                else fade *= Mathf.Clamp01(y);
+                else autoFade *= Mathf.Clamp01(y);
             }
-            if (voice.Attack > 0f) fade *= Mathf.Clamp01((float)(now - voice.StartDsp) / voice.Attack);
-            if (voice.FadeInEnd > 0 && now < voice.FadeInEnd)
-                fade *= Mathf.Clamp01((float)(1.0 - (voice.FadeInEnd - now) / Math.Max(1e-4, voice.FadeInEnd - voice.StartDsp)));
+            float fadeOut = 1f;
             if (voice.FadeOutEnd > 0 && now > voice.FadeOutStart)
-                fade *= Mathf.Clamp01((float)((voice.FadeOutEnd - now) / Math.Max(1e-4, voice.FadeOutEnd - voice.FadeOutStart)));
+                fadeOut = Mathf.Clamp01((float)((voice.FadeOutEnd - now) / Math.Max(1e-4, voice.FadeOutEnd - voice.FadeOutStart)));
+            float envFade = autoFade * fadeOut;
+            float fade = envFade;
+            if (voice.Attack > 0f) fade *= Mathf.Clamp01((float)(now - voice.AttackStartDsp) / voice.Attack);
+            if (voice.FadeInEnd > 0 && now < voice.FadeInEnd)
+                fade *= Mathf.Clamp01((float)(1.0 - (voice.FadeInEnd - now) / Math.Max(1e-4, voice.FadeInEnd - voice.AttackStartDsp)));
             float baseGain;
             if (voice.BusId <= 0) baseGain = gain;
             else if ((voice.TrackDynamics >= 0 && trackBusIds != null && voice.TrackDynamics < trackBusIds.Length
@@ -777,6 +1205,7 @@ namespace RubFmod
             else baseGain = routedLocalGain;
             float volume = Mathf.Min(1f, baseGain * fade * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom);
             voice.AudibleVolume = Mathf.Min(1f, gain * fade * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom);
+            voice.CompareVolume = compareGain * envFade * FmodRuntime.Decibels(db) / FmodRuntime.VoiceHeadroom;
             if (Math.Abs(volume - voice.Volume) > 0.002f / FmodRuntime.VoiceHeadroom) voice.Source.volume = voice.Volume = volume;
             if (Math.Abs(pan - voice.Pan) > 0.01f) voice.Source.panStereo = voice.Pan = pan;
             float ratio = Mathf.Pow(2f, (semitones + randomPitch + data.pitch) / 12f) * Pitch;
@@ -927,14 +1356,34 @@ namespace RubFmod
                     if (from >= start && from < end && !active[i])
                     {
                         active[i] = true;
+                        placementState[i].Epoch++;
+                        placementState[i].EndDsp = 0;
+                        placementState[i].Triggered = false;
+                        bool resumingInitial = resuming && segments == 1 && jumpFadeIn == 0;
+                        if (!resumingInitial)
+                        {
+                            placementState[i].Leaf = -1;
+                            placementState[i].OriginOffset = 0;
+                            placementState[i].FadeInEnd = 0;
+                        }
                         Trigger(i, planDsp, from - start);
                     }
-                    else if ((from < start || from >= end) && active[i]) active[i] = false;
+                    else if ((from < start || from >= end) && active[i])
+                    {
+                        active[i] = false;
+                        placementState[i].EndDsp = 0;
+                    }
                 }
                 if (start > from && start <= to && !active[i])
                 {
                     if (jumpTo >= 0 && start >= to && jumpTo >= start && jumpTo < end) continue;
                     active[i] = true;
+                    placementState[i].Epoch++;
+                    placementState[i].EndDsp = 0;
+                    placementState[i].Triggered = false;
+                    placementState[i].Leaf = -1;
+                    placementState[i].OriginOffset = 0;
+                    placementState[i].FadeInEnd = 0;
                     Trigger(i, planDsp + (start - from) / Rate, 0);
                 }
                 if (end > from && end <= to && active[i] && !(jumpTo >= 0 && end >= to && LoopsOver(i, to, jumpTo)))
@@ -950,6 +1399,7 @@ namespace RubFmod
             FmodPlacementData where = Event.Data.placements[placement];
             FmodInstrumentData instrument = Instrument(placement);
             active[placement] = false;
+            placementState[placement].EndDsp = !where.async && !where.sheet && instrument.kind <= 1 && fadeOut <= 0 ? dsp : 0;
             switch (instrument.kind)
             {
                 case 3:
@@ -962,10 +1412,11 @@ namespace RubFmod
                 case 2:
                     return;
             }
+            int epoch = placementState[placement].Epoch;
             for (int v = 0; v < voices.Count; v++)
             {
                 FmodVoice voice = voices[v];
-                if (voice.Placement != placement) continue;
+                if (voice.Placement != placement || voice.Occurrence != epoch) continue;
                 if (where.async || where.sheet)
                 {
                     voice.Source.loop = false;
@@ -985,15 +1436,29 @@ namespace RubFmod
 
         void Revive(double now)
         {
+            needsRevive = false;
             if (segments > 0 && segmentDsp[segments - 1] > now) now = segmentDsp[segments - 1];
             double cursor = Cursor(now);
             FmodPlacementData[] placements = Event.Data.placements;
             for (int i = 0; i < placements.Length; i++)
             {
-                if (!active[i] || Instrument(i).kind > 1) continue;
+                if (!IsPlacementLiveForRevive(i, now) || !IsRevivable(i) || HasVoice(i)) continue;
                 bool async = placements[i].async || placements[i].sheet;
-                if (!async) Spawn(i, now, cursor - placements[i].start);
-                else if (Instrument(i).loopCount != 0) Spawn(i, now, 0);
+                if (!async)
+                {
+                    double spawnDsp = now;
+                    double offset = cursor - placements[i].start;
+                    if (offset < 0)
+                    {
+                        spawnDsp = now - offset / Rate;
+                        offset = 0;
+                    }
+                    Spawn(i, spawnDsp, offset, true);
+                }
+                else
+                {
+                    Spawn(i, now, 0, true);
+                }
             }
         }
 
@@ -1008,7 +1473,17 @@ namespace RubFmod
                 if (holds && !active[i])
                 {
                     active[i] = true;
-                    if (!(resuming && Instrument(i).loopCount == 0)) Trigger(i, now, 0);
+                    placementState[i].Epoch++;
+                    placementState[i].EndDsp = 0;
+                    placementState[i].Triggered = false;
+                    if (!resuming)
+                    {
+                        placementState[i].Leaf = -1;
+                        placementState[i].OriginOffset = 0;
+                        placementState[i].FadeInEnd = 0;
+                    }
+                    bool loops = Instrument(i).loopCount != 0 || (placementState[i].Leaf >= 0 && FmodRuntime.Data.instruments[placementState[i].Leaf].loopCount != 0);
+                    if (!(resuming && !loops)) Trigger(i, now, 0);
                 }
                 else if (!holds && active[i]) EndPlacement(i, now, 0);
             }
@@ -1059,9 +1534,10 @@ namespace RubFmod
         {
             FmodPlacementData where = Event.Data.placements[placement];
             FmodInstrumentData instrument = Instrument(placement);
+            bool resumeKeep = resuming && landed && segments == 1 && jumpFadeIn == 0 && placementState[placement].Leaf >= 0;
             if (!where.sheet && where.parameters.Length > 0 && !Holds(where.parameters, where.minimum, where.maximum)) return;
-            if (instrument.probability < 100f && FmodRuntime.Rng.NextDouble() * 100.0 >= instrument.probability) return;
-            if (instrument.delayMax > 0f) dsp += instrument.delayMin + FmodRuntime.Rng.NextDouble() * (instrument.delayMax - instrument.delayMin);
+            if (!resumeKeep && instrument.probability < 100f && FmodRuntime.Rng.NextDouble() * 100.0 >= instrument.probability) return;
+            if (!resumeKeep && instrument.delayMax > 0f) dsp += instrument.delayMin + FmodRuntime.Rng.NextDouble() * (instrument.delayMax - instrument.delayMin);
             switch (instrument.kind)
             {
                 case 2:
@@ -1081,7 +1557,14 @@ namespace RubFmod
                 case 5:
                     return;
             }
-            if (resuming && (where.async || where.sheet) && instrument.loopCount == 0) return;
+            placementState[placement].Triggered = true;
+            if (!resumeKeep)
+            {
+                placementState[placement].AttackStartDsp = dsp;
+                placementState[placement].FadeInEnd = jumpFadeIn > 0 ? dsp + jumpFadeIn / Rate : 0;
+            }
+            bool loops = instrument.loopCount != 0 || (placementState[placement].Leaf >= 0 && FmodRuntime.Data.instruments[placementState[placement].Leaf].loopCount != 0);
+            if (resuming && (where.async || where.sheet) && !loops) return;
             Spawn(placement, dsp, where.async || where.sheet ? 0 : offset);
         }
 
@@ -1127,7 +1610,15 @@ namespace RubFmod
                 }
             }
             for (int i = 0; i < active.Length; i++)
-                if (active[i] && Instrument(i).kind <= 1 && !Event.Data.placements[i].async && !Event.Data.placements[i].sheet) active[i] = false;
+                if (active[i] && Instrument(i).kind <= 1 && !Event.Data.placements[i].async && !Event.Data.placements[i].sheet)
+                {
+                    active[i] = false;
+                    placementState[i].EndDsp = 0;
+                    placementState[i].Triggered = false;
+                    placementState[i].Leaf = -1;
+                    placementState[i].OriginOffset = 0;
+                    placementState[i].FadeInEnd = 0;
+                }
             while (segments > 1 && segmentDsp[segments - 1] >= dsp) segments--;
             if (segments == segmentDsp.Length) segments--;
             segmentDsp[segments] = dsp;
@@ -1144,6 +1635,11 @@ namespace RubFmod
 
         void Spawn(int placement, double dsp, double offset)
         {
+            Spawn(placement, dsp, offset, false);
+        }
+
+        void Spawn(int placement, double dsp, double offset, bool reviving)
+        {
             if (virtualVoices) return;
             FmodData data = FmodRuntime.Data;
             FmodPlacementData where = Event.Data.placements[placement];
@@ -1155,20 +1651,73 @@ namespace RubFmod
                 for (int v = 0; v < voices.Count; v++) if (voices[v].Placement == placement) count++;
                 if (count >= instrument.maxVoices) return;
             }
-            float db = where.volume + instrument.volume - Random01() * instrument.volumeRandom;
-            float semitones = instrument.pitch + RandomCentered(instrument.pitchRandom);
-            float startOffset = instrument.startOffset + Random01() * instrument.startOffsetRandom;
-            float attack = instrument.attack;
-            int trim = instrument.trim;
-            if (instrument.children != null && instrument.children.Length > 0)
+            double clipOffset = offset;
+            int leafIdx = where.instrument;
+            float db, semitones, startOffset, attack;
+            int trim;
+            if (instrument.kind <= 1)
             {
-                leaf = data.instruments[FmodRuntime.Pick(instrument)];
-                db += leaf.volume - Random01() * leaf.volumeRandom;
-                semitones += leaf.pitch + RandomCentered(leaf.pitchRandom);
-                startOffset += leaf.startOffset;
-                attack = Mathf.Max(attack, leaf.attack);
-                trim = leaf.trim;
-                offset = 0;
+                if (placementState[placement].Leaf >= 0)
+                {
+                    leafIdx = placementState[placement].Leaf;
+                    leaf = data.instruments[leafIdx];
+                    db = placementState[placement].Db;
+                    semitones = placementState[placement].Pitch;
+                    startOffset = placementState[placement].StartOffset;
+                    attack = placementState[placement].Attack;
+                    trim = placementState[placement].Trim;
+                    if (sync) clipOffset = Math.Max(0, offset - placementState[placement].OriginOffset);
+                }
+                else
+                {
+                    db = where.volume + instrument.volume - Random01() * instrument.volumeRandom;
+                    semitones = instrument.pitch + RandomCentered(instrument.pitchRandom);
+                    startOffset = instrument.startOffset + Random01() * instrument.startOffsetRandom;
+                    attack = instrument.attack;
+                    trim = instrument.trim;
+                    double originOffset = 0;
+                    if (instrument.children != null && instrument.children.Length > 0)
+                    {
+                        leafIdx = FmodRuntime.Pick(instrument);
+                        leaf = data.instruments[leafIdx];
+                        db += leaf.volume - Random01() * leaf.volumeRandom;
+                        semitones += leaf.pitch + RandomCentered(leaf.pitchRandom);
+                        startOffset += leaf.startOffset;
+                        attack = Mathf.Max(attack, leaf.attack);
+                        trim = leaf.trim;
+                        if (!reviving)
+                        {
+                            originOffset = sync ? offset : 0;
+                            clipOffset = 0;
+                        }
+                    }
+                    placementState[placement].Leaf = leafIdx;
+                    placementState[placement].Db = db;
+                    placementState[placement].Pitch = semitones;
+                    placementState[placement].StartOffset = startOffset;
+                    placementState[placement].Attack = attack;
+                    placementState[placement].Trim = trim;
+                    placementState[placement].OriginOffset = originOffset;
+                }
+            }
+            else
+            {
+                db = where.volume + instrument.volume - Random01() * instrument.volumeRandom;
+                semitones = instrument.pitch + RandomCentered(instrument.pitchRandom);
+                startOffset = instrument.startOffset + Random01() * instrument.startOffsetRandom;
+                attack = instrument.attack;
+                trim = instrument.trim;
+                if (instrument.children != null && instrument.children.Length > 0)
+                {
+                    leafIdx = FmodRuntime.Pick(instrument);
+                    leaf = data.instruments[leafIdx];
+                    db += leaf.volume - Random01() * leaf.volumeRandom;
+                    semitones += leaf.pitch + RandomCentered(leaf.pitchRandom);
+                    startOffset += leaf.startOffset;
+                    attack = Mathf.Max(attack, leaf.attack);
+                    trim = leaf.trim;
+                    clipOffset = 0;
+                }
             }
             if (leaf.clip < 0) return;
             AudioClip clip = FmodRuntime.Clip(leaf.clip);
@@ -1180,17 +1729,28 @@ namespace RubFmod
             float ratio = Mathf.Pow(2f, (semitones + randomPitch + Event.Data.pitch) / 12f) * Pitch;
             long frames = clipData.samples > 0 ? clipData.samples : clip.samples;
             int freq = clipData.rate > 0 ? clipData.rate : clip.frequency;
-            long sample = (long)((offset * ratio + trim) * freq / Rate);
+            long sample = (long)((clipOffset * ratio + trim) * freq / Rate);
             if (startOffset > 0f) sample += (long)(frames * Mathf.Clamp(startOffset, 0f, 100f) / 100f);
             bool loop = leaf.loopCount != 0 || instrument.loopCount != 0;
             if (sync && where.length - offset < MinVoice) return;
             if (loop && frames > 0) sample %= frames;
             else if (sample >= frames - MinVoice * freq / Rate) return;
             bool stream = clipData.stream;
-            FmodVoice voice = FmodRuntime.Allocate(stream, Mathf.Min(1f, audibleGain * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom));
-            if (voice == null) return;
+            float requestGain = VoiceRequestGain(placement, dsp, db);
+            FmodVoice voice = FmodRuntime.Allocate(stream, requestGain, reviving);
+            if (voice == null)
+            {
+                if (IsRevivable(placement)) needsRevive = true;
+                return;
+            }
+            if (reviving && FmodNative.Tracing)
+                Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice revived " + Event.Data.path + " pl=" + placement + " sample=" + sample);
             voice.Owner = this;
             voice.Placement = placement;
+            voice.Occurrence = placementState[placement].Epoch;
+            voice.LeafInstrument = leafIdx;
+            voice.Trim = trim;
+            voice.StartOffset = startOffset;
             int targetBus = 0;
             int tdIdx = -1;
             if (FmodRuntime.BusDspAvailable)
@@ -1207,13 +1767,15 @@ namespace RubFmod
             voice.Db = db;
             voice.Pitch = semitones;
             voice.Attack = attack;
+            voice.AttackStartDsp = instrument.kind <= 1 ? placementState[placement].AttackStartDsp : dsp;
+            voice.PlayOffset = 0;
             voice.Ratio = 0f;
             voice.Volume = -1f;
             voice.Pan = 2f;
             voice.StartDsp = dsp;
             voice.EndDsp = double.MaxValue;
             voice.FadeOutStart = voice.FadeOutEnd = 0;
-            voice.FadeInEnd = jumpFadeIn > 0 ? dsp + jumpFadeIn / Rate : 0;
+            voice.FadeInEnd = instrument.kind <= 1 ? placementState[placement].FadeInEnd : 0;
             voice.Clip = leaf.clip;
             AudioSource source = voice.Source;
             source.clip = clip;
@@ -1227,6 +1789,8 @@ namespace RubFmod
             {
                 double regionLeft = (where.length - offset) / Rate;
                 voice.EndDsp = Math.Max(now, dsp) + regionLeft;
+                if (placementState[placement].EndDsp > 0)
+                    voice.EndDsp = Math.Min(voice.EndDsp, placementState[placement].EndDsp);
                 if (!loop && freq > 0 && ratio > 0f)
                     voice.EndDsp = Math.Min(voice.EndDsp, Math.Max(now, dsp) + (frames - sample) / (double)freq / ratio + 0.05);
             }

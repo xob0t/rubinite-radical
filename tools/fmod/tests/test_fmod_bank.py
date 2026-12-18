@@ -276,6 +276,55 @@ class FmodBankExporterTest(unittest.TestCase):
                 result = subprocess.run(args, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_voice_theft_virtualization_and_revival(self):
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc.exe not present")
+
+        compat = REPO / "recovered" / "compat"
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "VoiceRevive.exe"
+            cmd = [
+                str(csc),
+                "/nologo",
+                "/langversion:5",
+                "/unsafe+",
+                "/debug+",
+                "/optimize-",
+                "/warnaserror+",
+                f"/out:{exe}",
+            ]
+            cmd.extend(str(compat / f"Fmod{name}.cs") for name in ("Json", "Runtime", "Native", "Instance"))
+            cmd.append(str(Path(__file__).with_name("VoiceRevive.cs")))
+            for args in (cmd, [str(exe)]):
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("VOICE_REVIVE_OK", result.stdout)
+
+    def test_timeline_fmod_root_speed_pause_and_resume(self):
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc.exe not present")
+
+        compat = REPO / "recovered" / "compat"
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "TimelineFmodPause.exe"
+            cmd = [
+                str(csc),
+                "/nologo",
+                "/langversion:5",
+                "/debug+",
+                "/optimize-",
+                "/warnaserror+",
+                f"/out:{exe}",
+                str(compat / "TimelineFmod.cs"),
+                str(Path(__file__).with_name("TimelineFmodPause.cs")),
+            ]
+            for args in (cmd, [str(exe)]):
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("TIMELINE_FMOD_PAUSE_OK", result.stdout)
+
     def test_fmod_runtime_shim_compiles_csharp5(self):
         csc = find_csc()
         managed = self.game_dir / "Rubinite_Data" / "Managed"
