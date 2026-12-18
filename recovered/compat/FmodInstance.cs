@@ -58,7 +58,7 @@ namespace RubFmod
             public double AttackElapsed;
         }
 
-        bool released, paused, effectivePaused, started, pendingStart, hasRunPlayback, virtualVoices, needsRevive, stopping, fading, resuming;
+        bool released, paused, effectivePaused, started, pendingStart, hasRunPlayback, soughtWhilePaused, virtualVoices, needsRevive, stopping, fading, resuming;
         float gain = 1f, audibleGain = 1f, compareGain = 1f, pan, distance;
         float localGain = 1f, routedLocalGain = 1f, routedLocalGainBase = 1f, effectiveBusGain = 1f, effectiveBelowBusGain = 1f;
         int effectiveMixerBusId, eventBusId;
@@ -144,7 +144,7 @@ namespace RubFmod
             Parent = null;
             ParentPlacement = -1;
             UserData = IntPtr.Zero;
-            released = paused = effectivePaused = started = pendingStart = hasRunPlayback = stopping = fading = resuming = virtualVoices = needsRevive = false;
+            released = paused = effectivePaused = started = pendingStart = hasRunPlayback = soughtWhilePaused = stopping = fading = resuming = virtualVoices = needsRevive = false;
             pendingStartPos = 0;
             lastEnvDsp = 0;
             pausedAtDsp = 0;
@@ -416,8 +416,10 @@ namespace RubFmod
             if (effectivePaused)
             {
                 planPos = position;
+                soughtWhilePaused = true;
                 return;
             }
+            soughtWhilePaused = false;
             StopEverything();
             Restart(AudioSettings.dspTime, position, true);
         }
@@ -507,6 +509,7 @@ namespace RubFmod
             started = false;
             pendingStart = false;
             hasRunPlayback = false;
+            soughtWhilePaused = false;
             pendingStartPos = 0;
             pausedAtDsp = 0;
             stopping = fading = virtualVoices = needsRevive = false;
@@ -727,11 +730,16 @@ namespace RubFmod
             }
 
             lastEnvDsp = now;
-            if (!hasRunPlayback)
+            if (!hasRunPlayback || soughtWhilePaused)
             {
+                bool fresh = !hasRunPlayback;
                 hasRunPlayback = true;
-                startDsp = now;
-                attackElapsed = 0f;
+                soughtWhilePaused = false;
+                if (fresh)
+                {
+                    startDsp = now;
+                    attackElapsed = 0f;
+                }
                 ResetTimeline(now, planPos, true);
                 return Advance(now);
             }
@@ -752,13 +760,51 @@ namespace RubFmod
         void SavePauseState(double now)
         {
             pausedAsyncVoices.Clear();
+            FmodData data = FmodRuntime.Data;
             for (int i = 0; i < placementState.Length; i++)
             {
-                if (!active[i] && !(placementState[i].EndDsp > now))
+                // Snapshot the voice that is actually audible at `now` (StartDsp <= now < EndDsp), NOT a future
+                // lookahead occurrence (such as an upcoming loop-crossfade incoming voice) that already overwrote
+                // placementState[i].
+                FmodVoice liveVoice = null;
+                for (int v = 0; v < voices.Count; v++)
+                {
+                    FmodVoice candidate = voices[v];
+                    if (candidate.Placement != i || candidate.StartDsp > now || candidate.EndDsp <= now) continue;
+                    if (liveVoice == null || (liveVoice.FadeOutEnd > 0 && candidate.FadeOutEnd <= 0))
+                        liveVoice = candidate;
+                }
+                if (liveVoice != null)
+                {
+                    placementState[i].AttackStartDsp = liveVoice.AttackStartDsp;
+                    placementState[i].FadeInEnd = liveVoice.FadeInEnd > now ? liveVoice.FadeInEnd : 0;
+                    if (liveVoice.LeafInstrument >= 0)
+                    {
+                        placementState[i].Leaf = liveVoice.LeafInstrument;
+                        float restoredDb = liveVoice.Db;
+                        int clipIdx = data.instruments[liveVoice.LeafInstrument].clip;
+                        if (clipIdx >= 0 && data.clips[clipIdx].channels == 1) restoredDb += MonoCentreDb;
+                        placementState[i].Db = restoredDb;
+                        placementState[i].Pitch = liveVoice.Pitch;
+                        placementState[i].StartOffset = liveVoice.StartOffset;
+                        placementState[i].Attack = liveVoice.Attack;
+                        placementState[i].Trim = liveVoice.Trim;
+                    }
+                }
+                else if (!active[i] && !(placementState[i].EndDsp > now))
                 {
                     placementState[i].Leaf = -1;
                     placementState[i].OriginOffset = 0;
                     placementState[i].FadeInEnd = 0;
+                    placementState[i].AttackStartDsp = 0;
+                }
+                else if (placementState[i].AttackStartDsp > now)
+                {
+                    // Placement state belonged to a future lookahead occurrence (e.g., upcoming loop crossfade
+                    // while the outgoing voice was stolen): clear its future envelope so rebuilding the outgoing
+                    // voice at planPos starts at full gain.
+                    placementState[i].FadeInEnd = 0;
+                    placementState[i].AttackStartDsp = 0;
                 }
             }
             if (fading) return;
@@ -1315,7 +1361,8 @@ namespace RubFmod
                         placementState[i].Epoch++;
                         placementState[i].EndDsp = 0;
                         placementState[i].Triggered = false;
-                        if (!resuming)
+                        bool resumingInitial = resuming && segments == 1 && jumpFadeIn == 0;
+                        if (!resumingInitial)
                         {
                             placementState[i].Leaf = -1;
                             placementState[i].OriginOffset = 0;
@@ -1489,7 +1536,7 @@ namespace RubFmod
         {
             FmodPlacementData where = Event.Data.placements[placement];
             FmodInstrumentData instrument = Instrument(placement);
-            bool resumeKeep = resuming && placementState[placement].Leaf >= 0;
+            bool resumeKeep = resuming && landed && segments == 1 && jumpFadeIn == 0 && placementState[placement].Leaf >= 0;
             if (!where.sheet && where.parameters.Length > 0 && !Holds(where.parameters, where.minimum, where.maximum)) return;
             if (!resumeKeep && instrument.probability < 100f && FmodRuntime.Rng.NextDouble() * 100.0 >= instrument.probability) return;
             if (!resumeKeep && instrument.delayMax > 0f) dsp += instrument.delayMin + FmodRuntime.Rng.NextDouble() * (instrument.delayMax - instrument.delayMin);

@@ -988,6 +988,114 @@ namespace RubFmod
             Assert(track.State == FmodInstance.STOPPED && VoicesOf(track).Count == 0, "track STOPPED cleanly");
         }
 
+        // Scenario 11 (Re-review Blocking #1): Pausing inside the StreamLookahead window before a loop crossfade
+        // (MemoryScene paused at 107.12s before 107.448s loop jump, resumed 2s later) must preserve the outgoing
+        // voice's full gain (not reuse the incoming occurrence's FadeInEnd) AND schedule the incoming crossfade cleanly.
+        static void TestPauseBeforeLoopCrossfadePreservesOutgoingGain()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":5316924,""rate"":48000,""channels"":2,""stream"":true}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/2D/Music/MemoryScene"",""snapshot"":-1,""length"":5316924,""volume"":-8,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":5316924,""async"":false,""volume"":0}],
+                     ""transitions"":[{""start"":5157504,""end"":5157504,""destination"":0,""fadeOut"":144000,""fadeIn"":144000,""chance"":100}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 5316924, frequency = 48000 },
+            };
+            SetupPool(4, data, clips);
+
+            FmodInstance music = StartEvent(0, 0.0);
+            Assert(VoicesOf(music).Count == 1, "MemoryScene started");
+            float expectedGain = (float)Math.Pow(10.0, -8.0 / 20.0); // ~0.3981
+
+            // Advance into StreamLookahead window (0.5s) just before the 107.448s (5157504 / 48000) loop jump.
+            // At t=107.12s, Plan(107.62s) schedules the incoming crossfade voice at 107.448s (FadeInEnd=110.448s).
+            UnityEngine.AudioSettings.dspTime = 107.12;
+            Assert(music.Update(107.12), "MemoryScene alive at 107.12");
+            Assert(VoicesOf(music).Count == 2, "both outgoing and lookahead incoming voices exist at 107.12");
+            Assert(Math.Abs(VoicesOf(music)[0].Volume - expectedGain) < 0.01f,
+                "outgoing voice at full ~0.398 gain before pause, got " + VoicesOf(music)[0].Volume);
+
+            // Pause at 107.12s and resume 2s later at 109.12s.
+            music.SetPaused(true);
+            Assert(music.Update(107.12), "MemoryScene paused at 107.12");
+            Assert(VoicesOf(music).Count == 0, "voices freed on pause");
+
+            music.SetPaused(false);
+            UnityEngine.AudioSettings.dspTime = 109.12;
+            Assert(music.Update(109.12), "MemoryScene resumed at 109.12");
+            Assert(VoicesOf(music).Count == 2, "resumed outgoing + rescheduled lookahead incoming voice at 109.12");
+
+            FmodVoice outVoice = null, inVoice = null;
+            foreach (FmodVoice v in VoicesOf(music))
+            {
+                if (v.StartDsp <= 109.13) outVoice = v;
+                else inVoice = v;
+            }
+            Assert(outVoice != null && inVoice != null, "found both outgoing and future incoming voice after resume");
+            Assert(outVoice.FadeInEnd == 0, "outgoing voice must NOT inherit incoming FadeInEnd, got " + outVoice.FadeInEnd);
+            Assert(Math.Abs(outVoice.Volume - expectedGain) < 0.01f,
+                "outgoing voice retains ~0.398 gain immediately on resume, got " + outVoice.Volume);
+            Assert(Math.Abs(inVoice.StartDsp - 109.448) < 0.01 && Math.Abs(inVoice.FadeInEnd - 112.448) < 0.01,
+                "incoming voice scheduled cleanly at 109.448..112.448, got " + inVoice.StartDsp + ".." + inVoice.FadeInEnd);
+
+            // Advance 0.15s (109.27s, still before 109.448s boundary) -> outgoing voice must stay at ~0.398!
+            UnityEngine.AudioSettings.dspTime = 109.27;
+            Assert(music.Update(109.27), "MemoryScene alive at 109.27");
+            Assert(Math.Abs(outVoice.Volume - expectedGain) < 0.01f,
+                "outgoing voice stays at ~0.398 through 109.27s before boundary, got " + outVoice.Volume);
+        }
+
+        // Scenario 12 (Re-review Blocking #2): Seeking while paused clears saved async voices and restarts planning
+        // with unpaused seek semantics so async one-shots (Arm_Grow) trigger cleanly on resume.
+        static void TestSeekWhilePausedTriggersAsyncOneShotOnResume()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/Arm_Grow"",""snapshot"":-1,""length"":96000,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":96000,""async"":true,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+            };
+            SetupPool(4, data, clips);
+
+            FmodInstance arm = StartEvent(0, 0.0);
+            Assert(VoicesOf(arm).Count == 1, "Arm_Grow started at 0.0");
+
+            // Pause at 250 ms, seek to 0 while paused, then resume at 2.0s.
+            UnityEngine.AudioSettings.dspTime = 0.25;
+            arm.SetPaused(true);
+            Assert(arm.Update(0.25), "Arm_Grow paused at 0.25");
+            Assert(arm.EffectivePaused && VoicesOf(arm).Count == 0, "voice freed on pause");
+
+            arm.Seek(0);
+            Assert(arm.TimelineMilliseconds == 0, "timeline position is 0 after paused seek");
+
+            arm.SetPaused(false);
+            UnityEngine.AudioSettings.dspTime = 2.0;
+            Assert(arm.Update(2.0), "Arm_Grow resumed after paused seek");
+            Assert(VoicesOf(arm).Count == 1, "Arm_Grow MUST trigger async one-shot voice at sample 0 after paused seek!");
+            Assert(VoicesOf(arm)[0].Source.isPlaying && VoicesOf(arm)[0].Source.timeSamples == 0,
+                "Arm_Grow restarted at sample 0, got " + VoicesOf(arm)[0].Source.timeSamples);
+        }
+
         static int Main()
         {
             try
@@ -1002,6 +1110,8 @@ namespace RubFmod
                 TestMultiInstrumentRevivePreservesLeafRandomsAndOffset();
                 TestAsyncOneShotPauseAndResume();
                 TestStolenStreamRevivesInLookaheadTail();
+                TestPauseBeforeLoopCrossfadePreservesOutgoingGain();
+                TestSeekWhilePausedTriggersAsyncOneShotOnResume();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }
