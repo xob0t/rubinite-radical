@@ -156,6 +156,9 @@ namespace RubCompat
                 ApplyStaticDistort(r, id, m, path, area, false);
                 return;
             }
+            // Scene-level shared-material grouping: sums bounds across all eligible sprites sharing one Material
+            // (including spatially separated subtrees/rooms such as Memory4_AlcinaWatcher and Mira_InfiniteCorridor).
+            // Excluded hierarchies/players/bosses are already filtered by IsStaticDistortEligible above.
             int mid = m.GetInstanceID();
             DistortPendingGroup group;
             if (!s_DistortPendingGroups.TryGetValue(mid, out group))

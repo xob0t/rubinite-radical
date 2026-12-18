@@ -521,9 +521,12 @@ namespace RubCompat
             ans.LuminanceJitterThreshold.value = 0.5f;
             PostFxEffects.skipEmpty = false;
             PostFx.SkipGrainOnlyAnalogNoise = false;
-            Assert(!an.IsActive(ans), "AnalogNoise NoiseFading==0 -> inactive");
+            Assert(an.IsActive(ans), "PC AnalogNoise enabled with NoiseFading==0 stays active to preserve clocks/RNG");
+            PostFxEffects.skipEmpty = true;
+            Assert(!an.IsActive(ans), "Vita AnalogNoise NoiseFading==0 -> inactive");
             ans.NoiseFading.value = 0.5f;
             ans.LuminanceJitterThreshold.value = 1f;
+            PostFxEffects.skipEmpty = false;
             Assert(an.IsActive(ans), "AnalogNoise grain-only active on PC");
             PostFxEffects.skipEmpty = true;
             PostFx.SkipGrainOnlyAnalogNoise = true;
@@ -539,9 +542,12 @@ namespace RubCompat
             var dss = new GlitchDigitalStripe();
             dss.enabled.value = true;
             dss.intensity.value = 0f;
-            Assert(!ds.IsActive(dss), "DigitalStripe intensity==0 -> inactive");
+            PostFxEffects.skipEmpty = false;
+            Assert(ds.IsActive(dss), "PC DigitalStripe enabled with intensity==0 stays active");
+            PostFxEffects.skipEmpty = true;
+            Assert(!ds.IsActive(dss), "Vita DigitalStripe intensity==0 -> inactive");
             dss.intensity.value = 0.4f;
-            Assert(ds.IsActive(dss), "DigitalStripe intensity>0 -> active");
+            Assert(ds.IsActive(dss), "Vita DigitalStripe intensity>0 -> active");
 
             dss.frequncy.value = 1;
             dss.stripeLength.value = 0.89f;
@@ -553,6 +559,7 @@ namespace RubCompat
             UnityEngine.Random.Reset(0xCAFEBABEu);
             Time.frameCount = 1;
             Material.LastTexture = null;
+            Assert(ds.IsActive(dss), "PC DigitalStripe active before render");
             ds.Render(dss, null, null);
             int pcRngCalls = UnityEngine.Random.CallCount;
             uint pcRngEndState = UnityEngine.Random.State;
@@ -595,50 +602,78 @@ namespace RubCompat
             }
             Assert(hasDiff, "Vita DigitalStripe xorshift32 must produce non-constant stripe pattern");
 
-            // 4. GlitchImageBlock zero-intensity & BlockVisualizeDebug override.
+            // 4. GlitchImageBlock zero-intensity & BlockVisualizeDebug override (Vita-gated, PC stays active).
             var ib = new GlitchImageBlockEffect();
             var ibs = new GlitchImageBlock();
             ibs.enabled.value = true;
             ibs.Fade.value = 0f;
             ibs.BlockVisualizeDebug.value = false;
-            Assert(!ib.IsActive(ibs), "ImageBlock Fade==0 & !debug -> inactive");
+            PostFxEffects.skipEmpty = false;
+            Assert(ib.IsActive(ibs), "PC ImageBlock Fade==0 stays active");
+            PostFxEffects.skipEmpty = true;
+            Assert(!ib.IsActive(ibs), "Vita ImageBlock Fade==0 & !debug -> inactive");
             ibs.BlockVisualizeDebug.value = true;
-            Assert(ib.IsActive(ibs), "ImageBlock debug==true -> active even at Fade==0");
+            Assert(ib.IsActive(ibs), "Vita ImageBlock debug==true -> active even at Fade==0");
             ibs.BlockVisualizeDebug.value = false;
             ibs.Fade.value = 0.25f;
-            Assert(ib.IsActive(ibs), "ImageBlock Fade>0 -> active");
+            Assert(ib.IsActive(ibs), "Vita ImageBlock Fade>0 -> active");
 
-            // 5. GlitchImageBlockV4 gating.
+            // 5. GlitchImageBlockV4 gating (Vita-gated, PC stays active).
             var ib4 = new GlitchImageBlockV4Effect();
             var ib4s = new GlitchImageBlockV4();
             ib4s.enabled.value = true;
             ib4s.Speed.value = 0f;
             ib4s.BlockSize.value = 8f;
-            Assert(!ib4.IsActive(ib4s), "ImageBlockV4 Speed==0 -> inactive");
+            PostFxEffects.skipEmpty = false;
+            Assert(ib4.IsActive(ib4s), "PC ImageBlockV4 Speed==0 stays active");
+            PostFxEffects.skipEmpty = true;
+            Assert(!ib4.IsActive(ib4s), "Vita ImageBlockV4 Speed==0 -> inactive");
             ib4s.Speed.value = 5f;
             ib4s.BlockSize.value = 0f;
             ib4s.MaxRGBSplitX.value = 0f;
             ib4s.MaxRGBSplitY.value = 0f;
-            Assert(!ib4.IsActive(ib4s), "ImageBlockV4 all zero sizes/splits -> inactive");
+            Assert(!ib4.IsActive(ib4s), "Vita ImageBlockV4 all zero sizes/splits -> inactive");
             ib4s.MaxRGBSplitX.value = 0.2f;
-            Assert(ib4.IsActive(ib4s), "ImageBlockV4 Speed!=0 & MaxRGBSplitX!=0 -> active");
+            Assert(ib4.IsActive(ib4s), "Vita ImageBlockV4 Speed!=0 & MaxRGBSplitX!=0 -> active");
 
-            // 6. GlitchScanLineJitter & GlitchTileJitter gating.
+            // 6. GlitchScanLineJitter & GlitchTileJitter gating + 60-frame PC MemorySceneGrayScale RNG preservation.
             var sl = new GlitchScanLineJitterEffect();
             var sls = new GlitchScanLineJitter();
             sls.enabled.value = true;
+            sls.intervalType.value = IntervalType.Random;
+            sls.frequency.value = 25f;
             sls.JitterIndensity.value = 0f;
-            Assert(!sl.IsActive(sls), "ScanLineJitter JitterIndensity==0 -> inactive");
+            PostFxEffects.skipEmpty = false;
+            UnityEngine.Random.Reset(0xCAFEBABEu);
+            for (int f = 0; f < 60; f++)
+            {
+                if (sl.IsActive(sls)) sl.Render(sls, null, null);
+            }
+            int slPcCalls = UnityEngine.Random.CallCount;
+            uint slPcEnd = UnityEngine.Random.State;
+            Assert(slPcCalls == 60, "PC MemorySceneGrayScale ScanLineJitter must consume 60 Random.Range calls, got " + slPcCalls);
+            UnityEngine.Random.Reset(0xCAFEBABEu);
+            for (int f = 0; f < 60; f++) { float _ = UnityEngine.Random.Range(0f, 25f); }
+            Assert(UnityEngine.Random.State == slPcEnd, "PC ScanLineJitter RNG end state must match upstream");
+
+            PostFxEffects.skipEmpty = true;
+            UnityEngine.Random.Reset(0xCAFEBABEu);
+            Assert(!sl.IsActive(sls), "Vita ScanLineJitter JitterIndensity==0 -> inactive");
+            if (sl.IsActive(sls)) sl.Render(sls, null, null);
+            Assert(UnityEngine.Random.CallCount == 0, "Vita zero-intensity ScanLineJitter skips render");
             sls.JitterIndensity.value = 0.1f;
-            Assert(sl.IsActive(sls), "ScanLineJitter JitterIndensity>0 -> active");
+            Assert(sl.IsActive(sls), "Vita ScanLineJitter JitterIndensity>0 -> active");
 
             var tj = new GlitchTileJitterEffect();
             var tjs = new GlitchTileJitter();
             tjs.enabled.value = true;
             tjs.amount.value = 0f;
-            Assert(!tj.IsActive(tjs), "TileJitter amount==0 -> inactive");
+            PostFxEffects.skipEmpty = false;
+            Assert(tj.IsActive(tjs), "PC TileJitter amount==0 stays active");
+            PostFxEffects.skipEmpty = true;
+            Assert(!tj.IsActive(tjs), "Vita TileJitter amount==0 -> inactive");
             tjs.amount.value = 1f;
-            Assert(tj.IsActive(tjs), "TileJitter amount!=0 -> active");
+            Assert(tj.IsActive(tjs), "Vita TileJitter amount!=0 -> active");
 
             Console.WriteLine("VITA_POSTFXX_BEHAVIORAL_OK");
             return 0;

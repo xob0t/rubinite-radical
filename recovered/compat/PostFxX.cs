@@ -73,10 +73,16 @@ namespace RubCompat
     }
 
     // Base for the 6 X-PostProcessing Glitch effects so PostProcessLayer can cap stacked glitch passes on Vita.
+    // Parameter-based Active() guards apply only on the Vita lightweight profile (PostFxEffects.skipEmpty) so the
+    // default PC profile preserves upstream UnityEngine.Random consumption and effect clocks even at zero intensity.
     abstract class VitaGlitchXEffect<T> : VitaDirectXEffect<T> where T : PostProcessEffectSettings
     {
         protected VitaGlitchXEffect(string shader) : base(shader) { }
         public override bool IsGlitch { get { return true; } }
+        public override bool IsActive(PostProcessEffectSettings blended)
+        {
+            return blended.enabled.value && (!PostFxEffects.skipEmpty || Active((T)blended));
+        }
     }
 
     sealed class RapidVignetteV2Effect : VitaDirectXEffect<RapidVignetteV2>
