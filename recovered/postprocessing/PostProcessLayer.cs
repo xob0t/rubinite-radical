@@ -715,6 +715,9 @@ namespace UnityEngine.Rendering.PostProcessing
                     uberActive = false;
                 }
                 int remainingAfter = m_ActiveAfter.Count - afterStart;
+                // On Vita, Main Camera's HDR src.format (B10G11R11_UFloatPack32) is unsupported for temporary RTs
+                // and falls back to R8G8B8A8_UNorm with a warning on every GetTemporary; request ARGB32 directly.
+                RenderTextureFormat tempFormat = PostFxEffects.vitaDirectFlip ? RenderTextureFormat.ARGB32 : src.format;
                 Texture current = src;
                 if (!uberActive && remainingAfter <= 0)
                 {
@@ -735,7 +738,7 @@ namespace UnityEngine.Rendering.PostProcessing
                         }
                         else
                         {
-                            RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                            RenderTexture next = RenderTexture.GetTemporary(src.width, src.height, 0, tempFormat);
                             s_Temps.Add(next);
                             PostFxEffects.BlitFullscreenTriangle(src, next, uber, 0);
                             current = next;
@@ -749,7 +752,7 @@ namespace UnityEngine.Rendering.PostProcessing
                         if (idx >= 0 && idx < 30) drawnMask |= 1 << idx;
                         bool last = (i + 1 == m_ActiveAfter.Count);
                         bool directToDst = last && (dst != null || (after.CanDrawDirectToBackbuffer && PostFxEffects.vitaDirectFlip));
-                        RenderTexture target = directToDst ? dst : RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                        RenderTexture target = directToDst ? dst : RenderTexture.GetTemporary(src.width, src.height, 0, tempFormat);
                         if (!directToDst) s_Temps.Add(target);
                         after.Render(m_ActiveAfterSettings[i], current as RenderTexture, target);
                         current = target;

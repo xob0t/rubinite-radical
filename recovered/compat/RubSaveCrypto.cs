@@ -883,17 +883,14 @@ namespace RubCompat
                 }
 
                 if (errMsg != null)
-                    NotifyAsyncWriteError(errMsg);
-            }
-        }
-
-        static void NotifyAsyncWriteError(string errMsg)
-        {
-            Action<string> cb = OnAsyncWriteError;
-            if (cb != null)
-            {
-                try { cb(errMsg); }
-                catch { }
+                {
+                    Action<string> cb = OnAsyncWriteError;
+                    if (cb != null)
+                    {
+                        try { cb(errMsg); }
+                        catch { }
+                    }
+                }
             }
         }
 

@@ -144,6 +144,11 @@ class VitaPostFxTest(unittest.TestCase):
             "protected override bool Active(GlitchTileJitter s)",
         ):
             self.assertIn(active_sig, postfxx, f"Missing Active() gating: {active_sig}")
+        # GlitchAnalogNoise must skip pure film-grain (LuminanceJitterThreshold >= 1) on Vita unless forced via ONLY/TEST.
+        analog_cls = postfxx.split("sealed class GlitchAnalogNoiseEffect", 1)[1].split("sealed class GlitchDigitalStripeEffect", 1)[0]
+        self.assertIn("PostFxEffects.skipEmpty && PostFx.SkipGrainOnlyAnalogNoise && s.LuminanceJitterThreshold.value >= 1f", analog_cls)
+        self.assertIn("SkipGrainOnlyAnalogNoise = false;", postfx)
+        self.assertIn("SkipGrainOnlyAnalogNoise = string.IsNullOrEmpty(envOnly) && string.IsNullOrEmpty(PostFxEffects.test);", postfx)
         # GlitchDigitalStripe must use managed xorshift32 (zero per-pixel UnityEngine.Random icalls) and cap Vita noise size.
         stripe_cls = postfxx.split("sealed class GlitchDigitalStripeEffect", 1)[1].split("sealed class GlitchImageBlockEffect", 1)[0]
         self.assertNotIn("UnityEngine.Random", stripe_cls, "GlitchDigitalStripeEffect must not call UnityEngine.Random per pixel")
@@ -153,13 +158,17 @@ class VitaPostFxTest(unittest.TestCase):
         self.assertIn("e.edgeWidth.value > 0f || e.backgroundFade.value > 0f", postfx)
         self.assertIn("PostFxEffects.maxGlitchPasses", postfx)
 
-        # PostProcessLayer must preserve quadVignette when after-stack effects also run (e.g. Vignette + GlitchAnalogNoise).
+        # PostProcessLayer must preserve quadVignette when after-stack effects also run (e.g. Vignette + GlitchAnalogNoise),
+        # and request ARGB32 temp RTs on Vita so Main Camera's HDR B10G11R11_UFloatPack32 does not trigger fallback warnings.
         layer = (REPO / "recovered" / "postprocessing" / "PostProcessLayer.cs").read_text(encoding="utf-8")
         self.assertIn("TryUpdateQuadVignette(out int quadMode)", layer)
         self.assertIn("m_ActiveUber.Count == 1", layer)
         self.assertIn("m_ActiveUber.Count == 0 && m_ActiveAfter.Count >= 1", layer)
         self.assertIn("bool needRender = quadMode == 1 ? (m_ActiveAfter.Count > 0) : (m_ActiveAfter.Count > 1);", layer)
         self.assertIn("int glitchCap = PostFxEffects.maxGlitchPasses;", layer)
+        self.assertIn("RenderTextureFormat tempFormat = PostFxEffects.vitaDirectFlip ? RenderTextureFormat.ARGB32 : src.format;", layer)
+        vita_branch = layer.split("if (PostFxEffects.skipEmpty)", 1)[1].split("PostFxEffects.EnsureBuiltins();", 1)[0]
+        self.assertNotIn("GetTemporary(src.width, src.height, 0, src.format)", vita_branch)
 
     def test_glitch_cg_shaders_avoid_transcendental_sin_and_pow17(self):
         for fn in (

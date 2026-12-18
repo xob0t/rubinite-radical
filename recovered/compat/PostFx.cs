@@ -24,6 +24,7 @@ namespace RubCompat
     public static class PostFx
     {
         static bool s_Installed;
+        internal static bool SkipGrainOnlyAnalogNoise;
         static readonly string[] s_VitaWhitelist =
         {
             "Vignette",
@@ -75,6 +76,7 @@ namespace RubCompat
                     PostFxEffects.vitaDirectFlip = false;
                     PostFxEffects.quadVignette = false;
                     PostFxEffects.maxGlitchPasses = 0;
+                    SkipGrainOnlyAnalogNoise = false;
                     PostFxEffects.Register(new EdgeDetectionRobertsEffect());
                     PostFxX.Register();  // X-PostProcessing: RapidVignetteV2, ColorReplace, the glitches
                     label = string.IsNullOrEmpty(envOnly) ? "on" : "on (" + envOnly + ")";
@@ -91,6 +93,7 @@ namespace RubCompat
                     string envQuad = VitaPerf.ReadEnv("RUBINITE_QUAD_VIGNETTE", "RADICAL_GAME_QUAD_VIGNETTE");
                     PostFxEffects.quadVignette = (envQuad != "0");
                     int maxGlitch = (string.IsNullOrEmpty(envOnly) && string.IsNullOrEmpty(PostFxEffects.test)) ? 2 : 0;
+                    SkipGrainOnlyAnalogNoise = string.IsNullOrEmpty(envOnly) && string.IsNullOrEmpty(PostFxEffects.test);
                     string envMaxGlitch = VitaPerf.ReadEnv("RUBINITE_MAX_GLITCH_PASSES", "RADICAL_GAME_MAX_GLITCH_PASSES");
                     int parsedMax;
                     if (!string.IsNullOrEmpty(envMaxGlitch) && int.TryParse(envMaxGlitch, out parsedMax) && parsedMax >= 0)

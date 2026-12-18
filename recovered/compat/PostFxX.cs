@@ -147,7 +147,16 @@ namespace RubCompat
             return new ParameterOverride[] { s.enabled, s.NoiseSpeed, s.NoiseFading, s.LuminanceJitterThreshold };
         }
 
-        protected override bool Active(GlitchAnalogNoise s) { return s.NoiseFading.value > 0f; }
+        protected override bool Active(GlitchAnalogNoise s)
+        {
+            if (s.NoiseFading.value <= 0f) return false;
+            // On Vita, LuminanceJitterThreshold >= 1 disables luminance jitter, leaving only subtle film grain
+            // (equivalent to PPv2 Grain, which Vita already skips). Skip it unless forced via ONLY/TEST so
+            // grain-only memory profiles (e.g. MemorySceneGrayScale) avoid a full-screen OnRenderImage RT pass.
+            if (PostFxEffects.skipEmpty && PostFx.SkipGrainOnlyAnalogNoise && s.LuminanceJitterThreshold.value >= 1f)
+                return false;
+            return true;
+        }
 
         protected override int Setup(GlitchAnalogNoise s, Material m, RenderTexture src)
         {
