@@ -1,6 +1,6 @@
-// AllIn1SpriteShader with DISTORT_ON (and ATLAS_ON / GLITCH_ON / GREYSCALE_ON / HITEFFECT_ON /
-// GHOST_ON / INNEROUTLINE_ON / OUTBASE_ON / GRADIENT_ON / FADE_ON / GLOW_ON), matching the game
-// DXBC's exact evaluation order.
+// AllIn1SpriteShader with DISTORT_ON (and ATLAS_ON / GLITCH_ON / CHANGECOLOR_ON / GREYSCALE_ON /
+// HITEFFECT_ON / GHOST_ON / INNEROUTLINE_ON / OUTBASE_ON / GRADIENT_ON / HSV_ON / FADE_ON /
+// GLOW_ON), matching the game DXBC's exact evaluation order.
 uniform sampler2D _MainTex;
 uniform sampler2D _DistortTex;
 #ifdef HAS__Color
@@ -69,6 +69,70 @@ uniform float4 _MainTex_ST;
 uniform float4 _MainTex_TexelSize;
 #else
 #define _MainTex_TexelSize float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef CHANGECOLOR_ON
+#ifdef HAS__ColorChangeLuminosity
+uniform float _ColorChangeLuminosity;
+#else
+#define _ColorChangeLuminosity 0.0
+#endif
+#ifdef HAS__ChangeColorBeforeTint
+uniform float _ChangeColorBeforeTint;
+#else
+#define _ChangeColorBeforeTint 0.0
+#endif
+#define DECL_CC_SLOT(T, NC, TOL) \
+    uniform float4 T; \
+    uniform float4 NC; \
+    uniform float TOL;
+#if defined(CHANGECOLOR1_ON) && defined(HAS__ColorChangeTarget) && defined(HAS__ColorChangeNewCol) && defined(HAS__ColorChangeTolerance)
+DECL_CC_SLOT(_ColorChangeTarget, _ColorChangeNewCol, _ColorChangeTolerance)
+#endif
+#if defined(CHANGECOLOR2_ON) && defined(HAS__ColorChangeTarget2) && defined(HAS__ColorChangeNewCol2) && defined(HAS__ColorChangeTolerance2)
+DECL_CC_SLOT(_ColorChangeTarget2, _ColorChangeNewCol2, _ColorChangeTolerance2)
+#endif
+#if defined(CHANGECOLOR3_ON) && defined(HAS__ColorChangeTarget3) && defined(HAS__ColorChangeNewCol3) && defined(HAS__ColorChangeTolerance3)
+DECL_CC_SLOT(_ColorChangeTarget3, _ColorChangeNewCol3, _ColorChangeTolerance3)
+#endif
+#if defined(CHANGECOLOR4_ON) && defined(HAS__ColorChangeTarget4) && defined(HAS__ColorChangeNewCol4) && defined(HAS__ColorChangeTolerance4)
+DECL_CC_SLOT(_ColorChangeTarget4, _ColorChangeNewCol4, _ColorChangeTolerance4)
+#endif
+#if defined(CHANGECOLOR5_ON) && defined(HAS__ColorChangeTarget5) && defined(HAS__ColorChangeNewCol5) && defined(HAS__ColorChangeTolerance5)
+DECL_CC_SLOT(_ColorChangeTarget5, _ColorChangeNewCol5, _ColorChangeTolerance5)
+#endif
+#if defined(CHANGECOLOR6_ON) && defined(HAS__ColorChangeTarget6) && defined(HAS__ColorChangeNewCol6) && defined(HAS__ColorChangeTolerance6)
+DECL_CC_SLOT(_ColorChangeTarget6, _ColorChangeNewCol6, _ColorChangeTolerance6)
+#endif
+#if defined(CHANGECOLOR7_ON) && defined(HAS__ColorChangeTarget7) && defined(HAS__ColorChangeNewCol7) && defined(HAS__ColorChangeTolerance7)
+DECL_CC_SLOT(_ColorChangeTarget7, _ColorChangeNewCol7, _ColorChangeTolerance7)
+#endif
+#if defined(CHANGECOLOR8_ON) && defined(HAS__ColorChangeTarget8) && defined(HAS__ColorChangeNewCol8) && defined(HAS__ColorChangeTolerance8)
+DECL_CC_SLOT(_ColorChangeTarget8, _ColorChangeNewCol8, _ColorChangeTolerance8)
+#endif
+#if defined(CHANGECOLOR9_ON) && defined(HAS__ColorChangeTarget9) && defined(HAS__ColorChangeNewCol9) && defined(HAS__ColorChangeTolerance9)
+DECL_CC_SLOT(_ColorChangeTarget9, _ColorChangeNewCol9, _ColorChangeTolerance9)
+#endif
+#if defined(CHANGECOLOR10_ON) && defined(HAS__ColorChangeTarget10) && defined(HAS__ColorChangeNewCol10) && defined(HAS__ColorChangeTolerance10)
+DECL_CC_SLOT(_ColorChangeTarget10, _ColorChangeNewCol10, _ColorChangeTolerance10)
+#endif
+#undef DECL_CC_SLOT
+#endif
+#ifdef HSV_ON
+#ifdef HAS__HsvShift
+uniform float _HsvShift;
+#else
+#define _HsvShift 0.0
+#endif
+#ifdef HAS__HsvSaturation
+uniform float _HsvSaturation;
+#else
+#define _HsvSaturation 1.0
+#endif
+#ifdef HAS__HsvBright
+uniform float _HsvBright;
+#else
+#define _HsvBright 1.0
+#endif
 #endif
 #ifdef GREYSCALE_ON
 #ifdef HAS__GreyscaleLuminosity
@@ -278,6 +342,13 @@ uniform float _GlowGlobal;
 #define _GlowGlobal 1.0
 #endif
 #endif
+#ifdef CHANGECOLOR_ON
+half3 apply_cc(half3 rgb, half3 satRgb, half lum, float4 target, float4 newCol, float tol) {
+    half3 d = abs(satRgb - (half3)target.rgb);
+    half m = (half(1.0) - min(d.r + d.g + d.b, half(1.0))) - (half)tol;
+    return (m > half(0.0)) ? (lum * (half3)newCol.rgb) : rgb;
+}
+#endif
 float2 signed_frac(float2 v) {
     float2 s = float2(v.x >= -v.x ? 1.0 : -1.0, v.y >= -v.y ? 1.0 : -1.0);
     return s * frac(s * v);
@@ -327,6 +398,43 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     half baseAlpha = (half)tex2D(_MainTex, uv).a;
 #else
     half baseAlpha = raw.a;
+#endif
+#ifdef CHANGECOLOR_ON
+    half3 ccTintDiv = max(lerp(half3(1.0, 1.0, 1.0), color.rgb, (half)_ChangeColorBeforeTint), half3(0.0001, 0.0001, 0.0001));
+    half3 ccRgb = c.rgb / ccTintDiv;
+    half3 ccSatRgb = saturate(ccRgb);
+    half ccLum = saturate(dot(ccSatRgb, half3(0.30, 0.59, 0.11)) + (half)_ColorChangeLuminosity);
+#if defined(CHANGECOLOR1_ON) && defined(HAS__ColorChangeTarget) && defined(HAS__ColorChangeNewCol) && defined(HAS__ColorChangeTolerance)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget, _ColorChangeNewCol, _ColorChangeTolerance);
+#endif
+#if defined(CHANGECOLOR2_ON) && defined(HAS__ColorChangeTarget2) && defined(HAS__ColorChangeNewCol2) && defined(HAS__ColorChangeTolerance2)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget2, _ColorChangeNewCol2, _ColorChangeTolerance2);
+#endif
+#if defined(CHANGECOLOR3_ON) && defined(HAS__ColorChangeTarget3) && defined(HAS__ColorChangeNewCol3) && defined(HAS__ColorChangeTolerance3)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget3, _ColorChangeNewCol3, _ColorChangeTolerance3);
+#endif
+#if defined(CHANGECOLOR4_ON) && defined(HAS__ColorChangeTarget4) && defined(HAS__ColorChangeNewCol4) && defined(HAS__ColorChangeTolerance4)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget4, _ColorChangeNewCol4, _ColorChangeTolerance4);
+#endif
+#if defined(CHANGECOLOR5_ON) && defined(HAS__ColorChangeTarget5) && defined(HAS__ColorChangeNewCol5) && defined(HAS__ColorChangeTolerance5)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget5, _ColorChangeNewCol5, _ColorChangeTolerance5);
+#endif
+#if defined(CHANGECOLOR6_ON) && defined(HAS__ColorChangeTarget6) && defined(HAS__ColorChangeNewCol6) && defined(HAS__ColorChangeTolerance6)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget6, _ColorChangeNewCol6, _ColorChangeTolerance6);
+#endif
+#if defined(CHANGECOLOR7_ON) && defined(HAS__ColorChangeTarget7) && defined(HAS__ColorChangeNewCol7) && defined(HAS__ColorChangeTolerance7)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget7, _ColorChangeNewCol7, _ColorChangeTolerance7);
+#endif
+#if defined(CHANGECOLOR8_ON) && defined(HAS__ColorChangeTarget8) && defined(HAS__ColorChangeNewCol8) && defined(HAS__ColorChangeTolerance8)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget8, _ColorChangeNewCol8, _ColorChangeTolerance8);
+#endif
+#if defined(CHANGECOLOR9_ON) && defined(HAS__ColorChangeTarget9) && defined(HAS__ColorChangeNewCol9) && defined(HAS__ColorChangeTolerance9)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget9, _ColorChangeNewCol9, _ColorChangeTolerance9);
+#endif
+#if defined(CHANGECOLOR10_ON) && defined(HAS__ColorChangeTarget10) && defined(HAS__ColorChangeNewCol10) && defined(HAS__ColorChangeTolerance10)
+    ccRgb = apply_cc(ccRgb, ccSatRgb, ccLum, _ColorChangeTarget10, _ColorChangeNewCol10, _ColorChangeTolerance10);
+#endif
+    c.rgb = ccRgb * ccTintDiv;
 #endif
 #ifdef GREYSCALE_ON
     half lum = saturate(dot(c.rgb, half3(0.3, 0.59, 0.11)) + (half)_GreyscaleLuminosity);
@@ -388,6 +496,28 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #endif
     c = lerp(c, gcol, (half)_GradBlend) * c.a;
 #endif
+#ifdef HSV_ON
+    float hsvRad = _HsvShift * 0.0174532925;
+    float hsvSin = sin(hsvRad);
+    float hsvCos = cos(hsvRad);
+    float hsvV = _HsvBright;
+    float hsvSB = _HsvSaturation * hsvV;
+    float hsvU = hsvCos * hsvSB;
+    float hsvW = hsvSin * hsvSB;
+    half3 hsvR = (half3)float3(
+        0.299 * hsvV + 0.701 * hsvU + 0.168 * hsvW,
+        0.587 * hsvV - 0.587 * hsvU + 0.330 * hsvW,
+        0.114 * hsvV - 0.114 * hsvU - 0.497 * hsvW);
+    half3 hsvG = (half3)float3(
+        0.299 * hsvV - 0.299 * hsvU - 0.328 * hsvW,
+        0.587 * hsvV + 0.413 * hsvU + 0.035 * hsvW,
+        0.114 * hsvV - 0.114 * hsvU + 0.292 * hsvW);
+    half3 hsvB = (half3)float3(
+        0.299 * hsvV - 0.300 * hsvU + 1.250 * hsvW,
+        0.587 * hsvV - 0.588 * hsvU - 1.050 * hsvW,
+        0.114 * hsvV + 0.886 * hsvU - 0.203 * hsvW);
+    c.rgb = half3(dot(hsvR, c.rgb), dot(hsvG, c.rgb), dot(hsvB, c.rgb));
+#endif
 #ifdef FADE_ON
     // At rest the fade changes nothing (allin1-base.frag.cg says why): skip both texture reads then.
     float ftr = max(_FadeBurnTransition - 0.01, 0.002);
@@ -417,7 +547,7 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #endif
     c.a *= (half)_Alpha;
     c *= (half4)_Color;
-#if defined(OUTBASE_ON) || defined(INNEROUTLINE_ON) || defined(FADE_ON) || defined(GLOW_ON) || defined(GHOST_ON) || defined(HITEFFECT_ON)
+#if defined(OUTBASE_ON) || defined(INNEROUTLINE_ON) || defined(FADE_ON) || defined(GLOW_ON) || defined(GHOST_ON) || defined(HITEFFECT_ON) || defined(CHANGECOLOR_ON) || defined(HSV_ON)
     // Preserve hue on Vita's 8-bit UCHAR4 target (no Bloom): saturated HDR colors like purple
     // (11.7, 0.82, 19.4) would otherwise clamp channel-wise to pale whitish-lavender, while
     // white flashes (5, 5, 5) still normalize to pure white and LDR pixels are untouched.
