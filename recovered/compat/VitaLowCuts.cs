@@ -576,6 +576,7 @@ namespace RubCompat
             s_ScanActive = false;
             s_MatShaderCache.Clear();
             s_ExcludedRendAncestors.Clear();
+            ClearDistortScanPending();
         }
 
         // A scene scan is due or under way.
@@ -836,6 +837,7 @@ namespace RubCompat
                 " stopPs=" + s_StoppedPs.Count +
                 " meshPs=" + MeshParticlesCount() +
                 " maskWave=" + MaskWaveCount() +
+                " distort=" + DistortSwapCount() +
                 " ms=" + ms.ToString("0.00", inv) +
                 " frames=" + frames +
                 " frame=" + FrameClock.Count);
@@ -870,6 +872,7 @@ namespace RubCompat
             s_ScanMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             if (s_ScanRendererIdx >= rendLen && s_ScanSystemIdx >= sysLen)
             {
+                if (s_Config.Distort) FinishDistortScan();
                 string effLight = s_ScanEffLight;
                 ClearScanState();
                 LogScanDone(s_ScanMs, s_ScanFrames);

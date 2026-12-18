@@ -56,8 +56,9 @@ namespace RubCompat
             // Default: full stack on PC, lightweight Vita profile on Vita, fail closed (off) if Target() throws or is unknown.
             bool on = isPc || isVita;
             string env = VitaPerf.ReadEnv("RUBINITE_POSTFX", "RADICAL_GAME_POSTFX");
+            bool forceVitaProfile = string.Equals(env, "vita", StringComparison.OrdinalIgnoreCase);
             if (env == "0") on = false;
-            else if (env == "1") on = true;
+            else if (env == "1" || forceVitaProfile) on = true;
             string envOnly = VitaPerf.ReadEnv("RUBINITE_POSTFX_ONLY", "RADICAL_GAME_POSTFX_ONLY");
             PostFxEffects.logLocalFactor = !string.IsNullOrEmpty(envOnly);
             PostFxEffects.timing = VitaPerf.ReadEnv("RUBINITE_POSTFX_TIMING", "RADICAL_GAME_POSTFX_TIMING") == "1";
@@ -65,13 +66,15 @@ namespace RubCompat
             string label = "off";
             if (on)
             {
-                if (isPc)
+                if (isPc && !forceVitaProfile)
                 {
                     PostFxEffects.only = envOnly;
                     PostFxEffects.edgeEnabled = true;
                     PostFxEffects.dither = true;
                     PostFxEffects.skipEmpty = false;
+                    PostFxEffects.vitaDirectFlip = false;
                     PostFxEffects.quadVignette = false;
+                    PostFxEffects.maxGlitchPasses = 0;
                     PostFxEffects.Register(new EdgeDetectionRobertsEffect());
                     PostFxX.Register();  // X-PostProcessing: RapidVignetteV2, ColorReplace, the glitches
                     label = string.IsNullOrEmpty(envOnly) ? "on" : "on (" + envOnly + ")";
@@ -84,8 +87,15 @@ namespace RubCompat
                     PostFxEffects.edgeEnabled = true;
                     PostFxEffects.dither = false;
                     PostFxEffects.skipEmpty = true;
+                    PostFxEffects.vitaDirectFlip = isVita;
                     string envQuad = VitaPerf.ReadEnv("RUBINITE_QUAD_VIGNETTE", "RADICAL_GAME_QUAD_VIGNETTE");
                     PostFxEffects.quadVignette = (envQuad != "0");
+                    int maxGlitch = (string.IsNullOrEmpty(envOnly) && string.IsNullOrEmpty(PostFxEffects.test)) ? 2 : 0;
+                    string envMaxGlitch = VitaPerf.ReadEnv("RUBINITE_MAX_GLITCH_PASSES", "RADICAL_GAME_MAX_GLITCH_PASSES");
+                    int parsedMax;
+                    if (!string.IsNullOrEmpty(envMaxGlitch) && int.TryParse(envMaxGlitch, out parsedMax) && parsedMax >= 0)
+                        maxGlitch = parsedMax;
+                    PostFxEffects.maxGlitchPasses = maxGlitch;
                     PostFxEffects.RegisterVitaBuiltins();
                     PostFxEffects.Register(new EdgeDetectionRobertsEffect());
                     PostFxX.RegisterVita();
@@ -163,10 +173,16 @@ namespace RubCompat
         // backbuffer draws on Vita (dst == null), eliminating an extra full-screen temp RT and trailing Graphics.Blit.
         static float ViewportScale(RenderTexture dst)
         {
-            return (dst == null && PostFxEffects.skipEmpty) ? -1f : 1f;
+            return (dst == null && PostFxEffects.vitaDirectFlip) ? -1f : 1f;
         }
 
-        public override bool IsActive(PostProcessEffectSettings blended) { return blended.enabled.value; }
+        public override bool IsActive(PostProcessEffectSettings blended)
+        {
+            EdgeDetectionRoberts e = (EdgeDetectionRoberts)blended;
+            return e.enabled.value &&
+                   (e.edgeWidth.value > 0f || e.backgroundFade.value > 0f ||
+                    e.threshold1.value < 0f || e.threshold2.value < 0f);
+        }
 
         public override void Render(PostProcessEffectSettings blended, RenderTexture src, RenderTexture dst)
         {

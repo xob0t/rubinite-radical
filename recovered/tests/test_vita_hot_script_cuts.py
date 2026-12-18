@@ -149,6 +149,91 @@ class VitaHotScriptCutsTest(unittest.TestCase):
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("VITA_HOT_SCRIPT_CUTS_UNIT_OK", r2.stdout)
 
+    def test_mirror_rules_crop_visibility_and_budget(self):
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        mirror_driver = r"""
+using System;
+using RubCompat;
+
+static class MirrorRulesDriver
+{
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    public static int Main()
+    {
+        // 1. Resolution defaults & clamping.
+        Assert(VitaMirrorRules.ResolveMirrorSize(true, null) == 192, "Vita default Mirror size = 192");
+        Assert(VitaMirrorRules.ResolveMirrorSize(false, null) == 500, "PC default Mirror size = 500");
+        Assert(VitaMirrorRules.ResolveMirrorSize(true, "256") == 256, "Explicit env size 256");
+        Assert(VitaMirrorRules.ResolveMirrorSize(true, "16") == 64, "Min clamp 64");
+        Assert(VitaMirrorRules.ResolveMirrorSize(true, "999") == 500, "Max clamp 500");
+        Assert(VitaMirrorRules.ResolveMirrorSize(true, "bogus") == 192, "Invalid env falls back");
+
+        // 2. Crop & PPU math preserves exact world-space size across all real level35 BGSize shapes.
+        float[,] shapes = {
+            { 500f, 500f }, { 250f, 500f }, { 150f, 150f }, { 300f, 500f },
+            { 200f, 280f }, { 200f, 200f }, { 200f, 450f }, { 500f, 250f }
+        };
+        for (int i = 0; i < shapes.GetLength(0); i++)
+        {
+            float bx = shapes[i, 0], by = shapes[i, 1];
+            int cw, ch, x0, y0;
+            float ppu;
+            VitaMirrorRules.ComputeMirrorCrop(bx, by, 192, out cw, out ch, out x0, out y0, out ppu);
+            Assert(cw >= 1 && cw <= 192 && ch >= 1 && ch <= 192, "crop in bounds");
+            Assert(x0 >= 0 && x0 + cw <= 192 && y0 >= 0 && y0 + ch <= 192, "ReadPixels rect inside 192x192 RT");
+            Assert(Math.Abs(ppu - 38.4f) < 1e-4f, "192px PPU = 38.4");
+            float worldW = cw / ppu;
+            float worldH = ch / ppu;
+            Assert(Math.Abs(worldW - bx / 100f) <= (1f / ppu) + 1e-4f, "world width matches BGSize.x/100");
+            Assert(Math.Abs(worldH - by / 100f) <= (1f / ppu) + 1e-4f, "world height matches BGSize.y/100");
+        }
+
+        // 3. Visibility classification (Main Camera ortho 5.5 -> halfH=5.5, halfW=9.78).
+        float hw = 9.78f, hh = 5.5f;
+        Assert(VitaMirrorRules.ClassifyMirrorVisibility(0f, 0f, 0f, 0f, hw, hh) == VitaMirrorRules.VisibilityOnScreen,
+            "center mirror is OnScreen");
+        Assert(VitaMirrorRules.ClassifyMirrorVisibility(12.0f, 8.0f, 0f, 0f, hw, hh) == VitaMirrorRules.VisibilityOnScreen,
+            "mirror within +3.0u tight margin is OnScreen");
+        Assert(VitaMirrorRules.ClassifyMirrorVisibility(14.5f, 0f, 0f, 0f, hw, hh) == VitaMirrorRules.VisibilityWarmMargin,
+            "mirror at +4.7u outside frustum is WarmMargin");
+        Assert(VitaMirrorRules.ClassifyMirrorVisibility(20.0f, 0f, 0f, 0f, hw, hh) == VitaMirrorRules.VisibilityOffCamera,
+            "mirror in next room (+10.2u outside frustum) is OffCamera");
+        Assert(VitaMirrorRules.ClassifyMirrorVisibility(0f, 15.0f, 0f, 0f, hw, hh) == VitaMirrorRules.VisibilityOffCamera,
+            "mirror above room (+9.5u outside frustum) is OffCamera");
+
+        // 4. Per-frame capture budgets.
+        Assert(!VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityOffCamera, 0), "OffCamera never captures");
+        Assert(VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityWarmMargin, 0), "WarmMargin captures #0");
+        Assert(VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityWarmMargin, 1), "WarmMargin captures #1");
+        Assert(!VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityWarmMargin, 2), "WarmMargin stops at budget=2");
+        Assert(VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityOnScreen, 3), "OnScreen captures up to budget=4");
+        Assert(!VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityOnScreen, 4), "OnScreen stops at budget=4");
+
+        Console.WriteLine("VITA_MIRROR_RULES_UNIT_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "m.cs"
+            exe = Path(td) / "m.exe"
+            cs.write_text(mirror_driver, encoding="utf-8")
+            rules_cs = REPO / "recovered" / "compat" / "VitaMirrorRules.cs"
+            r = subprocess.run(
+                [str(csc), "/nologo", "/langversion:5", "/warnaserror+", f"/out:{exe}", str(rules_cs), str(cs)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("VITA_MIRROR_RULES_UNIT_OK", r2.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

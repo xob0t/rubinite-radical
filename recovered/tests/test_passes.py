@@ -138,7 +138,20 @@ static class PassTestDriver
                 checkGuarded(be.Methods.Single(m => m.Name == "Broken" && m.Parameters.Count == 1), "s_BrokenOn", "OnBrokenCommitted");
             }
             int vhSites = RunPass("VitaHotScriptCuts(Assembly-CSharp)", mod, VitaHotScriptCuts.Run);
-            if (vhSites != 26) throw new Exception("Expected 26 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
+            if (vhSites != 30) throw new Exception("Expected 30 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
+            // Verify PC zero-overhead guard on every Mirror patch (ldsfld s_Mirror + brfalse before args).
+            {
+                TypeDefinition mir = mod.GetType("Mirror");
+                foreach (string mname in new[] { "OnEnable", "LateUpdate", "RenderCameraToSprite", "SetAnimatorDirection" })
+                {
+                    MethodDefinition mm = mir.Methods.Single(m => m.Name == mname && !m.HasParameters);
+                    var ins = mm.Body.Instructions;
+                    var fr = ins[0].Operand as FieldReference;
+                    if (ins[0].OpCode != OpCodes.Ldsfld || fr == null || fr.Name != "s_Mirror" ||
+                        ins[1].OpCode != OpCodes.Brfalse)
+                        throw new Exception("Mirror." + mname + " must start with ldsfld s_Mirror + brfalse fast-path guard");
+                }
+            }
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
             if (vbSites != 31) throw new Exception("Expected 31 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
             int vaSites = RunPass("VitaArenaScriptCuts(Assembly-CSharp)", mod, VitaArenaScriptCuts.Run);

@@ -57,6 +57,7 @@ static class VitaHotScriptCuts
             sites += PatchMaskThrottle(module, compat, log, errors);
             sites += PatchFmodDistancePan(module, compat, log, errors);
             sites += PatchPlagueRoot(module, compat, log, errors);
+            sites += PatchMirror(module, compat, log, errors);
         }
         if (isInControl)
         {
@@ -995,6 +996,110 @@ static class VitaHotScriptCuts
         }
 
         if (sites > 0) log.Add("VITAHOTSCRIPT: PlagueRootBody/Manager cuts (" + sites + ")");
+        return sites;
+    }
+
+    // ------------------------------------------------------------ 8. Mirror (off-camera cull, lazy downscaled capture, hashed Animator IDs)
+
+    static int PatchMirror(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        TypeDefinition t = module.GetType("Mirror");
+        if (t == null) { errors.Add("VitaHotScriptCuts: Mirror not found"); return 0; }
+
+        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
+        MethodDefinition resetMirror = t.Methods.FirstOrDefault(m => m.Name == "ResetMirror" && !m.HasParameters && m.HasBody);
+        MethodDefinition lateUpd = t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        MethodDefinition renderCam = t.Methods.FirstOrDefault(m => m.Name == "RenderCameraToSprite" && !m.HasParameters && m.HasBody);
+        MethodDefinition setAnimDir = t.Methods.FirstOrDefault(m => m.Name == "SetAnimatorDirection" && !m.HasParameters && m.HasBody);
+        FieldDefinition fInitCam = t.Fields.FirstOrDefault(f => f.Name == "initCameraRender");
+        FieldDefinition fReflTex = t.Fields.FirstOrDefault(f => f.Name == "reflectionTexture");
+        FieldDefinition fReflSprite = t.Fields.FirstOrDefault(f => f.Name == "reflectionSprite");
+        FieldDefinition fOrigBg = t.Fields.FirstOrDefault(f => f.Name == "originalBGSprite");
+
+        if (onEnable == null || resetMirror == null || lateUpd == null || renderCam == null || setAnimDir == null ||
+            fInitCam == null || fReflTex == null || fReflSprite == null || fOrigBg == null)
+        {
+            errors.Add("VitaHotScriptCuts: Mirror missing expected members");
+            return 0;
+        }
+
+        FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubMirrorCache", module.TypeSystem.Object);
+        FieldReference flag = MakeCompatBool(module, compat, "s_Mirror");
+        int sites = 0;
+
+        // 8a. Mirror.OnEnable: defer RenderCameraToSprite until LateUpdate sees the mirror near the camera
+        // (eliminating the 46-mirror capture storm on room activation and the OnEnable+LateUpdate double capture).
+        if (!HasFieldRead(onEnable, "s_Mirror"))
+        {
+            Instruction first = onEnable.Body.Instructions[0];
+            Prepend(onEnable,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldc_I4_0),
+                Instruction.Create(OpCodes.Stfld, fInitCam),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Call, resetMirror),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        // 8b. Mirror.LateUpdate: cull off-camera mirrors and throttle warm-margin captures per frame.
+        if (!HasCallTo(lateUpd, "ShouldSkipMirrorLateUpdate"))
+        {
+            MethodReference skipFn = MakeCompat(compat, "ShouldSkipMirrorLateUpdate", module.TypeSystem.Boolean,
+                t,
+                new ByReferenceType(module.TypeSystem.Boolean),
+                new ByReferenceType(module.TypeSystem.Object));
+            Instruction first = lateUpd.Body.Instructions[0];
+            Prepend(lateUpd,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fInitCam),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, skipFn),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        // 8c. Mirror.RenderCameraToSprite: downscaled capture + direct centered ReadPixels crop (no 500x500 CPU ClearOutsideCrop).
+        if (!HasCallTo(renderCam, "HandleMirrorRenderCameraToSprite"))
+        {
+            MethodReference renderFn = MakeCompat(compat, "HandleMirrorRenderCameraToSprite", module.TypeSystem.Void,
+                t,
+                new ByReferenceType(fReflTex.FieldType),
+                new ByReferenceType(fReflSprite.FieldType),
+                fOrigBg.FieldType);
+            Instruction first = renderCam.Body.Instructions[0];
+            Prepend(renderCam,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflTex),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflSprite),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fOrigBg),
+                Instruction.Create(OpCodes.Call, renderFn),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        // 8d. Mirror.SetAnimatorDirection: compute Get4Direction/Get8Direction once + pre-hashed Animator IDs.
+        if (!HasCallTo(setAnimDir, "HandleMirrorSetAnimatorDirection"))
+        {
+            MethodReference setDirFn = MakeCompat(compat, "HandleMirrorSetAnimatorDirection", module.TypeSystem.Void, t);
+            Instruction first = setAnimDir.Body.Instructions[0];
+            Prepend(setAnimDir,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Call, setDirFn),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITAHOTSCRIPT: Mirror cuts (" + sites + ")");
         return sites;
     }
 }

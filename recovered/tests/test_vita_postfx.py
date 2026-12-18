@@ -132,6 +132,56 @@ class VitaPostFxTest(unittest.TestCase):
             self.assertIn(f"new {cls}()", reg_vita, f"{cls} missing from PostFxX.RegisterVita()")
         self.assertNotIn("ColorReplaceEffect", reg_vita, "ColorReplaceEffect must stay PC-only")
 
+        # Every Glitch* effect and RapidVignetteV2 must override Active(T s) so zero-intensity profiles
+        # (e.g. MemorySceneGrayScale GlitchScanLineJitter JitterIndensity=0) skip full-screen GXM passes.
+        for active_sig in (
+            "protected override bool Active(RapidVignetteV2 s)",
+            "protected override bool Active(GlitchAnalogNoise s)",
+            "protected override bool Active(GlitchDigitalStripe s)",
+            "protected override bool Active(GlitchImageBlock s)",
+            "protected override bool Active(GlitchImageBlockV4 s)",
+            "protected override bool Active(GlitchScanLineJitter s)",
+            "protected override bool Active(GlitchTileJitter s)",
+        ):
+            self.assertIn(active_sig, postfxx, f"Missing Active() gating: {active_sig}")
+        # GlitchDigitalStripe must use managed xorshift32 (zero per-pixel UnityEngine.Random icalls) and cap Vita noise size.
+        stripe_cls = postfxx.split("sealed class GlitchDigitalStripeEffect", 1)[1].split("sealed class GlitchImageBlockEffect", 1)[0]
+        self.assertNotIn("UnityEngine.Random", stripe_cls, "GlitchDigitalStripeEffect must not call UnityEngine.Random per pixel")
+        self.assertIn("VitaMaxNoiseWidth = 32", stripe_cls)
+        self.assertIn("VitaMaxNoiseHeight = 64", stripe_cls)
+        # EdgeDetectionRoberts must gate guaranteed no-op states and Vita must cap stacked Glitch passes.
+        self.assertIn("e.edgeWidth.value > 0f || e.backgroundFade.value > 0f", postfx)
+        self.assertIn("PostFxEffects.maxGlitchPasses", postfx)
+
+        # PostProcessLayer must preserve quadVignette when after-stack effects also run (e.g. Vignette + GlitchAnalogNoise).
+        layer = (REPO / "recovered" / "postprocessing" / "PostProcessLayer.cs").read_text(encoding="utf-8")
+        self.assertIn("TryUpdateQuadVignette(out int quadMode)", layer)
+        self.assertIn("m_ActiveUber.Count == 1", layer)
+        self.assertIn("m_ActiveUber.Count == 0 && m_ActiveAfter.Count >= 1", layer)
+        self.assertIn("bool needRender = quadMode == 1 ? (m_ActiveAfter.Count > 0) : (m_ActiveAfter.Count > 1);", layer)
+        self.assertIn("int glitchCap = PostFxEffects.maxGlitchPasses;", layer)
+
+    def test_glitch_cg_shaders_avoid_transcendental_sin_and_pow17(self):
+        for fn in (
+            "glitch-analog-noise.frag.cg",
+            "glitch-image-block.frag.cg",
+            "glitch-image-block-v4.frag.cg",
+            "glitch-scanline-jitter.frag.cg",
+            "glitch-scanline-jitter-v.frag.cg",
+        ):
+            code = "\n".join(
+                ln.split("//", 1)[0] for ln in (CG_DIR / fn).read_text(encoding="utf-8").splitlines()
+            )
+            self.assertNotIn("sin(", code, f"{fn} should use transcendental-free hash instead of sin()")
+        v4_code = "\n".join(
+            ln.split("//", 1)[0] for ln in (CG_DIR / "glitch-image-block-v4.frag.cg").read_text(encoding="utf-8").splitlines()
+        )
+        self.assertNotIn("pow(", v4_code, "glitch-image-block-v4.frag.cg should expand p^17 via multiplies")
+        analog_code = "\n".join(
+            ln.split("//", 1)[0] for ln in (CG_DIR / "glitch-analog-noise.frag.cg").read_text(encoding="utf-8").splitlines()
+        )
+        self.assertIn("if (_Params.z < 1.0", analog_code, "glitch-analog-noise.frag.cg should guard uniform luminance jitter")
+
     def test_postprocessing_and_rubcompat_compile_csharp5(self):
         csc = find_csc()
         if csc is None:
