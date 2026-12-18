@@ -763,6 +763,9 @@ namespace RubFmod
             FmodData data = FmodRuntime.Data;
             for (int i = 0; i < placementState.Length; i++)
             {
+                // StopEverything() discards any outgoing crossfade partner on pause (and stolen crossfade voices
+                // also rebuild as a single voice at planPos), so never carry a jump FadeInEnd across pause.
+                placementState[i].FadeInEnd = 0;
                 // Snapshot the voice that is actually audible at `now` (StartDsp <= now < EndDsp), NOT a future
                 // lookahead occurrence (such as an upcoming loop-crossfade incoming voice) that already overwrote
                 // placementState[i].
@@ -777,9 +780,6 @@ namespace RubFmod
                 if (liveVoice != null)
                 {
                     placementState[i].AttackStartDsp = liveVoice.AttackStartDsp;
-                    // StopEverything() discards any outgoing crossfade partner on pause, so the single voice
-                    // rebuilt at planPos on resume must not carry a jump fade-in without its outgoing partner.
-                    placementState[i].FadeInEnd = 0;
                     if (liveVoice.LeafInstrument >= 0)
                     {
                         placementState[i].Leaf = liveVoice.LeafInstrument;
@@ -797,15 +797,12 @@ namespace RubFmod
                 {
                     placementState[i].Leaf = -1;
                     placementState[i].OriginOffset = 0;
-                    placementState[i].FadeInEnd = 0;
                     placementState[i].AttackStartDsp = 0;
                 }
                 else if (placementState[i].AttackStartDsp > now)
                 {
                     // Placement state belonged to a future lookahead occurrence (e.g., upcoming loop crossfade
-                    // while the outgoing voice was stolen): clear its future envelope so rebuilding the outgoing
-                    // voice at planPos starts at full gain.
-                    placementState[i].FadeInEnd = 0;
+                    // while the outgoing voice was stolen): clear its future attack start too.
                     placementState[i].AttackStartDsp = 0;
                 }
             }

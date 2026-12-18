@@ -1078,6 +1078,58 @@ namespace RubFmod
                 Assert(Math.Abs(VoicesOf(m)[0].Volume - expectedGain) < 0.01f,
                     "resumed gain at " + pauseAt + " must be ~0.3981, got " + VoicesOf(m)[0].Volume);
             }
+
+            // Also verify pausing during an active crossfade when BOTH crossfade voices were stolen right before pause:
+            // FadeInEnd must still be cleared unconditionally so resuming after slots free up restores full ~0.3981 gain.
+            var stealData = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":5316924,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/2D/Music/MemoryScene"",""snapshot"":-1,""length"":5316924,""volume"":-8,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":5316924,""async"":false,""volume"":0}],
+                     ""transitions"":[{""start"":5157504,""end"":5157504,""destination"":0,""fadeOut"":144000,""fadeIn"":144000,""chance"":100}]},
+                    {""path"":""event:/LoudStream"",""snapshot"":-1,""length"":480000,""volume"":3,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":480000,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var stealClips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 5316924, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+            };
+            for (int b = 0; b < boundaryPositions.Length; b++)
+            {
+                double pauseAt = boundaryPositions[b];
+                SetupPool(16, stealData, stealClips);
+                FmodInstance m = StartEvent(0, 0.0);
+                UnityEngine.AudioSettings.dspTime = 107.12;
+                Assert(m.Update(107.12), "steal-pause pre-boundary update");
+                UnityEngine.AudioSettings.dspTime = pauseAt;
+                Assert(m.Update(pauseAt), "steal-pause active crossfade update at " + pauseAt);
+                // Exhaust all 12 streams to steal both crossfade voices before pausing.
+                var blockers = new List<FmodInstance>();
+                for (int k = 0; k < 12; k++) blockers.Add(StartEvent(1, pauseAt));
+                Assert(VoicesOf(m).Count == 0, "both crossfade voices stolen before pause at " + pauseAt);
+
+                m.SetPaused(true);
+                Assert(m.Update(pauseAt), "paused while stolen at " + pauseAt);
+                for (int k = 0; k < blockers.Count; k++) blockers[k].Stop(true);
+
+                m.SetPaused(false);
+                double resumeAt = pauseAt + 2.0;
+                UnityEngine.AudioSettings.dspTime = resumeAt;
+                Assert(m.Update(resumeAt), "resumed after stolen crossfade pause at " + resumeAt);
+                Assert(VoicesOf(m).Count == 1, "rebuilt voice after stolen crossfade pause at " + pauseAt);
+                Assert(VoicesOf(m)[0].FadeInEnd == 0, "FadeInEnd cleared even when stolen before pause at " + pauseAt);
+                Assert(Math.Abs(VoicesOf(m)[0].Volume - expectedGain) < 0.01f,
+                    "resumed gain after stolen crossfade pause at " + pauseAt + " must be ~0.3981, got " + VoicesOf(m)[0].Volume);
+            }
         }
 
         // Scenario 12 (Re-review Blocking #2): Seeking while paused clears saved async voices and restarts planning
