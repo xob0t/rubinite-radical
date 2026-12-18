@@ -30,6 +30,8 @@ namespace RubCompat
             public FMODEventPlayable Playable;
             public EventInstance Instance;
             public float Volume;
+            public double LastTime;
+            public bool Paused;
             public int Pass;
         }
 
@@ -48,9 +50,19 @@ namespace RubCompat
             for (int d = 0; d < directors.Count; d++)
             {
                 PlayableDirector director = directors[d];
-                if (director == null || !director.isActiveAndEnabled || director.state != PlayState.Playing) continue;
+                if (director == null || !director.isActiveAndEnabled) continue;
+                bool playing = director.state == PlayState.Playing;
+                bool paused = !playing
+                    ? director.playableGraph.IsValid()
+                    : IsDirectorPaused(director);
+                if (!playing && !paused) continue;
                 var timeline = director.playableAsset as TimelineAsset;
                 if (timeline == null) continue;
+                if (paused)
+                {
+                    PauseDirectorClips(director);
+                    continue;
+                }
                 double time = director.time;
                 foreach (TrackAsset t in timeline.GetOutputTracks())
                 {
@@ -76,12 +88,28 @@ namespace RubCompat
                                     Playable = playable,
                                     Instance = inst,
                                     Volume = volume,
+                                    LastTime = time,
+                                    Paused = false,
                                     Pass = pass,
                                 });
                             }
                             else
                             {
                                 entry.Pass = pass;
+                                if (entry.Paused)
+                                {
+                                    entry.Paused = false;
+                                    if (entry.Instance.isValid())
+                                    {
+                                        if (time < entry.LastTime - 0.05 || time - entry.LastTime > 0.5)
+                                        {
+                                            int posMs = System.Math.Max(0, (int)((time - clip.start) * 1000.0));
+                                            entry.Instance.setTimelinePosition(posMs);
+                                        }
+                                        entry.Instance.setPaused(false);
+                                    }
+                                }
+                                entry.LastTime = time;
                                 if (entry.Volume != volume)
                                 {
                                     entry.Volume = volume;
@@ -104,6 +132,37 @@ namespace RubCompat
                 if (active[i].Pass == pass) continue;
                 StopClip(active[i], true);
                 active.RemoveAt(i);
+            }
+        }
+
+        static bool IsDirectorPaused(PlayableDirector director)
+        {
+            if (director.state != PlayState.Playing) return true;
+            PlayableGraph graph = director.playableGraph;
+            if (graph.IsValid() && graph.GetRootPlayableCount() > 0)
+            {
+                Playable root = graph.GetRootPlayable(0);
+                if (root.IsValid())
+                {
+                    if (root.GetPlayState() == PlayState.Paused) return true;
+                    if (System.Math.Abs(root.GetSpeed()) < 1e-6) return true;
+                }
+            }
+            return false;
+        }
+
+        static void PauseDirectorClips(PlayableDirector director)
+        {
+            for (int i = 0; i < active.Count; i++)
+            {
+                ActiveClip entry = active[i];
+                if (entry.Director != director) continue;
+                entry.Pass = pass;
+                if (!entry.Paused)
+                {
+                    entry.Paused = true;
+                    if (entry.Instance.isValid()) entry.Instance.setPaused(true);
+                }
             }
         }
 
@@ -190,6 +249,10 @@ namespace RubCompat
                 entry.Instance.stop(entry.Playable.StopType == FMODUnity.STOP_MODE.Immediate
                     ? FMOD.Studio.STOP_MODE.IMMEDIATE
                     : FMOD.Studio.STOP_MODE.ALLOWFADEOUT);
+            }
+            else if (entry.Paused)
+            {
+                entry.Instance.setPaused(false);
             }
             entry.Instance.release();
             entry.Instance.clearHandle();

@@ -466,7 +466,13 @@ namespace RubFmod
             if (voice.BusId == busId && Math.Abs(voice.BusInputScale - inputScale) <= 1e-4f) return;
             voice.BusId = busId;
             voice.BusInputScale = inputScale;
-            Radical.Audio.SetSourceBus(voice.Source, busId, inputScale);
+            ApplyVoiceRoute(voice.Source, busId, inputScale);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void ApplyVoiceRoute(AudioSource source, int busId, float inputScale)
+        {
+            Radical.Audio.SetSourceBus(source, busId, inputScale);
         }
 
         static bool DetectVita()
@@ -721,24 +727,29 @@ namespace RubFmod
 
         internal static AudioClip Clip(int index)
         {
-            if (clips[index] == null)
-            {
-                FmodClipData meta = Data.clips[index];
-                string fileName = !string.IsNullOrEmpty(meta.bankFile) ? meta.bankFile : (meta.bank + ".bank");
-                string bankPath = System.IO.Path.Combine(Application.streamingAssetsPath, fileName);
-                try
-                {
-                    clips[index] = Radical.Audio.CreateFsb5Clip(bankPath, meta.subsound, meta.stream);
-                }
-                catch (Exception e)
-                {
-                    Debug.LogWarning("RUB_FMOD CreateFsb5Clip failed for " + fileName + "#" + meta.subsound + ": " + e.Message);
-                    return null;
-                }
-                if (clips[index] == null)
-                    Debug.LogWarning("RUB_FMOD CreateFsb5Clip returned null for " + fileName + "#" + meta.subsound);
-            }
+            if (clips[index] == null) clips[index] = LoadClip(index);
             return clips[index];
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static AudioClip LoadClip(int index)
+        {
+            FmodClipData meta = Data.clips[index];
+            string fileName = !string.IsNullOrEmpty(meta.bankFile) ? meta.bankFile : (meta.bank + ".bank");
+            string bankPath = System.IO.Path.Combine(Application.streamingAssetsPath, fileName);
+            AudioClip loaded;
+            try
+            {
+                loaded = Radical.Audio.CreateFsb5Clip(bankPath, meta.subsound, meta.stream);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("RUB_FMOD CreateFsb5Clip failed for " + fileName + "#" + meta.subsound + ": " + e.Message);
+                return null;
+            }
+            if (loaded == null)
+                Debug.LogWarning("RUB_FMOD CreateFsb5Clip returned null for " + fileName + "#" + meta.subsound);
+            return loaded;
         }
 
         internal static bool ClipsLoaded(FmodEvent ev)
@@ -820,8 +831,40 @@ namespace RubFmod
 
         internal static FmodVoice Allocate(bool stream, float gain)
         {
+            return Allocate(stream, gain, false);
+        }
+
+        static FmodVoice FindQuietest(bool stream)
+        {
+            FmodVoice quietest = null;
+            for (int i = 0; i < usedVoices.Count; i++)
+            {
+                FmodVoice candidate = usedVoices[i];
+                if (stream && streams >= MaxStreams && !candidate.Stream) continue;
+                if (quietest == null || candidate.AudibleVolume < quietest.AudibleVolume) quietest = candidate;
+            }
+            return quietest;
+        }
+
+        static bool ExceedsQuietest(FmodVoice quietest, float gain, bool reviving)
+        {
+            if (quietest == null) return false;
+            if (reviving) return gain > quietest.AudibleVolume * 1.05f && gain > quietest.AudibleVolume + 1e-4f;
+            return gain > quietest.AudibleVolume;
+        }
+
+        internal static bool CanAllocate(bool stream, float gain, bool reviving)
+        {
+            if (Quitting) return false;
+            if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) return true;
+            if (!(stream && streams >= MaxStreams) && freeVoices.Count > 0) return true;
+            return ExceedsQuietest(FindQuietest(stream), gain, reviving);
+        }
+
+        internal static FmodVoice Allocate(bool stream, float gain, bool reviving)
+        {
             if (Quitting) return null;
-            if (host == null) BuildPool();
+            if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) BuildPool();
             FmodVoice voice = null;
             if (!(stream && streams >= MaxStreams) && freeVoices.Count > 0)
             {
@@ -830,20 +873,14 @@ namespace RubFmod
             }
             else
             {
-                FmodVoice quietest = null;
-                for (int i = 0; i < usedVoices.Count; i++)
+                FmodVoice quietest = FindQuietest(stream);
+                if (!ExceedsQuietest(quietest, gain, reviving))
                 {
-                    FmodVoice candidate = usedVoices[i];
-                    if (stream && streams >= MaxStreams && !candidate.Stream) continue;
-                    if (quietest == null || candidate.AudibleVolume < quietest.AudibleVolume) quietest = candidate;
-                }
-                if (quietest == null || quietest.AudibleVolume >= gain)
-                {
-                    if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice dropped (gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
+                    if (!reviving && FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice dropped (gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
                     return null;
                 }
-                if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice stolen from " + quietest.Owner.Event.Data.path + " (" + quietest.AudibleVolume.ToString("0.0000") + " < " + gain.ToString("0.0000") + ")");
-                quietest.Owner.Lose(quietest);
+                if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice stolen from " + (quietest.Owner != null ? quietest.Owner.Event.Data.path : "?") + " (" + quietest.AudibleVolume.ToString("0.0000") + " < " + gain.ToString("0.0000") + ")");
+                if (quietest.Owner != null) quietest.Owner.Lose(quietest);
                 Free(quietest);
                 freeVoices.Remove(quietest);
                 voice = quietest;

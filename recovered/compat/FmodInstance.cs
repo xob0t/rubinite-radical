@@ -28,7 +28,7 @@ namespace RubFmod
         internal int ParentPlacement = -1;
         internal IntPtr UserData;
 
-        bool released, paused, effectivePaused, started, pendingStart, virtualVoices, stopping, fading, resuming;
+        bool released, paused, effectivePaused, started, pendingStart, virtualVoices, needsRevive, stopping, fading, resuming;
         float gain = 1f, audibleGain = 1f, pan, distance;
         float localGain = 1f, routedLocalGain = 1f, routedLocalGainBase = 1f, effectiveBusGain = 1f, effectiveBelowBusGain = 1f;
         int effectiveMixerBusId, eventBusId;
@@ -101,7 +101,7 @@ namespace RubFmod
             Parent = null;
             ParentPlacement = -1;
             UserData = IntPtr.Zero;
-            released = paused = effectivePaused = started = pendingStart = stopping = fading = resuming = virtualVoices = false;
+            released = paused = effectivePaused = started = pendingStart = stopping = fading = resuming = virtualVoices = needsRevive = false;
             pendingStartPos = 0;
             lastEnvDsp = 0;
             attackElapsed = 0f;
@@ -426,13 +426,14 @@ namespace RubFmod
             started = false;
             pendingStart = false;
             pendingStartPos = 0;
-            stopping = fading = false;
+            stopping = fading = virtualVoices = needsRevive = false;
             State = STOPPED;
             Event.Playing.Remove(this);
         }
 
         void StopEverything()
         {
+            needsRevive = false;
             for (int i = voices.Count - 1; i >= 0; i--) FmodRuntime.Free(voices[i]);
             voices.Clear();
             for (int c = 0; c < children.Count; c++)
@@ -452,7 +453,104 @@ namespace RubFmod
             snapshotUses[placement] = null;
         }
 
-        internal void Lose(FmodVoice voice) { voices.Remove(voice); }
+        internal void Lose(FmodVoice voice)
+        {
+            if (voices.Remove(voice) && State != STOPPED && !virtualVoices && IsRevivable(voice.Placement))
+                needsRevive = true;
+        }
+
+        bool IsRevivable(int placement)
+        {
+            if (placement < 0 || placement >= active.Length) return false;
+            FmodPlacementData p = Event.Data.placements[placement];
+            FmodInstrumentData inst = Instrument(placement);
+            if (inst.kind > 1) return false;
+            return !(p.async || p.sheet) || inst.loopCount != 0;
+        }
+
+        bool HasVoice(int placement)
+        {
+            for (int v = 0; v < voices.Count; v++)
+                if (voices[v].Placement == placement) return true;
+            return false;
+        }
+
+        bool PlacementStreams(FmodInstrumentData inst)
+        {
+            if (inst.clip >= 0) return FmodRuntime.Data.clips[inst.clip].stream;
+            if (inst.children != null && inst.children.Length > 0)
+            {
+                for (int c = 0; c < inst.children.Length; c++)
+                {
+                    int clipIdx = FmodRuntime.Data.instruments[inst.children[c]].clip;
+                    if (clipIdx >= 0 && !FmodRuntime.Data.clips[clipIdx].stream) return false;
+                }
+                return true;
+            }
+            return Event.Streams;
+        }
+
+        float PlacementMaxLeafDb(FmodInstrumentData inst)
+        {
+            if (inst.children == null || inst.children.Length == 0) return 0f;
+            float best = float.NegativeInfinity;
+            for (int c = 0; c < inst.children.Length; c++)
+            {
+                float v = FmodRuntime.Data.instruments[inst.children[c]].volume;
+                if (v > best) best = v;
+            }
+            return best > float.NegativeInfinity ? best : 0f;
+        }
+
+        float VoiceRequestGain(int placement, double dsp, float db)
+        {
+            FmodEventData data = Event.Data;
+            int[] automation = data.placements[placement].automation;
+            float fade = 1f;
+            if (automation.Length > 0)
+            {
+                double cursor = Cursor(dsp);
+                for (int i = 0; i < automation.Length; i++)
+                {
+                    FmodAutomationData curve = data.automation[automation[i]];
+                    if (curve.property == 3) continue;
+                    float x = curve.parameter < 0 ? (float)cursor : Parameter(curve.parameter);
+                    float y = Evaluate(curve, x);
+                    if (curve.property == 0) db += y;
+                    else if (curve.property != 1) fade *= Mathf.Clamp01(y);
+                }
+            }
+            return Mathf.Min(1f, audibleGain * fade * FmodRuntime.Decibels(db) / FmodRuntime.VoiceHeadroom);
+        }
+
+        bool CanRevive(double now)
+        {
+            if (segments > 0 && segmentDsp[segments - 1] > now) now = segmentDsp[segments - 1];
+            double cursor = Cursor(now);
+            FmodPlacementData[] placements = Event.Data.placements;
+            bool anyMissing = false;
+            for (int i = 0; i < placements.Length; i++)
+            {
+                if (!active[i] || !IsRevivable(i) || HasVoice(i)) continue;
+                FmodPlacementData p = placements[i];
+                bool async = p.async || p.sheet;
+                double spawnDsp = now;
+                if (!async)
+                {
+                    double offset = cursor - p.start;
+                    if (offset < 0) spawnDsp = now - offset / Rate;
+                    else if (p.length - offset < MinVoice) continue;
+                }
+                anyMissing = true;
+                FmodInstrumentData inst = Instrument(i);
+                float db = p.volume + inst.volume + PlacementMaxLeafDb(inst);
+                if (inst.clip >= 0 && FmodRuntime.Data.clips[inst.clip].channels == 1) db -= MonoCentreDb;
+                float estGain = VoiceRequestGain(i, spawnDsp, db);
+                if (FmodRuntime.CanAllocate(PlacementStreams(inst), estGain, true)) return true;
+            }
+            if (!anyMissing) needsRevive = false;
+            return false;
+        }
 
         bool ChildAlive(int c)
         {
@@ -532,12 +630,17 @@ namespace RubFmod
             if (!audible && !virtualVoices && (audibleGain == 0f || silentFor > 0.25f))
             {
                 virtualVoices = true;
+                needsRevive = false;
                 for (int i = voices.Count - 1; i >= 0; i--) FmodRuntime.Free(voices[i]);
                 voices.Clear();
             }
             else if (audible && virtualVoices)
             {
                 virtualVoices = false;
+                if (!fading) Revive(now);
+            }
+            else if (audible && !virtualVoices && !fading && needsRevive && CanRevive(now))
+            {
                 Revive(now);
             }
             if (!fading)
@@ -559,7 +662,7 @@ namespace RubFmod
                 }
                 Mix(voice, cursor, now);
             }
-            if (timelineDone && voices.Count == 0 && LiveChildren() == 0 && !LoopingSheetActive())
+            if (timelineDone && cursor >= Event.Data.length && voices.Count == 0 && LiveChildren() == 0 && !LoopingSheetActive())
             {
                 Finish();
                 return false;
@@ -985,15 +1088,29 @@ namespace RubFmod
 
         void Revive(double now)
         {
+            needsRevive = false;
             if (segments > 0 && segmentDsp[segments - 1] > now) now = segmentDsp[segments - 1];
             double cursor = Cursor(now);
             FmodPlacementData[] placements = Event.Data.placements;
             for (int i = 0; i < placements.Length; i++)
             {
-                if (!active[i] || Instrument(i).kind > 1) continue;
+                if (!active[i] || !IsRevivable(i) || HasVoice(i)) continue;
                 bool async = placements[i].async || placements[i].sheet;
-                if (!async) Spawn(i, now, cursor - placements[i].start);
-                else if (Instrument(i).loopCount != 0) Spawn(i, now, 0);
+                if (!async)
+                {
+                    double spawnDsp = now;
+                    double offset = cursor - placements[i].start;
+                    if (offset < 0)
+                    {
+                        spawnDsp = now - offset / Rate;
+                        offset = 0;
+                    }
+                    Spawn(i, spawnDsp, offset, true);
+                }
+                else
+                {
+                    Spawn(i, now, 0, true);
+                }
             }
         }
 
@@ -1144,6 +1261,11 @@ namespace RubFmod
 
         void Spawn(int placement, double dsp, double offset)
         {
+            Spawn(placement, dsp, offset, false);
+        }
+
+        void Spawn(int placement, double dsp, double offset, bool reviving)
+        {
             if (virtualVoices) return;
             FmodData data = FmodRuntime.Data;
             FmodPlacementData where = Event.Data.placements[placement];
@@ -1187,8 +1309,15 @@ namespace RubFmod
             if (loop && frames > 0) sample %= frames;
             else if (sample >= frames - MinVoice * freq / Rate) return;
             bool stream = clipData.stream;
-            FmodVoice voice = FmodRuntime.Allocate(stream, Mathf.Min(1f, audibleGain * Mathf.Pow(10f, db / 20f) / FmodRuntime.VoiceHeadroom));
-            if (voice == null) return;
+            float requestGain = VoiceRequestGain(placement, dsp, db);
+            FmodVoice voice = FmodRuntime.Allocate(stream, requestGain, reviving);
+            if (voice == null)
+            {
+                if (IsRevivable(placement)) needsRevive = true;
+                return;
+            }
+            if (reviving && FmodNative.Tracing)
+                Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice revived " + Event.Data.path + " pl=" + placement + " sample=" + sample);
             voice.Owner = this;
             voice.Placement = placement;
             int targetBus = 0;
