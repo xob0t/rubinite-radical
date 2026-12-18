@@ -1052,6 +1052,32 @@ namespace RubFmod
             Assert(music.Update(109.27), "MemoryScene alive at 109.27");
             Assert(Math.Abs(outVoice.Volume - expectedGain) < 0.01f,
                 "outgoing voice stays at ~0.398 through 109.27s before boundary, got " + outVoice.Volume);
+
+            // Also verify pausing AT the loop boundary (107.448188s) and shortly after (107.698188s) during the
+            // active crossfade: since pause drops the outgoing partner, resuming restores full ~0.3981 gain.
+            double[] boundaryPositions = { 107.448188, 107.698188 };
+            for (int b = 0; b < boundaryPositions.Length; b++)
+            {
+                double pauseAt = boundaryPositions[b];
+                SetupPool(4, data, clips);
+                FmodInstance m = StartEvent(0, 0.0);
+                UnityEngine.AudioSettings.dspTime = 107.12;
+                Assert(m.Update(107.12), "pre-boundary update at 107.12");
+                UnityEngine.AudioSettings.dspTime = pauseAt;
+                Assert(m.Update(pauseAt), "at/after boundary update at " + pauseAt);
+                m.SetPaused(true);
+                Assert(m.Update(pauseAt), "paused at " + pauseAt);
+                Assert(VoicesOf(m).Count == 0, "voices freed on pause at " + pauseAt);
+
+                m.SetPaused(false);
+                double resumeAt = pauseAt + 2.0;
+                UnityEngine.AudioSettings.dspTime = resumeAt;
+                Assert(m.Update(resumeAt), "resumed at " + resumeAt);
+                Assert(VoicesOf(m).Count == 1, "rebuilt voice at " + resumeAt);
+                Assert(VoicesOf(m)[0].FadeInEnd == 0, "no orphaned crossfade fade-in after pause at " + pauseAt);
+                Assert(Math.Abs(VoicesOf(m)[0].Volume - expectedGain) < 0.01f,
+                    "resumed gain at " + pauseAt + " must be ~0.3981, got " + VoicesOf(m)[0].Volume);
+            }
         }
 
         // Scenario 12 (Re-review Blocking #2): Seeking while paused clears saved async voices and restarts planning

@@ -777,7 +777,9 @@ namespace RubFmod
                 if (liveVoice != null)
                 {
                     placementState[i].AttackStartDsp = liveVoice.AttackStartDsp;
-                    placementState[i].FadeInEnd = liveVoice.FadeInEnd > now ? liveVoice.FadeInEnd : 0;
+                    // StopEverything() discards any outgoing crossfade partner on pause, so the single voice
+                    // rebuilt at planPos on resume must not carry a jump fade-in without its outgoing partner.
+                    placementState[i].FadeInEnd = 0;
                     if (liveVoice.LeafInstrument >= 0)
                     {
                         placementState[i].Leaf = liveVoice.LeafInstrument;
@@ -842,7 +844,6 @@ namespace RubFmod
             {
                 if (placementState[i].Leaf < 0) continue;
                 placementState[i].AttackStartDsp += pauseDelta;
-                if (placementState[i].FadeInEnd > 0) placementState[i].FadeInEnd += pauseDelta;
             }
         }
 
