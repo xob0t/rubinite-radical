@@ -96,6 +96,15 @@ the data):
    updated get the "wait for the site to catch up" message; once it is deployed, players still on the old build get
    the "update Rubinite in Steam" one.
 
+## Building a release base
+
+On a trusted Windows build machine with the game, the port prerequisites and a built
+Radical checkout, set `RADICAL_ROOT` and `RADICAL_PSP2CGC` and run
+`python -I scripts/vita/build_web_base.py`. This runs the steps below with
+`--bundle`. The [private tag workflow](https://github.com/xob0t/radical/blob/main/docs/vita-web-release.md)
+runs the same command. Only the release bundle and its checksum go to Releases.
+The public Pages job still verifies the pinned bundle and needs no SDK or game.
+
 ## Staging the site
 
 ```
@@ -103,7 +112,7 @@ the data):
 # (--no-atlas-compact: the browser builder reproduces the uncompacted pack and game files)
 RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py --no-atlas-compact
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection \
-    --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
+    --precompile-shaders --precompile-backend psp2cgc --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-local --no-scene-cuts --schemas <radical>/work/typetrees
 # the site: web/ + Radical's helpers + the port's Python + the verified base (eboot, param.sfo, cg/, shader cache,
 # schema, app0 radical-game.txt) + plan.json.

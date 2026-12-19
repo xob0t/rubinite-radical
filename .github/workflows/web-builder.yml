@@ -6,14 +6,14 @@ name: Web builder
 on:
   push:
     branches: ['main']
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py',
+    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/vita/build_web_base.py', 'scripts/locate.py',
             'tools/textures/**', 'tools/fmod/**', 'tools/spriteskin/**', 'tools/video/**',
             'tools/rubinite_livearea.py', 'tools/rubinite_trophies.py',
             'recovered/game-pack.json', 'recovered/livearea.json', 'recovered/first-use.txt',
             'recovered/tests/test_web_builder.py', 'trophies.lock',
             '.github/workflows/web-builder.yml']
   pull_request:
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/locate.py',
+    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/vita/build_web_base.py', 'scripts/locate.py',
             'tools/textures/**', 'tools/fmod/**', 'tools/spriteskin/**', 'tools/video/**',
             'tools/rubinite_livearea.py', 'tools/rubinite_trophies.py',
             'recovered/game-pack.json', 'recovered/livearea.json', 'recovered/first-use.txt',
@@ -73,6 +73,7 @@ jobs:
           RADICAL_ROOT: ${{ github.workspace }}/radical
         run: |
           python -I -B -m unittest discover -v -s recovered/tests -p test_web_builder.py
+          python -I -m py_compile scripts/vita/build_web_base.py
           node --check web/app.js
           node --check web/worker.js
           node --check web/pyrun.js
