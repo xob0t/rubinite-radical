@@ -251,7 +251,10 @@ async function save() {
     ui.log.push(`Wrote ${handle.name}: ${MB(size)}`);
     Object.assign(ui, {
       state: 'saved', step: [1, 'Done'],
-      note: ['ok', `${handle.name} saved (${MB(size)}). Copy it to ux0:VPK/ and install it with VitaShell.`],
+      note: ['ok', `${handle.name} saved (${MB(size)}). Copy it to ux0:VPK/ and install it with VitaShell. ${
+        ui.base.files['cg-jobs.bin'] ? 'Install libshacccg.suprx before playing. The first launch prepares shaders.'
+          : Object.keys(ui.base.files).some((p) => p.startsWith('shader-cache'))
+            ? 'Shaders are already compiled.' : 'This build needs libshacccg.suprx.'}`],
     });
   } catch (e) {
     if (writable) {

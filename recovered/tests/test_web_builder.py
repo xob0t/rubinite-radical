@@ -569,7 +569,7 @@ class TestBaseBundleAndPages(unittest.TestCase):
 
         cls.bc = base_crypto
 
-    def _make_encrypted_base(self, root: Path) -> Path:
+    def _make_encrypted_base(self, root: Path, shader_files=("cg-jobs.bin",)) -> Path:
         base = root / "base"
         base.mkdir(parents=True, exist_ok=True)
         game = root / "steam"
@@ -608,7 +608,8 @@ class TestBaseBundleAndPages(unittest.TestCase):
 
         for rel in self.stage_web.REQUIRED_ENCRYPTED_BASE_FILES:
             add_file(rel, f"secret-{rel}".encode("ascii"))
-        add_file("shader-cache.bin", b"shader-blob-bytes")
+        for shader_file in shader_files:
+            add_file(shader_file, b"shader-blob-bytes")
 
         # Build valid pre-decryption plaintext inputs (livearea.json + store/*, game-pack.json, trophies.json + zip).
         from PIL import Image
@@ -641,6 +642,19 @@ class TestBaseBundleAndPages(unittest.TestCase):
         self.stage_web.encrypt_base(base, manifest, game, build_name, self.bc)
         (base / "base-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         return base
+
+    def test_only_first_launch_shaders_can_be_released(self):
+        for shaders in ((), ("shader-cache.bin",), ("cg-jobs.bin", "shader-cache.bin"),
+                        ("cg-jobs.bin", "shader-cache/example.gxp")):
+            with self.subTest(shaders=shaders), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                base = self._make_encrypted_base(root, shaders)
+                # Old bundles and development sites can still be read.
+                self.stage_web.validate_base_dir(base, radical_root=self.radical)
+                bundle = root / "base.tar.gz"
+                with self.assertRaisesRegex(ValueError, "--first-launch-shaders"):
+                    self.stage_web.pack_base_bundle(base, bundle, radical_root=self.radical)
+                self.assertFalse(bundle.exists())
 
     def test_pack_verify_and_extract_round_trip(self):
         with tempfile.TemporaryDirectory() as td:
@@ -677,6 +691,8 @@ class TestBaseBundleAndPages(unittest.TestCase):
                     f"import {{ readBaseManifest }} from {json.dumps(vpk_url)};\n"
                     f"const out = readBaseManifest({manifest_json});\n"
                     f"if (out.titleId !== 'RUBI00001' || out.build !== {json.dumps(manifest['build'])}) process.exit(2);\n"
+                    "if (!out.vpkEntries.some(([dst, src]) => dst === 'cg-jobs.bin' && src === dst)) process.exit(3);\n"
+                    "if (!out.files['cg-jobs.bin'].encrypted) process.exit(4);\n"
                     f"console.log('VPK_JS_OK');\n"
                 )
                 r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)

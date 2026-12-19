@@ -103,9 +103,9 @@ the data):
 # (--no-atlas-compact: the browser builder reproduces the uncompacted pack and game files)
 RADICAL_ROOT=<radical> python -I tools/textures/build_pack.py --no-atlas-compact
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection \
-    --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
+    --first-launch-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --local work/stage-local --no-scene-cuts --schemas <radical>/work/typetrees
-# the site: web/ + Radical's helpers + the port's Python + the verified base (eboot, param.sfo, cg/, shader cache,
+# the site: web/ + Radical's helpers + the port's Python + the verified base (eboot, param.sfo, cg/, shader jobs,
 # schema, app0 radical-game.txt) + plan.json.
 # Add `--bundle` to also write a deterministic work/web-base/rubinite-web-base.tar.gz (+ .sha256)
 # for GitHub Releases / GitHub Pages deployment (refused with --allow-stale-radical).
@@ -141,6 +141,11 @@ The fix is to look at the new image, update its SHA-256 (and its crop, if the ar
 check the LiveArea art with `tools/rubinite_livearea.py`, and stage again. `--store-images <folder>` takes the images
 from a folder instead (each named by its source or remote name), checked the same way: for staging offline.
 
+New release bundles require encrypted `cg-jobs.bin` and reject precompiled caches.
+The Vita uses `libshacccg.suprx` on first launch and resumes interrupted preparation.
+Older releases remain readable. Developers can still build with `--precompile-shaders`
+and stage a local site without `--bundle`.
+
 ## Encrypted base
 
 Decided with the user (2026-12-12): the site ships game-derived files only encrypted, with a key that comes from the
@@ -152,7 +157,8 @@ decrypts in the browser, and nothing is uploaded.
 | Site file | Whose | Served | Why |
 |---|---|---|---|
 | `base/eboot.bin` | game-derived | encrypted | The port's dn2cpp build of the game's DLLs: the game's code, translated to C++ and compiled. Its compressed segments hold 6,549 of Assembly-CSharp's 6,814 identifiers of 12+ characters |
-| `base/shader-cache.bin` | mixed | encrypted | GXPs compiled from Radical's built-in Cg and the port's `recovered/cg` (no game shader code), but the set of variants is enumerated from the game's materials, and it is compiler output: encrypted to be safe |
+| `base/cg-jobs.bin` | mixed | encrypted | Cg jobs exported from the game for compilation on the Vita |
+| `base/shader-cache.bin` (older releases and local builds) | mixed | encrypted | GXPs compiled from Radical's built-in Cg and the port's `recovered/cg` (no game shader code), but the set of variants is enumerated from the game's materials, and it is compiler output: encrypted to be safe |
 | `base/plan.json` | game-derived | encrypted | Every data file's name, size and SHA-256 and every texture's name, format and hashes, read from the install |
 | `base/first-use.txt` | game-derived | encrypted | The game's asset names and path IDs, recorded from runs of the game. The same list is `recovered/first-use.txt` in this public repo, so this protects the site, not the list |
 | `base/cg/*.cg`, `cg-programs.txt` | ours | plain | The port's own Cg programs (`recovered/cg`, in this repo) |

@@ -27,10 +27,11 @@ export function readBaseManifest(manifest) {
       || typeof served.path !== 'string' || typeof served.size !== 'number' || typeof served.sha256 !== 'string') {
       throw new Error('base/base-manifest.json has a malformed file entry.');
     }
+    if (e.path === 'cg-jobs.bin' && !e.encrypted) throw new Error('The base serves cg-jobs.bin unencrypted.');
     files[e.path] = e;
   }
   const extra = Object.keys(files)
-    .filter((p) => p.startsWith('cg/') || p.startsWith('typetrees/') || p === 'shader-cache.bin'
+    .filter((p) => p.startsWith('cg/') || p.startsWith('typetrees/') || p === 'cg-jobs.bin' || p === 'shader-cache.bin'
       || p.startsWith('shader-cache/'))
     .sort()
     .map((p) => [p, p]);

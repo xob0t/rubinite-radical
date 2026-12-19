@@ -11,7 +11,7 @@
 
 The inputs are the command-line build's own outputs for one Steam build, made from this PC's install:
 - the VPK of `recovered/build.py --arch armv7 ... vpk`: Radical's tools/web-builder/export_base.py checks its whole
-  provenance chain and exports eboot.bin, param.sfo, cg/, shader-cache.bin, the 6000.3.23f1 schema and an app0:
+  provenance chain and exports eboot.bin, param.sfo, cg/, cg-jobs.bin, the 6000.3.23f1 schema and an app0:
   radical-game.txt (data app0:/data, schemas app0:/typetrees) into web/base/;
 - the data folder `scripts/vita/stage_data.py --local <folder>` wrote (--staged): what the Vita gets. Every file of
   it goes into web/base/plan.json with its size, SHA-256 and how the browser makes it (web/builder.py), so the
@@ -19,7 +19,7 @@ The inputs are the command-line build's own outputs for one Steam build, made fr
 - the texture pack tools/textures/build_pack.py made (--texture-pack): plan.json records each texture's format, size,
   mips and the SHA-256 of its texels, so the browser's pack is checked texture by texture.
 Nothing the game ships goes into the site, and nothing made from it goes in readable: the base's game-derived files
-(ENCRYPTED: the eboot, with the game's code compiled in; the shader cache, its variants chosen by the game's materials;
+(ENCRYPTED: the eboot, with the game's code compiled in; the shader jobs, their variants chosen by the game's materials;
 plan.json, the game's file and texture names and hashes; the first-use list, the game's asset names) are encrypted
 with Radical's tools/web-builder/base_crypto.py, under a key derived from the install's own managed DLLs (the files
 dn2cpp compiles into the eboot). The page derives the same key from the player's copy (docs/web-builder.md,
@@ -126,7 +126,7 @@ RADICAL_JS = ("zip_stream.js", "worker_helpers.js", "base_crypto.js")
 STORE_DIR = "store"  # web/base/store/<source name>: Steam's store images, checked against recovered/livearea.json
 # The base's files made from the game, served encrypted (docs/web-builder.md, "Encrypted base"). The shader cache is
 # one file (shader-cache.bin) or a folder (shader-cache/...).
-ENCRYPTED = ("eboot.bin", "shader-cache.bin", "plan.json", "first-use.txt")
+ENCRYPTED = ("eboot.bin", "cg-jobs.bin", "shader-cache.bin", "plan.json", "first-use.txt")
 ENCRYPTED_DIRS = ("shader-cache/",)
 WEB_FILES = ("index.html", "app.js", "worker.js", "style.css", "pyrun.js", "vpk.js", "favicon.svg")
 # UnityPy's reader, pure Python (no UnityPyBoost), and what it imports that Pyodide doesn't ship.
@@ -623,7 +623,7 @@ def validate_base_dir(base_dir: Path, *, allow_stale_radical: bool = False, radi
         seen_logical.add(rel)
         seen_logical_lower.add(low)
 
-        must_encrypt = low in required_enc_lower or low.startswith("shader-cache")
+        must_encrypt = low in required_enc_lower or low == "cg-jobs.bin" or low.startswith("shader-cache")
         enc = entry.get("encrypted")
         if enc is not None:
             if not isinstance(enc, dict):
@@ -751,6 +751,11 @@ def pack_base_bundle(base_dir: Path, bundle_path: Path, *, radical_root: Path | 
     """Validates `base_dir` and packs it deterministically into `<bundle_path>` (.tar.gz) plus `<bundle_path>.sha256`."""
     base = Path(base_dir)
     manifest = validate_base_dir(base, radical_root=radical_root)
+    files = {e["path"]: e for e in manifest["files"]}
+    if any(path.lower().startswith("shader-cache") for path in files):
+        raise ValueError("Precompiled shaders are for local builds only. Rebuild with --first-launch-shaders.")
+    if "cg-jobs.bin" not in files or not files["cg-jobs.bin"]["size"]:
+        raise ValueError("Release bundle needs cg-jobs.bin. Rebuild with --first-launch-shaders.")
     out = Path(bundle_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 

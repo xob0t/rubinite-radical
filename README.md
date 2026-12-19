@@ -17,13 +17,13 @@ Rubinite ships on **Unity 6000.3.23f1 (Mono, Built-in Render Pipeline)** with **
 Build a self-contained `Rubinite.vpk` directly in desktop Chrome, Edge, or another Chromium browser from your own Steam PC copy — no compiler, no Unity editor, and no uploads:
 
 - Everything runs locally in your browser via Pyodide Web Workers, `WORKERFS`, and the File System Access API. **Nothing leaves your computer.**
-- Game-derived base files (`eboot.bin`, `shader-cache.bin`, `plan.json`, and `first-use.txt`) are served encrypted and decrypted locally with a key derived from your shipped Steam `Managed/*.dll` files (`recovered/game-pack.json`).
+- Game-derived base files (`eboot.bin`, `cg-jobs.bin` or a legacy shader cache, `plan.json`, and `first-use.txt`) are served encrypted and decrypted locally with a key derived from your shipped Steam `Managed/*.dll` files (`recovered/game-pack.json`).
 - Rebuilds the texture substitution pack, cuts inline texels, generates FMOD/SpriteSkin/video tables, composes LiveArea art and `TROPHY.TRP`, and writes `Rubinite.vpk`.
-- Copy `Rubinite.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (~1.2 GB free while installing, ~600 MB installed). Precompiled Cg shaders ship inside the VPK (`shader-cache.bin`), so `libshacccg.suprx`, `kubridge`, and `FdFix` are not required.
+- Copy `Rubinite.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (~1.2 GB free while installing, ~600 MB installed). Check the builder message after saving. For first-launch compilation install `libshacccg.suprx` in `ur0:data/` or `ur0:data/external/`. Earlier builds with precompiled shaders skip that step. No `kubridge` or `FdFix` is required.
 
 GitHub Pages fetches and SHA-256/manifest-verifies `rubinite-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/rubinite-radical/releases) at deploy time (pinned by `web/base-release.txt`). See [docs/web-builder.md](docs/web-builder.md) to stage a local site (`python -I scripts/vita/stage_web.py --serve`) or produce a release base bundle (`--bundle`).
 
-**Status:** Fully playable on PS Vita and PC — title menu, story/tutorial, church hub, memory sequences, and all fourteen boss fights ([docs/fights.md](docs/fights.md)), with precompiled Cg shaders, whole-texture substitution, native Vita pad input, LiveArea, and 39 native PS Vita trophies (1 Platinum + 38 Steam achievements; [docs/trophies.md](docs/trophies.md)).
+**Status:** Fully playable on PS Vita and PC — title menu, story/tutorial, church hub, memory sequences, and all fourteen boss fights ([docs/fights.md](docs/fights.md)), with Cg shaders, whole-texture substitution, native Vita pad input, LiveArea, and 39 native PS Vita trophies (1 Platinum + 38 Steam achievements; [docs/trophies.md](docs/trophies.md)).
 
 ## PS Vita performance
 
