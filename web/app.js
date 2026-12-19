@@ -16,7 +16,6 @@ const ui = {
   note: CHROMIUM ? null : ['err', 'This builder needs desktop Chrome or Edge to write the ~600 MB VPK to disk.'],
   step: [0, ''],
   started: 0,
-  stopped: 0,
   base: null,
   key: null, // the base's key (Uint8Array), derived from the player's managed DLLs by the worker's check
   files: null, // {relPath -> File} of the selected Rubinite folder
@@ -25,36 +24,58 @@ const ui = {
 };
 
 const MB = (n) => `${(n / 1048576).toFixed(n >= 100 * 1048576 ? 0 : 1)} MB`;
-const clock = (ms) => {
+function clock(ms) {
   const t = Math.max(0, Math.floor(ms / 1000));
-  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-};
-const accepting = () => ['idle', 'rejected', 'failed', 'saved'].includes(ui.state);
+  const mm = String(Math.floor(t / 60) % 60).padStart(2, '0');
+  const ss = String(t % 60).padStart(2, '0');
+  return `${Math.floor(t / 3600)}:${mm}:${ss}`;
+}
+
+function accepting() {
+  return ['idle', 'rejected', 'failed', 'saved'].includes(ui.state);
+}
+
+function setNote(node, value) {
+  node.hidden = !value;
+  if (value) {
+    node.classList.toggle('err', value[0] === 'err');
+    if (node.textContent !== value[1]) node.textContent = value[1];
+  }
+}
+
+function renderProgress() {
+  el.meter.value = ui.step[0];
+  el.step.textContent = ui.step[1];
+  const percent = Math.floor(el.meter.value * 100);
+  el.counter.textContent = `${percent}% · ${clock(Date.now() - ui.started)}`;
+}
 
 function render() {
   const { state } = ui;
-  el.status.hidden = !ui.note;
-  if (ui.note) {
-    el.status.className = `msg ${ui.note[0]}`;
-    el.status.textContent = ui.note[1];
-  }
-  el.drop.disabled = !accepting();
-  el.hint.hidden = !accepting();
-  el['drop-label'].textContent = {
-    unsupported: 'Chrome or Edge required',
-    scanning: 'Checking the folder…',
-    building: 'Building…',
-    ready: 'Built',
-    saving: 'Writing the VPK…',
-    saved: 'Select another folder',
-  }[state] ?? 'Select the Rubinite folder';
   const working = state === 'building' || state === 'saving';
-  el.progress.hidden = !['building', 'ready', 'saving', 'saved', 'failed'].includes(state);
-  el['progress-bar'].value = ui.step[0];
-  el['progress-text'].textContent = ui.step[1] + (working && ui.started ? ` · ${clock(Date.now() - ui.started)}` : '');
-  el.save.hidden = !['ready', 'saving', 'saved'].includes(state);
-  el.save.disabled = state === 'saving';
-  el.save.textContent = state === 'saved' ? `Save another copy of ${VPK_NAME}` : `Save ${VPK_NAME}`;
+  el.heading.textContent = {
+    unsupported: 'Open in a desktop browser',
+    idle: 'Build your VPK',
+    scanning: 'Checking game files',
+    rejected: 'Check your game folder',
+    building: 'Building your VPK',
+    ready: 'Ready to save',
+    saving: 'Saving your VPK',
+    saved: 'VPK saved',
+    failed: 'Build failed',
+  }[state];
+  el.hint.hidden = state !== 'idle';
+  setNote(el.status, ui.note);
+
+  el.drop.hidden = !accepting();
+  el['drop-label'].textContent = state === 'saved' ? 'Select another folder' : 'Select game folder';
+  el['drag-hint'].hidden = !accepting() || state === 'saved';
+  el.save.hidden = state !== 'ready' && state !== 'saved';
+  el['save-label'].textContent = state === 'saved' ? 'Save another copy' : 'Save VPK';
+
+  el.progress.hidden = !working;
+  if (working) renderProgress();
+
   el['log-box'].hidden = ui.log.length === 0;
   el.log.textContent = ui.log.join('\n');
 }
@@ -186,10 +207,10 @@ async function start(rootName, entries) {
   ui.files = new Map(picked.map((e) => [e.relPath, e.file]));
   ui.log.push(`${verdict.build}: checked`);
   Object.assign(ui, {
-    state: 'building', note: ['ok', `${verdict.build}. Building the Vita data in your browser (it takes a while).`],
-    step: [0.01, 'Starting'], started: Date.now(), stopped: 0,
+    state: 'building', note: ['ok', `${verdict.build} verified. Keep this tab open while textures are rebuilt.`],
+    step: [0.01, 'Starting'], started: Date.now(),
   });
-  const tick = setInterval(render, 500);
+  const tick = setInterval(renderProgress, 500);
   render();
   try {
     ui.result = await call('build');
@@ -197,15 +218,15 @@ async function start(rootName, entries) {
       + ui.result.game.reduce((n, [, rel]) => n + ui.files.get(rel).size, 0)
       + base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0);
     const left = ui.result.summary.left_out || [];
+    ui.log.push(`Build verified (${ui.result.summary.texture_pack.textures} textures)`);
     Object.assign(ui, {
       state: 'ready', step: [1, 'Built'],
-      note: ['ok', `Built and checked (${ui.result.summary.texture_pack.textures} textures). Save ${VPK_NAME} (~${MB(size)}).`
-        + (left.length ? ' The tutorial videos have no pictures in this version.' : '')],
+      note: ['ok', `${VPK_NAME} · About ${MB(size)}`
+        + (left.length ? '. Tutorial video images are missing in this version.' : '')],
     });
   } catch (e) {
     Object.assign(ui, { state: 'failed', note: ['err', `${e.message} Select the folder again to retry.`] });
   } finally {
-    ui.stopped = Date.now();
     clearInterval(tick);
     render();
   }
@@ -235,7 +256,7 @@ async function save() {
     return;
   }
   Object.assign(ui, { state: 'saving', step: [0, ''], note: ['', `Writing ${VPK_NAME}…`], started: Date.now() });
-  const tick = setInterval(render, 500);
+  const tick = setInterval(renderProgress, 500);
   render();
   let writable = null;
   try {
@@ -259,7 +280,6 @@ async function save() {
     }
     Object.assign(ui, { state: 'ready', note: ['err', `Could not write the VPK: ${e.message}. Save again to retry.`] });
   } finally {
-    ui.stopped = Date.now();
     clearInterval(tick);
     render();
   }
@@ -274,9 +294,28 @@ el['dir-input'].addEventListener('change', async () => {
   if (picked) await start(picked.rootName, picked.entries);
 });
 el.save.addEventListener('click', () => { save(); });
+let dragDepth = 0;
+function setDragging(on) {
+  document.body.classList.toggle('dragging', on);
+}
+
+document.addEventListener('dragenter', (e) => {
+  if (!accepting() || ![...e.dataTransfer.types].includes('Files')) return;
+  dragDepth += 1;
+  setDragging(true);
+});
+
+document.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) setDragging(false);
+});
+
 document.addEventListener('dragover', (e) => e.preventDefault());
+
 document.addEventListener('drop', async (e) => {
   e.preventDefault();
+  dragDepth = 0;
+  setDragging(false);
   if (!accepting()) return;
   const item = [...(e.dataTransfer.items || [])].find((it) => it.kind === 'file');
   const entry = item && item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
@@ -296,4 +335,8 @@ document.addEventListener('drop', async (e) => {
 });
 
 render();
-loadBase().then((b) => { el.version.textContent = ` · ${b.build}${b.version ? ` · ${b.version}` : ''}`; }).catch(() => {});
+loadBase().then((b) => {
+  el.version.textContent = b.version && !b.version.startsWith('v') ? `Build ${b.version}` : b.version;
+  el['steam-build'].textContent = b.build;
+  el['steam-build'].hidden = !b.build;
+}).catch(() => {});
