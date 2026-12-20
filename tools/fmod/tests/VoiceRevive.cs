@@ -113,7 +113,9 @@ namespace UnityEngine
     {
         public int samples;
         public int frequency;
+        public int loadAudioDataCalls;
         public AudioDataLoadState loadState = AudioDataLoadState.Loaded;
+        public bool LoadAudioData() { loadAudioDataCalls++; return true; }
     }
 
     public class AudioSource : Component
@@ -167,7 +169,10 @@ namespace UnityEngine
 
 namespace UnityEngine.SceneManagement
 {
-    public struct Scene { }
+    public struct Scene
+    {
+        public int handle;
+    }
     public enum LoadSceneMode { Single, Additive }
 
     public static class SceneManager
@@ -225,6 +230,10 @@ namespace RubFmod
             Field(typeof(FmodRuntime), "streams").SetValue(null, 0);
             Field(typeof(FmodRuntime), "host").SetValue(null, null);
             Field(typeof(FmodRuntime), "clips").SetValue(null, mockClips);
+            ((Dictionary<int, HashSet<int>>)Field(typeof(FmodRuntime), "scenePinnedClips").GetValue(null)).Clear();
+            Field(typeof(FmodRuntime), "scenePreloadedSamples").SetValue(null, 0L);
+            Field(typeof(FmodRuntime), "scenePreloadedStreams").SetValue(null, 0);
+            ((List<FmodInstance>)Field(typeof(FmodNative), "slots").GetValue(null)).Clear();
 
             for (int i = 0; i < voiceCount; i++)
                 freeVoices.Add(new FmodVoice { Source = new UnityEngine.AudioSource() });
@@ -1174,6 +1183,271 @@ namespace RubFmod
                 "Arm_Grow restarted at sample 0, got " + VoicesOf(arm)[0].Source.timeSamples);
         }
 
+        static void TestLateTickFlushesNonPendingStartWithoutDoubleDt()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[{""bank"":""Master"",""subsound"":0,""samples"":480000,""rate"":48000,""channels"":2,""stream"":false}],
+                ""instruments"":[{""kind"":0,""clip"":0,""volume"":0,""probability"":100}],
+                ""events"":[
+                    {""path"":""event:/LateTickTest"",""snapshot"":-1,""length"":480000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":480000,""async"":false}]}
+                ]
+            }");
+            var clips = new[] { new UnityEngine.AudioClip { samples = 480000, frequency = 48000 } };
+            SetupPool(4, data, clips);
+            var lastUpdateField = typeof(FmodRuntime).GetField("lastUpdateFrame", BindingFlags.NonPublic | BindingFlags.Static);
+            lastUpdateField.SetValue(null, -1);
+
+            int onTickCalls = 0;
+            FmodInstance inst = StartEvent(0, 0.0);
+            inst.Volume = 0.0001f; // quiet so silentFor accumulates
+            inst.MarkDirty();
+
+            FmodRuntime.OnTick = () =>
+            {
+                onTickCalls++;
+                // Mutate an already-playing (non-PendingStart) instance during LateTick.
+                inst.SetPaused(true);
+            };
+
+            UnityEngine.Time.frameCount = 10;
+            UnityEngine.Time.unscaledDeltaTime = 0.02f;
+            UnityEngine.AudioSettings.dspTime = 0.02;
+            FmodRuntime.Update();
+            Assert(onTickCalls == 0, "FmodRuntime.Update must NOT invoke OnTick before DirectorUpdate");
+            Assert(!inst.EffectivePaused, "inst not paused before LateTick");
+            var silentField = typeof(FmodInstance).GetField("silentFor", BindingFlags.NonPublic | BindingFlags.Instance);
+            float silentAfterUpdate = (float)silentField.GetValue(inst);
+            Assert(Math.Abs(silentAfterUpdate - 0.02f) < 1e-5f, "one frame of silentFor after Update");
+
+            // Now LateTick runs on the same frame: invokes OnTick once and flushes SetPaused(true) immediately!
+            FmodRuntime.LateTick();
+            Assert(onTickCalls == 1, "FmodRuntime.LateTick invokes OnTick once");
+            Assert(inst.EffectivePaused, "LateTick must flush non-PendingStart SetPaused(true) on same frame");
+            Assert(VoicesOf(inst).Count == 0, "voices freed on same frame as LateTick pause");
+
+            // Next frame: unpause via OnTick, verify silentFor does NOT double-advance when LateTick flushes!
+            FmodRuntime.OnTick = () =>
+            {
+                onTickCalls++;
+                inst.SetPaused(false);
+            };
+            UnityEngine.Time.frameCount = 11;
+            UnityEngine.AudioSettings.dspTime = 0.04;
+            FmodRuntime.Update();
+            Assert(inst.EffectivePaused, "still paused during Update");
+            FmodRuntime.LateTick();
+            Assert(!inst.EffectivePaused, "LateTick flushed unpause on same frame");
+            float silentAfterUnpause = (float)silentField.GetValue(inst);
+            Assert(Math.Abs(silentAfterUnpause - silentAfterUpdate) < 1e-5f,
+                "LateTick must NOT double-advance dt on same frame, got " + silentAfterUnpause);
+
+            FmodRuntime.OnTick = null;
+        }
+
+        static void TestScenePreloadPinsUntilSceneUnloaded()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[{""bank"":""Master"",""subsound"":0,""samples"":48000,""rate"":48000,""channels"":1,""stream"":false}],
+                ""instruments"":[{""kind"":0,""clip"":0,""volume"":0,""probability"":100}],
+                ""events"":[
+                    {""path"":""event:/CutscenePreload"",""snapshot"":-1,""length"":48000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":48000,""async"":false}]}
+                ]
+            }");
+            var clipObj = new UnityEngine.AudioClip { samples = 48000, frequency = 48000 };
+            SetupPool(4, data, new[] { clipObj });
+            var clipsField = typeof(FmodRuntime).GetField("clips", BindingFlags.NonPublic | BindingFlags.Static);
+            var clipArr = (UnityEngine.AudioClip[])clipsField.GetValue(null);
+            // Preload on scene handle 42 -> calls LoadAudioData() and pins against SweepClips().
+            FmodRuntime.PreloadClips(FmodRuntime.Events[0], 42, false);
+            Assert(clipObj.loadAudioDataCalls >= 1, "PreloadClips must call AudioClip.LoadAudioData()");
+            FmodRuntime.SweepClips();
+            Assert(clipArr[0] != null, "SweepClips must keep clips pinned to an active scene");
+
+            // Unloading an unrelated additive scene (handle 99) keeps scene 42's clips pinned.
+            FmodRuntime.OnSceneUnloaded(new UnityEngine.SceneManagement.Scene { handle = 99 });
+            Assert(clipArr[0] != null, "unloading another scene must keep scene 42 clips pinned");
+
+            // Unloading scene 42 releases the pin and SweepClips destroys the unreferenced clip.
+            FmodRuntime.OnSceneUnloaded(new UnityEngine.SceneManagement.Scene { handle = 42 });
+            Assert(clipArr[0] == null, "unloading owning scene must allow SweepClips to free clip");
+        }
+
+        static void TestSeekInLateTickDoesNotDoubleCountDt()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[{""bank"":""Master"",""subsound"":0,""samples"":480000,""rate"":48000,""channels"":2,""stream"":false}],
+                ""instruments"":[{""kind"":0,""clip"":0,""volume"":0,""probability"":100}],
+                ""events"":[
+                    {""path"":""event:/SeekDtTest"",""snapshot"":-1,""length"":480000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":480000,""async"":false}]}
+                ]
+            }");
+            var clips = new[] { new UnityEngine.AudioClip { samples = 480000, frequency = 48000 } };
+            SetupPool(4, data, clips);
+            var lastUpdateField = typeof(FmodRuntime).GetField("lastUpdateFrame", BindingFlags.NonPublic | BindingFlags.Static);
+            lastUpdateField.SetValue(null, -1);
+
+            FmodInstance inst = StartEvent(0, 0.0);
+            inst.Volume = 0.0001f; // quiet so silentFor accumulates
+            inst.MarkDirty();
+
+            UnityEngine.Time.frameCount = 20;
+            UnityEngine.Time.unscaledDeltaTime = 0.02f;
+            UnityEngine.AudioSettings.dspTime = 0.02;
+            FmodRuntime.Update();
+            var silentField = typeof(FmodInstance).GetField("silentFor", BindingFlags.NonPublic | BindingFlags.Instance);
+            float silentAfterUpdate = (float)silentField.GetValue(inst);
+            Assert(Math.Abs(silentAfterUpdate - 0.02f) < 1e-5f,
+                "expected 0.02s silentFor after Update, got " + silentAfterUpdate);
+
+            // LateTick triggers a synchronous Seek(500) on the same frame: MUST NOT double-count dt!
+            FmodRuntime.OnTick = () => { inst.Seek(500); };
+            FmodRuntime.LateTick();
+            float silentAfterSeek = (float)silentField.GetValue(inst);
+            Assert(Math.Abs(silentAfterSeek - 0.02f) < 1e-5f,
+                "Seek in LateTick must NOT double-count frame dt, got " + silentAfterSeek);
+            FmodRuntime.OnTick = null;
+        }
+
+        static void TestLateTickParentVolumeReachesChildSameFrame()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[{""bank"":""Master"",""subsound"":0,""samples"":480000,""rate"":48000,""channels"":2,""stream"":false}],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""volume"":0,""probability"":100},
+                    {""kind"":3,""event"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/ChildEv"",""snapshot"":-1,""length"":480000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":480000,""async"":false}]},
+                    {""path"":""event:/ParentEv"",""snapshot"":-1,""length"":480000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":480000,""async"":false}]}
+                ]
+            }");
+            var clips = new[] { new UnityEngine.AudioClip { samples = 480000, frequency = 48000 } };
+            SetupPool(4, data, clips);
+            var lastUpdateField = typeof(FmodRuntime).GetField("lastUpdateFrame", BindingFlags.NonPublic | BindingFlags.Static);
+            lastUpdateField.SetValue(null, -1);
+
+            UnityEngine.Time.frameCount = 30;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance parent = StartEvent(1, 0.0);
+            var childrenField = typeof(FmodInstance).GetField("children", BindingFlags.NonPublic | BindingFlags.Instance);
+            var children = (List<FmodInstance>)childrenField.GetValue(parent);
+            Assert(children.Count == 1, "parent spawned child event");
+            FmodInstance child = children[0];
+            Assert(VoicesOf(child).Count == 1, "child has active voice");
+            Assert(Math.Abs(VoicesOf(child)[0].Source.volume - 1.0f) < 1e-3f,
+                "child initial volume is 1.0, got " + VoicesOf(child)[0].Source.volume);
+
+            // Frame 31: Update runs at volume 1.0, then LateTick's OnTick lowers parent.Volume to 0.25!
+            UnityEngine.Time.frameCount = 31;
+            UnityEngine.AudioSettings.dspTime = 0.02;
+            FmodRuntime.Update();
+            FmodRuntime.OnTick = () =>
+            {
+                parent.Volume = 0.25f;
+                parent.MarkDirty();
+            };
+            FmodRuntime.LateTick();
+            FmodRuntime.OnTick = null;
+
+            float childVol = VoicesOf(child)[0].Source.volume;
+            Assert(Math.Abs(childVol - 0.25f) < 1e-3f,
+                "child voice MUST receive parent's LateTick volume change (0.25) on the same frame, got " + childVol);
+        }
+
+        static void TestVitaInactivePreloadBudgetCountsCachedUnpinnedClips()
+        {
+            // Clip 0 = 150s (already cached unpinned), Clip 1 = 100s (uncached). Vita inactive budget = 180s.
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""bank"":""Master"",""subsound"":0,""samples"":7200000,""rate"":48000,""channels"":1,""stream"":false},
+                    {""bank"":""Master"",""subsound"":1,""samples"":4800000,""rate"":48000,""channels"":1,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/CachedUnpinned150s"",""snapshot"":-1,""length"":7200000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":7200000,""async"":false}]},
+                    {""path"":""event:/Uncached100s"",""snapshot"":-1,""length"":4800000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":4800000,""async"":false}]}
+                ]
+            }");
+            var clip0 = new UnityEngine.AudioClip { samples = 7200000, frequency = 48000 };
+            var clip1 = new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 };
+            // Pre-populate clip0 as cached (unpinned) and clip1 as already present too so Clip() won't hit native CreateFsb5Clip.
+            SetupPool(4, data, new[] { clip0, clip1 });
+            var isVitaField = typeof(FmodRuntime).GetField("isVita", BindingFlags.NonPublic | BindingFlags.Static);
+            var clipsField = typeof(FmodRuntime).GetField("clips", BindingFlags.NonPublic | BindingFlags.Static);
+            var clipArr = (UnityEngine.AudioClip[])clipsField.GetValue(null);
+            bool prevVita = (bool)isVitaField.GetValue(null);
+            isVitaField.SetValue(null, true);
+            try
+            {
+                // Pin clip1 (100s) within 180s Vita inactive budget -> succeeds.
+                FmodRuntime.PreloadClips(FmodRuntime.Events[1], 10, true);
+                Assert(clip1.loadAudioDataCalls == 1, "clip1 (100s) prewarmed within 180s budget");
+
+                // Attempt to preload clip0 (150s, ALREADY cached in clips[0] but unpinned): 100s + 150s = 250s > 180s -> MUST be refused!
+                FmodRuntime.PreloadClips(FmodRuntime.Events[0], 10, true);
+                Assert(clip0.loadAudioDataCalls == 0,
+                    "cached unpinned clip0 exceeding Vita inactive budget must NOT be prewarmed");
+
+                // SweepClips must evict unpinned clip0 while keeping pinned clip1!
+                FmodRuntime.SweepClips();
+                Assert(clipArr[0] == null, "over-budget cached clip0 must remain unpinned so SweepClips frees it");
+                Assert(clipArr[1] != null, "in-budget clip1 must stay pinned");
+
+                FmodRuntime.OnSceneUnloaded(new UnityEngine.SceneManagement.Scene { handle = 10 });
+                Assert(clipArr[1] == null, "scene unload releases clip1");
+            }
+            finally
+            {
+                isVitaField.SetValue(null, prevVita);
+            }
+        }
+
+        static void TestLateTickCompetingMaxInstances1KeepsNewer()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":48000,""rate"":48000,""channels"":1,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/MaxOne"",""snapshot"":-1,""length"":48000,""bus"":-1,""volume"":0,""maxInstances"":1,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":48000,""async"":false}]}
+                ]
+            }");
+            SetupPool(4, data, new[] { new UnityEngine.AudioClip { samples = 48000, frequency = 48000 } });
+
+            UnityEngine.Time.frameCount = 50;
+            UnityEngine.Time.unscaledDeltaTime = 0.016f;
+            UnityEngine.AudioSettings.dspTime = 10.0;
+            FmodRuntime.Update();
+
+            // Two instances of a maxInstances=1 event start after Update() on the same frame.
+            FmodInstance older = new FmodInstance();
+            older.Reset(FmodRuntime.Events[0]);
+            FmodInstance newer = new FmodInstance();
+            newer.Reset(FmodRuntime.Events[0]);
+            older.Start();
+            newer.Start();
+
+            FmodRuntime.LateTick();
+            Assert(newer.State == FmodInstance.PLAYING, "newer maxInstances=1 instance must win in LateTick");
+            Assert(VoicesOf(newer).Count == 1, "newer instance holds the voice");
+            Assert(older.State == FmodInstance.STOPPED && VoicesOf(older).Count == 0,
+                "older maxInstances=1 instance must be stolen by newer, not vice versa");
+        }
+
         static int Main()
         {
             try
@@ -1190,6 +1464,12 @@ namespace RubFmod
                 TestStolenStreamRevivesInLookaheadTail();
                 TestPauseBeforeLoopCrossfadePreservesOutgoingGain();
                 TestSeekWhilePausedTriggersAsyncOneShotOnResume();
+                TestLateTickFlushesNonPendingStartWithoutDoubleDt();
+                TestScenePreloadPinsUntilSceneUnloaded();
+                TestSeekInLateTickDoesNotDoubleCountDt();
+                TestLateTickParentVolumeReachesChildSameFrame();
+                TestVitaInactivePreloadBudgetCountsCachedUnpinnedClips();
+                TestLateTickCompetingMaxInstances1KeepsNewer();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }

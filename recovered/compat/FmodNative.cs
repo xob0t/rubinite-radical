@@ -490,7 +490,12 @@ namespace RubFmod
         {
             if (index < 0) return ERR_EVENT_NOTFOUND;
             FmodParameterData data = FmodRuntime.Data.parameters[index];
-            FmodRuntime.Globals[index] = Mathf.Clamp(value, data.minimum, data.maximum);
+            float clamped = Mathf.Clamp(value, data.minimum, data.maximum);
+            if (FmodRuntime.Globals[index] != clamped)
+            {
+                FmodRuntime.Globals[index] = clamped;
+                FmodRuntime.StateRevision++;
+            }
             return OK;
         }
 
@@ -806,6 +811,12 @@ namespace RubFmod
             return OK;
         }
 
+        internal static void PreloadEventDescription(IntPtr eventdescription, int sceneHandle, bool respectBudget)
+        {
+            FmodEvent ev = EventOf(eventdescription);
+            if (ev != null) FmodRuntime.PreloadClips(ev, sceneHandle, respectBudget);
+        }
+
         public static int FMOD_Studio_EventDescription_LoadSampleData(IntPtr eventdescription)
         {
             FmodEvent ev = EventOf(eventdescription);
@@ -891,7 +902,12 @@ namespace RubFmod
         {
             FmodInstance instance = InstanceOf(_event);
             if (instance == null) return ERR_INVALID_HANDLE;
-            instance.Volume = Mathf.Max(0f, volume);
+            float clamped = Mathf.Max(0f, volume);
+            if (instance.Volume != clamped)
+            {
+                instance.Volume = clamped;
+                instance.MarkDirty();
+            }
             return OK;
         }
 
@@ -912,7 +928,12 @@ namespace RubFmod
         {
             FmodInstance instance = InstanceOf(_event);
             if (instance == null) return ERR_INVALID_HANDLE;
-            instance.Pitch = Mathf.Clamp(pitch, 0.01f, 8f);
+            float clamped = Mathf.Clamp(pitch, 0.01f, 8f);
+            if (instance.Pitch != clamped)
+            {
+                instance.Pitch = clamped;
+                instance.MarkDirty();
+            }
             return OK;
         }
 
@@ -935,7 +956,11 @@ namespace RubFmod
             if (instance == null) return ERR_INVALID_HANDLE;
             if (attributes == IntPtr.Zero) return ERR_INVALID_PARAM;
             FmodVector p = ((FmodAttributes*)attributes)->position;
-            instance.Position = new Vector3(p.x, p.y, p.z);
+            if (instance.Position.x != p.x || instance.Position.y != p.y || instance.Position.z != p.z)
+            {
+                instance.Position = new Vector3(p.x, p.y, p.z);
+                instance.MarkDirty();
+            }
             return OK;
         }
 
@@ -954,8 +979,8 @@ namespace RubFmod
         {
             FmodInstance instance = InstanceOf(_event);
             if (instance == null) return ERR_INVALID_HANDLE;
-            if (index == 3) instance.MinDistance = value;
-            else if (index == 4) instance.MaxDistance = value;
+            if (index == 3 && instance.MinDistance != value) { instance.MinDistance = value; instance.MarkDirty(); }
+            else if (index == 4 && instance.MaxDistance != value) { instance.MaxDistance = value; instance.MarkDirty(); }
             return OK;
         }
 
