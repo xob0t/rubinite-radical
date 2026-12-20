@@ -58,6 +58,7 @@ static class VitaHotScriptCuts
             sites += PatchFmodDistancePan(module, compat, log, errors);
             sites += PatchPlagueRoot(module, compat, log, errors);
             sites += PatchMirror(module, compat, log, errors);
+            sites += PatchMaterialPropertyAnimator(module, compat, log, errors);
         }
         if (isInControl)
         {
@@ -1044,12 +1045,15 @@ static class VitaHotScriptCuts
             sites++;
         }
 
-        // 8b. Mirror.LateUpdate: cull off-camera mirrors and throttle warm-margin captures per frame.
-        if (!HasCallTo(lateUpd, "ShouldSkipMirrorLateUpdate"))
+        // 8b. Mirror.LateUpdate: off-camera/out-of-range fast path + cached player/range + hashed MoveSpeed.
+        if (!HasCallTo(lateUpd, "HandleMirrorLateUpdate"))
         {
-            MethodReference skipFn = MakeCompat(compat, "ShouldSkipMirrorLateUpdate", module.TypeSystem.Boolean,
+            MethodReference lateFn = MakeCompat(compat, "HandleMirrorLateUpdate", module.TypeSystem.Void,
                 t,
                 new ByReferenceType(module.TypeSystem.Boolean),
+                new ByReferenceType(fReflTex.FieldType),
+                new ByReferenceType(fReflSprite.FieldType),
+                fOrigBg.FieldType,
                 new ByReferenceType(module.TypeSystem.Object));
             Instruction first = lateUpd.Body.Instructions[0];
             Prepend(lateUpd,
@@ -1057,9 +1061,11 @@ static class VitaHotScriptCuts
                 Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fInitCam),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflTex),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflSprite),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fOrigBg),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
-                Instruction.Create(OpCodes.Call, skipFn),
-                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Call, lateFn),
                 Instruction.Create(OpCodes.Ret));
             sites++;
         }
@@ -1100,6 +1106,82 @@ static class VitaHotScriptCuts
         }
 
         if (sites > 0) log.Add("VITAHOTSCRIPT: Mirror cuts (" + sites + ")");
+        return sites;
+    }
+
+    // ------------------------------------------------------------ 9. MaterialPropertyAnimator (write-on-change + idle MPB clear/batching)
+
+    static int PatchMaterialPropertyAnimator(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        TypeDefinition t = module.GetType("MaterialPropertyAnimator");
+        if (t == null) { errors.Add("VitaHotScriptCuts: MaterialPropertyAnimator not found"); return 0; }
+
+        MethodDefinition apply = t.Methods.FirstOrDefault(m => m.Name == "ApplyProperties" && !m.HasParameters && m.HasBody);
+        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
+        MethodDefinition onDisable = t.Methods.FirstOrDefault(m => m.Name == "OnDisable" && !m.HasParameters && m.HasBody);
+        FieldDefinition fBlock = t.Fields.FirstOrDefault(f => f.Name == "propertyBlock");
+        FieldDefinition fIsGraphic = t.Fields.FirstOrDefault(f => f.Name == "isGraphic");
+        FieldDefinition fGraphicMat = t.Fields.FirstOrDefault(f => f.Name == "graphicMaterialInstance");
+
+        if (apply == null || onEnable == null || onDisable == null ||
+            fBlock == null || fIsGraphic == null || fGraphicMat == null)
+        {
+            errors.Add("VitaHotScriptCuts: MaterialPropertyAnimator missing expected members");
+            return 0;
+        }
+
+        FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubMatPropCache", module.TypeSystem.Object);
+        FieldReference flag = MakeCompatBool(module, compat, "s_MaterialPropAnim");
+        int sites = 0;
+
+        if (!HasCallTo(apply, "HandleMaterialPropertyAnimatorApply"))
+        {
+            MethodReference fn = MakeCompat(compat, "HandleMaterialPropertyAnimatorApply", module.TypeSystem.Void,
+                t,
+                new ByReferenceType(fBlock.FieldType),
+                module.TypeSystem.Boolean,
+                fGraphicMat.FieldType,
+                new ByReferenceType(module.TypeSystem.Object));
+            Instruction first = apply.Body.Instructions[0];
+            Prepend(apply,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fBlock),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fIsGraphic),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fGraphicMat),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, fn),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        MethodReference resetFn = MakeCompat(compat, "ResetMaterialPropertyAnimatorCache", module.TypeSystem.Void,
+            new ByReferenceType(module.TypeSystem.Object));
+
+        if (!HasCallTo(onEnable, "ResetMaterialPropertyAnimatorCache"))
+        {
+            Instruction first = onEnable.Body.Instructions[0];
+            Prepend(onEnable,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, resetFn));
+            sites++;
+        }
+
+        if (!HasCallTo(onDisable, "ResetMaterialPropertyAnimatorCache"))
+        {
+            Instruction first = onDisable.Body.Instructions[0];
+            Prepend(onDisable,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, resetFn));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITAHOTSCRIPT: MaterialPropertyAnimator cuts (" + sites + ")");
         return sites;
     }
 }

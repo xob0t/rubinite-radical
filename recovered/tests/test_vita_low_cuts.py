@@ -635,6 +635,81 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("aim", out aimCfg), "Parse aim");
         Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(aimCfg, "game", false, false), "Opt-in aim retains periodic camera check");
 
+        // Dead AllIn1SpriteShader keyword stripping rules (FADE_ON only; CHROMABERR_ON is never stripped).
+        int fakeMirrorMask = VitaLowCuts.ComputeDeadAllIn1KeywordMask(
+            "AllIn1SpriteShader/AllIn1SpriteShader",
+            true, -0.1f,
+            false, false,
+            true, false,
+            true);
+        Assert(fakeMirrorMask == VitaLowCuts.DeadKwFade,
+            "FakeGlitch_FinalMirror (MPA drives only _GlitchAmount/_GlitchSize) strips dead FADE_ON only");
+
+        // Animated FADE_ON under Animator without MPA (e.g. FakeGlitch_Swan in level38, Memory4_AlcinaWatcher):
+        // must keep FADE_ON!
+        int swanMask = VitaLowCuts.ComputeDeadAllIn1KeywordMask(
+            "AllIn1SpriteShader/AllIn1SpriteShader",
+            true, -0.1f,
+            false, false,
+            false, false,
+            true);
+        Assert(swanMask == 0,
+            "Animated FakeGlitch_Swan keeps FADE_ON");
+
+        // SetDissolveFX target (e.g. DarkRubyLevel veins): never strip FADE_ON.
+        int dissolveMask = VitaLowCuts.ComputeDeadAllIn1KeywordMask(
+            "AllIn1SpriteShader/AllIn1SpriteShader",
+            true, -0.1f,
+            true, false,
+            false, false,
+            false);
+        Assert(dissolveMask == 0, "SetDissolveFX target must keep FADE_ON");
+
+        // ChangeAllInOneValue target: never strip FADE_ON.
+        int changeValMask = VitaLowCuts.ComputeDeadAllIn1KeywordMask(
+            "AllIn1SpriteShader/AllIn1SpriteShader",
+            true, -0.1f,
+            false, true,
+            false, false,
+            false);
+        Assert(changeValMask == 0, "ChangeAllInOneValue target must strip nothing");
+
+        // MPA that explicitly drives _FadeAmount: must keep FADE_ON.
+        int mpaActiveMask = VitaLowCuts.ComputeDeadAllIn1KeywordMask(
+            "AllIn1SpriteShader/AllIn1SpriteShader",
+            true, -0.1f,
+            false, false,
+            true, true,
+            true);
+        Assert(mpaActiveMask == 0, "MPA driving _FadeAmount must keep FADE_ON");
+
+        // Static sprite with no Animator/Director/SetDissolveFX and fade=-0.1: strips FADE_ON.
+        int staticFadeMask = VitaLowCuts.ComputeDeadAllIn1KeywordMask(
+            "AllIn1SpriteShader/AllIn1SpriteShader",
+            true, -0.1f,
+            false, false,
+            false, false,
+            false);
+        Assert(staticFadeMask == VitaLowCuts.DeadKwFade, "Unanimated static fade=-0.1 strips FADE_ON");
+
+        // Active fade (fade >= 0): never strip FADE_ON even without Animator.
+        int activeFadeMask = VitaLowCuts.ComputeDeadAllIn1KeywordMask(
+            "AllIn1SpriteShader/AllIn1SpriteShader",
+            true, 0.35f,
+            false, false,
+            false, false,
+            false);
+        Assert(activeFadeMask == 0, "Active fade=0.35 must keep FADE_ON");
+
+        // Non-AllIn1 shader: never strip.
+        int nonAllIn1Mask = VitaLowCuts.ComputeDeadAllIn1KeywordMask(
+            "Sprites/Default",
+            true, -0.1f,
+            false, false,
+            false, false,
+            false);
+        Assert(nonAllIn1Mask == 0, "Non-AllIn1 shader must strip nothing");
+
         Console.WriteLine("VITA_LOW_CUTS_UNIT_OK");
         return 0;
     }

@@ -228,6 +228,50 @@ static class MirrorRulesDriver
         Assert(VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityOnScreen, 3), "OnScreen captures up to budget=4");
         Assert(!VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityOnScreen, 4), "OnScreen stops at budget=4");
 
+        // 5. Reflection inRange check matches Mirror.LateUpdate exactly (pivotY * 2 - playerY + centerOffY).
+        // Mirror at pivot=(10, 5), centerOff=(0, 0.429), rangeCenter=(10.0387, 6.6742), half=(0.9926, 1.7681).
+        Assert(VitaMirrorRules.ComputeMirrorInRange(10.0f, 4.0f, 5.0f, 0f, 0.429f, 10.0387f, 6.6742f, 0.9926f, 1.7681f),
+            "player directly in front of mirror is inRange");
+        Assert(!VitaMirrorRules.ComputeMirrorInRange(13.0f, 4.0f, 5.0f, 0f, 0.429f, 10.0387f, 6.6742f, 0.9926f, 1.7681f),
+            "player 3u right of mirror is out of range");
+        Assert(!VitaMirrorRules.ComputeMirrorInRange(10.0f, 1.0f, 5.0f, 0f, 0.429f, 10.0387f, 6.6742f, 0.9926f, 1.7681f),
+            "player far below mirror (reflY=9, cy=9.429 > 6.674+1.768) is out of range");
+        // Strict inequality (<, matching Mirror.LateUpdate clt/bge.un): exact boundary is out of range.
+        Assert(!VitaMirrorRules.ComputeMirrorInRange(11.0f, 4.0f, 5.0f, 0f, 0.5f, 10.0f, 6.5f, 1.0f, 1.5f),
+            "exact half-width boundary is strictly out of range");
+
+        // 6. Static-target SetSortOrder settlement state machine.
+        int sOrder = 0, sFrame = -1, sStable = 0;
+        bool unreg;
+        // Dynamic target (eligible == false): never settles.
+        Assert(!VitaMirrorRules.EvaluateStaticSortSettlement(false, false, -100, 1, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg,
+            "ineligible target never settles");
+
+        // Static target: writes on frame 10, no writes on frames 11 & 12 -> unregisters on frame 12.
+        sFrame = -1; sStable = 0;
+        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, true, -500, 10, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg && sStable == 0,
+            "frame 10 initial write resets stable count");
+        // Same-frame duplicate call (e.g. Start + HubLateUpdate on frame 10) must not advance stable count.
+        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 10, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg && sStable == 0,
+            "same-frame call does not advance stable count");
+        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 11, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg && sStable == 1,
+            "frame 11 stable -> count 1");
+        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 12, ref sOrder, ref sFrame, ref sStable, out unreg) && unreg && sStable == 2,
+            "frame 12 stable -> unregisters");
+
+        // External writer (e.g. Animator write-defaults) overwrites on frame 12 after frame 11 was stable -> cancels settlement!
+        sFrame = -1; sStable = 0;
+        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, true, -500, 10, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg, "f10 init");
+        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 11, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg && sStable == 1, "f11 stable");
+        Assert(!VitaMirrorRules.EvaluateStaticSortSettlement(true, true, -500, 12, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg,
+            "external write on frame 12 permanently cancels settlement");
+
+        // Target order changes on frame 11 -> cancels settlement!
+        sFrame = -1; sStable = 0;
+        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 10, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg, "f10 init");
+        Assert(!VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -499, 11, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg,
+            "target order change cancels settlement");
+
         Console.WriteLine("VITA_MIRROR_RULES_UNIT_OK");
         return 0;
     }

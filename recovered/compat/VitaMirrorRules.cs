@@ -102,5 +102,78 @@ namespace RubCompat
                 return capturesThisFrame < warmBudget;
             return false;
         }
+
+        // Exact reflection-range check matching Mirror.LateUpdate():
+        //   playerReflection.position = (playerPos.x, 2 * pivot.position.y - playerPos.y, 0)
+        //   center = playerReflection.position + centerOffset
+        //   inRange = |center.x - rangeCenter.x| < rangeHalfW && |center.y - rangeCenter.y| < rangeHalfH
+        public static bool ComputeMirrorInRange(
+            float playerX,
+            float playerY,
+            float pivotY,
+            float centerOffX,
+            float centerOffY,
+            float rangeCenterX,
+            float rangeCenterY,
+            float rangeHalfW,
+            float rangeHalfH)
+        {
+            float reflY = pivotY + pivotY - playerY;
+            float cx = playerX + centerOffX;
+            float cy = reflY + centerOffY;
+            return Math.Abs(cx - rangeCenterX) < rangeHalfW &&
+                   Math.Abs(cy - rangeCenterY) < rangeHalfH;
+        }
+
+        // Pure-C# settlement transition for static-target SetSortOrderByAnotherSpriteRenderer followers:
+        // Only eligible when target has SortOrderSetter.OnlySetOnStart == true and neither target nor self has
+        // any dynamic sorting writer. Requires 2 distinct frames after initial sync with zero writes and constant
+        // order before unregistering from FrameCallbackHub; any mutation disables settlement permanently for the
+        // current enable cycle.
+        public const int StaticSortSettleRequiredFrames = 2;
+
+        public static bool EvaluateStaticSortSettlement(
+            bool eligible,
+            bool wroteThisFrame,
+            int order,
+            int frame,
+            ref int settleOrder,
+            ref int settleFrame,
+            ref int stableFrames,
+            out bool shouldUnregister)
+        {
+            shouldUnregister = false;
+            if (!eligible) return false;
+
+            if (wroteThisFrame)
+            {
+                if (stableFrames > 0)
+                    return false; // External writer changed sortingOrder after initial settle -> stay live.
+                settleOrder = order;
+                settleFrame = frame;
+                stableFrames = 0;
+                return true;
+            }
+
+            if (settleFrame < 0)
+            {
+                settleOrder = order;
+                settleFrame = frame;
+                stableFrames = 0;
+                return true;
+            }
+
+            if (frame == settleFrame)
+                return true;
+
+            if (order != settleOrder)
+                return false; // Target's sortingOrder changed despite OnlySetOnStart -> stay live.
+
+            settleFrame = frame;
+            stableFrames++;
+            if (stableFrames >= StaticSortSettleRequiredFrames)
+                shouldUnregister = true;
+            return true;
+        }
     }
 }

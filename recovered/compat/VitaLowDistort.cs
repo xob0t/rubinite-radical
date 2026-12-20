@@ -18,6 +18,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using UnityEngine;
+using UnityEngine.Playables;
 
 namespace RubCompat
 {
@@ -29,6 +30,7 @@ namespace RubCompat
             public int Id;
             public Material Original;
             public Material Clone;
+            public int StripMask;
         }
 
         struct DistortGroupEntry
@@ -46,9 +48,11 @@ namespace RubCompat
         }
 
         static readonly List<DistortSwap> s_DistortSwaps = new List<DistortSwap>();
-        static readonly HashSet<int> s_DistortSwapIds = new HashSet<int>();
-        static readonly Dictionary<int, Material> s_DistortClones = new Dictionary<int, Material>();
+        static readonly Dictionary<int, int> s_DistortSwapIndex = new Dictionary<int, int>();
+        static readonly Dictionary<long, Material> s_DistortClones = new Dictionary<long, Material>();
         static readonly Dictionary<int, DistortPendingGroup> s_DistortPendingGroups = new Dictionary<int, DistortPendingGroup>();
+        static readonly HashSet<int> s_DissolveRendererIds = new HashSet<int>();
+        static readonly int k_FadeAmountId = Shader.PropertyToID("_FadeAmount");
         static Camera s_DistortCam;
         static float s_DistortViewArea;
         static int s_DistortCamMask;
@@ -75,10 +79,28 @@ namespace RubCompat
             get { return s_DumpDrawFrames != null; }
         }
 
-        // Main camera view for the "distort" size rule, taken once per scan.
+        // Main camera view for the "distort" size rule, taken once per scan, plus SetDissolveFX targets.
         static void PrepareDistortScan()
         {
             s_DistortPendingGroups.Clear();
+            s_DissolveRendererIds.Clear();
+            SetDissolveFX[] dissolves = UnityEngine.Object.FindObjectsByType<SetDissolveFX>(
+                FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < dissolves.Length; i++)
+            {
+                SetDissolveFX fx = dissolves[i];
+                if (fx == null) continue;
+                if (fx.after != null)
+                {
+                    for (int j = 0; j < fx.after.Count; j++)
+                        if (fx.after[j] != null) s_DissolveRendererIds.Add(fx.after[j].GetInstanceID());
+                }
+                if (fx.befort != null)
+                {
+                    for (int j = 0; j < fx.befort.Count; j++)
+                        if (fx.befort[j] != null) s_DissolveRendererIds.Add(fx.befort[j].GetInstanceID());
+                }
+            }
             s_DistortCam = Camera.main;
             s_DistortViewArea = 0f;
             s_DistortCamMask = 0;
@@ -92,6 +114,8 @@ namespace RubCompat
         {
             if (s_DistortPendingGroups.Count > 0)
                 s_DistortPendingGroups.Clear();
+            if (s_DissolveRendererIds.Count > 0)
+                s_DissolveRendererIds.Clear();
         }
 
         static int DistortSwapCount()
@@ -99,36 +123,135 @@ namespace RubCompat
             return s_DistortSwaps.Count;
         }
 
-        static void ApplyStaticDistort(Renderer r, int id, Material m, string path, float areaOrGroupArea, bool fromGroup)
+        static Material GetOrCreateKeywordStripClone(Material orig, int stripMask)
         {
-            if (r == null || m == null || s_DistortSwapIds.Contains(id)) return;
-            int mid = m.GetInstanceID();
+            long key = ((long)orig.GetInstanceID() << 4) | (uint)(stripMask & 0xF);
             Material clone;
-            if (!s_DistortClones.TryGetValue(mid, out clone) || clone == null)
+            if (!s_DistortClones.TryGetValue(key, out clone) || clone == null)
             {
-                clone = new Material(m);
-                clone.name = m.name + " (Vita static)";
-                clone.DisableKeyword("DISTORT_ON");
-                s_DistortClones[mid] = clone;
+                clone = new Material(orig);
+                clone.name = orig.name + " (Vita static)";
+                if ((stripMask & DeadKwDistort) != 0) clone.DisableKeyword("DISTORT_ON");
+                if ((stripMask & DeadKwFade) != 0) clone.DisableKeyword("FADE_ON");
+                s_DistortClones[key] = clone;
             }
+            return clone;
+        }
+
+        static void ApplyKeywordStrip(Renderer r, int id, Material origMat, int stripMask, string path, float areaOrGroupArea, bool fromGroup)
+        {
+            if (r == null || origMat == null || stripMask == 0) return;
+            int idx;
+            if (s_DistortSwapIndex.TryGetValue(id, out idx))
+            {
+                DistortSwap existing = s_DistortSwaps[idx];
+                int combined = existing.StripMask | stripMask;
+                if (combined == existing.StripMask) return;
+                if (r.sharedMaterial != existing.Clone) return;
+                Material upgraded = GetOrCreateKeywordStripClone(existing.Original, combined);
+                r.sharedMaterial = upgraded;
+                existing.Clone = upgraded;
+                existing.StripMask = combined;
+                s_DistortSwaps[idx] = existing;
+                if (s_DumpGlow)
+                {
+                    Debug.Log("RUB_LOW_DISTORT " + r.gameObject.scene.name + " | " + path + " | " + existing.Original.name +
+                              " | mask=" + combined +
+                              (fromGroup && s_DistortViewArea > 0f
+                                  ? " | group_share=" + (areaOrGroupArea / s_DistortViewArea).ToString("0.00", CultureInfo.InvariantCulture)
+                                  : ""));
+                }
+                return;
+            }
+
+            Material clone = GetOrCreateKeywordStripClone(origMat, stripMask);
             r.sharedMaterial = clone;
-            s_DistortSwapIds.Add(id);
-            s_DistortSwaps.Add(new DistortSwap { Renderer = r, Id = id, Original = m, Clone = clone });
+            s_DistortSwapIndex[id] = s_DistortSwaps.Count;
+            s_DistortSwaps.Add(new DistortSwap
+            {
+                Renderer = r,
+                Id = id,
+                Original = origMat,
+                Clone = clone,
+                StripMask = stripMask,
+            });
             if (s_DumpGlow)
             {
-                Debug.Log("RUB_LOW_DISTORT " + r.gameObject.scene.name + " | " + path + " | " + m.name +
-                          (fromGroup ? " | group_share=" : " | share=") +
-                          (areaOrGroupArea / s_DistortViewArea).ToString("0.00", CultureInfo.InvariantCulture));
+                Debug.Log("RUB_LOW_DISTORT " + r.gameObject.scene.name + " | " + path + " | " + origMat.name +
+                          " | mask=" + stripMask +
+                          (areaOrGroupArea > 0f && s_DistortViewArea > 0f
+                              ? (fromGroup ? " | group_share=" : " | share=") +
+                                (areaOrGroupArea / s_DistortViewArea).ToString("0.00", CultureInfo.InvariantCulture)
+                              : ""));
             }
+        }
+
+        static bool HasAnimatorOrDirectorInParents(Transform t)
+        {
+            for (Transform p = t; p != null; p = p.parent)
+            {
+                if (p.GetComponent<Animator>() != null || p.GetComponent<PlayableDirector>() != null)
+                    return true;
+            }
+            return false;
+        }
+
+        static bool MpaDrivesProperty(MaterialPropertyAnimator mpa, string propName)
+        {
+            if (mpa == null) return false;
+            return (mpa.float1Enabled && string.Equals(mpa.float1Name, propName, StringComparison.Ordinal)) ||
+                   (mpa.float2Enabled && string.Equals(mpa.float2Name, propName, StringComparison.Ordinal)) ||
+                   (mpa.float3Enabled && string.Equals(mpa.float3Name, propName, StringComparison.Ordinal)) ||
+                   (mpa.float4Enabled && string.Equals(mpa.float4Name, propName, StringComparison.Ordinal)) ||
+                   (mpa.float5Enabled && string.Equals(mpa.float5Name, propName, StringComparison.Ordinal));
         }
 
         static void TryStaticDistort(Renderer r, int id, Material m, string shader)
         {
-            if (m == null || s_DistortViewArea <= 0f) return;
-            if (s_DistortSwapIds.Contains(id)) return;
+            if (m == null) return;
             if (!(r is SpriteRenderer)) return;
             if (!shader.StartsWith("AllIn1SpriteShader/", StringComparison.Ordinal)) return;
-            if (!m.IsKeywordEnabled("DISTORT_ON")) return;
+
+            bool hasDistort = m.IsKeywordEnabled("DISTORT_ON");
+            bool hasFade = m.IsKeywordEnabled("FADE_ON");
+            if (!hasDistort && !hasFade) return;
+
+            bool excludedHierarchy = IsExcludedRendererHierarchy(r);
+            int deadMask = 0;
+            if (!excludedHierarchy && hasFade && !s_DistortSwapIndex.ContainsKey(id))
+            {
+                float fadeAmt = m.HasProperty(k_FadeAmountId) ? m.GetFloat(k_FadeAmountId) : 0f;
+                if (fadeAmt <= -0.099f)
+                {
+                    bool hasDissolve = s_DissolveRendererIds.Contains(id);
+                    bool hasChangeVal = r.GetComponent<ChangeAllInOneValue>() != null;
+                    MaterialPropertyAnimator mpa = r.GetComponent<MaterialPropertyAnimator>();
+                    bool hasMpa = mpa != null;
+                    bool mpaFade = hasMpa && MpaDrivesProperty(mpa, "_FadeAmount");
+                    bool hasAnimParent = !hasMpa && HasAnimatorOrDirectorInParents(r.transform);
+                    deadMask = ComputeDeadAllIn1KeywordMask(
+                        shader,
+                        true, fadeAmt,
+                        hasDissolve,
+                        hasChangeVal,
+                        hasMpa, mpaFade,
+                        hasAnimParent);
+                }
+            }
+
+            if (deadMask != 0)
+            {
+                string rootUnused;
+                string deadPath = s_DumpGlow ? BuildPathScratch(r.transform, out rootUnused) : "";
+                ApplyKeywordStrip(r, id, m, deadMask, deadPath, 0f, false);
+            }
+
+            if (!hasDistort || s_DistortViewArea <= 0f) return;
+            int existingIdx;
+            if (s_DistortSwapIndex.TryGetValue(id, out existingIdx) &&
+                (s_DistortSwaps[existingIdx].StripMask & DeadKwDistort) != 0)
+                return;
+
             int layer = r.gameObject.layer;
             bool mainDraws = (s_DistortCamMask & (1 << layer)) != 0;
             if (!mainDraws || layer == 5 || layer == 27) return;
@@ -149,11 +272,11 @@ namespace RubCompat
             string rootName;
             string path = BuildPathScratch(r.transform, out rootName);
             if (!IsStaticDistortEligible(shader, true, r.name, path, layer,
-                                         IsExcludedRendererHierarchy(r), mainDraws, m.name))
+                                         excludedHierarchy, mainDraws, m.name))
                 return;
             if (area >= DistortMinViewShare * s_DistortViewArea)
             {
-                ApplyStaticDistort(r, id, m, path, area, false);
+                ApplyKeywordStrip(r, id, m, DeadKwDistort, path, area, false);
                 return;
             }
             // Scene-level shared-material grouping: sums bounds across all eligible sprites sharing one Material
@@ -181,8 +304,14 @@ namespace RubCompat
                 for (int i = 0; i < group.Items.Count; i++)
                 {
                     DistortGroupEntry item = group.Items[i];
-                    if (item.Renderer == null || item.Renderer.sharedMaterial != group.Material) continue;
-                    ApplyStaticDistort(item.Renderer, item.Id, group.Material, item.Path ?? "", group.TotalArea, true);
+                    if (item.Renderer == null) continue;
+                    int existingIdx;
+                    bool matches = item.Renderer.sharedMaterial == group.Material ||
+                        (s_DistortSwapIndex.TryGetValue(item.Id, out existingIdx) &&
+                         s_DistortSwaps[existingIdx].Original == group.Material &&
+                         item.Renderer.sharedMaterial == s_DistortSwaps[existingIdx].Clone);
+                    if (!matches) continue;
+                    ApplyKeywordStrip(item.Renderer, item.Id, group.Material, DeadKwDistort, item.Path ?? "", group.TotalArea, true);
                 }
             }
             s_DistortPendingGroups.Clear();
@@ -194,14 +323,23 @@ namespace RubCompat
             {
                 if (s_DistortSwaps[i].Renderer == null)
                 {
-                    s_DistortSwapIds.Remove(s_DistortSwaps[i].Id);
-                    s_DistortSwaps.RemoveAt(i);
+                    int removedId = s_DistortSwaps[i].Id;
+                    int last = s_DistortSwaps.Count - 1;
+                    if (i != last)
+                    {
+                        DistortSwap moved = s_DistortSwaps[last];
+                        s_DistortSwaps[i] = moved;
+                        s_DistortSwapIndex[moved.Id] = i;
+                    }
+                    s_DistortSwaps.RemoveAt(last);
+                    s_DistortSwapIndex.Remove(removedId);
                 }
             }
         }
 
         static void RevertDistort()
         {
+            VitaHotScriptCuts.RevertMaterialPropertyAnimatorClones();
             for (int i = 0; i < s_DistortSwaps.Count; i++)
             {
                 DistortSwap s = s_DistortSwaps[i];
@@ -209,8 +347,8 @@ namespace RubCompat
                     s.Renderer.sharedMaterial = s.Original;
             }
             s_DistortSwaps.Clear();
-            s_DistortSwapIds.Clear();
-            foreach (KeyValuePair<int, Material> kv in s_DistortClones)
+            s_DistortSwapIndex.Clear();
+            foreach (KeyValuePair<long, Material> kv in s_DistortClones)
                 if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);
             s_DistortClones.Clear();
         }
