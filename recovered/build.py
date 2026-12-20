@@ -221,13 +221,14 @@ def export_trophies(radical_root, out_dir=TROPHIES_DIR, *, force=False, offline=
     return rubinite_trophies.build_trophies(out_dir=Path(out_dir), force=force, offline=offline)
 
 
-# The Vita build's newlib heap (Radical's --vita-heap-mb; its default is 192). After Radical's Round 1 & Round 2
-# memory cuts, keeping 256 MiB leaves ~187 MiB of C heap idle at TitleMenu while starving kernel user memory
-# (51 MiB free at start on console -> 0 MiB free and GXM LPDDR 0x80024302 OOM once GC + LPDDR allocate).
-# Measured across the four heaviest gameplay routes in Vita3K (3,500 frames each, 0 managed exceptions),
-# PlagueRootLevel (227,683 live objects) peaks at 84.6 MiB used / 101.8 MiB taken. 128 MiB leaves 26.2 MiB of
-# arena headroom (above ClipAudio's 16 MiB read-ahead reserve) and returns +128 MiB to kernel user memory
-# (~131 MiB console free at TitleMenu, ~109 MiB in PlagueRootLevel). See docs/vita-memory-budget.md.
+# Soft C-heap budget for speculative work (Radical's --vita-heap-mb; its default is 192).
+# Radical's Vita game host uses a dynamic TLSF/kernel-block heap (hosts/vita/heap.cpp, Radical docs/vita-game.md)
+# that reserves nothing at startup, returns empty blocks to the kernel immediately, and lets ordinary allocations
+# grow dynamically while keeping a 48 MiB user-RAM reserve for Boehm GC, GXM, and thread stacks. This value only
+# bounds optional/speculative caches via radical_vita_heap_headroom() (audio read-ahead priming, serialized-file
+# cache, texture read-ahead); 128 MiB matches the heaviest measured gameplay scene (PlagueRootLevel: 84.6 MiB live)
+# with generous speculative headroom (~43 MiB live headroom) without letting caches crowd GC or GXM LPDDR.
+# See docs/vita-memory-budget.md for the earlier fixed-heap measurements.
 VITA_HEAP_MB = 128
 
 
