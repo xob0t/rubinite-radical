@@ -1412,6 +1412,42 @@ namespace RubFmod
             }
         }
 
+        static void TestLateTickCompetingMaxInstances1KeepsNewer()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":48000,""rate"":48000,""channels"":1,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/MaxOne"",""snapshot"":-1,""length"":48000,""bus"":-1,""volume"":0,""maxInstances"":1,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":48000,""async"":false}]}
+                ]
+            }");
+            SetupPool(4, data, new[] { new UnityEngine.AudioClip { samples = 48000, frequency = 48000 } });
+
+            UnityEngine.Time.frameCount = 50;
+            UnityEngine.Time.unscaledDeltaTime = 0.016f;
+            UnityEngine.AudioSettings.dspTime = 10.0;
+            FmodRuntime.Update();
+
+            // Two instances of a maxInstances=1 event start after Update() on the same frame.
+            FmodInstance older = new FmodInstance();
+            older.Reset(FmodRuntime.Events[0]);
+            FmodInstance newer = new FmodInstance();
+            newer.Reset(FmodRuntime.Events[0]);
+            older.Start();
+            newer.Start();
+
+            FmodRuntime.LateTick();
+            Assert(newer.State == FmodInstance.PLAYING, "newer maxInstances=1 instance must win in LateTick");
+            Assert(VoicesOf(newer).Count == 1, "newer instance holds the voice");
+            Assert(older.State == FmodInstance.STOPPED && VoicesOf(older).Count == 0,
+                "older maxInstances=1 instance must be stolen by newer, not vice versa");
+        }
+
         static int Main()
         {
             try
@@ -1433,6 +1469,7 @@ namespace RubFmod
                 TestSeekInLateTickDoesNotDoubleCountDt();
                 TestLateTickParentVolumeReachesChildSameFrame();
                 TestVitaInactivePreloadBudgetCountsCachedUnpinnedClips();
+                TestLateTickCompetingMaxInstances1KeepsNewer();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }

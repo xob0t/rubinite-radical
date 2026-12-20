@@ -1216,7 +1216,9 @@ namespace RubFmod
             float unscaledDt = Time.unscaledDeltaTime;
             lateSnapshot.Clear();
             for (int i = 0; i < updating.Count; i++) lateSnapshot.Add(updating[i]);
-            for (int i = 0; i < lateSnapshot.Count; i++)
+            // Traverse newest-first (matching Update() so competing maxInstances=1 starts retain the newer instance),
+            // while FlushLateInstance recursively flushes parents before children.
+            for (int i = lateSnapshot.Count - 1; i >= 0; i--)
                 FlushLateInstance(lateSnapshot[i], now, unscaledDt, frame);
             lateSnapshot.Clear();
         }
