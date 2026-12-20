@@ -91,7 +91,7 @@ def eval_chromaberr(sample_fn, uv, vtx_color, ca_amount, ca_alpha=0.4, main_uv=N
     raw = [f16(x) for x in counted_sample(main_uv)]
     col = [f16(x) for x in vtx_color]
     c = [f16(raw[i] * col[i]) for i in range(4)]
-    if abs(f32(ca_amount)) > f32(0.0001):
+    if f32(ca_amount) != f32(0.0):
         off = f32(f32(ca_amount) * f32(0.1))
         r_tex = [f16(x) for x in counted_sample((f32(uv[0] + off), uv[1]))]
         b_tex = [f16(x) for x in counted_sample((f32(uv[0] - off), uv[1]))]
@@ -173,7 +173,7 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
     def test_chromaberr_uniform_guard_and_fade_basealpha_inside_branch(self):
         base_src = (CG_DIR / "allin1-base.frag.cg").read_text(encoding="utf-8")
         ca_pp = preprocess_cg(base_src, {"CHROMABERR_ON", "HAS__ChromAberrAmount", "HAS__ChromAberrAlpha"})
-        self.assertIn("if (abs(_ChromAberrAmount) > 0.0001)", ca_pp)
+        self.assertIn("if (_ChromAberrAmount != 0.0)", ca_pp)
 
         for fname in ALLIN1_FRAGS:
             src = (CG_DIR / fname).read_text(encoding="utf-8")
@@ -273,13 +273,14 @@ class AllIn1GlitchCaFadeParityTest(unittest.TestCase):
                 self.assertEqual(reads_g, 2, "active glitch + ca==0 must share 1 unglitched tex2D read")
                 self.assertEqual(out_g, ref_g, "active glitch + ca==0 must preserve exact RGB-split glitch")
 
-        # 3. Active _ChromAberrAmount == 0.1 (both with glitch_x == 0 and non-zero glitch_x): 3 total reads, exact DXBC match.
-        for gx, ga in ((0.0, 0.0), (0.04, 6.0)):
-            main_uv = (f32(uv[0] + gx), uv[1])
-            out_act, reads_act = eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4, main_uv=main_uv, glitch_amount=ga)
-            ref_act = dxbc_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4, main_uv=main_uv)
-            self.assertEqual(reads_act, 3)
-            self.assertEqual(out_act, ref_act)
+        # 3. Active _ChromAberrAmount (including tiny nonzero 0.00009 and standard 0.1): 3 total reads, exact DXBC match.
+        for ca_amt in (0.00009, 0.1):
+            for gx, ga in ((0.0, 0.0), (0.04, 6.0)):
+                main_uv = (f32(uv[0] + gx), uv[1])
+                out_act, reads_act = eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), ca_amt, 0.4, main_uv=main_uv, glitch_amount=ga)
+                ref_act = dxbc_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), ca_amt, 0.4, main_uv=main_uv)
+                self.assertEqual(reads_act, 3)
+                self.assertEqual(out_act, ref_act)
         self.assertAlmostEqual(eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4)[0][0], f16(0.41), places=3)
         self.assertAlmostEqual(eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4)[0][1], f16(0.50), places=3)
         self.assertAlmostEqual(eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4)[0][2], f16(0.61), places=3)

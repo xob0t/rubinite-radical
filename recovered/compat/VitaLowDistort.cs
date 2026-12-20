@@ -207,17 +207,28 @@ namespace RubCompat
 
         static void RevertDistort()
         {
-            VitaHotScriptCuts.RevertMaterialPropertyAnimatorClones();
             for (int i = 0; i < s_DistortSwaps.Count; i++)
             {
                 DistortSwap s = s_DistortSwaps[i];
-                if (s.Renderer != null && ShouldRestoreMaterialOnRevert(s.Renderer.sharedMaterial == s.Clone))
+                if (s.Renderer == null) continue;
+                Material currentBase = VitaHotScriptCuts.ResolveBaseMaterialForRenderer(
+                    s.Renderer, s.Renderer.sharedMaterial);
+                if (ShouldRestoreMaterialOnRevert(currentBase == s.Clone))
+                {
                     s.Renderer.sharedMaterial = s.Original;
+                    VitaHotScriptCuts.NotifyRendererBaseMaterialReplaced(s.Renderer, s.Original);
+                }
             }
             s_DistortSwaps.Clear();
             s_DistortSwapIds.Clear();
             foreach (KeyValuePair<int, Material> kv in s_DistortClones)
-                if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);
+            {
+                if (kv.Value != null)
+                {
+                    VitaHotScriptCuts.DisposeIdleGlitchCloneForBase(kv.Value.GetInstanceID());
+                    UnityEngine.Object.Destroy(kv.Value);
+                }
+            }
             s_DistortClones.Clear();
         }
 

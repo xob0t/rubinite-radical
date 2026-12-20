@@ -412,7 +412,7 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #endif
 #endif
 #ifdef CHROMABERR_ON
-    if (abs(_ChromAberrAmount) > 0.0001) {
+    if (_ChromAberrAmount != 0.0) {
         float caOff = _ChromAberrAmount * 0.1;
         half4 caR = (half4)tex2D(_MainTex, uv + float2(caOff, 0.0)) * color;
         half4 caB = (half4)tex2D(_MainTex, uv - float2(caOff, 0.0)) * color;

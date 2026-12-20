@@ -1181,6 +1181,7 @@ namespace RubCompat
 
         sealed class MatPropAnimCache
         {
+            public MaterialPropertyAnimator Owner;
             public bool HasApplied;
             public bool LastIsGraphic;
             public Renderer LastRenderer;
@@ -1360,8 +1361,9 @@ namespace RubCompat
             return currentShared;
         }
 
-        // Keeps MaterialPropertyAnimator's base material synchronized when VitaLowDistort replaces a renderer's
-        // sharedMaterial with a DISTORT_ON-stripped clone (preserving GLITCH_ON on the new base material).
+        // Keeps MaterialPropertyAnimator's base material synchronized when VitaLowDistort replaces or reverts a
+        // renderer's sharedMaterial (preserving GLITCH_ON on the new base material and synchronously reapplying any
+        // active MPA idle-clone/MPB overrides so there is no 1-frame flash of un-overridden material defaults).
         internal static void NotifyRendererBaseMaterialReplaced(Renderer r, Material newBaseMat)
         {
             if (r == null || newBaseMat == null || IsIdleGlitchClone(newBaseMat)) return;
@@ -1376,6 +1378,28 @@ namespace RubCompat
                 c.BaseSharedMat = newBaseMat;
                 c.HasApplied = false;
                 c.BlockCleared = false;
+            }
+            // Reapply synchronously after updating every cache entry on this renderer.
+            for (int i = 0; i < list.Count; i++)
+            {
+                MatPropAnimCache c = list[i];
+                if (c == null || c.Owner == null || !c.Owner.isActiveAndEnabled) continue;
+                if (ReferenceEquals(c.Owner.targetRenderer, r))
+                    c.Owner.ApplyProperties();
+            }
+        }
+
+        // Destroys a single cached idle-glitch clone whose base material (e.g. a VitaLowDistort clone) is being
+        // destroyed, leaving unrelated renderers' idle clones completely intact.
+        internal static void DisposeIdleGlitchCloneForBase(int baseMatId)
+        {
+            Material idleClone;
+            if (!s_IdleGlitchClones.TryGetValue(baseMatId, out idleClone)) return;
+            s_IdleGlitchClones.Remove(baseMatId);
+            if (idleClone != null)
+            {
+                s_IdleGlitchCloneIds.Remove(idleClone.GetInstanceID());
+                UnityEngine.Object.Destroy(idleClone);
             }
         }
 
@@ -1418,6 +1442,7 @@ namespace RubCompat
             c.CheckedOwnership = false;
             c.BlockOwned = false;
             c.LastRenderer = null;
+            c.Owner = null;
             c.BaseSharedMat = null;
             c.LastGraphicMat = null;
         }
@@ -1518,6 +1543,7 @@ namespace RubCompat
                 c = new MatPropAnimCache();
                 cacheObj = c;
             }
+            c.Owner = self;
 
             int mask =
                 (self.float1Enabled ? 1 : 0) |
