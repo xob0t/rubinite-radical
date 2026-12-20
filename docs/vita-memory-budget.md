@@ -1,5 +1,7 @@
 # Rubinite on the PS Vita: where the memory goes (desk study, 2026-12-05)
 
+> **Current heap model (superseded fixed-newlib notes below):** Radical game VPKs now use a **dynamic** TLSF C heap backed by 4 MiB `sceKernelAllocMemBlock` blocks (`hosts/vita/heap.cpp`, documented in Radical's `docs/vita-game.md`) that grows on demand, leaves a 48 MiB user-RAM reserve for Boehm GC / GXM / thread stacks, and returns empty blocks to the kernel immediately. `--vita-heap-mb` (`VITA_HEAP_MB = 128` in `recovered/build.py`, Radical default `192`) **reserves nothing at startup** and does not cap ordinary `malloc`/`new` allocations; it is only a **soft live-byte budget for speculative caches** (`heap.headroom(budget)` for texture read-ahead, audio priming, and serialized-file caches). The December 5–6 sections below are preserved as historical measurements from when newlib pre-reserved a single fixed heap at boot.
+
 This is a memory budget for `RUBI00001` (Rubinite, dn2cpp ARMv7) built from what was already on disk: the linker map
 of the last console build, the logs of the 2026-12-04 console and Vita3K runs, the game's serialized files, and one
 new PC run. Nothing ran on a console, the Vita host or Vita3K for it. A figure marked *est.* is derived, and the text

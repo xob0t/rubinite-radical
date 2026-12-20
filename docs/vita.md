@@ -10,7 +10,7 @@ Where the console's memory goes (the eboot, the C and GC heaps, GXM), the budget
 ## Repeat it
 
 ```
-# the pipeline: recover .. vpk (the wrapper adds --vita-heap-mb 128 and generates LiveArea art for armv7)
+# the pipeline: recover .. vpk (the wrapper passes --vita-heap-mb 128 as the soft speculative C-heap budget and generates LiveArea art for armv7)
 RADICAL_ROOT=<radical> python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
 # Stage after the build so the verified scene cuts are available.
 RADICAL_ROOT=<radical> python -I scripts/vita/stage_data.py --schemas <radical main checkout>/work/typetrees
