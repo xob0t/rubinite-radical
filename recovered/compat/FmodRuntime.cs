@@ -159,6 +159,7 @@ namespace RubFmod
         internal static float[] VcaVolumes = new float[0];
         static AudioClip[] clips = new AudioClip[0];
         static readonly List<FmodInstance> updating = new List<FmodInstance>();
+        static readonly List<FmodInstance> lateSnapshot = new List<FmodInstance>();
         static readonly List<FmodVoice> freeVoices = new List<FmodVoice>(), usedVoices = new List<FmodVoice>();
         internal static readonly List<FmodSnapshotUse> Snapshots = new List<FmodSnapshotUse>();
         static readonly Dictionary<FmodInstrumentData, int> sequence = new Dictionary<FmodInstrumentData, int>();
@@ -744,6 +745,13 @@ namespace RubFmod
             foreach (int c in EventClips(ev)) Clip(c);
         }
 
+        static bool IsClipPinnedAnywhere(int clipIndex)
+        {
+            foreach (HashSet<int> set in scenePinnedClips.Values)
+                if (set.Contains(clipIndex)) return true;
+            return false;
+        }
+
         internal static void PreloadClips(FmodEvent ev, int sceneHandle, bool respectBudget)
         {
             if (ev == null || Data == null || Quitting) return;
@@ -753,8 +761,10 @@ namespace RubFmod
                 int c = evClips[i];
                 if (c < 0 || c >= clips.Length) continue;
                 FmodClipData meta = Data.clips[c];
+                bool alreadyPinned = IsClipPinnedAnywhere(c);
                 bool wasNull = clips[c] == null;
-                if (wasNull && respectBudget && isVita)
+                bool chargeBudget = !alreadyPinned;
+                if (chargeBudget && respectBudget && isVita)
                 {
                     if (meta.stream)
                     {
@@ -767,13 +777,13 @@ namespace RubFmod
                 }
                 AudioClip clip = Clip(c);
                 if (clip == null) continue;
-                if (wasNull)
+                PrewarmClipData(clip);
+                bool newlyPinned = sceneHandle != 0 && PinSceneClip(sceneHandle, c);
+                if (chargeBudget && (newlyPinned || (sceneHandle == 0 && wasNull)))
                 {
                     if (meta.stream) scenePreloadedStreams++;
                     else scenePreloadedSamples += meta.samples;
                 }
-                PrewarmClipData(clip);
-                if (sceneHandle != 0) PinSceneClip(sceneHandle, c);
             }
         }
 
@@ -783,7 +793,7 @@ namespace RubFmod
             if (clip != null) clip.LoadAudioData();
         }
 
-        static void PinSceneClip(int sceneHandle, int clipIndex)
+        static bool PinSceneClip(int sceneHandle, int clipIndex)
         {
             HashSet<int> set;
             if (!scenePinnedClips.TryGetValue(sceneHandle, out set))
@@ -791,7 +801,7 @@ namespace RubFmod
                 set = new HashSet<int>();
                 scenePinnedClips[sceneHandle] = set;
             }
-            set.Add(clipIndex);
+            return set.Add(clipIndex);
         }
 
         internal static void OnSceneUnloaded(Scene scene)
@@ -1170,8 +1180,25 @@ namespace RubFmod
             {
                 if (i >= updating.Count) continue;
                 FmodInstance instance = updating[i];
+                bool alive = instance.Update(now, dt);
                 instance.LastTickFrame = frame;
-                if (instance.Update(now, dt)) continue;
+                if (alive) continue;
+                updating.Remove(instance);
+                if (instance.Released) FmodNative.Recycle(instance);
+            }
+        }
+
+        static void FlushLateInstance(FmodInstance instance, double now, float unscaledDt, int frame)
+        {
+            if (instance == null || !instance.NeedsLateUpdate) return;
+            if (instance.Parent != null && instance.Parent.NeedsLateUpdate)
+                FlushLateInstance(instance.Parent, now, unscaledDt, frame);
+            if (!instance.NeedsLateUpdate) return;
+            float dt = instance.LastTickFrame == frame ? 0f : unscaledDt;
+            bool alive = instance.Update(now, dt);
+            instance.LastTickFrame = frame;
+            if (!alive)
+            {
                 updating.Remove(instance);
                 if (instance.Released) FmodNative.Recycle(instance);
             }
@@ -1187,17 +1214,11 @@ namespace RubFmod
             if (OnTick != null) OnTick();
             double now = AudioSettings.dspTime;
             float unscaledDt = Time.unscaledDeltaTime;
-            for (int i = updating.Count - 1; i >= 0; i--)
-            {
-                if (i >= updating.Count) continue;
-                FmodInstance instance = updating[i];
-                if (!instance.NeedsLateUpdate) continue;
-                float dt = instance.LastTickFrame == frame ? 0f : unscaledDt;
-                instance.LastTickFrame = frame;
-                if (instance.Update(now, dt)) continue;
-                updating.Remove(instance);
-                if (instance.Released) FmodNative.Recycle(instance);
-            }
+            lateSnapshot.Clear();
+            for (int i = 0; i < updating.Count; i++) lateSnapshot.Add(updating[i]);
+            for (int i = 0; i < lateSnapshot.Count; i++)
+                FlushLateInstance(lateSnapshot[i], now, unscaledDt, frame);
+            lateSnapshot.Clear();
         }
     }
 

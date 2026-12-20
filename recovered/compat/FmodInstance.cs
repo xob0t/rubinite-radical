@@ -101,13 +101,25 @@ namespace RubFmod
         internal bool EffectivePaused { get { return effectivePaused; } }
         internal bool Paused { get { return paused; } }
         internal float FinalVolume { get { return gain; } }
-        internal void MarkDirty() { dirty = true; }
+        internal void MarkDirty()
+        {
+            dirty = true;
+            MarkChildrenDirty();
+        }
+
+        void MarkChildrenDirty()
+        {
+            for (int c = 0; c < children.Count; c++)
+                if (ChildAlive(c)) children[c].MarkDirty();
+        }
+
         internal bool NeedsLateUpdate
         {
             get
             {
                 return pendingStart || dirty || State == STOPPED || WantsPause() != effectivePaused ||
-                       lastStateRevision != FmodRuntime.StateRevision;
+                       lastStateRevision != FmodRuntime.StateRevision ||
+                       (Parent != null && Parent.NeedsLateUpdate);
             }
         }
 
@@ -423,7 +435,7 @@ namespace RubFmod
 
         internal void Seek(int milliseconds)
         {
-            dirty = true;
+            MarkDirty();
             double position = Math.Max(0, milliseconds * 48.0);
             if (!started || State == STOPPED || pendingStart)
             {
@@ -446,7 +458,7 @@ namespace RubFmod
         void Restart(double now, double position, bool atStart)
         {
             ResetTimeline(now, position, atStart);
-            Update(AudioSettings.dspTime);
+            Update(AudioSettings.dspTime, 0f);
         }
 
         void ResetTimeline(double now, double position, bool atStart)
@@ -472,7 +484,7 @@ namespace RubFmod
             if (paused != value)
             {
                 paused = value;
-                dirty = true;
+                MarkDirty();
             }
         }
 
@@ -483,7 +495,7 @@ namespace RubFmod
 
         internal void Stop(bool immediate)
         {
-            dirty = true;
+            MarkDirty();
             if (Event.Data.snapshot >= 0)
             {
                 if (ownSnapshot != null) FmodRuntime.Snapshots.Remove(ownSnapshot);
@@ -739,6 +751,8 @@ namespace RubFmod
 
         internal bool Update(double now, float dt)
         {
+            int frame = Time.frameCount;
+            float stepDt = (dt > 0f && LastTickFrame != frame) ? dt : 0f;
             dirty = false;
             lastStateRevision = FmodRuntime.StateRevision;
             FmodEventData data = Event.Data;
@@ -751,7 +765,7 @@ namespace RubFmod
                 if (effectivePaused) return true;
             }
             bool wanted = WantsPause();
-            if (wanted == effectivePaused) return effectivePaused || Advance(now, dt);
+            if (wanted == effectivePaused) return effectivePaused || Advance(now, stepDt);
             effectivePaused = wanted;
             if (wanted)
             {
@@ -775,7 +789,7 @@ namespace RubFmod
                     attackElapsed = 0f;
                 }
                 ResetTimeline(now, planPos, true);
-                return Advance(now, dt);
+                return Advance(now, stepDt);
             }
 
             ShiftPausedPlacementTimers(now);
@@ -783,7 +797,7 @@ namespace RubFmod
             // expired fade, leaving the outer update to schedule voices on a stopped instance.
             ResetTimeline(now, planPos, false);
             resuming = true;
-            try { return Advance(now, dt); }
+            try { return Advance(now, stepDt); }
             finally
             {
                 resuming = false;
@@ -948,6 +962,7 @@ namespace RubFmod
 
         bool Advance(double now, float dt)
         {
+            if (dt > 0f) LastTickFrame = Time.frameCount;
             while (segments > 1 && segmentDsp[1] <= now)
             {
                 for (int i = 1; i < segments; i++)
@@ -957,7 +972,11 @@ namespace RubFmod
                 }
                 segments--;
             }
+            float prevGain = gain, prevAudible = audibleGain, prevPan = pan;
             ComputeGain(now);
+            if (children.Count > 0 && (Math.Abs(gain - prevGain) > 1e-5f ||
+                Math.Abs(audibleGain - prevAudible) > 1e-5f || Math.Abs(pan - prevPan) > 1e-5f))
+                MarkChildrenDirty();
             if (fading && now >= fadeEnd)
             {
                 Finish();

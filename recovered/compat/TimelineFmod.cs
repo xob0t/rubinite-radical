@@ -131,6 +131,8 @@ namespace RubCompat
         {
             if (director == null) return;
             AddDirector(director);
+            // Same-frame Stop()+Play() or restart: tear down any stale active entries before the next tick.
+            StopDirectorClips(director);
             DirectorState st = GetState(director);
             int frame = Time.frameCount;
             st.HasPrevTime = false;
@@ -152,6 +154,9 @@ namespace RubCompat
             DirectorState st = GetState(director);
             int frame = Time.frameCount;
             if (st.LastNotifyPlayFrame == frame) return;
+            // Play() restarts at initialTime (unlike Resume() on a paused director): drop stale active entries.
+            if (!HasPausedDirectorClips(director))
+                StopDirectorClips(director);
             st.HasPrevTime = false;
             if (!director.playOnAwake && directorPassStartedFrame == frame &&
                 director.timeUpdateMode != DirectorUpdateMode.Manual)
@@ -213,8 +218,22 @@ namespace RubCompat
                 double expectedDt = (director.timeUpdateMode == DirectorUpdateMode.UnscaledGameTime
                     ? (double)Time.unscaledDeltaTime
                     : (double)Time.deltaTime) * System.Math.Max(0.0, rootSpeed);
-                bool steppedForward = hadPrev && delta > 0.0 &&
-                    (expectedDt > 0.0 ? delta <= expectedDt + 0.05 : delta <= 0.5);
+                double maxStep = expectedDt > 0.0 ? expectedDt + 0.05 : 0.5;
+                bool steppedForward = hadPrev && delta > 0.0 && delta <= maxStep;
+                double dirDur = director.duration;
+                bool wrappedForward = hadPrev && time < prevTime &&
+                    director.extrapolationMode == DirectorWrapMode.Loop &&
+                    dirDur > 0.0 && prevTime <= dirDur + 1e-4 && rootSpeed > 0.0;
+                if (wrappedForward)
+                {
+                    double wrapDelta = (dirDur - prevTime) + time;
+                    if (wrapDelta <= 0.0 || wrapDelta > maxStep) wrappedForward = false;
+                }
+                bool nonUnitOnEntry =
+                    director.timeUpdateMode != DirectorUpdateMode.Manual &&
+                    director.timeUpdateMode != DirectorUpdateMode.UnscaledGameTime &&
+                    ((Time.timeScale > 0f && Mathf.Abs(Time.timeScale - 1f) >= 1e-4f) ||
+                     System.Math.Abs(rootSpeed - 1.0) >= 1e-4);
 
                 foreach (TrackAsset t in timeline.GetOutputTracks())
                 {
@@ -233,7 +252,8 @@ namespace RubCompat
                             if (entry == null)
                             {
                                 double offset = time - clip.start;
-                                bool crossedStart = steppedForward && prevTime < clip.start;
+                                bool crossedStart = (steppedForward && prevTime < clip.start) ||
+                                    (wrappedForward && clip.start >= 0.0 && clip.start <= time);
                                 double startOffset;
                                 if ((crossedStart && (duration < ShortClipDurationSec || offset < NormalEntryNoSeekSec)) ||
                                     (!crossedStart && duration < ShortClipDurationSec && offset < NormalEntryNoSeekSec))
@@ -253,6 +273,7 @@ namespace RubCompat
                                     LastTime = time,
                                     LastDsp = nowDsp,
                                     EventLengthMs = eventLenMs,
+                                    HadNonUnitSpeed = nonUnitOnEntry,
                                     Paused = false,
                                     Pass = pass,
                                 });
@@ -272,7 +293,8 @@ namespace RubCompat
                                         if (time < entry.LastTime - 0.05 || time - entry.LastTime > 0.5)
                                         {
                                             int posMs = System.Math.Max(0, (int)((time - clip.start) * 1000.0));
-                                            entry.Instance.setTimelinePosition(posMs);
+                                            if (entry.EventLengthMs <= 0 || posMs < entry.EventLengthMs - 100)
+                                                entry.Instance.setTimelinePosition(posMs);
                                         }
                                         entry.Instance.setPaused(false);
                                     }
@@ -289,10 +311,13 @@ namespace RubCompat
                                 UpdateParameterLinks(entry);
                             }
                         }
-                        else if (entry == null && steppedForward && prevTime < clip.start && clip.end <= time)
+                        else if (entry == null &&
+                            ((steppedForward && prevTime < clip.start && clip.end <= time) ||
+                             (wrappedForward && ((prevTime < clip.start && clip.start < dirDur) ||
+                                                 (clip.start >= 0.0 && clip.end <= time)))))
                         {
-                            // Slow frame jumped completely across a short clip: trigger from start instead of
-                            // silently skipping it, and hold for its authored duration so loops cannot leak.
+                            // Slow frame (or loop wrap) jumped completely across a short clip: trigger from start
+                            // instead of silently skipping it, and hold for its authored duration so loops cannot leak.
                             int eventLenMs;
                             EventInstance inst = StartClip(playable, target, volume, 0.0, out eventLenMs);
                             active.Add(new ActiveClip
@@ -306,6 +331,7 @@ namespace RubCompat
                                 LastTime = time,
                                 LastDsp = nowDsp,
                                 EventLengthMs = eventLenMs,
+                                HadNonUnitSpeed = nonUnitOnEntry,
                                 Crossed = true,
                                 HoldRemaining = System.Math.Max(0.05, duration),
                                 Paused = false,
@@ -314,6 +340,11 @@ namespace RubCompat
                         }
                         else if (entry != null && entry.Crossed)
                         {
+                            if (entry.Paused)
+                            {
+                                entry.Paused = false;
+                                if (entry.Instance.isValid()) entry.Instance.setPaused(false);
+                            }
                             double step = Time.unscaledDeltaTime > 0f ? (double)Time.unscaledDeltaTime : (1.0 / 60.0);
                             entry.HoldRemaining -= step;
                             if (entry.HoldRemaining > 0.0)
@@ -437,6 +468,23 @@ namespace RubCompat
                     entry.Paused = true;
                     if (entry.Instance.isValid()) entry.Instance.setPaused(true);
                 }
+            }
+        }
+
+        static bool HasPausedDirectorClips(PlayableDirector director)
+        {
+            for (int i = 0; i < active.Count; i++)
+                if (active[i].Director == director && active[i].Paused) return true;
+            return false;
+        }
+
+        static void StopDirectorClips(PlayableDirector director)
+        {
+            for (int i = active.Count - 1; i >= 0; i--)
+            {
+                if (active[i].Director != director) continue;
+                StopClip(active[i], true);
+                active.RemoveAt(i);
             }
         }
 
@@ -717,7 +765,8 @@ namespace RubCompat
             }
             inst.setVolume(volume);
             int startMs = (int)(offsetSec * 1000.0);
-            if (startMs > 0) inst.setTimelinePosition(startMs);
+            if (startMs > 0 && (eventLenMs <= 0 || startMs < eventLenMs - 100))
+                inst.setTimelinePosition(startMs);
             inst.start();
             return inst;
         }
