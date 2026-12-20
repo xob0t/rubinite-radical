@@ -593,47 +593,6 @@ namespace RubCompat
             return currentIsOurClone;
         }
 
-        // Dead AllIn1SpriteShader keyword bitmask (VitaLowDistort.cs):
-        // Strips provably inert FADE_ON (and static DISTORT_ON) from AllIn1SpriteShader clones so SGX543 compiles
-        // smaller fragment programs without changing any active animation or rendered pixel.
-        // Note: CHROMABERR_ON is intentionally NEVER stripped even when _ChromAberrAmount == 0:
-        //   1. With GLITCH_ON active, DXBC samples R/B at unglitched uv while G uses glitched mainUv (authored
-        //      magenta/green RGB-split glitch on FakeGlitch_FinalMirror / FakeGlitch_Mirror).
-        //   2. Even at rest, DXBC premultiplies R/B by alpha (c.r *= c.a; c.b *= c.a) on translucent pixels;
-        //      the fragment shader's uniform branch handles _ChromAberrAmount == 0 bit-exactly with 0 extra tex2Ds.
-        public const int DeadKwDistort = 1;
-        public const int DeadKwFade = 2;
-
-        public static int ComputeDeadAllIn1KeywordMask(
-            string shader,
-            bool hasFadeKw, float fadeAmount,
-            bool hasSetDissolveFx,
-            bool hasChangeAllInOne,
-            bool hasMpa, bool mpaDrivesFade,
-            bool hasAnimatorOrDirectorInParents)
-        {
-            if (string.IsNullOrEmpty(shader) ||
-                !shader.StartsWith("AllIn1SpriteShader/", StringComparison.Ordinal))
-                return 0;
-
-            // FADE_ON: provably inert when serialized _FadeAmount <= -0.1, not referenced by SetDissolveFX or
-            // ChangeAllInOneValue, and either:
-            //   (a) no Animator or PlayableDirector on self or ancestors, OR
-            //   (b) renderer owns a MaterialPropertyAnimator whose enabled properties do not include _FadeAmount
-            //       (full-game AnimationClip audit verified no object with MaterialPropertyAnimator also animates
-            //        material._FadeAmount directly).
-            if (hasFadeKw &&
-                fadeAmount <= -0.099f &&
-                !hasSetDissolveFx &&
-                !hasChangeAllInOne &&
-                (!hasAnimatorOrDirectorInParents || (hasMpa && !mpaDrivesFade)))
-            {
-                return DeadKwFade;
-            }
-
-            return 0;
-        }
-
         // "mesh-particles" (VitaLowMeshParticles.cs):
         // High-density 3D Mesh ParticleSystems (e.g. extrudedSurface1: 612 verts / 1,010 tris emitted at 60-120 live
         // instances in CultLevel's WindSwirls and Tornado, plus 10 pooled projectile prefabs) overflow transient vertex

@@ -148,6 +148,29 @@ class VitaHotScriptCutsTest(unittest.TestCase):
         self.assertIn("RenderTexture.ReleaseTemporary(temp);", finally_block)
         self.assertIn("UnityEngine.Object.Destroy(createdTex);", finally_block)
 
+    def test_mirror_mpa_and_sort_source_invariants(self):
+        src = COMPAT.read_text(encoding="utf-8")
+        mirror_late = handler_body(src, "HandleMirrorLateUpdate")
+        # Mirror range bounds must be read live (no stale pivot-keyed range cache).
+        self.assertIn("c.RangeTransform.position + range.offset", mirror_late)
+        self.assertIn("range.size", mirror_late)
+        self.assertNotIn("RefreshMirrorRangeCache", src)
+        # SetSortOrder must never permanently unregister from FrameCallbackHub.
+        sort = handler_body(src, "HandleSetSortOrder")
+        self.assertNotIn("FrameCallbackHub.Unregister", sort)
+        self.assertIn("ShouldPollStaticSortThisFrame", sort)
+        # MaterialPropertyAnimator must enforce exclusive ownership and preserve baseMat across VitaLowDistort.
+        mpa = handler_body(src, "HandleMaterialPropertyAnimatorApply")
+        self.assertIn("IsMaterialPropertyAnimatorExclusive", mpa)
+        self.assertIn("DemoteRendererMpasToNonExclusive", mpa)
+        self.assertIn("IsIdleGlitchClone", mpa)
+        self.assertIn("ResolveBaseMaterialForRenderer", src)
+        self.assertIn("NotifyRendererBaseMaterialReplaced", src)
+        distort_src = (REPO / "recovered" / "compat" / "VitaLowDistort.cs").read_text(encoding="utf-8")
+        self.assertIn("ResolveBaseMaterialForRenderer", distort_src)
+        self.assertIn("NotifyRendererBaseMaterialReplaced", distort_src)
+        self.assertNotIn("DeadKwFade", distort_src)
+
     def test_frame_order(self):
         csc = find_csc()
         if csc is None:
@@ -228,49 +251,80 @@ static class MirrorRulesDriver
         Assert(VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityOnScreen, 3), "OnScreen captures up to budget=4");
         Assert(!VitaMirrorRules.CanCaptureMirror(VitaMirrorRules.VisibilityOnScreen, 4), "OnScreen stops at budget=4");
 
-        // 5. Reflection inRange check matches Mirror.LateUpdate exactly (pivotY * 2 - playerY + centerOffY).
+        // 5. Reflection inRange check matches Mirror.LateUpdate exactly (pivotY * 2 - playerY + centerOffY),
+        //    and responds immediately to independent range movement or collider resize.
         // Mirror at pivot=(10, 5), centerOff=(0, 0.429), rangeCenter=(10.0387, 6.6742), half=(0.9926, 1.7681).
         Assert(VitaMirrorRules.ComputeMirrorInRange(10.0f, 4.0f, 5.0f, 0f, 0.429f, 10.0387f, 6.6742f, 0.9926f, 1.7681f),
             "player directly in front of mirror is inRange");
         Assert(!VitaMirrorRules.ComputeMirrorInRange(13.0f, 4.0f, 5.0f, 0f, 0.429f, 10.0387f, 6.6742f, 0.9926f, 1.7681f),
             "player 3u right of mirror is out of range");
+        Assert(VitaMirrorRules.ComputeMirrorInRange(13.0f, 4.0f, 5.0f, 0f, 0.429f, 13.0387f, 6.6742f, 0.9926f, 1.7681f),
+            "moving range independently of pivot brings player into range");
+        Assert(VitaMirrorRules.ComputeMirrorInRange(13.0f, 4.0f, 5.0f, 0f, 0.429f, 10.0387f, 6.6742f, 4.0f, 1.7681f),
+            "resizing range collider independently of pivot brings player into range");
         Assert(!VitaMirrorRules.ComputeMirrorInRange(10.0f, 1.0f, 5.0f, 0f, 0.429f, 10.0387f, 6.6742f, 0.9926f, 1.7681f),
             "player far below mirror (reflY=9, cy=9.429 > 6.674+1.768) is out of range");
         // Strict inequality (<, matching Mirror.LateUpdate clt/bge.un): exact boundary is out of range.
         Assert(!VitaMirrorRules.ComputeMirrorInRange(11.0f, 4.0f, 5.0f, 0f, 0.5f, 10.0f, 6.5f, 1.0f, 1.5f),
             "exact half-width boundary is strictly out of range");
 
-        // 6. Static-target SetSortOrder settlement state machine.
-        int sOrder = 0, sFrame = -1, sStable = 0;
-        bool unreg;
+        // 6. Static-target SetSortOrder staggered throttle state machine (never permanently unregistered).
+        bool settled = false;
+        int sOrder = 0, sFrame = -1, sStable = 0, sEpoch = 0;
         // Dynamic target (eligible == false): never settles.
-        Assert(!VitaMirrorRules.EvaluateStaticSortSettlement(false, false, -100, 1, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg,
+        Assert(!VitaMirrorRules.UpdateStaticSortState(false, false, -100, 1, 0, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && !settled,
             "ineligible target never settles");
 
-        // Static target: writes on frame 10, no writes on frames 11 & 12 -> unregisters on frame 12.
-        sFrame = -1; sStable = 0;
-        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, true, -500, 10, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg && sStable == 0,
+        // Static target: writes on frame 10, stable on frames 11 & 12 -> enters staggered throttle on frame 12.
+        settled = false; sFrame = -1; sStable = 0; sEpoch = 0;
+        Assert(VitaMirrorRules.UpdateStaticSortState(true, true, -500, 10, 1, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && !settled && sStable == 0,
             "frame 10 initial write resets stable count");
-        // Same-frame duplicate call (e.g. Start + HubLateUpdate on frame 10) must not advance stable count.
-        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 10, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg && sStable == 0,
+        // Same-frame duplicate call must not advance stable count.
+        Assert(VitaMirrorRules.UpdateStaticSortState(true, false, -500, 10, 1, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && !settled && sStable == 0,
             "same-frame call does not advance stable count");
-        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 11, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg && sStable == 1,
+        Assert(VitaMirrorRules.UpdateStaticSortState(true, false, -500, 11, 1, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && !settled && sStable == 1,
             "frame 11 stable -> count 1");
-        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 12, ref sOrder, ref sFrame, ref sStable, out unreg) && unreg && sStable == 2,
-            "frame 12 stable -> unregisters");
+        Assert(VitaMirrorRules.UpdateStaticSortState(true, false, -500, 12, 1, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && settled && sStable == 2 && sEpoch == 1,
+            "frame 12 stable -> enters staggered throttle");
 
-        // External writer (e.g. Animator write-defaults) overwrites on frame 12 after frame 11 was stable -> cancels settlement!
-        sFrame = -1; sStable = 0;
-        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, true, -500, 10, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg, "f10 init");
-        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 11, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg && sStable == 1, "f11 stable");
-        Assert(!VitaMirrorRules.EvaluateStaticSortSettlement(true, true, -500, 12, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg,
-            "external write on frame 12 permanently cancels settlement");
+        // Staggered throttle polls exactly 1 out of every 16 frames while epoch is unchanged.
+        int polled = 0;
+        for (int f = 13; f < 13 + 16; f++)
+            if (VitaMirrorRules.ShouldPollStaticSortThisFrame(settled, f, 3, 1, sEpoch)) polled++;
+        Assert(polled == 1, "settled follower polls exactly 1/16 frames");
 
-        // Target order changes on frame 11 -> cancels settlement!
-        sFrame = -1; sStable = 0;
-        Assert(VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -500, 10, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg, "f10 init");
-        Assert(!VitaMirrorRules.EvaluateStaticSortSettlement(true, false, -499, 11, ref sOrder, ref sFrame, ref sStable, out unreg) && !unreg,
-            "target order change cancels settlement");
+        // SortOrderSetter.OnEnable() bumps epoch -> wakes immediately on the very next frame regardless of stagger!
+        Assert(VitaMirrorRules.ShouldPollStaticSortThisFrame(settled, 14, 3, 2, sEpoch),
+            "epoch bump wakes settled follower with 0-frame latency");
+        // If target order stayed unchanged after epoch wake, follower updates epoch and stays settled.
+        Assert(VitaMirrorRules.UpdateStaticSortState(true, false, -500, 14, 2, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && settled && sEpoch == 2,
+            "unchanged target stays settled after epoch check");
+        // If a late mutation occurs on a subsequent poll (or epoch wake), follower immediately leaves throttle!
+        Assert(!VitaMirrorRules.UpdateStaticSortState(true, true, -480, 29, 2, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && !settled,
+            "late target mutation wakes settled follower back to full-rate");
+        Assert(VitaMirrorRules.ShouldPollStaticSortThisFrame(settled, 30, 3, 2, sEpoch),
+            "unsettled follower polls every frame");
+
+        // External writer (e.g. Animator write-defaults) overwrites on frame 12 after frame 11 was stable -> cancels throttling!
+        settled = false; sFrame = -1; sStable = 0; sEpoch = 0;
+        Assert(VitaMirrorRules.UpdateStaticSortState(true, true, -500, 10, 0, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && !settled, "f10 init");
+        Assert(VitaMirrorRules.UpdateStaticSortState(true, false, -500, 11, 0, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && !settled && sStable == 1, "f11 stable");
+        Assert(!VitaMirrorRules.UpdateStaticSortState(true, true, -500, 12, 0, ref settled, ref sOrder, ref sFrame, ref sStable, ref sEpoch) && !settled,
+            "external write on frame 12 cancels throttling");
+
+        // 7. MaterialPropertyAnimator exclusive ownership rule (protects multi-MPA renderers like Level 26 renderer 6756).
+        Assert(VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(1, 1, false, false, false),
+            "single MPA with clean renderer is exclusive");
+        Assert(!VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(2, 1, false, false, false),
+            "multiple active MPAs targeting same renderer across objects is non-exclusive");
+        Assert(!VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(1, 4, false, false, false),
+            "multiple MPA components on same renderer is non-exclusive");
+        Assert(!VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(1, 1, true, false, false),
+            "renderer with pre-existing external PropertyBlock is non-exclusive");
+        Assert(!VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(1, 1, false, true, false),
+            "renderer with SpriteFlasher is non-exclusive");
+        Assert(!VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(1, 1, false, false, true),
+            "renderer with FireFXController is non-exclusive");
 
         Console.WriteLine("VITA_MIRROR_RULES_UNIT_OK");
         return 0;

@@ -354,6 +354,10 @@ float2 signed_frac(float2 v) {
     return s * frac(s * v);
 }
 #ifdef GLITCH_ON
+// Transcendental-free pseudo-random hash approximation (same approach as glitch-*.frag.cg).
+// Not per-cell seed-identical to DXBC's frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123)
+// (whose float32 sin() range reduction at dot ~ 476,000 already varies across GPUs), but matches
+// its uniform [0, 1) distribution and glitch block cadence without 3x SGX543 sin() calls.
 float glitchHash12(float2 p) {
     float3 p3 = frac(float3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);

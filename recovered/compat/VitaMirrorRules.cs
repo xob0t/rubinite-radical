@@ -125,30 +125,62 @@ namespace RubCompat
                    Math.Abs(cy - rangeCenterY) < rangeHalfH;
         }
 
-        // Pure-C# settlement transition for static-target SetSortOrderByAnotherSpriteRenderer followers:
+        // Pure-C# staggered throttle for static-target SetSortOrderByAnotherSpriteRenderer followers:
         // Only eligible when target has SortOrderSetter.OnlySetOnStart == true and neither target nor self has
-        // any dynamic sorting writer. Requires 2 distinct frames after initial sync with zero writes and constant
-        // order before unregistering from FrameCallbackHub; any mutation disables settlement permanently for the
-        // current enable cycle.
+        // any dynamic sorting writer. After 2 distinct frames with zero writes and constant order, the follower
+        // enters a staggered 1/16th health-check poll (never permanently unregistered). Any SortOrderSetter.OnEnable
+        // bumps currentEpoch to wake followers on the same frame, and any observed write or target order change
+        // disables throttling for the rest of the current enable cycle.
         public const int StaticSortSettleRequiredFrames = 2;
+        public const int StaticSortThrottlePeriod = 16;
 
-        public static bool EvaluateStaticSortSettlement(
+        public static bool ShouldPollStaticSortThisFrame(
+            bool settled,
+            int frame,
+            int staggerSlot,
+            int currentEpoch,
+            int settledEpoch)
+        {
+            if (!settled) return true;
+            if (currentEpoch != settledEpoch) return true;
+            return ((frame + staggerSlot) & (StaticSortThrottlePeriod - 1)) == 0;
+        }
+
+        public static bool UpdateStaticSortState(
             bool eligible,
             bool wroteThisFrame,
             int order,
             int frame,
+            int currentEpoch,
+            ref bool settled,
             ref int settleOrder,
             ref int settleFrame,
             ref int stableFrames,
-            out bool shouldUnregister)
+            ref int settledEpoch)
         {
-            shouldUnregister = false;
-            if (!eligible) return false;
+            if (!eligible)
+            {
+                settled = false;
+                return false;
+            }
+
+            if (settled)
+            {
+                if (wroteThisFrame || order != settleOrder)
+                {
+                    settled = false;
+                    stableFrames = 0;
+                    return false;
+                }
+                settledEpoch = currentEpoch;
+                settleFrame = frame;
+                return true;
+            }
 
             if (wroteThisFrame)
             {
                 if (stableFrames > 0)
-                    return false; // External writer changed sortingOrder after initial settle -> stay live.
+                    return false; // External writer changed sortingOrder after initial sync -> stay full-rate.
                 settleOrder = order;
                 settleFrame = frame;
                 stableFrames = 0;
@@ -167,13 +199,33 @@ namespace RubCompat
                 return true;
 
             if (order != settleOrder)
-                return false; // Target's sortingOrder changed despite OnlySetOnStart -> stay live.
+                return false; // Target's sortingOrder changed despite OnlySetOnStart -> stay full-rate.
 
             settleFrame = frame;
             stableFrames++;
             if (stableFrames >= StaticSortSettleRequiredFrames)
-                shouldUnregister = true;
+            {
+                settled = true;
+                settledEpoch = currentEpoch;
+            }
             return true;
+        }
+
+        // Exclusive MPB ownership check for MaterialPropertyAnimator optimizations:
+        // Only when a single MaterialPropertyAnimator targets the renderer and no external MPB/flash/fire
+        // writer shares it may we skip redundant MPB writes, clear the block, or swap an idle-glitch clone.
+        public static bool IsMaterialPropertyAnimatorExclusive(
+            int activeMpasOnRenderer,
+            int rendererMpaComponentCount,
+            bool hadExternalPropertyBlock,
+            bool hasSpriteFlasher,
+            bool hasFireFx)
+        {
+            return activeMpasOnRenderer <= 1 &&
+                   rendererMpaComponentCount <= 1 &&
+                   !hadExternalPropertyBlock &&
+                   !hasSpriteFlasher &&
+                   !hasFireFx;
         }
     }
 }

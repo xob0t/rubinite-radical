@@ -37,6 +37,29 @@ def glitch_hash12(px: float, py: float) -> float:
     return frac32(f32(f32(p3x + p3y) * p3z))
 
 
+def dxbc_sin_hash(px: float, py: float) -> float:
+    """Reference DXBC sin-dot hash: frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123)."""
+    d = f32(f32(f32(px) * f32(127.1)) + f32(f32(py) * f32(311.7)))
+    return frac32(f32(math.sin(d) * f32(43758.5453123)))
+
+
+def dxbc_glitch_x(uv, time_xy, glitch_amount, glitch_size, random_seed=0.0):
+    """Reference DXBC GLITCH_ON offset using dxbc_sin_hash."""
+    gx, gy = f32(uv[0]), f32(f32(uv[1]) - f32(0.5))
+    t2x = math.floor(f32(frac32(time_xy[0]) * f32(12.0) + f32(50.0)))
+    t2y = math.floor(f32(frac32(time_xy[1]) * f32(12.0) + f32(50.0)))
+    gc = frac32(f32(dxbc_sin_hash(f32(t2x * 2.0), t2y) + f32(random_seed)))
+    gscale = f32(f32(glitch_amount) * f32(0.02) * gc)
+    c1x = f32(math.floor(f32(gx * f32(f32(24.0) * f32(glitch_size)))) * f32(4.0 * t2x))
+    c1y = f32(math.floor(f32(gy * f32(f32(19.0) * f32(glitch_size)))) * f32(4.0 * t2y))
+    c2x = f32(math.floor(f32(gx * f32(f32(38.0) * f32(glitch_size)))) * f32(4.0 * t2x))
+    c2y = f32(math.floor(f32(gy * f32(f32(14.0) * f32(glitch_size)))) * f32(4.0 * t2y))
+    ga = frac32(f32(dxbc_sin_hash(c1x, c1y) + f32(random_seed)))
+    gb = frac32(f32(dxbc_sin_hash(c2x, c2y) + f32(random_seed)))
+    gab = f32(ga * gb)
+    return f32(f32(f32(gab * gab) * gab) * gscale)
+
+
 def eval_glitch_x(uv, time_xy, glitch_amount, glitch_size, random_seed=0.0):
     """Float32 simulation of the optimized GLITCH_ON offset."""
     if abs(f32(glitch_amount)) <= f32(0.0001):
@@ -142,9 +165,10 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
         for fname in ALLIN1_FRAGS:
             src = (CG_DIR / fname).read_text(encoding="utf-8")
             pp = preprocess_cg(src, {"GLITCH_ON", "HAS__Time", "HAS__RandomSeed", "HAS__GlitchAmount", "HAS__GlitchSize"})
-            self.assertIn("glitchHash12", pp, fname)
-            self.assertNotIn("sin(", pp, f"{fname} GLITCH_ON must not use transcendental sin()")
-            self.assertIn("if (abs(_GlitchAmount) > 0.0001)", pp, fname)
+            code_only = re.sub(r"//.*", "", pp)
+            self.assertIn("glitchHash12", code_only, fname)
+            self.assertNotIn("sin(", code_only, f"{fname} GLITCH_ON must not use transcendental sin()")
+            self.assertIn("if (abs(_GlitchAmount) > 0.0001)", code_only, fname)
 
     def test_chromaberr_uniform_guard_and_fade_basealpha_inside_branch(self):
         base_src = (CG_DIR / "allin1-base.frag.cg").read_text(encoding="utf-8")
@@ -166,30 +190,59 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
 
 
 class AllIn1GlitchCaFadeParityTest(unittest.TestCase):
-    def test_glitch_zero_is_exact_identity_and_active_hash_is_well_distributed(self):
+    def test_glitch_zero_is_exact_identity_and_hash_matches_sin_distribution(self):
         # Zero _GlitchAmount produces exact 0.0 UV offset across all UVs/times/seeds.
         for u in (0.0, 0.25, 0.5, 0.73, 1.0):
             for v in (0.0, 0.2, 0.5, 0.85, 1.0):
                 self.assertEqual(eval_glitch_x((u, v), (12.34, 246.8), 0.0, 1.0, 0.0), 0.0)
                 self.assertEqual(eval_glitch_x((u, v), (12.34, 246.8), 0.0, 0.0, 7.5), 0.0)
 
-        # Active _GlitchAmount > 0 produces bounded, non-degenerate per-cell offsets.
-        samples = []
-        for ix in range(1, 20):
-            for iy in range(1, 16):
-                uv = (ix / 20.0, iy / 16.0)
-                samples.append(eval_glitch_x(uv, (3.41, 68.2), 6.0, 1.0, 0.0))
-        unique_vals = len(set(round(x, 6) for x in samples))
-        self.assertGreater(unique_vals, 100, "glitchHash12 must not collapse across integer cell grid")
-        self.assertGreater(max(samples), 0.001, "active glitch must produce visible horizontal offsets")
-        self.assertLessEqual(max(samples), 6.0 * 0.02 + 1e-5, "active glitch offset must respect 0.02 * _GlitchAmount bound")
+        # Direct hash12 statistical distribution over 10,000+ integer-scaled grid inputs vs DXBC sin hash.
+        # glitchHash12 is intentionally a transcendental-free pseudo-random approximation (not per-cell
+        # seed-identical to sin()), so validate uniform [0, 1) mean (~0.5) and std (~0.289).
+        h_vals = []
+        for ix in range(-50, 51):
+            for iy in range(-50, 51):
+                if (ix, iy) == (0, 0):
+                    continue
+                h_vals.append(glitch_hash12(float(ix * 4 * 53), float(iy * 4 * 57)))
+        self.assertGreaterEqual(len(h_vals), 10000)
+        self.assertTrue(all(0.0 <= v < 1.0 for v in h_vals))
+        h_mean = sum(h_vals) / len(h_vals)
+        h_std = math.sqrt(sum((v - h_mean) ** 2 for v in h_vals) / len(h_vals))
+        self.assertAlmostEqual(h_mean, 0.5, delta=0.03)
+        self.assertAlmostEqual(h_std, 1.0 / math.sqrt(12.0), delta=0.03)
 
-        # Direct hash12 distribution over integer grid (mimicking floor(...) * 4 * gT2).
-        vals = [glitch_hash12(float(x * 4 * 53), float(y * 4 * 57)) for x in range(-10, 11) for y in range(-10, 11) if (x, y) != (0, 0)]
-        self.assertTrue(all(0.0 <= v < 1.0 for v in vals))
-        mean = sum(vals) / len(vals)
-        self.assertGreater(mean, 0.42)
-        self.assertLess(mean, 0.58)
+        # Compare glitchX distribution across 10,000+ (uv, time) samples at ShowScaryMira params (6.0, 1.0)
+        # against the reference DXBC sin-hash formula: matching mean, std, non-zero trigger rate, and max bound.
+        opt_samples = []
+        ref_samples = []
+        for ti in range(40):
+            tx = 0.05 + ti * 0.025
+            ty = tx * 20.0
+            for ix in range(1, 17):
+                u = ix / 17.0
+                for iy in range(1, 17):
+                    v = iy / 17.0
+                    opt_samples.append(eval_glitch_x((u, v), (tx, ty), 6.0, 1.0, 0.0))
+                    ref_samples.append(dxbc_glitch_x((u, v), (tx, ty), 6.0, 1.0, 0.0))
+        self.assertGreaterEqual(len(opt_samples), 10000)
+
+        def summarize(xs):
+            n = len(xs)
+            mu = sum(xs) / n
+            sd = math.sqrt(sum((x - mu) ** 2 for x in xs) / n)
+            trig = sum(1 for x in xs if x > 1e-4) / n
+            return mu, sd, trig, max(xs)
+
+        opt_mu, opt_sd, opt_trig, opt_max = summarize(opt_samples)
+        ref_mu, ref_sd, ref_trig, ref_max = summarize(ref_samples)
+        self.assertAlmostEqual(opt_mu, ref_mu, delta=0.0025)
+        self.assertAlmostEqual(opt_sd, ref_sd, delta=0.004)
+        self.assertAlmostEqual(opt_trig, ref_trig, delta=0.05)
+        self.assertGreater(opt_max, 0.05)
+        self.assertLessEqual(opt_max, 6.0 * 0.02 + 1e-5)
+        self.assertLessEqual(ref_max, 6.0 * 0.02 + 1e-5)
 
     def test_chromaberr_zero_and_active_parity(self):
         def gradient_tex(uv):
@@ -200,7 +253,7 @@ class AllIn1GlitchCaFadeParityTest(unittest.TestCase):
             u = sat(uv[0])
             return (u, 0.7, 1.0 - u, 0.5)
 
-        # 1. Idle FakeGlitch_FinalMirror (_GlitchAmount == 0, _ChromAberrAmount == 0, _ChromAberrAlpha == 0.4):
+        # 1. Idle FakeGlitch_FinalMirror (_GlitchAmount == 0, explicit glitch_x == 0.0, _ChromAberrAmount == 0):
         #    0 extra tex2D samples (1 total) and bit-exact match with unoptimized DXBC on both opaque & translucent pixels!
         uv = (0.4, 0.5)
         for tex_fn in (gradient_tex, translucent_tex):
@@ -209,26 +262,27 @@ class AllIn1GlitchCaFadeParityTest(unittest.TestCase):
             self.assertEqual(reads0, 1, "idle CHROMABERR_ON must perform 0 extra tex2D reads")
             self.assertEqual(out0, ref0, "idle CHROMABERR_ON must be bit-exact to DXBC")
 
-        # 2. Active FakeGlitch_FinalMirror ShowScaryMira (_GlitchAmount == 6.0, _GlitchSize == 1.0, _ChromAberrAmount == 0.0):
+        # 2. Active FakeGlitch_FinalMirror ShowScaryMira (_GlitchAmount == 6.0, _ChromAberrAmount == 0.0):
+        #    Test explicit non-zero glitch_x values (independent of hash) against exact DXBC formula:
         #    Only 1 extra tex2D sample (2 total, not 3) and bit-exact magenta/green RGB-split parity with DXBC!
-        gx = eval_glitch_x((0.37, 0.62), (3.41, 68.2), 6.0, 1.0, 0.0)
-        self.assertGreater(abs(gx), 0.0)
-        main_uv = (f32(0.37 + gx), 0.62)
-        for tex_fn in (gradient_tex, translucent_tex):
-            out_g, reads_g = eval_chromaberr(tex_fn, (0.37, 0.62), (1.0, 1.0, 1.0, 1.0), 0.0, 0.4, main_uv=main_uv, glitch_amount=6.0)
-            ref_g = dxbc_chromaberr(tex_fn, (0.37, 0.62), (1.0, 1.0, 1.0, 1.0), 0.0, 0.4, main_uv=main_uv)
-            self.assertEqual(reads_g, 2, "active glitch + ca==0 must share 1 unglitched tex2D read")
-            self.assertEqual(out_g, ref_g, "active glitch + ca==0 must preserve exact RGB-split glitch")
+        for gx in (0.015, 0.045, 0.11):
+            main_uv = (f32(0.37 + gx), 0.62)
+            for tex_fn in (gradient_tex, translucent_tex):
+                out_g, reads_g = eval_chromaberr(tex_fn, (0.37, 0.62), (1.0, 1.0, 1.0, 1.0), 0.0, 0.4, main_uv=main_uv, glitch_amount=6.0)
+                ref_g = dxbc_chromaberr(tex_fn, (0.37, 0.62), (1.0, 1.0, 1.0, 1.0), 0.0, 0.4, main_uv=main_uv)
+                self.assertEqual(reads_g, 2, "active glitch + ca==0 must share 1 unglitched tex2D read")
+                self.assertEqual(out_g, ref_g, "active glitch + ca==0 must preserve exact RGB-split glitch")
 
-        # 3. Active _ChromAberrAmount == 0.1: red shifts +0.01, blue shifts -0.01 (3 total reads).
-        out_act, reads_act = eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4)
-        ref_act = dxbc_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4)
-        self.assertEqual(reads_act, 3)
-        self.assertEqual(out_act, ref_act)
-        self.assertAlmostEqual(out_act[0], f16(0.41), places=3)
-        self.assertAlmostEqual(out_act[1], f16(0.50), places=3)
-        self.assertAlmostEqual(out_act[2], f16(0.61), places=3)
-        self.assertEqual(out_act[3], f16(1.0))
+        # 3. Active _ChromAberrAmount == 0.1 (both with glitch_x == 0 and non-zero glitch_x): 3 total reads, exact DXBC match.
+        for gx, ga in ((0.0, 0.0), (0.04, 6.0)):
+            main_uv = (f32(uv[0] + gx), uv[1])
+            out_act, reads_act = eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4, main_uv=main_uv, glitch_amount=ga)
+            ref_act = dxbc_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4, main_uv=main_uv)
+            self.assertEqual(reads_act, 3)
+            self.assertEqual(out_act, ref_act)
+        self.assertAlmostEqual(eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4)[0][0], f16(0.41), places=3)
+        self.assertAlmostEqual(eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4)[0][1], f16(0.50), places=3)
+        self.assertAlmostEqual(eval_chromaberr(gradient_tex, uv, (1.0, 1.0, 1.0, 1.0), 0.1, 0.4)[0][2], f16(0.61), places=3)
 
     def test_fade_idle_skips_extra_samples_and_active_matches(self):
         base_col = (0.8, 0.4, 0.2, 1.0)
@@ -255,21 +309,26 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
             "HAS__FadeBurnWidth", "HAS__FadeBurnTransition", "HAS__FadeBurnColor", "HAS__FadeBurnGlow",
         ]
         dist_u = ["HAS__DistortAmount", "HAS__DistortTexXSpeed", "HAS__DistortTexYSpeed"]
+        blur_u = ["HAS__BlurIntensity", "HAS__BlurHD"]
 
+        # Actual shipped AllIn1SpriteShader fragment blobs selected by Radical in MirrorRoom 5_Room_doff:
+        #   - Blob 344: FADE_ON + CHROMABERR_ON (FakeGlitch_FinalMirror idle clone, GLITCH_ON disabled)
+        #   - Blob 352: FADE_ON + CHROMABERR_ON + GLITCH_ON (FakeGlitch_FinalMirror active ShowScaryMira)
+        #   - Mira_InfiniteCorridor (low preset): BLURISHD_ON + BLUR_ON + GLITCH_ON on allin1-base
+        #   - Mira_InfiniteCorridor (full): BLURISHD_ON + BLUR_ON + DISTORT_ON + GLITCH_ON on allin1-distort
         cases = [
             ("allin1-base.frag.cg", base_u, 4, 1),
-            ("allin1-base.frag.cg", ["CHROMABERR_ON"] + base_u + ca_u, 25, 1),
-            ("allin1-base.frag.cg", ["GLITCH_ON"] + base_u + glitch_u, 40, 1),
-            ("allin1-base.frag.cg", ["GLITCH_ON", "CHROMABERR_ON"] + base_u + glitch_u + ca_u, 68, 1),
-            ("allin1-base.frag.cg", ["GLITCH_ON", "CHROMABERR_ON", "FADE_ON"] + base_u + glitch_u + ca_u + fade_u, 118, 3),
+            ("allin1-base.frag.cg", ["FADE_ON", "CHROMABERR_ON"] + base_u + ca_u + fade_u, 62, 3),
+            ("allin1-base.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 118, 3),
+            ("allin1-base.frag.cg", ["BLURISHD_ON", "BLUR_ON", "GLITCH_ON"] + base_u + blur_u + glitch_u, 40, 1),
             ("allin1-distort.frag.cg", base_u + dist_u, 10, 2),
-            ("allin1-distort.frag.cg", ["GLITCH_ON"] + base_u + dist_u + glitch_u, 45, 2),
+            ("allin1-distort.frag.cg", ["BLURISHD_ON", "BLUR_ON", "DISTORT_ON", "GLITCH_ON"] + base_u + blur_u + dist_u + glitch_u, 45, 2),
         ]
 
         with tempfile.TemporaryDirectory() as td:
             for fname, defs, max_instr, exp_samp in cases:
                 out = Path(td) / "out.gxp"
-                cmd = [psp2cgc, "-profile", "sce_fp_psp2", "-W4", "-Werror", "-o", str(out)]
+                cmd = [psp2cgc, "-profile", "sce_fp_psp2", "-O3", "-W4", "-Werror", "-o", str(out)]
                 cmd += [f"-D{d}" for d in defs]
                 cmd.append(str(CG_DIR / fname))
                 r = subprocess.run(cmd, capture_output=True, text=True)

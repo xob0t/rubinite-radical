@@ -65,12 +65,14 @@ namespace RubCompat
         static int s_MirrorLogCulledTicks;
         static int s_MirrorLogCaptures;
 
-        // Per-frame cached state for SortOrderSetter.HubUpdate.
+        // Per-frame cached state for SortOrderSetter.HubUpdate + static-target follower epoch/stagger.
         static int s_SortFrame = -1;
         static bool s_SortCanRun;
         static Transform s_SortPlayerTransform;
         static bool s_SortHasPlayerPos;
         static Vector2 s_SortPlayerPos;
+        static int s_StaticSortEpoch;
+        static int s_NextSortStagger;
 
         // Per-frame cached player position for Fmod_DistancePanObjects.Update.
         static int s_FmodPlayerPosFrame = -1;
@@ -162,6 +164,7 @@ namespace RubCompat
             s_SortCanRun = false;
             s_SortPlayerTransform = null;
             s_SortHasPlayerPos = false;
+            s_StaticSortEpoch++;
             s_FmodPlayerPosFrame = -1;
             s_MirrorCamFrame = -1;
             s_MirrorHasCam = false;
@@ -176,6 +179,7 @@ namespace RubCompat
             if (s_ActivePoisonWater.Count > 0)
                 s_ActivePoisonWater.Clear();
             ClearIdleGlitchClones();
+            PruneMpaRegistry();
         }
 
         // ------------------------------------------------------------ 1. SetSpriteByAnotherSpriteRenderer
@@ -299,9 +303,12 @@ namespace RubCompat
             public int LastOffset;
             public bool TargetStaticChecked;
             public bool CanSettle;
+            public bool Settled;
             public int SettleOrder;
             public int SettleFrame;
             public int StableFrames;
+            public int SettledEpoch;
+            public int StaggerSlot;
         }
 
         public static void ResetSortOrderCache(object cacheObj)
@@ -310,8 +317,14 @@ namespace RubCompat
             if (c == null) return;
             c.TargetStaticChecked = false;
             c.CanSettle = false;
+            c.Settled = false;
             c.SettleFrame = -1;
             c.StableFrames = 0;
+        }
+
+        public static void NotifySortOrderSetterEnabled(SortOrderSetter self)
+        {
+            s_StaticSortEpoch++;
         }
 
         static bool IsStaticSortTarget(SetSortOrderByAnotherSpriteRenderer self, SpriteRenderer target)
@@ -340,7 +353,16 @@ namespace RubCompat
             {
                 c = new SetSortOrderCache();
                 c.SettleFrame = -1;
+                c.StaggerSlot = s_NextSortStagger++;
                 cacheObj = c;
+            }
+            else if (c.Settled && ReferenceEquals(target, c.LastTarget) && self.offset == c.LastOffset)
+            {
+                if (!VitaMirrorRules.ShouldPollStaticSortThisFrame(
+                        true, FrameClock.Count, c.StaggerSlot, s_StaticSortEpoch, c.SettledEpoch))
+                {
+                    return;
+                }
             }
 
             if (!c.CheckedSr)
@@ -367,6 +389,7 @@ namespace RubCompat
                 c.LastOffset = self.offset;
                 c.TargetStaticChecked = false;
                 c.CanSettle = false;
+                c.Settled = false;
                 c.SettleFrame = -1;
                 c.StableFrames = 0;
             }
@@ -408,18 +431,17 @@ namespace RubCompat
                 }
                 if (c.CanSettle)
                 {
-                    bool unregister;
-                    c.CanSettle = VitaMirrorRules.EvaluateStaticSortSettlement(
+                    c.CanSettle = VitaMirrorRules.UpdateStaticSortState(
                         true,
                         wrote,
                         order,
                         FrameClock.Count,
+                        s_StaticSortEpoch,
+                        ref c.Settled,
                         ref c.SettleOrder,
                         ref c.SettleFrame,
                         ref c.StableFrames,
-                        out unregister);
-                    if (unregister)
-                        FrameCallbackHub.Unregister((FrameCallbackHub.IHubLateUpdate)self);
+                        ref c.SettledEpoch);
                 }
             }
         }
@@ -809,21 +831,12 @@ namespace RubCompat
         sealed class MirrorCache
         {
             public Transform PivotTransform;
+            public BoxCollider2D LastRange;
             public Transform RangeTransform;
             public Transform AnimTransform;
             public GameObject AnimGo;
             public Transform ReflTransform;
             public GameObject ReflGo;
-            public bool HasRangeCache;
-            public Vector3 CachedPivotPos;
-            public bool HasRange;
-            public bool CanFastRange;
-            public float RangeCenterX;
-            public float RangeCenterY;
-            public float RangeHalfW;
-            public float RangeHalfH;
-            public float CenterOffX;
-            public float CenterOffY;
         }
 
         static void RefreshMirrorFrame()
@@ -894,37 +907,17 @@ namespace RubCompat
             s_MirrorPlayerScaleX = panim.transform.localScale.x;
         }
 
+        static bool IsDescendantOf(Transform child, Transform ancestor)
+        {
+            for (Transform t = child; t != null; t = t.parent)
+                if (ReferenceEquals(t, ancestor)) return true;
+            return false;
+        }
+
         static void ParkMirrorAnim(MirrorCache c)
         {
             if (c.AnimGo != null && c.AnimGo.activeSelf)
                 c.AnimGo.SetActive(false);
-        }
-
-        static void RefreshMirrorRangeCache(Mirror self, MirrorCache c, Vector3 pivotPos)
-        {
-            c.CachedPivotPos = pivotPos;
-            c.HasRange = self.range != null && c.RangeTransform != null;
-            if (c.HasRange)
-            {
-                Vector2 rc = (Vector2)c.RangeTransform.position + self.range.offset;
-                Vector2 rs = self.range.size;
-                c.RangeCenterX = rc.x;
-                c.RangeCenterY = rc.y;
-                c.RangeHalfW = rs.x * 0.5f;
-                c.RangeHalfH = rs.y * 0.5f;
-            }
-            if (self.playerReflection_center != null && c.ReflTransform != null)
-            {
-                Vector3 cOff = self.playerReflection_center.position - c.ReflTransform.position;
-                c.CenterOffX = cOff.x;
-                c.CenterOffY = cOff.y;
-                c.CanFastRange = c.HasRange && Mathf.Abs(cOff.x) < 1e-4f;
-            }
-            else
-            {
-                c.CanFastRange = false;
-            }
-            c.HasRangeCache = true;
         }
 
         public static void HandleMirrorLateUpdate(
@@ -942,6 +935,7 @@ namespace RubCompat
             {
                 c = new MirrorCache();
                 c.PivotTransform = self.pivot != null ? self.pivot : self.transform;
+                c.LastRange = self.range;
                 c.RangeTransform = self.range != null ? self.range.transform : null;
                 if (self.playerReflectionAnimator != null)
                 {
@@ -999,31 +993,42 @@ namespace RubCompat
 
             if (!s_MirrorHasPlayer) return;
 
-            if (!c.HasRangeCache || pivotPos != c.CachedPivotPos)
-                RefreshMirrorRangeCache(self, c, pivotPos);
+            // Always read live range transform/offset/size (matching original IL, no lossyScale) so independent
+            // movement or collider resizing of range relative to pivot is never stale.
+            BoxCollider2D range = self.range;
+            if (!ReferenceEquals(range, c.LastRange))
+            {
+                c.LastRange = range;
+                c.RangeTransform = range != null ? range.transform : null;
+            }
 
             float reflX = s_MirrorPlayerPos.x;
             float reflY = pivotPos.y + pivotPos.y - s_MirrorPlayerPos.y;
-            bool inRange;
-            if (c.CanFastRange)
+            bool inRange = false;
+            Transform centerT = self.playerReflection_center;
+            if (range != null && c.RangeTransform != null && centerT != null && c.ReflTransform != null)
             {
-                inRange = VitaMirrorRules.ComputeMirrorInRange(
-                    reflX, s_MirrorPlayerPos.y, pivotPos.y,
-                    c.CenterOffX, c.CenterOffY,
-                    c.RangeCenterX, c.RangeCenterY,
-                    c.RangeHalfW, c.RangeHalfH);
-            }
-            else if (c.HasRange && self.playerReflection_center != null && c.ReflTransform != null)
-            {
-                Vector3 p = new Vector3(reflX, reflY, 0f);
-                if (c.ReflTransform.position != p) c.ReflTransform.position = p;
-                Vector3 cp = self.playerReflection_center.position;
-                inRange = Mathf.Abs(cp.x - c.RangeCenterX) < c.RangeHalfW &&
-                          Mathf.Abs(cp.y - c.RangeCenterY) < c.RangeHalfH;
-            }
-            else
-            {
-                inRange = false;
+                Vector2 rangeCenter = (Vector2)c.RangeTransform.position + range.offset;
+                Vector2 rangeSize = range.size;
+                float halfW = rangeSize.x * 0.5f;
+                float halfH = rangeSize.y * 0.5f;
+                if (IsDescendantOf(centerT, c.ReflTransform))
+                {
+                    Vector3 cOff = centerT.position - c.ReflTransform.position;
+                    inRange = VitaMirrorRules.ComputeMirrorInRange(
+                        reflX, s_MirrorPlayerPos.y, pivotPos.y,
+                        cOff.x, cOff.y,
+                        rangeCenter.x, rangeCenter.y,
+                        halfW, halfH);
+                }
+                else
+                {
+                    Vector3 p = new Vector3(reflX, reflY, 0f);
+                    if (c.ReflTransform.position != p) c.ReflTransform.position = p;
+                    Vector3 cp = centerT.position;
+                    inRange = Mathf.Abs(cp.x - rangeCenter.x) < halfW &&
+                              Mathf.Abs(cp.y - rangeCenter.y) < halfH;
+                }
             }
 
             if (!inRange)
@@ -1179,6 +1184,7 @@ namespace RubCompat
             public bool HasApplied;
             public bool LastIsGraphic;
             public Renderer LastRenderer;
+            public int RegisteredRendererId;
             public Material LastGraphicMat;
             public Material BaseSharedMat;
             public Material ActiveIdleClone;
@@ -1199,7 +1205,15 @@ namespace RubCompat
         }
 
         static readonly Dictionary<int, Material> s_IdleGlitchClones = new Dictionary<int, Material>();
+        static readonly HashSet<int> s_IdleGlitchCloneIds = new HashSet<int>();
         static readonly List<MatPropAnimCache> s_IdleCloneUsers = new List<MatPropAnimCache>();
+        static readonly Dictionary<int, List<MatPropAnimCache>> s_MpasByRendererId =
+            new Dictionary<int, List<MatPropAnimCache>>();
+
+        static bool IsIdleGlitchClone(Material mat)
+        {
+            return mat != null && s_IdleGlitchCloneIds.Contains(mat.GetInstanceID());
+        }
 
         static Material GetOrCreateIdleGlitchClone(Material baseMat)
         {
@@ -1213,8 +1227,156 @@ namespace RubCompat
                 if (clone.HasProperty(k_GlitchAmountId)) clone.SetFloat(k_GlitchAmountId, 0f);
                 if (clone.HasProperty(k_GlitchSizeId)) clone.SetFloat(k_GlitchSizeId, 0f);
                 s_IdleGlitchClones[id] = clone;
+                s_IdleGlitchCloneIds.Add(clone.GetInstanceID());
             }
             return clone;
+        }
+
+        static void RemoveFromIdleUserList(MatPropAnimCache c)
+        {
+            if (!c.InIdleUserList) return;
+            int idx = s_IdleCloneUsers.IndexOf(c);
+            if (idx >= 0)
+            {
+                int last = s_IdleCloneUsers.Count - 1;
+                if (idx != last) s_IdleCloneUsers[idx] = s_IdleCloneUsers[last];
+                s_IdleCloneUsers.RemoveAt(last);
+            }
+            c.InIdleUserList = false;
+        }
+
+        static void RestoreIdleCloneOnCache(MatPropAnimCache c)
+        {
+            if (c.ActiveIdleClone != null && c.LastRenderer != null &&
+                ReferenceEquals(c.LastRenderer.sharedMaterial, c.ActiveIdleClone))
+            {
+                c.LastRenderer.sharedMaterial = c.BaseSharedMat;
+            }
+            c.ActiveIdleClone = null;
+            RemoveFromIdleUserList(c);
+        }
+
+        static void UnregisterMpaRenderer(MatPropAnimCache c)
+        {
+            int rid = c.RegisteredRendererId;
+            if (rid == 0) return;
+            List<MatPropAnimCache> list;
+            if (s_MpasByRendererId.TryGetValue(rid, out list))
+            {
+                list.Remove(c);
+                if (list.Count == 0) s_MpasByRendererId.Remove(rid);
+            }
+            c.RegisteredRendererId = 0;
+        }
+
+        static int RegisterMpaRenderer(MatPropAnimCache c, Renderer r)
+        {
+            int rid = r.GetInstanceID();
+            if (c.RegisteredRendererId != rid)
+            {
+                UnregisterMpaRenderer(c);
+                List<MatPropAnimCache> list;
+                if (!s_MpasByRendererId.TryGetValue(rid, out list))
+                {
+                    list = new List<MatPropAnimCache>(1);
+                    s_MpasByRendererId[rid] = list;
+                }
+                list.Add(c);
+                c.RegisteredRendererId = rid;
+                return list.Count;
+            }
+            List<MatPropAnimCache> cur;
+            return s_MpasByRendererId.TryGetValue(rid, out cur) ? cur.Count : 1;
+        }
+
+        static void DemoteRendererMpasToNonExclusive(int rid)
+        {
+            List<MatPropAnimCache> list;
+            if (!s_MpasByRendererId.TryGetValue(rid, out list)) return;
+            for (int i = 0; i < list.Count; i++)
+            {
+                MatPropAnimCache other = list[i];
+                if (other == null) continue;
+                RestoreIdleCloneOnCache(other);
+                other.CheckedOwnership = true;
+                other.BlockOwned = false;
+                other.HasApplied = false;
+                other.BlockCleared = false;
+            }
+        }
+
+        static void PruneMpaRegistry()
+        {
+            if (s_MpasByRendererId.Count == 0) return;
+            List<int> emptyKeys = null;
+            foreach (KeyValuePair<int, List<MatPropAnimCache>> kv in s_MpasByRendererId)
+            {
+                List<MatPropAnimCache> list = kv.Value;
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    MatPropAnimCache c = list[i];
+                    if (c == null || c.LastRenderer == null)
+                    {
+                        if (c != null)
+                        {
+                            c.RegisteredRendererId = 0;
+                            c.ActiveIdleClone = null;
+                            c.InIdleUserList = false;
+                            c.LastRenderer = null;
+                            c.BaseSharedMat = null;
+                        }
+                        list.RemoveAt(i);
+                    }
+                }
+                if (list.Count == 0)
+                {
+                    if (emptyKeys == null) emptyKeys = new List<int>();
+                    emptyKeys.Add(kv.Key);
+                }
+            }
+            if (emptyKeys != null)
+            {
+                for (int i = 0; i < emptyKeys.Count; i++)
+                    s_MpasByRendererId.Remove(emptyKeys[i]);
+            }
+        }
+
+        // Lets VitaLowDistort inspect and clone from the renderer's true base material (with GLITCH_ON intact)
+        // even if MaterialPropertyAnimator has temporarily swapped in a GLITCH_ON-disabled idle clone.
+        internal static Material ResolveBaseMaterialForRenderer(Renderer r, Material currentShared)
+        {
+            if (r == null || currentShared == null || !IsIdleGlitchClone(currentShared))
+                return currentShared;
+            List<MatPropAnimCache> list;
+            if (s_MpasByRendererId.TryGetValue(r.GetInstanceID(), out list))
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    MatPropAnimCache c = list[i];
+                    if (c != null && ReferenceEquals(c.ActiveIdleClone, currentShared) && c.BaseSharedMat != null)
+                        return c.BaseSharedMat;
+                }
+            }
+            return currentShared;
+        }
+
+        // Keeps MaterialPropertyAnimator's base material synchronized when VitaLowDistort replaces a renderer's
+        // sharedMaterial with a DISTORT_ON-stripped clone (preserving GLITCH_ON on the new base material).
+        internal static void NotifyRendererBaseMaterialReplaced(Renderer r, Material newBaseMat)
+        {
+            if (r == null || newBaseMat == null || IsIdleGlitchClone(newBaseMat)) return;
+            List<MatPropAnimCache> list;
+            if (!s_MpasByRendererId.TryGetValue(r.GetInstanceID(), out list)) return;
+            for (int i = 0; i < list.Count; i++)
+            {
+                MatPropAnimCache c = list[i];
+                if (c == null) continue;
+                RemoveFromIdleUserList(c);
+                c.ActiveIdleClone = null;
+                c.BaseSharedMat = newBaseMat;
+                c.HasApplied = false;
+                c.BlockCleared = false;
+            }
         }
 
         static void ClearIdleGlitchClones()
@@ -1237,6 +1399,7 @@ namespace RubCompat
             foreach (KeyValuePair<int, Material> kv in s_IdleGlitchClones)
                 if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);
             s_IdleGlitchClones.Clear();
+            s_IdleGlitchCloneIds.Clear();
         }
 
         public static void RevertMaterialPropertyAnimatorClones()
@@ -1248,15 +1411,15 @@ namespace RubCompat
         {
             var c = cacheObj as MatPropAnimCache;
             if (c == null) return;
-            if (c.ActiveIdleClone != null && c.LastRenderer != null &&
-                ReferenceEquals(c.LastRenderer.sharedMaterial, c.ActiveIdleClone))
-            {
-                c.LastRenderer.sharedMaterial = c.BaseSharedMat;
-            }
-            c.ActiveIdleClone = null;
+            RestoreIdleCloneOnCache(c);
+            UnregisterMpaRenderer(c);
             c.HasApplied = false;
             c.BlockCleared = false;
             c.CheckedOwnership = false;
+            c.BlockOwned = false;
+            c.LastRenderer = null;
+            c.BaseSharedMat = null;
+            c.LastGraphicMat = null;
         }
 
         static int ResolvePropId(string[] names, int[] ids, int idx, string name)
@@ -1330,7 +1493,10 @@ namespace RubCompat
             }
         }
 
-        public static void HandleMaterialPropertyAnimatorApply(
+        // Returns true if the fast path handled ApplyProperties; returns false when the target Renderer is not
+        // proven exclusively owned (multiple MPAs, external MPB, SpriteFlasher, FireFXController) so the caller
+        // falls through to the original unmodified MaterialPropertyAnimator.ApplyProperties() body.
+        public static bool HandleMaterialPropertyAnimatorApply(
             MaterialPropertyAnimator self,
             ref MaterialPropertyBlock propertyBlock,
             bool isGraphic,
@@ -1339,11 +1505,11 @@ namespace RubCompat
         {
             if (!isGraphic)
             {
-                if (self.targetRenderer == null) return;
+                if (self.targetRenderer == null) return true;
             }
             else
             {
-                if (self.targetGraphic == null) return;
+                if (self.targetGraphic == null) return true;
             }
 
             var c = cacheObj as MatPropAnimCache;
@@ -1371,12 +1537,50 @@ namespace RubCompat
             if (!isGraphic)
             {
                 Renderer r = self.targetRenderer;
+                if (!ReferenceEquals(r, c.LastRenderer))
+                {
+                    RestoreIdleCloneOnCache(c);
+                    UnregisterMpaRenderer(c);
+                    c.LastRenderer = r;
+                    c.BaseSharedMat = null;
+                    c.CheckedOwnership = false;
+                    c.BlockOwned = false;
+                    c.HasApplied = false;
+                    c.BlockCleared = false;
+                }
+
+                int activeCount = RegisterMpaRenderer(c, r);
+                if (activeCount > 1)
+                {
+                    DemoteRendererMpasToNonExclusive(c.RegisteredRendererId);
+                    return false;
+                }
+
+                if (!c.CheckedOwnership)
+                {
+                    c.CheckedOwnership = true;
+                    int compCount = r.GetComponents<MaterialPropertyAnimator>().Length;
+                    c.BlockOwned = VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(
+                        activeCount,
+                        compCount,
+                        r.HasPropertyBlock(),
+                        r.GetComponent<SpriteFlasher>() != null,
+                        r.GetComponent<FireFXController>() != null);
+                }
+
+                if (!c.BlockOwned)
+                {
+                    RestoreIdleCloneOnCache(c);
+                    c.HasApplied = false;
+                    c.BlockCleared = false;
+                    return false;
+                }
+
                 Material curShared = r.sharedMaterial;
                 Material expectedShared = c.ActiveIdleClone != null ? c.ActiveIdleClone : c.BaseSharedMat;
 
                 if (c.HasApplied &&
                     !c.LastIsGraphic &&
-                    ReferenceEquals(r, c.LastRenderer) &&
                     ReferenceEquals(curShared, expectedShared) &&
                     c.LastMask == mask &&
                     SameFloatSlot(self.float1Enabled, self.float1Name, self.float1Value, c, 0) &&
@@ -1393,30 +1597,23 @@ namespace RubCompat
                     SameVecSlot(self.vector2Enabled, self.vector2Name, self.vector2Value, c, 1) &&
                     SameVecSlot(self.vector3Enabled, self.vector3Name, self.vector3Value, c, 2))
                 {
-                    return;
+                    return true;
                 }
 
-                if (!ReferenceEquals(r, c.LastRenderer))
+                if (c.ActiveIdleClone == null || !ReferenceEquals(curShared, c.ActiveIdleClone))
                 {
-                    c.LastRenderer = r;
-                    c.BaseSharedMat = curShared;
-                    c.ActiveIdleClone = null;
-                    c.CheckedOwnership = false;
-                    c.BlockCleared = false;
-                }
-                else if (c.ActiveIdleClone == null || !ReferenceEquals(curShared, c.ActiveIdleClone))
-                {
-                    // External material change (e.g. VitaLowCuts): adopt it as the new base material.
-                    c.BaseSharedMat = curShared;
-                    c.ActiveIdleClone = null;
-                }
-
-                if (!c.CheckedOwnership)
-                {
-                    c.CheckedOwnership = true;
-                    c.BlockOwned = !r.HasPropertyBlock() &&
-                                   r.GetComponent<SpriteFlasher>() == null &&
-                                   r.GetComponent<FireFXController>() == null;
+                    // Never adopt a GLITCH_ON-disabled idle clone as the base material.
+                    if (!IsIdleGlitchClone(curShared))
+                    {
+                        c.BaseSharedMat = curShared;
+                        c.ActiveIdleClone = null;
+                        RemoveFromIdleUserList(c);
+                    }
+                    else if (c.BaseSharedMat == null)
+                    {
+                        // Unknown idle clone with no recorded base: fall back to unmodified MPA update.
+                        return false;
+                    }
                 }
 
                 int f1 = self.float1Enabled ? ResolvePropId(c.FloatNames, c.FloatIds, 0, self.float1Name) : 0;
@@ -1436,7 +1633,7 @@ namespace RubCompat
                 Material baseMat = c.BaseSharedMat;
                 bool useClearedBlock = false;
                 bool useIdleGlitchClone = false;
-                if (c.BlockOwned && baseMat != null)
+                if (baseMat != null)
                 {
                     bool allMatchBase = true;
                     bool nonGlitchAllMatch = true;
@@ -1484,6 +1681,7 @@ namespace RubCompat
                     {
                         r.sharedMaterial = baseMat;
                         c.ActiveIdleClone = null;
+                        RemoveFromIdleUserList(c);
                     }
                     if (!c.BlockCleared)
                     {
@@ -1497,13 +1695,11 @@ namespace RubCompat
                     {
                         r.sharedMaterial = baseMat;
                         c.ActiveIdleClone = null;
+                        RemoveFromIdleUserList(c);
                     }
                     if (propertyBlock == null)
                         propertyBlock = new MaterialPropertyBlock();
-                    if (c.BlockOwned)
-                        propertyBlock.Clear();
-                    else
-                        r.GetPropertyBlock(propertyBlock);
+                    propertyBlock.Clear();
 
                     if (f1 != 0) propertyBlock.SetFloat(f1, self.float1Value);
                     if (f2 != 0) propertyBlock.SetFloat(f2, self.float2Value);
@@ -1525,8 +1721,14 @@ namespace RubCompat
             }
             else
             {
+                if (c.RegisteredRendererId != 0)
+                {
+                    RestoreIdleCloneOnCache(c);
+                    UnregisterMpaRenderer(c);
+                }
+
                 Material mat = Application.isPlaying ? graphicMaterialInstance : self.targetGraphic.material;
-                if (mat == null) return;
+                if (mat == null) return true;
 
                 if (c.HasApplied &&
                     c.LastIsGraphic &&
@@ -1546,7 +1748,7 @@ namespace RubCompat
                     SameVecSlot(self.vector2Enabled, self.vector2Name, self.vector2Value, c, 1) &&
                     SameVecSlot(self.vector3Enabled, self.vector3Name, self.vector3Value, c, 2))
                 {
-                    return;
+                    return true;
                 }
 
                 c.LastGraphicMat = mat;
@@ -1595,6 +1797,7 @@ namespace RubCompat
             c.VecVals[0] = self.vector1Value;
             c.VecVals[1] = self.vector2Value;
             c.VecVals[2] = self.vector3Value;
+            return true;
         }
     }
 }
