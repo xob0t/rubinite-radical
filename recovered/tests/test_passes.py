@@ -138,7 +138,7 @@ static class PassTestDriver
                 checkGuarded(be.Methods.Single(m => m.Name == "Broken" && m.Parameters.Count == 1), "s_BrokenOn", "OnBrokenCommitted");
             }
             int vhSites = RunPass("VitaHotScriptCuts(Assembly-CSharp)", mod, VitaHotScriptCuts.Run);
-            if (vhSites != 30) throw new Exception("Expected 30 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
+            if (vhSites != 35) throw new Exception("Expected 35 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
             // Verify PC zero-overhead guard on every Mirror patch (ldsfld s_Mirror + brfalse before args),
             // and verify Mirror.LateUpdate sets initCameraRender = true BEFORE calling RenderCameraToSprite
             // so a capture exception cannot trigger an infinite per-frame retry loop.
@@ -168,6 +168,35 @@ static class PassTestDriver
                 }
                 if (setInitIdx < 0 || callRenderIdx < 0 || setInitIdx >= callRenderIdx)
                     throw new Exception("Mirror.LateUpdate must set initCameraRender = true before calling RenderCameraToSprite");
+
+                TypeDefinition mpa = mod.GetType("MaterialPropertyAnimator");
+                foreach (string mname in new[] { "ApplyProperties", "OnEnable", "OnDisable", "OnDestroy" })
+                {
+                    MethodDefinition mm = mpa.Methods.Single(m => m.Name == mname && !m.HasParameters);
+                    var ins = mm.Body.Instructions;
+                    var fr = ins[0].Operand as FieldReference;
+                    if (ins[0].OpCode != OpCodes.Ldsfld || fr == null || fr.Name != "s_MaterialPropAnim" ||
+                        ins[1].OpCode != OpCodes.Brfalse)
+                        throw new Exception("MaterialPropertyAnimator." + mname + " must start with ldsfld s_MaterialPropAnim + brfalse fast-path guard");
+                }
+                MethodDefinition mpaApply = mpa.Methods.Single(m => m.Name == "ApplyProperties" && !m.HasParameters);
+                int callApplyIdx = -1;
+                for (int ii = 0; ii < mpaApply.Body.Instructions.Count; ii++)
+                {
+                    var mr = mpaApply.Body.Instructions[ii].Operand as MethodReference;
+                    if (mr != null && mr.Name == "HandleMaterialPropertyAnimatorApply") { callApplyIdx = ii; break; }
+                }
+                if (callApplyIdx < 0 || mpaApply.Body.Instructions[callApplyIdx + 1].OpCode != OpCodes.Brfalse ||
+                    mpaApply.Body.Instructions[callApplyIdx + 2].OpCode != OpCodes.Ret)
+                    throw new Exception("MaterialPropertyAnimator.ApplyProperties must fall through to original body when HandleMaterialPropertyAnimatorApply returns false");
+
+                TypeDefinition sos = mod.GetType("SortOrderSetter");
+                MethodDefinition sosEn = sos.Methods.Single(m => m.Name == "OnEnable" && !m.HasParameters);
+                var sosIns = sosEn.Body.Instructions;
+                var sosFr = sosIns[0].Operand as FieldReference;
+                if (sosIns[0].OpCode != OpCodes.Ldsfld || sosFr == null || sosFr.Name != "s_SortOrder" ||
+                    sosIns[1].OpCode != OpCodes.Brfalse)
+                    throw new Exception("SortOrderSetter.OnEnable must start with ldsfld s_SortOrder + brfalse fast-path guard");
             }
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
             if (vbSites != 31) throw new Exception("Expected 31 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);

@@ -58,6 +58,7 @@ static class VitaHotScriptCuts
             sites += PatchFmodDistancePan(module, compat, log, errors);
             sites += PatchPlagueRoot(module, compat, log, errors);
             sites += PatchMirror(module, compat, log, errors);
+            sites += PatchMaterialPropertyAnimator(module, compat, log, errors);
         }
         if (isInControl)
         {
@@ -281,40 +282,59 @@ static class VitaHotScriptCuts
         TypeDefinition t = module.GetType("SortOrderSetter");
         if (t == null) { errors.Add("VitaHotScriptCuts: SortOrderSetter not found"); return 0; }
         MethodDefinition hub = t.Methods.FirstOrDefault(m => m.Name == "HubUpdate" && !m.HasParameters && m.HasBody);
+        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
         FieldDefinition fSr = t.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
         FieldDefinition fLast = t.Fields.FirstOrDefault(f => f.Name == "lastSortingOrder");
         FieldDefinition fCmp = t.Fields.FirstOrDefault(f => f.Name == "pivotComparison");
         FieldDefinition fPos = t.Fields.FirstOrDefault(f => f.Name == "playerPosForSort");
-        if (hub == null || fSr == null || fLast == null || fCmp == null || fPos == null)
+        if (hub == null || onEnable == null || fSr == null || fLast == null || fCmp == null || fPos == null)
         {
             errors.Add("VitaHotScriptCuts: SortOrderSetter missing expected members");
             return 0;
         }
-        if (HasCallTo(hub, "HandleSortOrderSetterHubUpdate")) return 0;
 
         FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubSortSetterCache", module.TypeSystem.Object);
         FieldReference flag = MakeCompatBool(module, compat, "s_SortOrder");
-        MethodReference fn = MakeCompat(compat, "HandleSortOrderSetterHubUpdate", module.TypeSystem.Void,
-            t,
-            new ByReferenceType(fSr.FieldType),
-            new ByReferenceType(module.TypeSystem.Int32),
-            new ByReferenceType(fCmp.FieldType),
-            new ByReferenceType(fPos.FieldType),
-            new ByReferenceType(module.TypeSystem.Object));
-        Instruction first = hub.Body.Instructions[0];
-        Prepend(hub,
-            Instruction.Create(OpCodes.Ldsfld, flag),
-            Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Ldarg_0),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fSr),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLast),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fCmp),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPos),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
-            Instruction.Create(OpCodes.Call, fn),
-            Instruction.Create(OpCodes.Ret));
-        log.Add("VITAHOTSCRIPT: SortOrderSetter.HubUpdate -> HandleSortOrderSetterHubUpdate");
-        return 1;
+        int sites = 0;
+
+        if (!HasCallTo(hub, "HandleSortOrderSetterHubUpdate"))
+        {
+            MethodReference fn = MakeCompat(compat, "HandleSortOrderSetterHubUpdate", module.TypeSystem.Void,
+                t,
+                new ByReferenceType(fSr.FieldType),
+                new ByReferenceType(module.TypeSystem.Int32),
+                new ByReferenceType(fCmp.FieldType),
+                new ByReferenceType(fPos.FieldType),
+                new ByReferenceType(module.TypeSystem.Object));
+            Instruction first = hub.Body.Instructions[0];
+            Prepend(hub,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fSr),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLast),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fCmp),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPos),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, fn),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        if (!HasCallTo(onEnable, "NotifySortOrderSetterEnabled"))
+        {
+            MethodReference notify = MakeCompat(compat, "NotifySortOrderSetterEnabled", module.TypeSystem.Void, t);
+            Instruction first = onEnable.Body.Instructions[0];
+            Prepend(onEnable,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Call, notify));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITAHOTSCRIPT: SortOrderSetter cuts (" + sites + ")");
+        return sites;
     }
 
     static int PatchLightFlash(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
@@ -1044,12 +1064,15 @@ static class VitaHotScriptCuts
             sites++;
         }
 
-        // 8b. Mirror.LateUpdate: cull off-camera mirrors and throttle warm-margin captures per frame.
-        if (!HasCallTo(lateUpd, "ShouldSkipMirrorLateUpdate"))
+        // 8b. Mirror.LateUpdate: off-camera/out-of-range fast path + cached player/range + hashed MoveSpeed.
+        if (!HasCallTo(lateUpd, "HandleMirrorLateUpdate"))
         {
-            MethodReference skipFn = MakeCompat(compat, "ShouldSkipMirrorLateUpdate", module.TypeSystem.Boolean,
+            MethodReference lateFn = MakeCompat(compat, "HandleMirrorLateUpdate", module.TypeSystem.Void,
                 t,
                 new ByReferenceType(module.TypeSystem.Boolean),
+                new ByReferenceType(fReflTex.FieldType),
+                new ByReferenceType(fReflSprite.FieldType),
+                fOrigBg.FieldType,
                 new ByReferenceType(module.TypeSystem.Object));
             Instruction first = lateUpd.Body.Instructions[0];
             Prepend(lateUpd,
@@ -1057,9 +1080,11 @@ static class VitaHotScriptCuts
                 Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fInitCam),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflTex),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflSprite),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fOrigBg),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
-                Instruction.Create(OpCodes.Call, skipFn),
-                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Call, lateFn),
                 Instruction.Create(OpCodes.Ret));
             sites++;
         }
@@ -1100,6 +1125,95 @@ static class VitaHotScriptCuts
         }
 
         if (sites > 0) log.Add("VITAHOTSCRIPT: Mirror cuts (" + sites + ")");
+        return sites;
+    }
+
+    // ------------------------------------------------------------ 9. MaterialPropertyAnimator (write-on-change + idle MPB clear/batching)
+
+    static int PatchMaterialPropertyAnimator(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        TypeDefinition t = module.GetType("MaterialPropertyAnimator");
+        if (t == null) { errors.Add("VitaHotScriptCuts: MaterialPropertyAnimator not found"); return 0; }
+
+        MethodDefinition apply = t.Methods.FirstOrDefault(m => m.Name == "ApplyProperties" && !m.HasParameters && m.HasBody);
+        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
+        MethodDefinition onDisable = t.Methods.FirstOrDefault(m => m.Name == "OnDisable" && !m.HasParameters && m.HasBody);
+        MethodDefinition onDestroy = t.Methods.FirstOrDefault(m => m.Name == "OnDestroy" && !m.HasParameters && m.HasBody);
+        FieldDefinition fBlock = t.Fields.FirstOrDefault(f => f.Name == "propertyBlock");
+        FieldDefinition fIsGraphic = t.Fields.FirstOrDefault(f => f.Name == "isGraphic");
+        FieldDefinition fGraphicMat = t.Fields.FirstOrDefault(f => f.Name == "graphicMaterialInstance");
+
+        if (apply == null || onEnable == null || onDisable == null || onDestroy == null ||
+            fBlock == null || fIsGraphic == null || fGraphicMat == null)
+        {
+            errors.Add("VitaHotScriptCuts: MaterialPropertyAnimator missing expected members");
+            return 0;
+        }
+
+        FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubMatPropCache", module.TypeSystem.Object);
+        FieldReference flag = MakeCompatBool(module, compat, "s_MaterialPropAnim");
+        int sites = 0;
+
+        if (!HasCallTo(apply, "HandleMaterialPropertyAnimatorApply"))
+        {
+            MethodReference fn = MakeCompat(compat, "HandleMaterialPropertyAnimatorApply", module.TypeSystem.Boolean,
+                t,
+                new ByReferenceType(fBlock.FieldType),
+                module.TypeSystem.Boolean,
+                fGraphicMat.FieldType,
+                new ByReferenceType(module.TypeSystem.Object));
+            Instruction first = apply.Body.Instructions[0];
+            Prepend(apply,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fBlock),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fIsGraphic),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fGraphicMat),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, fn),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        MethodReference resetFn = MakeCompat(compat, "ResetMaterialPropertyAnimatorCache", module.TypeSystem.Void,
+            new ByReferenceType(module.TypeSystem.Object));
+
+        if (!HasCallTo(onEnable, "ResetMaterialPropertyAnimatorCache"))
+        {
+            Instruction first = onEnable.Body.Instructions[0];
+            Prepend(onEnable,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, resetFn));
+            sites++;
+        }
+
+        if (!HasCallTo(onDisable, "ResetMaterialPropertyAnimatorCache"))
+        {
+            Instruction first = onDisable.Body.Instructions[0];
+            Prepend(onDisable,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, resetFn));
+            sites++;
+        }
+
+        if (!HasCallTo(onDestroy, "ResetMaterialPropertyAnimatorCache"))
+        {
+            Instruction first = onDestroy.Body.Instructions[0];
+            Prepend(onDestroy,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, resetFn));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITAHOTSCRIPT: MaterialPropertyAnimator cuts (" + sites + ")");
         return sites;
     }
 }

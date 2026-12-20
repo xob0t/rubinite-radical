@@ -112,6 +112,7 @@ namespace RubCompat
                 s_DistortClones[mid] = clone;
             }
             r.sharedMaterial = clone;
+            VitaHotScriptCuts.NotifyRendererBaseMaterialReplaced(r, clone);
             s_DistortSwapIds.Add(id);
             s_DistortSwaps.Add(new DistortSwap { Renderer = r, Id = id, Original = m, Clone = clone });
             if (s_DumpGlow)
@@ -124,6 +125,7 @@ namespace RubCompat
 
         static void TryStaticDistort(Renderer r, int id, Material m, string shader)
         {
+            m = VitaHotScriptCuts.ResolveBaseMaterialForRenderer(r, m);
             if (m == null || s_DistortViewArea <= 0f) return;
             if (s_DistortSwapIds.Contains(id)) return;
             if (!(r is SpriteRenderer)) return;
@@ -181,7 +183,10 @@ namespace RubCompat
                 for (int i = 0; i < group.Items.Count; i++)
                 {
                     DistortGroupEntry item = group.Items[i];
-                    if (item.Renderer == null || item.Renderer.sharedMaterial != group.Material) continue;
+                    if (item.Renderer == null) continue;
+                    Material currentBase = VitaHotScriptCuts.ResolveBaseMaterialForRenderer(
+                        item.Renderer, item.Renderer.sharedMaterial);
+                    if (currentBase != group.Material) continue;
                     ApplyStaticDistort(item.Renderer, item.Id, group.Material, item.Path ?? "", group.TotalArea, true);
                 }
             }
@@ -205,13 +210,25 @@ namespace RubCompat
             for (int i = 0; i < s_DistortSwaps.Count; i++)
             {
                 DistortSwap s = s_DistortSwaps[i];
-                if (s.Renderer != null && ShouldRestoreMaterialOnRevert(s.Renderer.sharedMaterial == s.Clone))
+                if (s.Renderer == null) continue;
+                Material currentBase = VitaHotScriptCuts.ResolveBaseMaterialForRenderer(
+                    s.Renderer, s.Renderer.sharedMaterial);
+                if (ShouldRestoreMaterialOnRevert(currentBase == s.Clone))
+                {
                     s.Renderer.sharedMaterial = s.Original;
+                    VitaHotScriptCuts.NotifyRendererBaseMaterialReplaced(s.Renderer, s.Original);
+                }
             }
             s_DistortSwaps.Clear();
             s_DistortSwapIds.Clear();
             foreach (KeyValuePair<int, Material> kv in s_DistortClones)
-                if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);
+            {
+                if (kv.Value != null)
+                {
+                    VitaHotScriptCuts.DisposeIdleGlitchCloneForBase(kv.Value.GetInstanceID());
+                    UnityEngine.Object.Destroy(kv.Value);
+                }
+            }
             s_DistortClones.Clear();
         }
 

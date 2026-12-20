@@ -102,5 +102,130 @@ namespace RubCompat
                 return capturesThisFrame < warmBudget;
             return false;
         }
+
+        // Exact reflection-range check matching Mirror.LateUpdate():
+        //   playerReflection.position = (playerPos.x, 2 * pivot.position.y - playerPos.y, 0)
+        //   center = playerReflection.position + centerOffset
+        //   inRange = |center.x - rangeCenter.x| < rangeHalfW && |center.y - rangeCenter.y| < rangeHalfH
+        public static bool ComputeMirrorInRange(
+            float playerX,
+            float playerY,
+            float pivotY,
+            float centerOffX,
+            float centerOffY,
+            float rangeCenterX,
+            float rangeCenterY,
+            float rangeHalfW,
+            float rangeHalfH)
+        {
+            float reflY = pivotY + pivotY - playerY;
+            float cx = playerX + centerOffX;
+            float cy = reflY + centerOffY;
+            return Math.Abs(cx - rangeCenterX) < rangeHalfW &&
+                   Math.Abs(cy - rangeCenterY) < rangeHalfH;
+        }
+
+        // Pure-C# staggered throttle for static-target SetSortOrderByAnotherSpriteRenderer followers:
+        // Only eligible when target has SortOrderSetter.OnlySetOnStart == true and neither target nor self has
+        // any dynamic sorting writer. After 2 distinct frames with zero writes and constant order, the follower
+        // enters a staggered 1/16th health-check poll (never permanently unregistered). Any SortOrderSetter.OnEnable
+        // bumps currentEpoch to wake followers on the same frame, and any observed write or target order change
+        // disables throttling for the rest of the current enable cycle.
+        public const int StaticSortSettleRequiredFrames = 2;
+        public const int StaticSortThrottlePeriod = 16;
+
+        public static bool ShouldPollStaticSortThisFrame(
+            bool settled,
+            int frame,
+            int staggerSlot,
+            int currentEpoch,
+            int settledEpoch)
+        {
+            if (!settled) return true;
+            if (currentEpoch != settledEpoch) return true;
+            return ((frame + staggerSlot) & (StaticSortThrottlePeriod - 1)) == 0;
+        }
+
+        public static bool UpdateStaticSortState(
+            bool eligible,
+            bool wroteThisFrame,
+            int order,
+            int frame,
+            int currentEpoch,
+            ref bool settled,
+            ref int settleOrder,
+            ref int settleFrame,
+            ref int stableFrames,
+            ref int settledEpoch)
+        {
+            if (!eligible)
+            {
+                settled = false;
+                return false;
+            }
+
+            if (settled)
+            {
+                if (wroteThisFrame || order != settleOrder)
+                {
+                    settled = false;
+                    stableFrames = 0;
+                    return false;
+                }
+                settledEpoch = currentEpoch;
+                settleFrame = frame;
+                return true;
+            }
+
+            if (wroteThisFrame)
+            {
+                if (stableFrames > 0)
+                    return false; // External writer changed sortingOrder after initial sync -> stay full-rate.
+                settleOrder = order;
+                settleFrame = frame;
+                stableFrames = 0;
+                return true;
+            }
+
+            if (settleFrame < 0)
+            {
+                settleOrder = order;
+                settleFrame = frame;
+                stableFrames = 0;
+                return true;
+            }
+
+            if (frame == settleFrame)
+                return true;
+
+            if (order != settleOrder)
+                return false; // Target's sortingOrder changed despite OnlySetOnStart -> stay full-rate.
+
+            settleFrame = frame;
+            stableFrames++;
+            if (stableFrames >= StaticSortSettleRequiredFrames)
+            {
+                settled = true;
+                settledEpoch = currentEpoch;
+            }
+            return true;
+        }
+
+        // Exclusive MPB ownership check for MaterialPropertyAnimator optimizations:
+        // Only when a single MaterialPropertyAnimator targets the renderer and no external MPB/flash/fire
+        // writer shares it may we skip redundant MPB writes, clear the block, or swap an idle-glitch clone.
+        public static bool IsMaterialPropertyAnimatorExclusive(
+            int activeMpasOnRenderer,
+            int rendererMpaComponentCount,
+            bool hadExternalPropertyBlock,
+            bool hasSpriteFlasher,
+            bool hasFireFx)
+        {
+            return activeMpasOnRenderer <= 1 &&
+                   rendererMpaComponentCount <= 1 &&
+                   !hadExternalPropertyBlock &&
+                   !hasSpriteFlasher &&
+                   !hasFireFx;
+        }
     }
 }

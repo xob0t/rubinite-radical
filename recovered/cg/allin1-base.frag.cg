@@ -362,56 +362,73 @@ half3 apply_cc(half3 rgb, half3 satRgb, half lum, float4 target, float4 newCol, 
 }
 #endif
 #ifdef GLITCH_ON
-float2 signed_frac(float2 v) {
-    float2 s = float2(v.x >= -v.x ? 1.0 : -1.0, v.y >= -v.y ? 1.0 : -1.0);
-    return s * frac(s * v);
-}
-float signed_frac1(float v) {
-    float s = v >= -v ? 1.0 : -1.0;
-    return s * frac(s * v);
+// Transcendental-free pseudo-random hash approximation (same approach as glitch-*.frag.cg).
+// Not per-cell seed-identical to DXBC's frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123)
+// (whose float32 sin() range reduction at dot ~ 476,000 already varies across GPUs), but matches
+// its uniform [0, 1) distribution and glitch block cadence without 3x SGX543 sin() calls.
+float glitchHash12(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
 }
 #endif
 half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float2 uv = texcoord.xy;
 #ifdef GLITCH_ON
-    float2 gUv = texcoord.xy;
-#ifdef ATLAS_ON
-    gUv = (gUv - float2(_MinXUV, _MinYUV)) / float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV);
-#endif
-    gUv.y -= 0.5;
+    float2 mainUv = uv;
 #ifdef HAS_globalUnscaledTime
     float2 gTime = float2(globalUnscaledTime, globalUnscaledTime);
 #else
     float2 gTime = _Time.xy;
 #endif
-    float2 gT2 = floor(signed_frac(gTime) * 12.0 + 50.0);
-    float2 gCell1 = floor(gUv * float2(24.0, 19.0) * _GlitchSize) * 4.0 * gT2;
-    float2 gCell2 = floor(gUv * float2(38.0, 14.0) * _GlitchSize) * 4.0 * gT2;
-    float gH1 = frac(sin(dot(gCell1, float2(127.1, 311.7))) * 43758.5453123);
-    float gH2 = frac(sin(dot(gCell2, float2(127.1, 311.7))) * 43758.5453123);
-    float gH3 = frac(sin(dot(gT2 * float2(2.0, 1.0), float2(127.1, 311.7))) * 43758.5453123);
-    float gA = signed_frac1(gH1 + _RandomSeed);
-    float gB = signed_frac1(gH2 + _RandomSeed);
-    float gC = signed_frac1(gH3 + _RandomSeed);
-    float glitchX = (gA * gA * gA * _GlitchAmount) * (gB * gB * gB) * 0.02 * gC;
-    float2 mainUv = uv + float2(glitchX, 0.0);
+    float2 gT2 = floor(frac(gTime) * 12.0 + 50.0);
+    float gC = frac(glitchHash12(gT2 * float2(2.0, 1.0)) + _RandomSeed);
+    float gScale = _GlitchAmount * 0.02 * gC;
+    if (abs(_GlitchAmount) > 0.0001) {
+        float2 gUv = texcoord.xy;
+#ifdef ATLAS_ON
+        gUv = (gUv - float2(_MinXUV, _MinYUV)) / float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV);
+#endif
+        gUv.y -= 0.5;
+        float2 gT2x4 = 4.0 * gT2;
+        float2 gCell1 = floor(gUv * (float2(24.0, 19.0) * _GlitchSize)) * gT2x4;
+        float2 gCell2 = floor(gUv * (float2(38.0, 14.0) * _GlitchSize)) * gT2x4;
+        float gA = frac(glitchHash12(gCell1) + _RandomSeed);
+        float gB = frac(glitchHash12(gCell2) + _RandomSeed);
+        float gAB = gA * gB;
+        float glitchX = (gAB * gAB * gAB) * gScale;
+        mainUv = uv + float2(glitchX, 0.0);
+    }
 #else
     float2 mainUv = uv;
 #endif
     half4 raw = (half4)tex2D(_MainTex, mainUv);
     half4 c = raw * color;
-#if defined(GLITCH_ON) && (defined(OUTBASE_ON) || defined(FADE_ON))
-    half baseAlpha = (half)tex2D(_MainTex, uv).a;
+#ifdef OUTBASE_ON
+#ifdef GLITCH_ON
+    half baseAlpha = (abs(_GlitchAmount) > 0.0001) ? (half)tex2D(_MainTex, uv).a : raw.a;
 #else
     half baseAlpha = raw.a;
 #endif
+#endif
 #ifdef CHROMABERR_ON
-    float caOff = _ChromAberrAmount * 0.1;
-    half4 caR = (half4)tex2D(_MainTex, uv + float2(caOff, 0.0)) * color;
-    half4 caB = (half4)tex2D(_MainTex, uv - float2(caOff, 0.0)) * color;
-    c.r = caR.r * caR.a;
-    c.b = caB.b * caB.a;
-    c.a = max(c.a, max(caR.a, caB.a) * (half)_ChromAberrAlpha);
+    if (_ChromAberrAmount != 0.0) {
+        float caOff = _ChromAberrAmount * 0.1;
+        half4 caR = (half4)tex2D(_MainTex, uv + float2(caOff, 0.0)) * color;
+        half4 caB = (half4)tex2D(_MainTex, uv - float2(caOff, 0.0)) * color;
+        c.r = caR.r * caR.a;
+        c.b = caB.b * caB.a;
+        c.a = max(c.a, max(caR.a, caB.a) * (half)_ChromAberrAlpha);
+    } else {
+#ifdef GLITCH_ON
+        half4 ca0 = (abs(_GlitchAmount) > 0.0001) ? ((half4)tex2D(_MainTex, uv) * color) : c;
+#else
+        half4 ca0 = c;
+#endif
+        c.r = ca0.r * ca0.a;
+        c.b = ca0.b * ca0.a;
+        c.a = max(c.a, ca0.a * (half)_ChromAberrAlpha);
+    }
 #endif
 #ifdef CHANGECOLOR_ON
     half3 ccTintDiv = max(lerp(half3(1.0, 1.0, 1.0), color.rgb, (half)_ChangeColorBeforeTint), half3(0.0001, 0.0001, 0.0001));
@@ -556,7 +573,14 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
         float bt0 = saturate((ft - (_FadeAmount - _FadeBurnWidth)) * 10.0);
         half bm = (half)saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
         half4 btex = (half4)tex2D(_FadeBurnTex, buv) * bm;
-        half4 bcol = half4(btex.rgb * (half3)(_FadeBurnColor.rgb * _FadeBurnGlow), btex.a * (half)_FadeBurnColor.a) * baseAlpha;
+#ifdef OUTBASE_ON
+        half fadeBaseAlpha = baseAlpha;
+#elif defined(GLITCH_ON)
+        half fadeBaseAlpha = (abs(_GlitchAmount) > 0.0001) ? (half)tex2D(_MainTex, uv).a : raw.a;
+#else
+        half fadeBaseAlpha = raw.a;
+#endif
+        half4 bcol = half4(btex.rgb * (half3)(_FadeBurnColor.rgb * _FadeBurnGlow), btex.a * (half)_FadeBurnColor.a) * fadeBaseAlpha;
         float ft1 = saturate((ft - (_FadeAmount + 0.01)) / ftr);
         half fa = (half)(ft1 * ft1 * (3.0 - 2.0 * ft1));
         half outA = c.a * fa;
