@@ -4,6 +4,7 @@ using FMOD.Studio;
 using FMODUnity;
 using UnityEngine;
 using UnityEngine.Playables;
+using UnityEngine.SceneManagement;
 using UnityEngine.Timeline;
 
 // Minimal pure-C# stubs of UnityEngine / Unity.Timeline / FMODUnity / RubFmod so we can compile and run
@@ -17,6 +18,25 @@ namespace RubFmod
         public static object Data = new object();
         public static Action OnTick;
     }
+
+    static class FmodNative
+    {
+        public static readonly List<string> PreloadedEvents = new List<string>();
+        public static readonly List<int> PreloadedScenes = new List<int>();
+        public static readonly List<bool> PreloadBudgets = new List<bool>();
+        public static readonly Dictionary<IntPtr, string> HandleToPath = new Dictionary<IntPtr, string>();
+
+        public static void PreloadEventDescription(IntPtr eventdescription, int sceneHandle, bool respectBudget)
+        {
+            string path;
+            if (HandleToPath.TryGetValue(eventdescription, out path))
+            {
+                PreloadedEvents.Add(path);
+                PreloadedScenes.Add(sceneHandle);
+                PreloadBudgets.Add(respectBudget);
+            }
+        }
+    }
 }
 
 namespace UnityEngine
@@ -24,6 +44,11 @@ namespace UnityEngine
     public struct Vector3
     {
         public static readonly Vector3 zero = new Vector3();
+    }
+
+    public static class Mathf
+    {
+        public static float Abs(float f) { return f < 0f ? -f : f; }
     }
 
     public enum FindObjectsInactive { Exclude, Include }
@@ -49,22 +74,85 @@ namespace UnityEngine
         }
     }
 
+    public class Component : Object
+    {
+        public GameObject gameObject;
+
+        public T GetComponent<T>() where T : class
+        {
+            return gameObject != null ? gameObject.GetComponent<T>() : null;
+        }
+    }
+
     public class GameObject : Object
     {
-        public T GetComponent<T>() where T : class { return null; }
+        public Scene scene;
+        public readonly List<object> Components = new List<object>();
+
+        public T GetComponent<T>() where T : class
+        {
+            for (int i = 0; i < Components.Count; i++)
+                if (Components[i] is T) return (T)Components[i];
+            return null;
+        }
+
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class
+        {
+            var found = new List<T>();
+            for (int i = 0; i < Components.Count; i++)
+                if (Components[i] is T) found.Add((T)Components[i]);
+            return found.ToArray();
+        }
     }
 
     public class Rigidbody2D { }
 
+    public static class AudioSettings
+    {
+        public static double dspTime = 1.0;
+    }
+
     public static class Time
     {
         public static int frameCount = 1;
+        public static float deltaTime = 1f / 60f;
+        public static float unscaledDeltaTime = 1f / 60f;
+        public static float timeScale = 1f;
+    }
+}
+
+namespace UnityEngine.LowLevel
+{
+    public struct PlayerLoopSystem
+    {
+        public Type type;
+        public Action updateDelegate;
+        public PlayerLoopSystem[] subSystemList;
+    }
+
+    public static class PlayerLoop
+    {
+        public static PlayerLoopSystem Current;
+        public static PlayerLoopSystem GetCurrentPlayerLoop() { return Current; }
+        public static void SetPlayerLoop(PlayerLoopSystem sys) { Current = sys; }
+    }
+}
+
+namespace UnityEngine.PlayerLoop
+{
+    public struct Update
+    {
+        public struct DirectorUpdate { }
     }
 }
 
 namespace UnityEngine.SceneManagement
 {
-    public struct Scene { }
+    public struct Scene
+    {
+        public int handle;
+    }
+
     public enum LoadSceneMode { Single, Additive }
 
     public static class SceneManager
@@ -72,14 +160,14 @@ namespace UnityEngine.SceneManagement
         public static event Action<Scene, LoadSceneMode> sceneLoaded;
         public static event Action<Scene> sceneUnloaded;
 
-        public static void FireLoaded()
+        public static void FireLoaded(int handle = 1)
         {
-            if (sceneLoaded != null) sceneLoaded(new Scene(), LoadSceneMode.Single);
+            if (sceneLoaded != null) sceneLoaded(new Scene { handle = handle }, LoadSceneMode.Single);
         }
 
-        public static void FireUnloaded()
+        public static void FireUnloaded(int handle = 1)
         {
-            if (sceneUnloaded != null) sceneUnloaded(new Scene());
+            if (sceneUnloaded != null) sceneUnloaded(new Scene { handle = handle });
         }
     }
 }
@@ -87,12 +175,16 @@ namespace UnityEngine.SceneManagement
 namespace UnityEngine.Playables
 {
     public enum PlayState { Paused = 0, Playing = 1 }
+    public enum DirectorUpdateMode { DSPClock = 0, GameTime = 1, UnscaledGameTime = 2, Manual = 3 }
 
-    public class PlayableDirector : UnityEngine.Object
+    public class PlayableDirector : UnityEngine.Component
     {
         public bool isActiveAndEnabled = true;
+        public bool playOnAwake = false;
         public PlayState state = PlayState.Playing;
+        public DirectorUpdateMode timeUpdateMode = DirectorUpdateMode.GameTime;
         public object playableAsset;
+        public double initialTime;
         public double time;
         public bool graphValid = true;
         public int rootCount = 1;
@@ -100,8 +192,17 @@ namespace UnityEngine.Playables
         public double rootSpeed = 1.0;
         public PlayState rootPlayState = PlayState.Playing;
         public readonly Dictionary<object, UnityEngine.Object> Bindings = new Dictionary<object, UnityEngine.Object>();
+        public event Action<PlayableDirector> played;
 
         public PlayableGraph playableGraph { get { return new PlayableGraph { Director = this }; } }
+
+        public void Play()
+        {
+            state = PlayState.Playing;
+            graphValid = true;
+            time = initialTime;
+            if (played != null) played(this);
+        }
 
         public UnityEngine.Object GetGenericBinding(UnityEngine.Object key)
         {
@@ -148,11 +249,18 @@ namespace UnityEngine.Timeline
         public IEnumerable<TimelineClip> GetClips() { return Clips; }
     }
 
+    public class ActivationTrack : TrackAsset { }
+
     public class TimelineAsset : UnityEngine.Object
     {
         public readonly List<TrackAsset> Tracks = new List<TrackAsset>();
         public IEnumerable<TrackAsset> GetOutputTracks() { return Tracks; }
     }
+}
+
+namespace FMOD
+{
+    public enum RESULT { OK = 0, ERR_INVALID_HANDLE = 30 }
 }
 
 namespace FMOD.Studio
@@ -173,7 +281,14 @@ namespace FMOD.Studio
         public int SeekCount;
     }
 
-    public struct EventDescription { }
+    public struct EventDescription
+    {
+        public IntPtr handle;
+        public int LengthMs;
+
+        public bool isValid() { return handle != IntPtr.Zero; }
+        public FMOD.RESULT getLength(out int length) { length = LengthMs; return FMOD.RESULT.OK; }
+    }
 
     public struct EventInstance
     {
@@ -184,6 +299,12 @@ namespace FMOD.Studio
         public void set3DAttributes(object attrs) { }
         public void setParameterByID(int id, float value) { }
         public void setVolume(float v) { if (State != null) State.Volume = v; }
+        public FMOD.RESULT getTimelinePosition(out int pos)
+        {
+            if (State == null) { pos = 0; return FMOD.RESULT.ERR_INVALID_HANDLE; }
+            pos = State.TimelinePosMs;
+            return FMOD.RESULT.OK;
+        }
         public void setTimelinePosition(int ms) { if (State != null) { State.TimelinePosMs = ms; State.SeekCount++; } }
         public void setPaused(bool p) { if (State != null) { State.Paused = p; State.SetPausedCount++; } }
         public void start() { if (State != null) State.Started = true; }
@@ -244,6 +365,11 @@ namespace FMODUnity
         public FMODEventMixerBehaviour template = new FMODEventMixerBehaviour();
     }
 
+    public class StudioEventEmitter : UnityEngine.Component
+    {
+        public EventReference EventReference;
+    }
+
     public static class RuntimeUtils
     {
         public static object To3DAttributes(Vector3 v) { return null; }
@@ -252,8 +378,34 @@ namespace FMODUnity
     public static class RuntimeManager
     {
         public static readonly List<MockInstanceState> Created = new List<MockInstanceState>();
+        public static readonly Dictionary<string, int> EventLengthsMs = new Dictionary<string, int>();
+        static int nextDescHandle = 1;
+        static readonly Dictionary<string, IntPtr> pathToHandle = new Dictionary<string, IntPtr>();
 
-        public static EventDescription GetEventDescription(EventReference r) { return new EventDescription(); }
+        public static void Reset()
+        {
+            Created.Clear();
+            EventLengthsMs.Clear();
+            pathToHandle.Clear();
+            RubFmod.FmodNative.PreloadedEvents.Clear();
+            RubFmod.FmodNative.PreloadedScenes.Clear();
+            RubFmod.FmodNative.PreloadBudgets.Clear();
+            RubFmod.FmodNative.HandleToPath.Clear();
+        }
+
+        public static EventDescription GetEventDescription(EventReference r)
+        {
+            IntPtr h;
+            if (!pathToHandle.TryGetValue(r.Path, out h))
+            {
+                h = new IntPtr(nextDescHandle++);
+                pathToHandle[r.Path] = h;
+                RubFmod.FmodNative.HandleToPath[h] = r.Path;
+            }
+            int len;
+            EventLengthsMs.TryGetValue(r.Path, out len);
+            return new EventDescription { handle = h, LengthMs = len };
+        }
 
         public static EventInstance CreateInstance(EventReference r)
         {
@@ -276,8 +428,21 @@ namespace RubCompat
             if (!cond) throw new Exception("ASSERT FAILED: " + msg);
         }
 
+        static void ResetWorld()
+        {
+            TimelineFmod.ResetForTests();
+            UnityEngine.Object.AllDirectors.Clear();
+            RuntimeManager.Reset();
+            Time.frameCount = 1;
+            Time.deltaTime = 1f / 60f;
+            Time.unscaledDeltaTime = 1f / 60f;
+            Time.timeScale = 1f;
+            AudioSettings.dspTime = 1.0;
+        }
+
         static PlayableDirector MakeDirector(out TimelineClip clip1, out TimelineClip clip2, FMODUnity.STOP_MODE stopMode)
         {
+            ResetWorld();
             var p1 = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/CutsceneA" }, StopType = stopMode };
             var p2 = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/CutsceneB" }, StopType = stopMode };
             clip1 = new TimelineClip { start = 0.0, end = 30.0, asset = p1 };
@@ -287,20 +452,24 @@ namespace RubCompat
             track.Clips.Add(clip2);
             var asset = new TimelineAsset();
             asset.Tracks.Add(track);
-            var dir = new PlayableDirector { playableAsset = asset, state = PlayState.Playing, time = 0.0, rootSpeed = 1.0 };
-            UnityEngine.Object.AllDirectors.Clear();
+            var go = new GameObject { scene = new Scene { handle = 7 } };
+            var dir = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Playing, time = 0.0, rootSpeed = 1.0 };
+            go.Components.Add(dir);
             UnityEngine.Object.AllDirectors.Add(dir);
-            UnityEngine.SceneManagement.SceneManager.FireLoaded();
+            SceneManager.FireLoaded(7);
             RuntimeManager.Created.Clear();
             return dir;
         }
 
-        static void TestRootSpeedZeroPauseAndResume()
+        // Matches real FMODUnity: WaitForDialogueSystem / WaitForInput sets root.SetSpeed(0) while state stays Playing.
+        // Active clips MUST keep playing (e.g. Memory08_int_Glitch_DiaHoldLoop) and clips at the held timestamp
+        // (e.g. Memory07-2_int_Shout_Name) MUST start!
+        static void TestRootSpeedZeroParityWithFmodUnity()
         {
             TimelineClip c1, c2;
             PlayableDirector dir = MakeDirector(out c1, out c2, FMODUnity.STOP_MODE.AllowFadeout);
 
-            // Frame 1: clip1 starts at t=2.0.
+            // Frame 1: clip1 starts mid-clip at t=2.0.
             dir.time = 2.0;
             TimelineFmod.Update();
             Assert(RuntimeManager.Created.Count == 1, "clip1 started");
@@ -308,117 +477,423 @@ namespace RubCompat
             Assert(inst1.Started && !inst1.Paused && !inst1.Stopped && !inst1.Released, "inst1 playing");
             Assert(inst1.TimelinePosMs == 2000, "inst1 started at 2000ms");
 
-            // Dialogue pauses director via RootPlayable.SetSpeed(0) while director.state stays Playing!
-            // Also move time right onto clip2.start (10.0) to verify no new clip starts while paused.
+            // WaitForDialogueSystem holds timeline via SetSpeed(0) at t=10.0 (start of clip2).
+            Time.frameCount++;
+            AudioSettings.dspTime += 0.016;
             dir.time = 10.0;
             dir.rootSpeed = 0.0;
             TimelineFmod.Update();
-            Assert(inst1.Paused, "inst1 paused on SetSpeed(0)");
-            Assert(!inst1.Stopped && !inst1.Released, "inst1 kept alive while paused");
-            Assert(RuntimeManager.Created.Count == 1, "clip2 must NOT start while paused");
-
-            // Stays paused cleanly across multiple frames without redundant setPaused calls.
-            int pauseCalls = inst1.SetPausedCount;
-            TimelineFmod.Update();
-            TimelineFmod.Update();
-            Assert(inst1.Paused && !inst1.Stopped && inst1.SetPausedCount == pauseCalls, "stable while paused");
-
-            // Dialogue finishes: SetSpeed(1.0). Because time moved 2.0 -> 10.0 while paused, inst1 seeks & unpauses,
-            // and clip2 starts at offset 0.
-            dir.rootSpeed = 1.0;
-            TimelineFmod.Update();
-            Assert(!inst1.Paused, "inst1 unpaused on resume");
-            Assert(inst1.TimelinePosMs == 10000, "inst1 seeked to 10000ms after time jump, got " + inst1.TimelinePosMs);
-            Assert(RuntimeManager.Created.Count == 2, "clip2 started on resume");
+            Assert(!inst1.Paused && !inst1.Stopped && !inst1.Released,
+                "SetSpeed(0) must NOT pause active FMOD clip (FMODUnity parity)");
+            Assert(RuntimeManager.Created.Count == 2,
+                "SetSpeed(0) must NOT block clip2 at dialogue timestamp from starting (FMODUnity parity)");
             MockInstanceState inst2 = RuntimeManager.Created[1];
-            Assert(inst2.Started && !inst2.Paused, "inst2 playing");
+            Assert(inst2.Started && !inst2.Paused, "inst2 playing during dialogue hold");
 
-            // Normal pause/resume without time jump: does NOT redundantly seek!
-            int seekCountBefore = inst1.SeekCount;
-            dir.time = 12.0;
+            // Multiple frames held at speed 0 stay unpaused and do not re-trigger.
+            Time.frameCount++;
+            AudioSettings.dspTime += 0.016;
             TimelineFmod.Update();
-            dir.rootSpeed = 0.0;
-            TimelineFmod.Update();
-            Assert(inst1.Paused && inst2.Paused, "both clips paused");
+            Assert(!inst1.Paused && !inst2.Paused && RuntimeManager.Created.Count == 2, "stable during dialogue hold");
+
+            // Resume speed 1.0 and exit clips normally.
+            Time.frameCount++;
+            AudioSettings.dspTime += 0.016;
             dir.rootSpeed = 1.0;
-            dir.time = 12.02;
-            TimelineFmod.Update();
-            Assert(!inst1.Paused && !inst2.Paused, "both clips unpaused");
-            Assert(inst1.SeekCount == seekCountBefore, "no redundant seek on normal pause/resume");
-
-            // Normal exit past clip2.end (25.0) and clip1.end (30.0).
             dir.time = 26.0;
             TimelineFmod.Update();
             Assert(inst2.Stopped && inst2.Released && inst2.StopMode == FMOD.Studio.STOP_MODE.ALLOWFADEOUT, "inst2 stopped cleanly");
             Assert(!inst1.Stopped, "inst1 still playing at 26.0");
 
+            Time.frameCount++;
             dir.time = 31.0;
             TimelineFmod.Update();
             Assert(inst1.Stopped && inst1.Released, "inst1 stopped cleanly at 31.0");
         }
 
-        static void TestStopAndDisableWhilePaused()
+        static void TestDirectorAndRootPlayStatePauseResume()
         {
             TimelineClip c1, c2;
             PlayableDirector dir = MakeDirector(out c1, out c2, FMODUnity.STOP_MODE.AllowFadeout);
-            dir.time = 1.0;
+            dir.time = 2.0;
             TimelineFmod.Update();
             MockInstanceState inst1 = RuntimeManager.Created[0];
 
-            // Pause via RootPlayable.SetSpeed(0), then director.Stop() (state=Paused, graphValid=false).
-            dir.rootSpeed = 0.0;
+            // Pause via rootPlayState = Paused.
+            Time.frameCount++;
+            dir.time = 10.0;
+            dir.rootPlayState = PlayState.Paused;
             TimelineFmod.Update();
-            Assert(inst1.Paused && !inst1.Stopped, "paused before stop");
+            Assert(inst1.Paused && !inst1.Stopped && !inst1.Released, "paused on rootPlayState=Paused");
+            Assert(RuntimeManager.Created.Count == 1, "clip2 does not start while PlayState.Paused");
 
+            // Resume after time jump: seeks & unpauses inst1, starts clip2.
+            Time.frameCount++;
+            dir.rootPlayState = PlayState.Playing;
+            TimelineFmod.Update();
+            Assert(!inst1.Paused && inst1.TimelinePosMs == 10000, "resumed & sought after pause jump");
+            Assert(RuntimeManager.Created.Count == 2, "clip2 started on resume");
+
+            // Normal pause/resume without time jump: no redundant seek.
+            int seeksBefore = inst1.SeekCount;
+            Time.frameCount++;
+            dir.time = 12.0;
+            TimelineFmod.Update();
+            Time.frameCount++;
+            dir.rootPlayState = PlayState.Paused;
+            TimelineFmod.Update();
+            Time.frameCount++;
+            dir.rootPlayState = PlayState.Playing;
+            dir.time = 12.02;
+            TimelineFmod.Update();
+            Assert(!inst1.Paused && inst1.SeekCount == seeksBefore, "no redundant seek on normal PlayState pause/resume");
+
+            // Director.Stop() while paused stops & releases immediately.
+            Time.frameCount++;
+            dir.rootPlayState = PlayState.Paused;
+            TimelineFmod.Update();
+            Time.frameCount++;
             dir.state = PlayState.Paused;
             dir.graphValid = false;
             TimelineFmod.Update();
             Assert(inst1.Stopped && inst1.Released && inst1.StopMode == FMOD.Studio.STOP_MODE.IMMEDIATE,
                 "director.Stop() while paused must stop & release immediately");
 
-            // Pause via RootPlayable.Pause() (rootPlayState=Paused), then disable director.
+            // Disabling director while paused stops & releases immediately.
             dir = MakeDirector(out c1, out c2, FMODUnity.STOP_MODE.AllowFadeout);
             dir.time = 1.0;
             TimelineFmod.Update();
-            MockInstanceState inst2 = RuntimeManager.Created[0];
+            MockInstanceState instD = RuntimeManager.Created[0];
             dir.rootPlayState = PlayState.Paused;
             TimelineFmod.Update();
-            Assert(inst2.Paused && !inst2.Stopped, "paused on rootPlayState=Paused");
-
             dir.isActiveAndEnabled = false;
             TimelineFmod.Update();
-            Assert(inst2.Stopped && inst2.Released && inst2.StopMode == FMOD.Studio.STOP_MODE.IMMEDIATE,
-                "disabling director while paused must stop & release immediately");
-        }
+            Assert(instD.Stopped && instD.Released && instD.StopMode == FMOD.Studio.STOP_MODE.IMMEDIATE,
+                "disabling director while paused stops immediately");
 
-        static void TestDirectorPauseAndSeekOutWithStopModeNone()
-        {
-            TimelineClip c1, c2;
-            PlayableDirector dir = MakeDirector(out c1, out c2, FMODUnity.STOP_MODE.None);
+            // Director.Pause() + seek past clip.end with StopType.None must unpause before release.
+            dir = MakeDirector(out c1, out c2, FMODUnity.STOP_MODE.None);
             dir.time = 1.0;
             TimelineFmod.Update();
-            MockInstanceState inst = RuntimeManager.Created[0];
-
-            // Pause via director.Pause() (state=Paused, graphValid=true).
+            MockInstanceState instN = RuntimeManager.Created[0];
             dir.state = PlayState.Paused;
             dir.graphValid = true;
             TimelineFmod.Update();
-            Assert(inst.Paused && !inst.Stopped && !inst.Released, "director.Pause() pauses without stopping");
-
-            // Resume past clip1.end (35.0) with StopType.None -> must unpause before releasing!
+            Assert(instN.Paused && !instN.Stopped && !instN.Released, "director.Pause() pauses without stopping");
             dir.state = PlayState.Playing;
             dir.time = 35.0;
             TimelineFmod.Update();
-            Assert(!inst.Paused && !inst.Stopped && inst.Released, "StopType.None unpauses before release so instance is not leaked paused");
+            Assert(!instN.Paused && !instN.Stopped && instN.Released, "StopType.None unpauses before release");
+        }
+
+        static void TestHoldPassDeferralAlignsStartZeroWithFirstVisualFrame()
+        {
+            ResetWorld();
+            var p0 = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/IntroZero" } };
+            var track = new FMODEventTrack();
+            track.Clips.Add(new TimelineClip { start = 0.0, end = 5.0, asset = p0 });
+            var asset = new TimelineAsset();
+            asset.Tracks.Add(track);
+            var go = new GameObject { scene = new Scene { handle = 1 } };
+            var dir = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Paused, graphValid = false };
+            go.Components.Add(dir);
+            UnityEngine.Object.AllDirectors.Add(dir);
+
+            // Case 1: PlayDirector called DURING/AFTER DirectorUpdate (e.g. chained from another director's stopped event).
+            Time.frameCount = 10;
+            TimelineFmod.NoteDirectorPassStarting();
+            TimelineFmod.PlayDirector(dir);
+            // Same frame LateTick: director has hold_pass = g_director_pass + 1, NOT visually evaluated yet -> MUST NOT fire!
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 0,
+                "Play() during/after DirectorUpdate must defer t==0 clip to next frame (first visual frame)");
+
+            // Frame 11: DirectorUpdate evaluates director at t==0.0, then LateTick runs -> fires on Frame 11!
+            Time.frameCount = 11;
+            TimelineFmod.NoteDirectorPassStarting();
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 1 && RuntimeManager.Created[0].TimelinePosMs == 0,
+                "deferred t==0 clip fires cleanly on Frame 11 at offset 0");
+
+            // Case 2: PlayDirector called BEFORE DirectorUpdate (e.g. from Update()) -> fires on SAME frame!
+            ResetWorld();
+            var dir2 = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Paused, graphValid = false };
+            UnityEngine.Object.AllDirectors.Add(dir2);
+            Time.frameCount = 20;
+            TimelineFmod.PlayDirector(dir2);
+            TimelineFmod.NoteDirectorPassStarting();
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 1 && RuntimeManager.Created[0].TimelinePosMs == 0,
+                "Play() before DirectorUpdate fires on same frame after DirectorUpdate");
+        }
+
+        static void TestSlowFrameDoesNotSkipShortClipAndHoldsDuration()
+        {
+            ResetWorld();
+            var pShort = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/ShortHit" }, StopType = FMODUnity.STOP_MODE.AllowFadeout };
+            var pFar = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/FarHit" }, StopType = FMODUnity.STOP_MODE.AllowFadeout };
+            var track = new FMODEventTrack();
+            track.Clips.Add(new TimelineClip { start = 0.05, end = 0.20, asset = pShort });
+            track.Clips.Add(new TimelineClip { start = 2.00, end = 2.15, asset = pFar });
+            var asset = new TimelineAsset();
+            asset.Tracks.Add(track);
+            var go = new GameObject { scene = new Scene { handle = 1 } };
+            var dir = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Playing, time = 0.0 };
+            go.Components.Add(dir);
+            UnityEngine.Object.AllDirectors.Add(dir);
+            SceneManager.FireLoaded(1);
+            RuntimeManager.Created.Clear();
+
+            // Frame 1: playing at t=0.0.
+            Time.frameCount = 1;
+            Time.deltaTime = 0.016f;
+            Time.unscaledDeltaTime = 0.016f;
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 0, "not at short clip yet");
+
+            // Frame 2: slow 250ms frame jumps completely across [0.05, 0.20) to t=0.25!
+            Time.frameCount = 2;
+            Time.deltaTime = 0.25f;
+            Time.unscaledDeltaTime = 0.25f;
+            dir.time = 0.25;
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 1, "slow frame MUST still trigger crossed short clip");
+            MockInstanceState shortInst = RuntimeManager.Created[0];
+            Assert(shortInst.Started && shortInst.TimelinePosMs == 0 && shortInst.SeekCount == 0 && !shortInst.Stopped,
+                "crossed short clip started at offset 0 and stays alive");
+
+            // Next frame (dt=0.05): still within authored 0.15s hold duration, not prematurely cut off.
+            Time.frameCount = 3;
+            Time.deltaTime = 0.05f;
+            Time.unscaledDeltaTime = 0.05f;
+            dir.time = 0.30;
+            TimelineFmod.Update();
+            Assert(!shortInst.Stopped, "crossed short clip still playing during its authored duration");
+
+            // After authored duration elapses (+0.12s -> total 0.17s > 0.15s): stops & releases cleanly (no loop leak).
+            Time.frameCount = 4;
+            Time.deltaTime = 0.12f;
+            Time.unscaledDeltaTime = 0.12f;
+            dir.time = 0.42;
+            TimelineFmod.Update();
+            Assert(shortInst.Stopped && shortInst.Released, "crossed short clip stops cleanly after its authored duration");
+
+            // Deliberate SkipCheck jump from t=0.42 to t=5.0 on a normal 16ms frame MUST NOT trigger pFar [2.0, 2.15)!
+            Time.frameCount = 5;
+            Time.deltaTime = 0.016f;
+            Time.unscaledDeltaTime = 0.016f;
+            dir.time = 5.0;
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 1, "deliberate SkipCheck jump must NOT trigger skipped-over short clips");
+        }
+
+        static void TestNormalEntryDoesNotChopAttackTransient()
+        {
+            ResetWorld();
+            var pShort = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/ShortSfx" } };
+            var pLong = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/LongBed" } };
+            var pLongSlow = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/LongSlow" } };
+            var track = new FMODEventTrack();
+            track.Clips.Add(new TimelineClip { start = 1.0, end = 1.6, asset = pShort });
+            track.Clips.Add(new TimelineClip { start = 2.0, end = 12.0, asset = pLong });
+            track.Clips.Add(new TimelineClip { start = 20.0, end = 30.0, asset = pLongSlow });
+            var asset = new TimelineAsset();
+            asset.Tracks.Add(track);
+            var go = new GameObject { scene = new Scene { handle = 1 } };
+            var dir = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Playing, time = 0.99 };
+            go.Components.Add(dir);
+            UnityEngine.Object.AllDirectors.Add(dir);
+            SceneManager.FireLoaded(1);
+            RuntimeManager.Created.Clear();
+
+            Time.deltaTime = 0.03f;
+            TimelineFmod.Update(); // prevTime = 0.99
+
+            // Normal crossing into short clip at t=1.02 (offset 20ms): MUST start at 0ms without chopping transient!
+            Time.frameCount++;
+            dir.time = 1.02;
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 1 && RuntimeManager.Created[0].SeekCount == 0 && RuntimeManager.Created[0].TimelinePosMs == 0,
+                "normal crossing into short clip must NOT seek/chop attack transient");
+
+            // Normal crossing into long clip at t=2.03 (offset 30ms < 0.25s): MUST start at 0ms!
+            Time.frameCount++;
+            dir.time = 1.99;
+            TimelineFmod.Update();
+            Time.frameCount++;
+            Time.deltaTime = 0.04f;
+            dir.time = 2.03;
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 2 && RuntimeManager.Created[1].SeekCount == 0 && RuntimeManager.Created[1].TimelinePosMs == 0,
+                "normal crossing into long clip (<0.25s) must NOT chop attack transient");
+
+            // Huge hitch (0.40s) crossing into long clip at t=20.35 (offset 350ms >= 0.25s): seeks to 350ms to stay synced!
+            Time.frameCount++;
+            dir.time = 19.95;
+            TimelineFmod.Update();
+            Time.frameCount++;
+            Time.deltaTime = 0.40f;
+            dir.time = 20.35;
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 3 && RuntimeManager.Created[2].TimelinePosMs == 350,
+                "large hitch into long clip seeks to 350ms, got " + RuntimeManager.Created[2].TimelinePosMs);
+        }
+
+        static void TestLongClipHitchResyncPreservesChangeCutSceneSpeed()
+        {
+            // Part A: Unintended maximumDeltaTime clamp hitch on a long clip -> soft-resyncs!
+            ResetWorld();
+            var pLong = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/CutsceneMusic" } };
+            RuntimeManager.EventLengthsMs["event:/CutsceneMusic"] = 15000;
+            var track = new FMODEventTrack();
+            track.Clips.Add(new TimelineClip { start = 0.0, end = 15.0, asset = pLong });
+            var asset = new TimelineAsset();
+            asset.Tracks.Add(track);
+            var go = new GameObject { scene = new Scene { handle = 1 } };
+            var dir = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Playing, time = 0.0, rootSpeed = 1.0 };
+            go.Components.Add(dir);
+            UnityEngine.Object.AllDirectors.Add(dir);
+            SceneManager.FireLoaded(1);
+            RuntimeManager.Created.Clear();
+
+            Time.frameCount = 1;
+            AudioSettings.dspTime = 10.0;
+            TimelineFmod.Update();
+            MockInstanceState inst = RuntimeManager.Created[0];
+            Assert(inst.SeekCount == 0, "started at 0 without seek");
+
+            // Frame 2: 0.40s wall hitch clamped to deltaTime = 0.10s; audio clock advanced 400ms while director moved 100ms.
+            Time.frameCount = 2;
+            Time.deltaTime = 0.10f;
+            Time.unscaledDeltaTime = 0.40f;
+            AudioSettings.dspTime = 10.40;
+            dir.time = 0.10;
+            inst.TimelinePosMs = 400; // simulated FMOD real-time clock position
+            TimelineFmod.Update();
+            Assert(inst.SeekCount == 1 && inst.TimelinePosMs == 100,
+                "unintended dt-clamp hitch on long clip must soft-resync to 100ms, got " + inst.TimelinePosMs);
+
+            // Part B: Intentional ChangeCutSceneSpeed (rootSpeed = 0.5) must NEVER resync, even after returning to 1.0!
+            ResetWorld();
+            RuntimeManager.EventLengthsMs["event:/CutsceneMusic"] = 15000;
+            dir = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Playing, time = 0.0, rootSpeed = 1.0 };
+            UnityEngine.Object.AllDirectors.Add(dir);
+            SceneManager.FireLoaded(1);
+            RuntimeManager.Created.Clear();
+
+            Time.frameCount = 1;
+            AudioSettings.dspTime = 10.0;
+            TimelineFmod.Update();
+            MockInstanceState slowInst = RuntimeManager.Created[0];
+
+            // Slow-motion frame (rootSpeed = 0.5)
+            Time.frameCount = 2;
+            Time.deltaTime = 0.10f;
+            Time.unscaledDeltaTime = 0.40f;
+            AudioSettings.dspTime = 10.40;
+            dir.rootSpeed = 0.5;
+            dir.time = 0.05;
+            slowInst.TimelinePosMs = 400;
+            TimelineFmod.Update();
+            Assert(slowInst.SeekCount == 0, "ChangeCutSceneSpeed slow-mo must NEVER resync");
+
+            // Return to rootSpeed = 1.0: still must NOT snap away the intentional offset!
+            Time.frameCount = 3;
+            Time.deltaTime = 0.10f;
+            Time.unscaledDeltaTime = 0.40f;
+            AudioSettings.dspTime = 10.80;
+            dir.rootSpeed = 1.0;
+            dir.time = 0.15;
+            slowInst.TimelinePosMs = 800;
+            TimelineFmod.Update();
+            Assert(slowInst.SeekCount == 0, "after ChangeCutSceneSpeed returns to 1.0, must NOT snap intentional offset");
+
+            // Part C: Short looping event (2000ms) inside a 15s clip at t=5.0 must NEVER seek past event length!
+            ResetWorld();
+            RuntimeManager.EventLengthsMs["event:/CutsceneMusic"] = 2000;
+            dir = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Playing, time = 5.0, rootSpeed = 1.0 };
+            UnityEngine.Object.AllDirectors.Add(dir);
+            SceneManager.FireLoaded(1);
+            RuntimeManager.Created.Clear();
+            AudioSettings.dspTime = 10.0;
+            TimelineFmod.Update();
+            MockInstanceState loopInst = RuntimeManager.Created[0];
+            int loopSeeks = loopInst.SeekCount;
+            Time.frameCount = 2;
+            Time.deltaTime = 0.10f;
+            Time.unscaledDeltaTime = 0.40f;
+            AudioSettings.dspTime = 10.40;
+            dir.time = 5.10;
+            loopInst.TimelinePosMs = 1100;
+            TimelineFmod.Update();
+            Assert(loopInst.SeekCount == loopSeeks, "must NOT seek past a shorter looping event's length");
+        }
+
+        static void TestImmediateRegistrationAndPreloadOfDynamicPrefab()
+        {
+            ResetWorld();
+            // Prime initial empty scene scan on frame 1 so RescanFrames (60) would normally hide new directors until frame 61!
+            Time.frameCount = 1;
+            SceneManager.FireLoaded(5);
+            TimelineFmod.Update();
+
+            // Dynamically instantiate a prefab director on frame 2 (e.g. GoToTutorialCutscene) with BOTH an FMODEventTrack
+            // and an ActivationTrack-bound StudioEventEmitter!
+            Time.frameCount = 2;
+            var fmodTrack = new FMODEventTrack();
+            fmodTrack.Clips.Add(new TimelineClip
+            {
+                start = 0.0,
+                end = 2.0,
+                asset = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/PrefabTrackSfx" } },
+            });
+            var actTrack = new ActivationTrack();
+            var emitterGo = new GameObject { scene = new Scene { handle = 5 } };
+            emitterGo.Components.Add(new StudioEventEmitter
+            {
+                gameObject = emitterGo,
+                EventReference = new EventReference { Path = "event:/PrefabEmitterSfx" },
+            });
+            var timeline = new TimelineAsset();
+            timeline.Tracks.Add(fmodTrack);
+            timeline.Tracks.Add(actTrack);
+            var prefabGo = new GameObject { scene = new Scene { handle = 5 } };
+            var prefabDir = new PlayableDirector
+            {
+                gameObject = prefabGo,
+                playableAsset = timeline,
+                state = PlayState.Paused,
+                graphValid = false,
+                time = 0.0,
+            };
+            prefabDir.Bindings[actTrack] = emitterGo;
+            prefabGo.Components.Add(prefabDir);
+
+            // Hooked CutSceneController.StartCutScene -> PrepareCutScene preloads BOTH events immediately!
+            TimelineFmod.PrepareCutScene(prefabDir);
+            Assert(RubFmod.FmodNative.PreloadedEvents.Contains("event:/PrefabTrackSfx"),
+                "PrepareCutScene must preload FMODEventTrack clips");
+            Assert(RubFmod.FmodNative.PreloadedEvents.Contains("event:/PrefabEmitterSfx"),
+                "PrepareCutScene must preload ActivationTrack StudioEventEmitter clips");
+
+            // PlayDirector starts it on frame 2 (BEFORE frame 61 rescan!) and TimelineFmod.Update() drives it immediately!
+            TimelineFmod.PlayDirector(prefabDir);
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 1 && RuntimeManager.Created[0].EventPath == "event:/PrefabTrackSfx",
+                "dynamically instantiated prefab director must play on frame 2 without waiting 60 frames!");
         }
 
         static int Main()
         {
             try
             {
-                TestRootSpeedZeroPauseAndResume();
-                TestStopAndDisableWhilePaused();
-                TestDirectorPauseAndSeekOutWithStopModeNone();
+                TestRootSpeedZeroParityWithFmodUnity();
+                TestDirectorAndRootPlayStatePauseResume();
+                TestHoldPassDeferralAlignsStartZeroWithFirstVisualFrame();
+                TestSlowFrameDoesNotSkipShortClipAndHoldsDuration();
+                TestNormalEntryDoesNotChopAttackTransient();
+                TestLongClipHitchResyncPreservesChangeCutSceneSpeed();
+                TestImmediateRegistrationAndPreloadOfDynamicPrefab();
                 Console.WriteLine("TIMELINE_FMOD_PAUSE_OK");
                 return 0;
             }

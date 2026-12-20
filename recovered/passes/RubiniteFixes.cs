@@ -53,6 +53,7 @@ static class RubiniteFixes
         sites += InstallPostFx(module, log, errors);
         sites += InstallCompat(module, "RubVideo", log, errors);
         sites += InstallCompat(module, "TimelineFmod", log, errors);
+        sites += HookTimelineFmodDirectors(module, log, errors);
         sites += WarmSaveMenuInStart(module, log, errors);
         return sites;
     }
@@ -84,6 +85,135 @@ static class RubiniteFixes
         il.InsertBefore(awake.Body.Instructions[0], il.Create(OpCodes.Call, install));
         log.Add("FIXES InstallCompat: " + typeName + ".Install() prepended to ApplicationCore.Awake");
         return 1;
+    }
+
+    // Hooks CutSceneController.Awake / StartCutScene and all PlayableDirector.Play() callsites in Assembly-CSharp
+    // into RubCompat.TimelineFmod so dynamically instantiated directors register immediately, cutscene FMOD clips
+    // preload ahead of playback (including during transition masks), and t==0 clips align with first visual evaluation.
+    public static int HookTimelineFmodDirectors(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition csc = module.GetType("CutSceneController");
+        if (csc == null) return 0;
+
+        FieldDefinition dirField = csc.Fields.FirstOrDefault(f => f.Name == "playableDirector");
+        TypeReference compType = module.GetTypeReferences().FirstOrDefault(t => t.FullName == "UnityEngine.Component");
+        if (dirField == null || compType == null)
+        {
+            errors.Add("HookTimelineFmodDirectors: CutSceneController.playableDirector or UnityEngine.Component ref not found");
+            return 0;
+        }
+        TypeReference dirType = dirField.FieldType;
+        TypeReference tfType = FindOrMakeCompatType(module, "TimelineFmod");
+
+        var registerRef = new MethodReference("RegisterDirector", module.TypeSystem.Void, tfType) { HasThis = false };
+        registerRef.Parameters.Add(new ParameterDefinition(dirType));
+
+        var prepareRef = new MethodReference("PrepareCutScene", module.TypeSystem.Void, tfType) { HasThis = false };
+        prepareRef.Parameters.Add(new ParameterDefinition(compType));
+
+        var playRef = new MethodReference("PlayDirector", module.TypeSystem.Void, tfType) { HasThis = false };
+        playRef.Parameters.Add(new ParameterDefinition(dirType));
+
+        int sites = 0;
+
+        // 1. CutSceneController.Awake: register director immediately on Awake (covers dynamically instantiated prefabs).
+        MethodDefinition awake = csc.Methods.SingleOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        if (awake == null)
+        {
+            errors.Add("HookTimelineFmodDirectors: CutSceneController.Awake not found");
+        }
+        else if (!awake.Body.Instructions.Any(i => i.Operand is MethodReference &&
+                 ((MethodReference)i.Operand).Name == "RegisterDirector" &&
+                 ((MethodReference)i.Operand).DeclaringType.Name == "TimelineFmod"))
+        {
+            Instruction ret = awake.Body.Instructions.LastOrDefault(i => i.OpCode == OpCodes.Ret);
+            if (ret == null)
+            {
+                errors.Add("HookTimelineFmodDirectors: CutSceneController.Awake has no ret");
+            }
+            else
+            {
+                ExpandShortBranches(awake.Body);
+                ILProcessor il = awake.Body.GetILProcessor();
+                il.InsertBefore(ret, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(ret, il.Create(OpCodes.Ldfld, dirField));
+                il.InsertBefore(ret, il.Create(OpCodes.Call, registerRef));
+                sites++;
+                log.Add("FIXES TimelineFmod: CutSceneController.Awake calls TimelineFmod.RegisterDirector");
+            }
+        }
+
+        // 2. CutSceneController.StartCutScene: preload cutscene FMOD clips before transition mask or Play().
+        MethodDefinition start = csc.Methods.SingleOrDefault(m => m.Name == "StartCutScene" && !m.HasParameters && m.HasBody);
+        if (start == null)
+        {
+            errors.Add("HookTimelineFmodDirectors: CutSceneController.StartCutScene not found");
+        }
+        else if (!start.Body.Instructions.Any(i => i.Operand is MethodReference &&
+                 ((MethodReference)i.Operand).Name == "PrepareCutScene" &&
+                 ((MethodReference)i.Operand).DeclaringType.Name == "TimelineFmod"))
+        {
+            var ins = start.Body.Instructions;
+            Instruction anchor = null;
+            for (int i = 1; i < ins.Count; i++)
+            {
+                var fr = ins[i].Operand as FieldReference;
+                if (ins[i].OpCode == OpCodes.Ldfld && fr != null && fr.Name == "useTransitionMask" &&
+                    ins[i - 1].OpCode == OpCodes.Ldarg_0)
+                {
+                    anchor = ins[i - 1];
+                    break;
+                }
+            }
+            if (anchor == null)
+            {
+                errors.Add("HookTimelineFmodDirectors: CutSceneController.StartCutScene useTransitionMask check not found");
+            }
+            else
+            {
+                ExpandShortBranches(start.Body);
+                ILProcessor il = start.Body.GetILProcessor();
+                il.InsertBefore(anchor, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(anchor, il.Create(OpCodes.Call, prepareRef));
+                sites++;
+                log.Add("FIXES TimelineFmod: CutSceneController.StartCutScene calls TimelineFmod.PrepareCutScene");
+            }
+        }
+
+        // 3. Redirect PlayableDirector.Play() callsites to TimelineFmod.PlayDirector(PlayableDirector).
+        int playCalls = 0;
+        foreach (TypeDefinition t in AllTypesInModule(module.Types))
+        {
+            foreach (MethodDefinition m in t.Methods)
+            {
+                if (!m.HasBody) continue;
+                var ins = m.Body.Instructions;
+                for (int i = 0; i < ins.Count; i++)
+                {
+                    if (ins[i].OpCode != OpCodes.Call && ins[i].OpCode != OpCodes.Callvirt) continue;
+                    var mr = ins[i].Operand as MethodReference;
+                    if (mr == null || mr.Name != "Play" || mr.HasParameters) continue;
+                    if (mr.DeclaringType == null || mr.DeclaringType.FullName != "UnityEngine.Playables.PlayableDirector") continue;
+                    ins[i].OpCode = OpCodes.Call;
+                    ins[i].Operand = playRef;
+                    playCalls++;
+                    sites++;
+                }
+            }
+        }
+        if (playCalls > 0)
+            log.Add("FIXES TimelineFmod: redirected " + playCalls + " PlayableDirector.Play() callsites to TimelineFmod.PlayDirector");
+
+        return sites;
+    }
+
+    static IEnumerable<TypeDefinition> AllTypesInModule(IEnumerable<TypeDefinition> types)
+    {
+        foreach (TypeDefinition t in types)
+        {
+            yield return t;
+            foreach (TypeDefinition n in AllTypesInModule(t.NestedTypes)) yield return n;
+        }
     }
 
     // Prepends RubCompat.PostFx.Install() to ApplicationCore.Awake: the post-processing replacement's platform switch

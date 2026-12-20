@@ -90,7 +90,7 @@ static class PassTestDriver
             int pSites = RunPass("Platform", mod, Platform.Run);
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
-            if (fSites != 12) throw new Exception("Expected 12 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
+            if (fSites != 16) throw new Exception("Expected 16 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
             // VideoRedirect: the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
@@ -221,6 +221,21 @@ static class PassTestDriver
                 throw new Exception("Vita glyphs must return the match or fall through to the original lookup on null");
             if (RunPass("BindDummyShadow again", check, RubiniteFixes.BindDummyShadow) != 0)
                 throw new Exception("BindDummyShadow must be idempotent");
+            if (RunPass("HookTimelineFmodDirectors again", check, RubiniteFixes.HookTimelineFmodDirectors) != 0)
+                throw new Exception("HookTimelineFmodDirectors must be idempotent");
+            {
+                TypeDefinition csc = check.GetType("CutSceneController");
+                MethodDefinition cscAwake = csc.Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
+                if (!cscAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "RegisterDirector"))
+                    throw new Exception("CutSceneController.Awake missing TimelineFmod.RegisterDirector call");
+                MethodDefinition cscStart = csc.Methods.Single(m => m.Name == "StartCutScene" && !m.HasParameters);
+                if (!cscStart.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "PrepareCutScene"))
+                    throw new Exception("CutSceneController.StartCutScene missing TimelineFmod.PrepareCutScene call");
+                int playRedirects = csc.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                    .Count(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "PlayDirector");
+                if (playRedirects != 2)
+                    throw new Exception("Expected 2 TimelineFmod.PlayDirector redirects in CutSceneController, got " + playRedirects);
+            }
             foreach (var name in new[] { "DummyPlayer", "DummyPlayerWithoutAnimator", "DummyPlayerWithoutTimeline" })
             {
                 var awake = check.GetType(name).Methods.Single(m => m.Name == "Awake" && !m.HasParameters);

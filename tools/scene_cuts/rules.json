@@ -95,6 +95,7 @@
   "walk I2.Loc.I2Utils": "I2's lookup by name from the scene roots: no code calls I2Utils.FindObject (the scan finds no caller)",
   "walk RubCompat.RubFixes": "BindDummyShadow finds Shadow next to the dummy's renderer. All 25 retained dummies with missing references keep that sibling, including the inactive one. The other two are cut with their anchors.",
   "walk RubCompat.RubTrace": "the run harness's trace: reads colliders under objects it is given (the player, bosses)",
+  "walk RubCompat.TimelineFmod": "reads StudioEventEmitter components under an ActivationTrack-bound GameObject to preload its FMOD clips; never activates anything, and a cut director or target never plays",
   "walk RubCompat.VitaArenaScriptCuts": "PS Vita perf cuts: collider lists of enemies and lava it tracks; a cut object never wakes or collides",
   "walk RubCompat.VitaHotScriptCuts": "PS Vita perf cut standing in for PlagueRootMaskCameraThrottle.HasContent (a ref walker here)",
   "walk RubCompat.VitaLowCuts": "PS Vita perf cuts: reads the renderers and particle systems under objects it parks or adds its aim UI child to; a cut object is never drawn",

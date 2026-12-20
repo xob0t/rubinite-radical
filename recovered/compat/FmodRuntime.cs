@@ -171,8 +171,14 @@ namespace RubFmod
         static AudioListener ownListener;
         static int lastUpdateFrame = -1;
         internal static bool BusesDirty = true;
+        internal static int StateRevision;
         internal static Action OnTick;
         static bool isVita;
+        const long VitaScenePreloadSampleBudget = 180L * 48000L; // ~2.2 MiB compressed Vorbis cap for inactive scene directors on Vita
+        const int VitaScenePreloadStreamBudget = 16;
+        static readonly Dictionary<int, HashSet<int>> scenePinnedClips = new Dictionary<int, HashSet<int>>();
+        static long scenePreloadedSamples;
+        static int scenePreloadedStreams;
         static bool busDspAvailable;
         static bool dynamicBusPoolExhaustedLogged;
         const int MaxNativeBusId = 63;
@@ -474,6 +480,12 @@ namespace RubFmod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        static void ApplyNativeBus(int busId, int parentBusId, float preGain, float postGain)
+        {
+            Radical.Audio.SetBus(busId, parentBusId, preGain, postGain);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         static void ApplyVoiceRoute(AudioSource source, int busId, float inputScale)
         {
             Radical.Audio.SetSourceBus(source, busId, inputScale);
@@ -546,8 +558,11 @@ namespace RubFmod
             Globals = newGlobals;
             Events = new FmodEvent[Data.events.Length];
             for (int i = 0; i < Events.Length; i++) Events[i] = MakeEvent(Data.events[i], i);
+            scenePinnedClips.Clear();
+            scenePreloadedSamples = 0;
+            scenePreloadedStreams = 0;
             Application.quitting += () => Quitting = true;
-            SceneManager.sceneUnloaded += scene => SweepClips();
+            SceneManager.sceneUnloaded += scene => OnSceneUnloaded(scene);
             SceneManager.sceneLoaded += (scene, mode) => KeepOneListener();
             BuildPool();
             ConfigureOutputGain();
@@ -729,6 +744,80 @@ namespace RubFmod
             foreach (int c in EventClips(ev)) Clip(c);
         }
 
+        internal static void PreloadClips(FmodEvent ev, int sceneHandle, bool respectBudget)
+        {
+            if (ev == null || Data == null || Quitting) return;
+            int[] evClips = EventClips(ev);
+            for (int i = 0; i < evClips.Length; i++)
+            {
+                int c = evClips[i];
+                if (c < 0 || c >= clips.Length) continue;
+                FmodClipData meta = Data.clips[c];
+                bool wasNull = clips[c] == null;
+                if (wasNull && respectBudget && isVita)
+                {
+                    if (meta.stream)
+                    {
+                        if (scenePreloadedStreams >= VitaScenePreloadStreamBudget) continue;
+                    }
+                    else if (scenePreloadedSamples + meta.samples > VitaScenePreloadSampleBudget)
+                    {
+                        continue;
+                    }
+                }
+                AudioClip clip = Clip(c);
+                if (clip == null) continue;
+                if (wasNull)
+                {
+                    if (meta.stream) scenePreloadedStreams++;
+                    else scenePreloadedSamples += meta.samples;
+                }
+                PrewarmClipData(clip);
+                if (sceneHandle != 0) PinSceneClip(sceneHandle, c);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void PrewarmClipData(AudioClip clip)
+        {
+            if (clip != null) clip.LoadAudioData();
+        }
+
+        static void PinSceneClip(int sceneHandle, int clipIndex)
+        {
+            HashSet<int> set;
+            if (!scenePinnedClips.TryGetValue(sceneHandle, out set))
+            {
+                set = new HashSet<int>();
+                scenePinnedClips[sceneHandle] = set;
+            }
+            set.Add(clipIndex);
+        }
+
+        internal static void OnSceneUnloaded(Scene scene)
+        {
+            if (scenePinnedClips.Remove((int)scene.handle))
+                RecomputePreloadTotals();
+            SweepClips();
+        }
+
+        static void RecomputePreloadTotals()
+        {
+            scenePreloadedSamples = 0;
+            scenePreloadedStreams = 0;
+            if (Data == null || scenePinnedClips.Count == 0) return;
+            var counted = new HashSet<int>();
+            foreach (HashSet<int> set in scenePinnedClips.Values)
+            {
+                foreach (int c in set)
+                {
+                    if (c < 0 || c >= Data.clips.Length || !counted.Add(c)) continue;
+                    if (Data.clips[c].stream) scenePreloadedStreams++;
+                    else scenePreloadedSamples += Data.clips[c].samples;
+                }
+            }
+        }
+
         internal static AudioClip Clip(int index)
         {
             if (clips[index] == null) clips[index] = LoadClip(index);
@@ -763,7 +852,7 @@ namespace RubFmod
             return true;
         }
 
-        static void SweepClips()
+        internal static void SweepClips()
         {
             if (Data == null || Quitting) return;
             var needed = new bool[clips.Length];
@@ -774,6 +863,9 @@ namespace RubFmod
             }
             foreach (FmodInstance instance in FmodNative.LiveInstances())
                 foreach (int c in EventClips(instance.Event)) needed[c] = true;
+            foreach (HashSet<int> pinned in scenePinnedClips.Values)
+                foreach (int c in pinned)
+                    if (c >= 0 && c < needed.Length) needed[c] = true;
             for (int i = 0; i < clips.Length; i++)
             {
                 if (clips[i] == null || needed[i]) continue;
@@ -969,13 +1061,18 @@ namespace RubFmod
                 float gain = VcaVolumes[v] * Decibels(Data.vcas[v].volume);
                 foreach (int b in Data.vcas[v].buses) Buses[b].Vca *= gain;
             }
+            bool stateChanged = false;
             for (int i = 0; i < Buses.Length; i++)
             {
                 FmodBus bus = Buses[i];
                 float own = bus.Muted ? 0f : Decibels(bus.SnapshotDb) * bus.Fader * bus.Vca;
+                float newGain = (bus.Parent != null ? bus.Parent.Gain : 1f) * own;
+                bool newPaused = bus.Paused || (bus.Parent != null && bus.Parent.ChainPaused);
+                if (Math.Abs(newGain - bus.Gain) > 1e-5f || newPaused != bus.ChainPaused)
+                    stateChanged = true;
                 bus.OwnGain = own;
-                bus.Gain = (bus.Parent != null ? bus.Parent.Gain : 1f) * own;
-                bus.ChainPaused = bus.Paused || (bus.Parent != null && bus.Parent.ChainPaused);
+                bus.Gain = newGain;
+                bus.ChainPaused = newPaused;
                 if (bus.MixerBusId > 0)
                 {
                     bus.GainBelowNativeBus = 1f;
@@ -999,7 +1096,7 @@ namespace RubFmod
                         {
                             bus.LastNativeGain = pre;
                             bus.LastNativePostGain = postGain;
-                            Radical.Audio.SetBus(bus.MixerBusId, bus.ParentNativeBus != null ? bus.ParentNativeBus.MixerBusId : 0, pre, postGain);
+                            ApplyNativeBus(bus.MixerBusId, bus.ParentNativeBus != null ? bus.ParentNativeBus.MixerBusId : 0, pre, postGain);
                         }
                     }
                 }
@@ -1010,7 +1107,8 @@ namespace RubFmod
                         : (bus.Parent != null ? bus.Parent.Gain * own : own);
                 }
             }
-            UpdateEffects();
+            if (stateChanged) StateRevision++;
+            if (busDspAvailable) UpdateEffects();
         }
 
         // events.json snapshot properties beyond volume (0) and pitch (1): a reverb parameter, a send's level.
@@ -1061,17 +1159,19 @@ namespace RubFmod
 
         internal static void Update()
         {
-            if (Data == null || Quitting || lastUpdateFrame == Time.frameCount) return;
-            lastUpdateFrame = Time.frameCount;
+            int frame = Time.frameCount;
+            if (Data == null || Quitting || lastUpdateFrame == frame) return;
+            lastUpdateFrame = frame;
             if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
-            if (OnTick != null) OnTick();
             double now = AudioSettings.dspTime;
+            float dt = Time.unscaledDeltaTime;
             for (int i = updating.Count - 1; i >= 0; i--)
             {
                 if (i >= updating.Count) continue;
                 FmodInstance instance = updating[i];
-                if (instance.Update(now)) continue;
+                instance.LastTickFrame = frame;
+                if (instance.Update(now, dt)) continue;
                 updating.Remove(instance);
                 if (instance.Released) FmodNative.Recycle(instance);
             }
@@ -1080,21 +1180,21 @@ namespace RubFmod
         internal static void LateTick()
         {
             if (Data == null || Quitting) return;
-            if (lastUpdateFrame != Time.frameCount)
-            {
-                Update();
-                return;
-            }
+            int frame = Time.frameCount;
+            if (lastUpdateFrame != frame) Update();
             if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
             if (OnTick != null) OnTick();
             double now = AudioSettings.dspTime;
+            float unscaledDt = Time.unscaledDeltaTime;
             for (int i = updating.Count - 1; i >= 0; i--)
             {
                 if (i >= updating.Count) continue;
                 FmodInstance instance = updating[i];
-                if (!instance.PendingStart) continue;
-                if (instance.Update(now)) continue;
+                if (!instance.NeedsLateUpdate) continue;
+                float dt = instance.LastTickFrame == frame ? 0f : unscaledDt;
+                instance.LastTickFrame = frame;
+                if (instance.Update(now, dt)) continue;
                 updating.Remove(instance);
                 if (instance.Released) FmodNative.Recycle(instance);
             }
