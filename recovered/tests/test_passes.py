@@ -92,7 +92,7 @@ static class PassTestDriver
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
-            if (viSites != 4) throw new Exception("Expected 4 VitaInput sites on Assembly-CSharp, got " + viSites);
+            if (viSites != 5) throw new Exception("Expected 5 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
             if (vsSites != 13) throw new Exception("Expected 13 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
@@ -245,6 +245,35 @@ static class PassTestDriver
             if (!prefix.Select(i => i.OpCode).SequenceEqual(expected) || prefix[3].Operand != prefix[5] ||
                 ((MethodReference)prefix[1].Operand).FullName != "ControlIconData RubCompat.VitaPadGlyphs::Resolve(System.String)")
                 throw new Exception("Vita glyphs must return the match or fall through to the original lookup on null");
+            {
+                MethodDefinition setSp = check.GetType("ControllerIcon").Methods.Single(m => m.Name == "SetSprite" && !m.HasParameters);
+                var ins = setSp.Body.Instructions;
+                int setIdx = -1;
+                for (int idx = 0; idx < ins.Count; idx++)
+                {
+                    var mr = ins[idx].Operand as MethodReference;
+                    if (mr != null && mr.Name == "set_sprite" && mr.DeclaringType.FullName == "UnityEngine.UI.Image")
+                    {
+                        setIdx = idx;
+                        break;
+                    }
+                }
+                int pivotIdx = -1;
+                for (int i = setIdx + 1; i < ins.Count; i++)
+                {
+                    var mr = ins[i].Operand as MethodReference;
+                    if (mr != null && mr.Name == "set_pivot" && mr.DeclaringType.FullName == "UnityEngine.RectTransform") { pivotIdx = i; break; }
+                }
+                if (setIdx < 0 || pivotIdx < 0 || pivotIdx + 1 >= ins.Count ||
+                    ins[setIdx + 1].OpCode != OpCodes.Ldarg_0 ||
+                    ins[setIdx + 2].OpCode != OpCodes.Ldfld ||
+                    ((FieldReference)ins[setIdx + 2].Operand).Name != "targetImage" ||
+                    ins[setIdx + 3].OpCode != OpCodes.Call ||
+                    ((MethodReference)ins[setIdx + 3].Operand).FullName != "System.Boolean RubCompat.VitaPadGlyphs::ApplyImageLayout(UnityEngine.UI.Image)" ||
+                    ins[setIdx + 4].OpCode != OpCodes.Brtrue ||
+                    ins[setIdx + 4].Operand != ins[pivotIdx + 1])
+                    throw new Exception("ControllerIcon.SetSprite must call VitaPadGlyphs.ApplyImageLayout(targetImage) after Image.set_sprite and branch past set_pivot on true");
+            }
             if (RunPass("BindDummyShadow again", check, RubiniteFixes.BindDummyShadow) != 0)
                 throw new Exception("BindDummyShadow must be idempotent");
             if (RunPass("HookTimelineFmodDirectors again", check, RubiniteFixes.HookTimelineFmodDirectors) != 0)
