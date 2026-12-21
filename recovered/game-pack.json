@@ -331,6 +331,7 @@
       "name": "Cinemachine",
       "passes": [
         "RubiniteFixes",
+        "VitaSwitchCuts",
         "VitaArenaScriptCuts"
       ],
       "forbid": [

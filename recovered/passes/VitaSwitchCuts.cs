@@ -15,7 +15,12 @@
 //   7. PlagueRootCausticDisable.Start:            call Rescan() + SetVisible(false) when DisableCaustics(hideOnSwitch)
 //   8. SwitchParticleCroppedQuad.Awake (added):   call CroppedQuad(this, this.croppedQuad)
 //   9. EllipsePolygonCollider.EffectiveTolerance: prepend `if (RingTolerance()) return rebuildTolerance;` (the Switch build's)
-//  10. GameOverEffect.ApplySingleRender / RestoreSingleRender: restore Switch single-render main-camera culling mask override
+//  10. GameOverEffect.ApplySingleRender / KeepSingleRender / RestoreSingleRender:
+//      restore Switch single-render main-camera culling mask override
+//
+// Targets Cinemachine.dll:
+//  11. Redirect Camera.get_cullingMask() to RubCompat.VitaSwitchCuts.CinemachineCullingMask(Camera)
+//      so CinemachineBrain continues tracking Layer 0/25 vcams while Main Camera's render mask is narrowed.
 
 using System;
 using System.Collections.Generic;
@@ -30,6 +35,12 @@ static class VitaSwitchCuts
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
+        if (string.Equals(module.Assembly.Name.Name, "Cinemachine", StringComparison.OrdinalIgnoreCase))
+        {
+            TypeReference cmCompat = PassHelpers.FindOrMakeCompatType(module, "VitaSwitchCuts");
+            return PatchCinemachineCullingMask(module, cmCompat, log, errors);
+        }
+
         if (module.GetType("ApplicationCore") == null)
         {
             errors.Add("VitaSwitchCuts: module " + module.Name + " has no ApplicationCore");
@@ -489,21 +500,22 @@ static class VitaSwitchCuts
         return 1;
     }
 
-    // Restores GameOverEffect.ApplySingleRender and RestoreSingleRender (compiled out by #if UNITY_SWITCH on PC).
-    // GameOverEffect.KeepSingleRender, EnableMask, DisableMask, Reset and OnDestroy are already intact in Assembly-CSharp.
+    // Restores GameOverEffect.ApplySingleRender / RestoreSingleRender (compiled out by #if UNITY_SWITCH on PC)
+    // and routes KeepSingleRender through VitaSwitchCuts so CinemachineCullingMask stays in sync with external toggles.
     static int PatchGameOverSingleRender(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("GameOverEffect");
         if (t == null) { errors.Add("VitaSwitchCuts: GameOverEffect not found"); return 0; }
         MethodDefinition apply = t.Methods.FirstOrDefault(m => m.Name == "ApplySingleRender" && !m.HasParameters && m.HasBody);
+        MethodDefinition keep = t.Methods.FirstOrDefault(m => m.Name == "KeepSingleRender" && !m.HasParameters && m.HasBody);
         MethodDefinition restore = t.Methods.FirstOrDefault(m => m.Name == "RestoreSingleRender" && !m.HasParameters && m.HasBody);
         FieldDefinition cam = t.Fields.FirstOrDefault(f => f.Name == "camera");
         FieldDefinition overridden = t.Fields.FirstOrDefault(f => f.Name == "overriddenMainCamera");
         FieldDefinition origin = t.Fields.FirstOrDefault(f => f.Name == "mainMaskOrigin");
         FieldDefinition target = t.Fields.FirstOrDefault(f => f.Name == "mainMaskTarget");
-        if (apply == null || restore == null || cam == null || overridden == null || origin == null || target == null)
+        if (apply == null || keep == null || restore == null || cam == null || overridden == null || origin == null || target == null)
         {
-            errors.Add("VitaSwitchCuts: GameOverEffect missing ApplySingleRender/RestoreSingleRender or camera/mask fields");
+            errors.Add("VitaSwitchCuts: GameOverEffect missing ApplySingleRender/KeepSingleRender/RestoreSingleRender or camera/mask fields");
             return 0;
         }
         int patched = 0;
@@ -525,6 +537,22 @@ static class VitaSwitchCuts
             log.Add("VITASWITCH: GameOverEffect.ApplySingleRender restored");
             patched++;
         }
+        if (!HasCallTo(keep, CompatType, "GameOverKeepSingleRender"))
+        {
+            MethodReference keepCall = MakeCompatCall(
+                module, compatTypeRef, "GameOverKeepSingleRender", module.TypeSystem.Void,
+                new ByReferenceType(overridden.FieldType),
+                new ByReferenceType(module.TypeSystem.Int32),
+                module.TypeSystem.Int32);
+            ReplaceBody(keep,
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, overridden),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, origin),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, target),
+                Instruction.Create(OpCodes.Call, keepCall),
+                Instruction.Create(OpCodes.Ret));
+            log.Add("VITASWITCH: GameOverEffect.KeepSingleRender -> GameOverKeepSingleRender");
+            patched++;
+        }
         if (!HasCallTo(restore, CompatType, "GameOverRestoreSingleRender"))
         {
             MethodReference restoreCall = MakeCompatCall(
@@ -542,5 +570,60 @@ static class VitaSwitchCuts
             patched++;
         }
         return patched;
+    }
+
+    // Redirects Cinemachine's Camera.get_cullingMask() calls to VitaSwitchCuts.CinemachineCullingMask(Camera)
+    // so virtual-camera layer filtering sees Main Camera's logical culling mask during Game Over single-render.
+    static int PatchCinemachineCullingMask(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
+    {
+        TypeReference camType = PassHelpers.FindTypeRef(module, "UnityEngine", "Camera");
+        if (camType == null)
+        {
+            errors.Add("VitaSwitchCuts: UnityEngine.Camera type ref not found in Cinemachine");
+            return 0;
+        }
+        MethodReference helper = MakeCompatCall(module, compatTypeRef, "CinemachineCullingMask", module.TypeSystem.Int32, camType);
+
+        int sites = 0;
+        int alreadyPatched = 0;
+        foreach (TypeDefinition t in PassHelpers.AllTypes(module.Types))
+        {
+            foreach (MethodDefinition m in t.Methods)
+            {
+                if (!m.HasBody) continue;
+                foreach (Instruction ins in m.Body.Instructions)
+                {
+                    if (ins.OpCode != OpCodes.Call && ins.OpCode != OpCodes.Callvirt) continue;
+                    var mr = ins.Operand as MethodReference;
+                    if (mr == null || mr.DeclaringType == null) continue;
+                    if (ins.OpCode == OpCodes.Call &&
+                        mr.Name == "CinemachineCullingMask" &&
+                        mr.DeclaringType.FullName == CompatType)
+                    {
+                        alreadyPatched++;
+                        continue;
+                    }
+                    if (mr.Name == "get_cullingMask" &&
+                        mr.DeclaringType.FullName == "UnityEngine.Camera" &&
+                        !mr.HasParameters &&
+                        mr.ReturnType != null &&
+                        mr.ReturnType.FullName == "System.Int32")
+                    {
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = helper;
+                        sites++;
+                    }
+                }
+            }
+        }
+
+        if (sites == 0 && alreadyPatched == 0)
+        {
+            errors.Add("VitaSwitchCuts: Cinemachine has no Camera.get_cullingMask() call sites");
+            return 0;
+        }
+        if (sites > 0)
+            log.Add("VITASWITCH: Cinemachine Camera.get_cullingMask -> CinemachineCullingMask (" + sites + ")");
+        return sites;
     }
 }

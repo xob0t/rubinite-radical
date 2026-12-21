@@ -57,6 +57,11 @@ namespace RubCompat
         static bool s_FireCrop;
         static bool s_RingTolerance;
         static bool s_GameOverSingleRender;
+        // Active GameOverEffect single-render override on Main Camera, read by CinemachineCullingMask
+        // so CinemachineBrain keeps tracking Layer 0/25 virtual cameras while Main Camera renders fewer layers.
+        static Camera s_GameOverMainCam;
+        static int s_GameOverMainOrigin;
+        static int s_GameOverMainTarget;
         static Shader s_BakedFireShader;
         static Texture s_BakedFireNoise;
         static bool s_BakedFireTried;
@@ -229,6 +234,12 @@ namespace RubCompat
             s_LightMaskStates.Clear();
             s_MaskCamKinds.Clear();
             s_MaskLoggedId = -1;
+            if (!ReferenceEquals(s_GameOverMainCam, null) && s_GameOverMainCam == null)
+            {
+                s_GameOverMainCam = null;
+                s_GameOverMainOrigin = 0;
+                s_GameOverMainTarget = 0;
+            }
             if (s_FireBaked) BakeFire(scene.name);
             if (s_FireCrop) CropFireSprites(scene.name);
         }
@@ -660,11 +671,26 @@ namespace RubCompat
                         mainMaskOrigin ^= (cur ^ mainMaskTarget);
                     int updatedTarget = ComputeGameOverSingleRenderMask(mainMaskOrigin, effectCamera.cullingMask);
                     mainMaskTarget = updatedTarget;
+                    s_GameOverMainCam = main;
+                    s_GameOverMainOrigin = mainMaskOrigin;
+                    s_GameOverMainTarget = updatedTarget;
                     if (main.cullingMask != updatedTarget)
                         main.cullingMask = updatedTarget;
                     return;
                 }
                 GameOverRestoreSingleRender(ref overriddenMainCamera, ref mainMaskOrigin, ref mainMaskTarget);
+            }
+            else if (!ReferenceEquals(overriddenMainCamera, null))
+            {
+                if (ReferenceEquals(overriddenMainCamera, s_GameOverMainCam))
+                {
+                    s_GameOverMainCam = null;
+                    s_GameOverMainOrigin = 0;
+                    s_GameOverMainTarget = 0;
+                }
+                overriddenMainCamera = null;
+                mainMaskOrigin = 0;
+                mainMaskTarget = 0;
             }
             int origin = main.cullingMask;
             int target = ComputeGameOverSingleRenderMask(origin, effectCamera.cullingMask);
@@ -672,7 +698,52 @@ namespace RubCompat
             overriddenMainCamera = main;
             mainMaskOrigin = origin;
             mainMaskTarget = target;
+            s_GameOverMainCam = main;
+            s_GameOverMainOrigin = origin;
+            s_GameOverMainTarget = target;
             main.cullingMask = target;
+        }
+
+        // Matches GameOverEffect.KeepSingleRender() while keeping CinemachineCullingMask's tracked override
+        // synchronized if an external script toggles layers on Main Camera during Game Over.
+        public static void GameOverKeepSingleRender(
+            ref Camera overriddenMainCamera,
+            ref int mainMaskOrigin,
+            int mainMaskTarget)
+        {
+            Camera main = overriddenMainCamera;
+            if (ReferenceEquals(main, null))
+            {
+                if (!ReferenceEquals(s_GameOverMainCam, null) && s_GameOverMainCam == null)
+                {
+                    s_GameOverMainCam = null;
+                    s_GameOverMainOrigin = 0;
+                    s_GameOverMainTarget = 0;
+                }
+                return;
+            }
+            if (main == null)
+            {
+                if (ReferenceEquals(main, s_GameOverMainCam))
+                {
+                    s_GameOverMainCam = null;
+                    s_GameOverMainOrigin = 0;
+                    s_GameOverMainTarget = 0;
+                }
+                overriddenMainCamera = null;
+                mainMaskOrigin = 0;
+                return;
+            }
+            int cur = main.cullingMask;
+            if (cur == mainMaskTarget) return;
+            if (cur != mainMaskOrigin)
+                mainMaskOrigin ^= (cur ^ mainMaskTarget);
+            if (ReferenceEquals(main, s_GameOverMainCam))
+            {
+                s_GameOverMainOrigin = mainMaskOrigin;
+                s_GameOverMainTarget = mainMaskTarget;
+            }
+            main.cullingMask = mainMaskTarget;
         }
 
         // Restores Main Camera's original culling mask (preserving any external layer toggles).
@@ -687,8 +758,40 @@ namespace RubCompat
             overriddenMainCamera = null;
             mainMaskOrigin = 0;
             mainMaskTarget = 0;
+            if (!ReferenceEquals(main, null) && ReferenceEquals(main, s_GameOverMainCam))
+            {
+                s_GameOverMainCam = null;
+                s_GameOverMainOrigin = 0;
+                s_GameOverMainTarget = 0;
+            }
+            else if (!ReferenceEquals(s_GameOverMainCam, null) && s_GameOverMainCam == null)
+            {
+                s_GameOverMainCam = null;
+                s_GameOverMainOrigin = 0;
+                s_GameOverMainTarget = 0;
+            }
             if (main != null)
                 main.cullingMask = ComputeGameOverRestoreMask(main.cullingMask, origin, target);
+        }
+
+        // Returns the logical (pre-GameOver-single-render) cullingMask for Cinemachine virtual-camera
+        // layer filtering so Main Camera's CinemachineBrain continues tracking Layer 0/25 vcams
+        // (CM_Main, CM vcam ForGameOver) while Main Camera only renders layers not drawn by EffectCamera.
+        public static int CinemachineCullingMask(Camera cam)
+        {
+            int mask = cam.cullingMask; // preserves NullReferenceException when cam is null
+            Camera overridden = s_GameOverMainCam;
+            if (ReferenceEquals(overridden, null))
+                return mask;
+            if (overridden == null)
+            {
+                s_GameOverMainCam = null;
+                s_GameOverMainOrigin = 0;
+                s_GameOverMainTarget = 0;
+                return mask;
+            }
+            return ComputeGameOverCinemachineMask(
+                ReferenceEquals(cam, overridden), mask, s_GameOverMainOrigin, s_GameOverMainTarget);
         }
 
         sealed class AbRunner : MonoBehaviour

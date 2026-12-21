@@ -193,5 +193,15 @@ namespace RubCompat
                 return originMask;
             return originMask ^ (currentMask ^ targetMask);
         }
+
+        // Resolves the logical culling mask for Cinemachine virtual-camera layer filtering while
+        // GameOverEffect single-render narrows Main Camera's actual rendering cullingMask.
+        public static int ComputeGameOverCinemachineMask(
+            bool isOverriddenMainCamera, int currentMask, int originMask, int targetMask)
+        {
+            if (!isOverriddenMainCamera)
+                return currentMask;
+            return ComputeGameOverRestoreMask(currentMask, originMask, targetMask);
+        }
     }
 }

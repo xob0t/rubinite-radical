@@ -110,6 +110,25 @@ static class Harness
         int restored = VitaSwitchCuts.ComputeGameOverRestoreMask(toggledCur, mainMask, targetMask);
         Assert(restored == (mainMask ^ 0x400), "external layer toggle preserved on restore");
 
+        // CinemachineCullingMask logical mask resolution during Game Over single-render:
+        // Main Camera's actual cullingMask is narrowed to 0x200 (Enemy only), stripping Layer 0 (Default)
+        // and Layer 25 (Cinemachine). Cinemachine must still see logical mask 0x07fb6fdf (Layers 0 & 25 set).
+        int cmMainLogical = VitaSwitchCuts.ComputeGameOverCinemachineMask(true, targetMask, mainMask, targetMask);
+        Assert(cmMainLogical == mainMask, "Cinemachine sees logical mainMask 0x07fb6fdf, got 0x" + cmMainLogical.ToString("x"));
+        Assert((cmMainLogical & (1 << 0)) != 0, "Layer 0 (Default) restored for CM vcam ForGameOver");
+        Assert((cmMainLogical & (1 << 25)) != 0, "Layer 25 (Cinemachine) restored for CM_Main");
+        // External toggle while active is reflected in Cinemachine's logical mask too.
+        int cmMainToggled = VitaSwitchCuts.ComputeGameOverCinemachineMask(true, toggledCur, mainMask, targetMask);
+        Assert(cmMainToggled == (mainMask ^ 0x400), "Cinemachine logical mask preserves external toggle");
+        // After KeepSingleRender folds external toggle into origin and re-applies targetMask:
+        int cmMainAfterKeep = VitaSwitchCuts.ComputeGameOverCinemachineMask(true, targetMask, mainMask ^ 0x400, targetMask);
+        Assert(cmMainAfterKeep == (mainMask ^ 0x400), "Cinemachine logical mask tracks KeepSingleRender origin update");
+        // Unrelated camera (e.g., EffectCamera) or post-restore Main Camera returns raw cullingMask untouched.
+        Assert(VitaSwitchCuts.ComputeGameOverCinemachineMask(false, effectMask, mainMask, targetMask) == effectMask,
+            "unrelated camera cullingMask untouched");
+        Assert(VitaSwitchCuts.ComputeGameOverCinemachineMask(false, mainMask, 0, 0) == mainMask,
+            "post-restore Main Camera cullingMask untouched");
+
         Console.WriteLine("VITA_SWITCH_CUTS_UNIT_OK");
         return 0;
     }
@@ -127,7 +146,10 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("st.LastPos = pos;", src)
         self.assertIn("RUBINITE_GAMEOVER_SINGLE_RENDER", src)
         self.assertIn("GameOverApplySingleRender(", src)
+        self.assertIn("GameOverKeepSingleRender(", src)
         self.assertIn("GameOverRestoreSingleRender(", src)
+        self.assertIn("CinemachineCullingMask(", src)
+        self.assertIn("s_GameOverMainCam", src)
         self.assertIn("!effectCamera.isActiveAndEnabled", src)
         csc = find_csc()
         if csc is None:
