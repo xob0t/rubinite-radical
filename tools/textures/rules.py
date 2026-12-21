@@ -52,8 +52,17 @@ What differs, because this is substitution at run time and not a Unity project b
 
 import math
 import re
+import sys
 
 import numpy as np
+
+# The browser worker supplies a zero-copy block encoder (web/dxt.js).
+rubinite_dxt = None
+if sys.platform == 'emscripten':
+    try:
+        import rubinite_dxt
+    except ImportError:
+        pass
 
 # rubinite-vita asset_rules.py (POINT sprite cap is 2048 by default, promoted to GXM's 4096 max for
 # wide/tall pixel-art sprite sheets >= 2560 px where 2048 would crush frames below 0.80x, while never
@@ -349,7 +358,13 @@ def _eval_p8_quant_vs_dxt(source, width, height, dxt_fmt, pw, ph, p8_cache=None)
         dh = max(4, (round(ph * sh / max(1, height)) // 4) * 4)
     dxt_in = resample(source, dw, dh, point=True)
     fmt_id = {'DXT1': subst.DXT1, 'DXT1A': subst.DXT1A, 'DXT5': subst.DXT5}[dxt_fmt]
-    dxt_bytes = subst.encode(dxt_in, fmt_id)
+    if rubinite_dxt is not None and dxt_fmt in ('DXT1', 'DXT1A', 'DXT5') and not (dw % 4 or dh % 4):
+        dxt_in_c = np.ascontiguousarray(dxt_in, dtype=np.uint8)
+        dxt_buf = bytearray(subst.level_bytes(fmt_id, dw, dh))
+        rubinite_dxt.encode(memoryview(dxt_in_c), dw, dh, dxt_fmt, memoryview(dxt_buf))
+        dxt_bytes = bytes(dxt_buf)
+    else:
+        dxt_bytes = subst.encode(dxt_in, fmt_id)
     if dxt_fmt in ('DXT1', 'DXT1A'):
         dxt_dec = subst.bc1_decode(dxt_bytes, dw, dh)
     else:

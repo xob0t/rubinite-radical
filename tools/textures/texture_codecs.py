@@ -18,6 +18,15 @@ import types
 
 import numpy as np
 
+# The browser worker supplies a zero-copy block encoder (web/dxt.js). The CLI,
+# tests and standalone Pyodide callers still use the pure-NumPy implementation.
+rubinite_dxt = None
+if sys.platform == "emscripten":
+    try:
+        import rubinite_dxt
+    except ImportError:
+        pass
+
 # ---- etcpak BC1 / BC3 -----------------------------------------------------------------------------------------------
 
 # DivTable[i] = min(0xFFFF, 4 * 65536 // (i + 1)) for i up to 255 * 3: etcpak's table, as a formula.
@@ -32,10 +41,33 @@ _SHIFT3 = (3 * np.arange(16, dtype=np.uint64))
 def _blocks(data, width, height):
     if width % 4 or height % 4:
         raise ValueError("width or height not multiple of 4")
-    a = np.frombuffer(data, dtype=np.uint8)
+    if isinstance(data, np.ndarray) and not data.flags.c_contiguous:
+        a = np.ascontiguousarray(data).view(np.uint8).ravel()
+    elif isinstance(data, memoryview) and not data.c_contiguous:
+        a = np.ascontiguousarray(np.asarray(data)).view(np.uint8).ravel()
+    else:
+        a = np.frombuffer(data, dtype=np.uint8)
     if a.size != width * height * 4:
         raise ValueError(f"{a.size} bytes for {width}x{height} RGBA")
     return a.reshape(height // 4, 4, width // 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(-1, 16, 4)
+
+
+def _contiguous_u8_view(data, width, height):
+    """Returns a 1D C-contiguous uint8 memoryview for `rubinite_dxt.encode`, copying only non-contiguous inputs."""
+    if width % 4 or height % 4:
+        raise ValueError("width or height not multiple of 4")
+    if isinstance(data, (bytes, bytearray)):
+        mv = memoryview(data)
+    else:
+        mv = memoryview(data)
+        if not mv.c_contiguous:
+            arr = np.ascontiguousarray(np.asarray(data))
+            mv = memoryview(arr)
+        if mv.format != "B" or mv.ndim != 1:
+            mv = mv.cast("B")
+    if mv.nbytes != width * height * 4:
+        raise ValueError(f"{mv.nbytes} bytes for {width}x{height} RGBA")
+    return mv
 
 
 def _to565(rgb):
@@ -80,11 +112,21 @@ def _alpha_blocks(a):
 
 def compress_bc1(data, width, height):
     """etcpak.compress_bc1: RGBA8 rows (width and height multiples of 4) to BC1 blocks, alpha ignored."""
+    if rubinite_dxt is not None:
+        mv = _contiguous_u8_view(data, width, height)
+        out = bytearray((width // 4) * (height // 4) * 8)
+        rubinite_dxt.encode(mv, width, height, "DXT1", memoryview(out))
+        return bytes(out)
     return _rgb_blocks(_blocks(data, width, height)).astype("<u4").tobytes()
 
 
 def compress_bc3(data, width, height):
     """etcpak.compress_bc3: RGBA8 rows to BC3 blocks (etcpak's alpha block, then its BC1 block)."""
+    if rubinite_dxt is not None:
+        mv = _contiguous_u8_view(data, width, height)
+        out = bytearray((width // 4) * (height // 4) * 16)
+        rubinite_dxt.encode(mv, width, height, "DXT5", memoryview(out))
+        return bytes(out)
     b = _blocks(data, width, height)
     alpha = _alpha_blocks(b[..., 3]).astype("<u8")
     rgb = _rgb_blocks(b).astype("<u4")

@@ -1,116 +1,439 @@
 // Runs the browser builder's build under Node, headless: the staged site's own Python (web/builder.py in Pyodide,
-// the same Pyodide release the page loads), its own JS (web/pyrun.js, web/vpk.js) and Radical's zip_stream.js, on
-// the install folder read-only (NODEFS instead of the page's WORKERFS). The base's key comes from the install's
-// managed DLLs, as on the page (pyrun.js checkInstall). For checks and timings without a browser window
+// the same Pyodide release the page loads), its own JS (web/pyrun.js, web/dxt.js, web/vpk.js) and Radical's
+// zip_stream.js, on the install folder read-only (NODEFS instead of the page's WORKERFS). The base's key comes from
+// the install's managed DLLs, as on the page (pyrun.js checkInstall). For checks and timings without a browser window
 // (docs/web-builder.md, "Checking it"). A refused install prints the player's message and exits 2.
 //
 //   npm install --prefix work/web-node pyodide@314.0.8          (once)
 //   node scripts/vita/web_headless.mjs --site work/web-site --game "<Rubinite>" --out work/web-headless/Rubinite.vpk
-//        [--pyodide work/web-node/node_modules/pyodide] [--only-textures sharedassets1.assets,...] [--no-vpk]
+//        [--pyodide work/web-node/node_modules/pyodide] [--workers N] [--no-js-dxt]
+//        [--only-textures sharedassets1.assets,...] [--no-vpk]
 //
 // Like the page, it reads the LiveArea art's sources only from the site (base/store/, staged by stage_web.py) and asks
 // Steam for nothing. Prints one JSON line at the end: the build's summary, the time of each phase and the VPK's size.
+import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { open, readFile, mkdir, rename, rm } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
-const { values: a } = parseArgs({
-  options: {
-    site: { type: 'string', default: 'work/web-site' },
-    game: { type: 'string', default: 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Rubinite' },
-    out: { type: 'string', default: 'work/web-headless/Rubinite.vpk' },
-    pyodide: { type: 'string', default: 'work/web-node/node_modules/pyodide' },
-    'only-textures': { type: 'string' },
-    'no-vpk': { type: 'boolean', default: false },
-  },
-});
-const web = resolve(a.site, 'web');
-const t0 = Date.now();
-const times = {};
-const mark = (name, since) => { times[name] = +((Date.now() - since) / 1000).toFixed(1); return Date.now(); };
-const log = (text) => console.log(text);
-
-const { loadPyodide } = await import(pathToFileURL(join(resolve(a.pyodide), 'pyodide.mjs')).href);
-const { PACKAGES, checkInstall, installPython, readBaseChecked } = await import(
-  pathToFileURL(join(web, 'pyrun.js')).href);
-const { readBaseManifest, writeVpk } = await import(pathToFileURL(join(web, 'vpk.js')).href);
-const { ZipStreamWriter } = await import(pathToFileURL(join(web, 'zip_stream.js')).href);
-
-let t = Date.now();
-const py = await loadPyodide({ indexURL: resolve(a.pyodide) + '/' });
-await py.loadPackage(PACKAGES, { messageCallback() {} });
-const fetchBytes = async (url) => new Uint8Array(await readFile(join(web, url)));
-const versions = await installPython(py, fetchBytes);
-const manifest = JSON.parse(await readFile(join(web, 'base', 'base-manifest.json'), 'utf8'));
-const base = readBaseManifest(manifest);
-py.FS.mkdirTree('/game');
-py.FS.mount(py.FS.filesystems.NODEFS, { root: resolve(a.game) }, '/game');
-py.FS.mkdirTree('/out');
-t = mark('pyodide_setup', t);
-
-const builder = py.globals.get('builder');
-const verdict = await checkInstall(py, {
-  fetchBytes,
-  pinned: manifest,
-  gameDir: '/game',
-  readKeyFile: async (rel) => {
-    try { return new Uint8Array(await readFile(join(resolve(a.game), rel))); } catch { return null; }
-  },
-});
-if (!verdict.ok) {
-  console.error(verdict.error);
-  process.exit(2);
+function ownedBytes(bytes) {
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes
+    : bytes.slice();
 }
-log(`checked: ${verdict.build}`);
-t = mark('identity_check', t);
 
-let lastStep = '';
-const progress = (fraction, text) => {
-  const line = `${Math.round(fraction * 100)}% ${text}`;
-  if (text !== lastStep) { lastStep = text; if (!text.startsWith('Textures:')) log(line); }
-};
-const only = a['only-textures'] ? py.toPy(a['only-textures'].split(',')) : undefined;
-const res = builder.build('/game', '/base', '/out', log, progress, only).toJs({ dict_converter: Object.fromEntries });
-t = mark('build', t);
-
-const outputs = [];
-const gameFiles = [];
-for (const [dst, kind, path] of res.entries) {
-  if (kind === 'out') outputs.push([dst, py.FS.readFile(path)]);
-  else gameFiles.push([dst, await openAsBlob(join(resolve(a.game), path))]);
+function clearOutput(py) {
+  py.runPython('import shutil\nshutil.rmtree("/out", ignore_errors=True)');
+  py.FS.mkdirTree('/out');
 }
-let vpkSize = null;
-if (!a['no-vpk']) {
-  // Write next to the destination and rename only once the whole VPK is written, so a failure (a base file that
-  // doesn't decrypt or verify) never leaves a partial VPK or truncates an earlier output.
-  const dest = resolve(a.out);
-  const part = `${dest}.part`;
-  await mkdir(dirname(dest), { recursive: true });
-  const fh = await open(part, 'w');
-  let closed = false;
-  const writable = {
-    write: async (bytes) => { await fh.write(bytes); },
-    close: async () => { closed = true; await fh.close(); },
-    abort: async () => { if (!closed) { closed = true; await fh.close(); } },
-  };
-  const fetchBase = async (path) => new Uint8Array(await readFile(join(web, 'base', path)));
-  const readBase = (rel) => readBaseChecked(fetchBase, base.files[rel], verdict.key);
+
+function sha256Buf(buf) {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+async function sha256File(path) {
+  const hash = createHash('sha256');
+  const fh = await open(path, 'r');
   try {
-    vpkSize = await writeVpk(new ZipStreamWriter(writable), { base, readBase, outputs, gameFiles });
-  } catch (err) {
-    await writable.abort();
-    await rm(part, { force: true });
-    throw err;
+    const buf = Buffer.allocUnsafe(4 << 20);
+    while (true) {
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (!bytesRead) break;
+      hash.update(buf.subarray(0, bytesRead));
+    }
+  } finally {
+    await fh.close();
   }
-  if (!closed) { closed = true; await fh.close(); }
-  await rename(part, dest);
-  t = mark('write_vpk', t);
+  return hash.digest('hex');
 }
-times.total = +((Date.now() - t0) / 1000).toFixed(1);
-const mem = process.memoryUsage();
-console.log(JSON.stringify({
-  build: verdict.build, vpk: a['no-vpk'] ? null : resolve(a.out), vpk_bytes: vpkSize, entries: res.entries.length,
-  summary: res.summary, times, python: versions, wasm_heap_bytes: py._module.HEAP8.length, rss_bytes: mem.rss,
-}));
+
+if (!isMainThread) {
+  const { web, game, pyodide, useJsDxt, failWorker, workerIndex } = workerData;
+  const { loadPyodide } = await import(pathToFileURL(join(pyodide, 'pyodide.mjs')).href);
+  const { PACKAGES, installPython } = await import(pathToFileURL(join(web, 'pyrun.js')).href);
+  const fetchBytes = async (url) => new Uint8Array(await readFile(join(web, url)));
+
+  let pyPromise = null;
+  function getPy(base) {
+    pyPromise ??= (async () => {
+      const py = await loadPyodide({ indexURL: pyodide + '/' });
+      if (useJsDxt) {
+        const { encode } = await import(pathToFileURL(join(web, 'dxt.js')).href);
+        py.registerJsModule('rubinite_dxt', { encode });
+      }
+      await py.loadPackage(PACKAGES, { messageCallback() {} });
+      await installPython(py, fetchBytes);
+      py.FS.mkdirTree('/game');
+      py.FS.mount(py.FS.filesystems.NODEFS, { root: game }, '/game');
+      py.FS.mkdirTree('/base');
+      for (const [name, bytes] of base) py.FS.writeFile('/base/' + name, bytes);
+      py.FS.mkdirTree('/out');
+      return py;
+    })().catch((e) => {
+      pyPromise = null;
+      throw e;
+    });
+    return pyPromise;
+  }
+
+  const log = (text) => parentPort.postMessage({ event: 'line', text });
+  const progress = (fraction, text) => parentPort.postMessage({ event: 'step', fraction, text });
+
+  parentPort.on('messageerror', () => {
+    parentPort.postMessage({ event: 'messageerror', error: 'Worker could not read request' });
+  });
+
+  parentPort.on('message', async ({ id, fn, args }) => {
+    try {
+      if (fn === 'audit1') {
+        const [base, auditFiles] = args;
+        const py = await getPy(base);
+        const builder = py.globals.get('builder');
+        try {
+          const json = builder.audit_pass1_part('/game', auditFiles);
+          parentPort.postMessage({ id, result: { json } });
+        } finally {
+          builder.destroy();
+        }
+      } else if (fn === 'audit2') {
+        const [auditFiles, queryJson] = args;
+        const py = await getPy();
+        const builder = py.globals.get('builder');
+        try {
+          const json = builder.audit_pass2_part('/game', auditFiles, queryJson);
+          parentPort.postMessage({ id, result: { json } });
+        } finally {
+          builder.destroy();
+        }
+      } else if (fn === 'part') {
+        if (failWorker && workerIndex === 0) {
+          parentPort.postMessage({ id, result: { unavailable: 'Simulated worker resource failure' } });
+          return;
+        }
+        const [index, count, auditJson] = args;
+        const py = await getPy();
+        clearOutput(py);
+        const builder = py.globals.get('builder');
+        let pathsProxy = null;
+        try {
+          pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, auditJson, log, progress);
+          const paths = pathsProxy.toJs();
+          const outputs = paths.map((path) => [path, ownedBytes(py.FS.readFile(path))]);
+          clearOutput(py);
+          parentPort.postMessage({ id, result: { outputs } }, outputs.map(([, bytes]) => bytes.buffer));
+        } finally {
+          pathsProxy?.destroy();
+          builder.destroy();
+        }
+      } else {
+        throw new Error(`Unknown worker rpc: ${fn}`);
+      }
+    } catch (error) {
+      if (error && error.type === 'Refused') {
+        let refused = error.message || String(error);
+        if (refused.includes('Traceback (most recent call last)')) {
+          refused = refused.trim().split('\n').pop();
+        }
+        parentPort.postMessage({ id, result: { refused } });
+      } else {
+        parentPort.postMessage({ id, result: { unavailable: (error && error.message) || String(error) } });
+      }
+    }
+  });
+} else {
+  const defaultWorkers = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
+  const { values: a } = parseArgs({
+    options: {
+      site: { type: 'string', default: 'work/web-site' },
+      game: { type: 'string', default: 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Rubinite' },
+      out: { type: 'string', default: 'work/web-headless/Rubinite.vpk' },
+      pyodide: { type: 'string', default: 'work/web-node/node_modules/pyodide' },
+      workers: { type: 'string', default: String(defaultWorkers) },
+      'no-js-dxt': { type: 'boolean', default: false },
+      'fail-worker': { type: 'boolean', default: false },
+      'only-textures': { type: 'string' },
+      'no-vpk': { type: 'boolean', default: false },
+    },
+  });
+  const web = resolve(a.site, 'web');
+  const gameDirHost = resolve(a.game);
+  const pyodideDir = resolve(a.pyodide);
+  const requestedWorkers = Math.max(1, parseInt(a.workers, 10) || 1);
+  const useJsDxt = !a['no-js-dxt'];
+  const t0 = Date.now();
+  const times = {};
+  let peakRss = process.memoryUsage().rss;
+  const sampleRss = () => {
+    // Node/libuv process.resourceUsage().maxRSS is the OS high-water-mark RSS in KiB on all
+    // platforms, capturing peaks even when synchronous Pyodide WASM blocks the JS event loop.
+    const r = Math.max(process.memoryUsage().rss, process.resourceUsage().maxRSS * 1024);
+    if (r > peakRss) peakRss = r;
+  };
+  sampleRss();
+  const rssSampler = setInterval(sampleRss, 250);
+  rssSampler.unref();
+  const mark = (name, since) => { sampleRss(); times[name] = +((Date.now() - since) / 1000).toFixed(1); return Date.now(); };
+  const log = (text) => console.log(text);
+
+  try {
+  const { loadPyodide } = await import(pathToFileURL(join(pyodideDir, 'pyodide.mjs')).href);
+  const { BuildFailure, PACKAGES, checkInstall, installPython, readBaseChecked, runBuild } = await import(
+    pathToFileURL(join(web, 'pyrun.js')).href);
+  const { readBaseManifest, writeVpk } = await import(pathToFileURL(join(web, 'vpk.js')).href);
+  const { ZipStreamWriter } = await import(pathToFileURL(join(web, 'zip_stream.js')).href);
+
+  let t = Date.now();
+  const py = await loadPyodide({ indexURL: pyodideDir + '/' });
+  if (useJsDxt) {
+    const { encode } = await import(pathToFileURL(join(web, 'dxt.js')).href);
+    py.registerJsModule('rubinite_dxt', { encode });
+  }
+  await py.loadPackage(PACKAGES, { messageCallback() {} });
+  const fetchBytes = async (url) => new Uint8Array(await readFile(join(web, url)));
+  const versions = await installPython(py, fetchBytes);
+  const manifest = JSON.parse(await readFile(join(web, 'base', 'base-manifest.json'), 'utf8'));
+  const base = readBaseManifest(manifest);
+  py.FS.mkdirTree('/game');
+  py.FS.mount(py.FS.filesystems.NODEFS, { root: gameDirHost }, '/game');
+  py.FS.mkdirTree('/out');
+  t = mark('pyodide_setup', t);
+
+  const verdict = await checkInstall(py, {
+    fetchBytes,
+    pinned: manifest,
+    gameDir: '/game',
+    readKeyFile: async (rel) => {
+      try { return new Uint8Array(await readFile(join(gameDirHost, rel))); } catch { return null; }
+    },
+  });
+  if (!verdict.ok) {
+    console.error(verdict.error);
+    process.exit(2);
+  }
+  log(`checked: ${verdict.build} (workers=${requestedWorkers}, js_dxt=${useJsDxt})`);
+  t = mark('identity_check', t);
+
+  let lastStep = '';
+  const progress = (fraction, text) => {
+    const line = `${Math.round(fraction * 100)}% ${text}`;
+    if (text !== lastStep) { lastStep = text; if (!text.startsWith('Textures:')) log(line); }
+  };
+
+  const selfPath = fileURLToPath(import.meta.url);
+  function spawnHelper(workerIndex) {
+    const w = new Worker(selfPath, {
+      workerData: { web, game: gameDirHost, pyodide: pyodideDir, useJsDxt, failWorker: a['fail-worker'], workerIndex },
+    });
+    let nextId = 0;
+    const pending = new Map();
+    let deadError = null;
+
+    function failAll(error) {
+      if (!deadError) deadError = error;
+      for (const { reject } of pending.values()) reject(deadError);
+      pending.clear();
+    }
+
+    w.on('error', (err) => failAll(err instanceof Error ? err : new Error(String(err))));
+    w.on('messageerror', () => failAll(new Error('Could not read worker result')));
+    w.on('exit', (code) => {
+      if (pending.size) failAll(new Error(`Worker ${workerIndex + 1} exited (${code})`));
+    });
+    w.on('message', (data) => {
+      if (data.event === 'line') {
+        log(`Worker ${workerIndex + 1}: ${data.text}`);
+      } else if (data.event === 'step') {
+        // Per-worker progress is suppressed in headless log noise.
+      } else if (data.event === 'messageerror') {
+        failAll(new Error(data.error || 'Worker could not read request'));
+      } else {
+        const entry = pending.get(data.id);
+        if (!entry) return;
+        pending.delete(data.id);
+        if (data.result?.refused) {
+          entry.reject(new BuildFailure(data.result.refused));
+        } else if (data.result?.unavailable) {
+          entry.reject(new Error(data.result.unavailable));
+        } else if ('failure' in data) {
+          entry.reject(new Error(data.failure || 'Worker RPC failed'));
+        } else {
+          entry.resolve(data.result);
+        }
+      }
+    });
+
+    return {
+      call(fn, args) {
+        if (deadError) return Promise.reject(deadError);
+        const id = ++nextId;
+        return new Promise((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+          try {
+            w.postMessage({ id, fn, args });
+          } catch (err) {
+            pending.delete(id);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+      },
+      terminate() {
+        failAll(new Error('Worker terminated'));
+        return w.terminate();
+      },
+    };
+  }
+
+  let usedWorkers = 1;
+  async function prepareParts() {
+    if (requestedWorkers <= 1) return 0;
+    const count = requestedWorkers;
+    const helpers = [];
+    const baseData = [['plan.json', py.FS.readFile('/base/plan.json')]];
+    log(`Rebuilding textures and tables with ${count} workers`);
+    const builder = py.globals.get('builder');
+    let planProxy = null;
+    let merged = null;
+    let auditsProxy = null;
+    try {
+      planProxy = builder.plan_audit_shards('/game', count, '/base');
+      const { all_files: allFiles, shards } = planProxy.toJs({ dict_converter: Object.fromEntries });
+      planProxy.destroy();
+      planProxy = null;
+
+      for (let i = 0; i < count; i++) helpers.push(spawnHelper(i));
+
+      let tp = Date.now();
+      progress(0.09, 'Auditing sprite textures (pass 1)');
+      const p1Done = await Promise.all(helpers.map((h, i) => h.call('audit1', [baseData, shards[i]])));
+      const p1Jsons = p1Done.map((r) => r.json);
+      merged = builder.audit_merge_pass1(allFiles, p1Jsons);
+      const queryJson = builder.audit_pass2_query(merged);
+      tp = mark('audit_pass1', tp);
+
+      let p2Jsons = [];
+      if (queryJson) {
+        progress(0.14, 'Auditing sprite textures (pass 2)');
+        const p2Done = await Promise.all(helpers.map((h, i) => h.call('audit2', [shards[i], queryJson])));
+        p2Jsons = p2Done.map((r) => r.json);
+      }
+      auditsProxy = builder.audit_finalize_parts(merged, p2Jsons, '/base', count);
+      const workerAudits = auditsProxy.toJs();
+      auditsProxy.destroy();
+      auditsProxy = null;
+      merged.destroy();
+      merged = null;
+      tp = mark('audit_pass2', tp);
+
+      progress(0.18, 'Packing textures and tables');
+      const parts = await Promise.all(helpers.map(async (h, i) => {
+        const res = await h.call('part', [i, count, workerAudits[i]]);
+        await h.terminate();
+        return res.outputs;
+      }));
+      while (parts.length) {
+        for (const [path, bytes] of parts.pop()) {
+          py.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+          py.FS.writeFile(path, bytes);
+        }
+      }
+      mark('parallel_parts', tp);
+      usedWorkers = count;
+      return count;
+    } catch (error) {
+      if (error instanceof BuildFailure) throw error;
+      log(`Parallel build stopped (${error.message}). Retrying with one worker.`);
+      clearOutput(py);
+      progress(0.08, 'Restarting build with one worker');
+      usedWorkers = 1;
+      return 0;
+    } finally {
+      auditsProxy?.destroy();
+      merged?.destroy();
+      planProxy?.destroy();
+      builder.destroy();
+      await Promise.all(helpers.map((h) => h.terminate()));
+    }
+  }
+
+  const only = a['only-textures'] ? py.toPy(a['only-textures'].split(',')) : undefined;
+  let res;
+  try {
+    res = await runBuild(py, { gameDir: '/game', log, progress, prepare: prepareParts, onlyTextures: only });
+  } finally {
+    only?.destroy();
+  }
+  t = mark('build', t);
+
+  const outputs = [];
+  const gameFiles = [];
+  let manifestSha = null;
+  let texturesBinSha = null;
+  for (const [dst, kind, path] of res.entries) {
+    if (kind === 'out') {
+      const bytes = py.FS.readFile(path);
+      if (dst === 'data/radical-textures/manifest.bin') manifestSha = sha256Buf(bytes);
+      else if (dst === 'data/radical-textures/textures.bin') texturesBinSha = sha256Buf(bytes);
+      outputs.push([dst, bytes]);
+    } else {
+      gameFiles.push([dst, await openAsBlob(join(gameDirHost, path))]);
+    }
+  }
+  let vpkSize = null;
+  let vpkSha = null;
+  if (!a['no-vpk']) {
+    // Write next to the destination and rename only once the whole VPK is written, so a failure (a base file that
+    // doesn't decrypt or verify) never leaves a partial VPK or truncates an earlier output.
+    const dest = resolve(a.out);
+    const part = `${dest}.part`;
+    await mkdir(dirname(dest), { recursive: true });
+    const fh = await open(part, 'w');
+    let closed = false;
+    const writable = {
+      write: async (bytes) => { await fh.write(bytes); },
+      close: async () => { closed = true; await fh.close(); },
+      abort: async () => { if (!closed) { closed = true; await fh.close(); } },
+    };
+    const fetchBase = async (path) => new Uint8Array(await readFile(join(web, 'base', path)));
+    const readBase = (rel) => readBaseChecked(fetchBase, base.files[rel], verdict.key);
+    try {
+      vpkSize = await writeVpk(new ZipStreamWriter(writable), { base, readBase, outputs, gameFiles });
+    } catch (err) {
+      await writable.abort();
+      await rm(part, { force: true });
+      throw err;
+    }
+    if (!closed) { closed = true; await fh.close(); }
+    await rename(part, dest);
+    vpkSha = await sha256File(dest);
+    t = mark('write_vpk', t);
+  }
+  times.total = +((Date.now() - t0) / 1000).toFixed(1);
+  sampleRss();
+  const mem = process.memoryUsage();
+  console.log(JSON.stringify({
+    build: verdict.build,
+    workers: requestedWorkers,
+    used_workers: usedWorkers,
+    js_dxt: useJsDxt,
+    vpk: a['no-vpk'] ? null : resolve(a.out),
+    vpk_bytes: vpkSize,
+    vpk_sha256: vpkSha,
+    manifest_sha256: manifestSha,
+    textures_bin_sha256: texturesBinSha,
+    entries: res.entries.length,
+    summary: res.summary,
+    times,
+    python: versions,
+    wasm_heap_bytes: py._module.HEAP8.length,
+    peak_rss_bytes: peakRss,
+    end_rss_bytes: mem.rss,
+    rss_bytes: peakRss,
+  }));
+  } finally {
+    clearInterval(rssSampler);
+  }
+}

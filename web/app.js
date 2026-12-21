@@ -1,7 +1,7 @@
 // Rubinite PS Vita browser builder: the page. Flow after xob0t/t2d-radical's web/app.js (MIT, (c) 2026 xob0t).
 // Needs Chrome / Edge (File System Access API) to stream the ~600 MB VPK to disk.
 import { ZipStreamWriter } from './zip_stream.js';
-import { readBaseChecked } from './pyrun.js';
+import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=3';
 import { readBaseManifest, writeVpk } from './vpk.js';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
@@ -82,38 +82,25 @@ function render() {
 
 // --- the worker -----------------------------------------------------------------------------------------------------
 
-let worker = null;
-const waiting = new Map();
-let lastId = 0;
+let workerClient = null;
 
 function call(fn, ...args) {
-  if (!worker) {
-    worker = new Worker('worker.js', { type: 'module' });
-    worker.addEventListener('message', ({ data }) => {
-      if (data.event === 'line') ui.log.push(data.text);
-      else if (data.event === 'step') ui.step = [data.fraction, data.text];
-      else {
-        const entry = waiting.get(data.id);
-        waiting.delete(data.id);
-        if ('failure' in data) entry.reject(new Error(data.failure));
-        else entry.resolve(data.result);
-        return;
-      }
-      render();
-    });
-    worker.addEventListener('error', (event) => {
-      const reason = `The builder stopped (${event.message || 'out of memory?'}). Close other tabs and try again.`;
-      for (const { reject } of waiting.values()) reject(new Error(reason));
-      waiting.clear();
-      worker.terminate();
-      worker = null;
+  if (!workerClient) {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=3', { type: 'module' }), {
+      onLine(text) {
+        ui.log.push(text);
+        render();
+      },
+      onStep(fraction, text) {
+        ui.step = [fraction, text];
+        render();
+      },
+      onDead() {
+        workerClient = null;
+      },
     });
   }
-  const id = ++lastId;
-  return new Promise((resolve, reject) => {
-    waiting.set(id, { resolve, reject });
-    worker.postMessage({ id, fn, args });
-  });
+  return workerClient.call(fn, args);
 }
 
 // --- the folder -----------------------------------------------------------------------------------------------------

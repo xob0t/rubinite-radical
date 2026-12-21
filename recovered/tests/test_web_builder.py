@@ -73,6 +73,107 @@ class EtcpakStandIn(unittest.TestCase):
         self.assertEqual(int(words[0]), 0xF800 << 16)  # color0 0, color1 red
         self.assertEqual(int(words[1]), 0x55555555)  # every texel color1
 
+    def test_browser_dxt_matches_reference(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        sys.path.insert(0, str(REPO / "scripts"))
+        import locate
+
+        locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
+        import subst
+
+        # Cover solid, 5:6:5-solid, gradient, random, all-clear, opaque, binary-alpha at 127/128,
+        # tied-luminance endpoints, and non-square dimensions (both 128x256 and 12x20).
+        rng = np.random.default_rng(27284952)
+        pixels = rng.integers(0, 256, (128, 256, 4), dtype=np.uint8)
+        pixels[:4, :, 3] = 0
+        pixels[4:8, :, 3] = 255
+        pixels[8:12, :, :] = (211, 174, 38, 127)
+        pixels[12:16, :, :3] &= np.uint8(3)  # 5:6:5-solid
+        pixels[16:20, :, :3] = (128, 64, 32)
+        pixels[16:20, ::2, 3] = 128
+        pixels[16:20, 1::2, 3] = 127
+        pixels[20:24, :, 3] = 120
+        pixels[24:32, :, 0] = np.arange(256, dtype=np.uint8)[None, :]
+        pixels[24:32, :, 1] = np.arange(8, dtype=np.uint8)[:, None] * 32
+        pixels[24:32, :, 2] = 90
+        pixels[24:32, :, 3] = np.arange(256, dtype=np.uint8)[None, :]
+
+        small = rng.integers(0, 256, (12, 20, 4), dtype=np.uint8)
+        small[:4, :4, 3] = 0
+        small[4:8, :, 3] = 255
+
+        for arr in (pixels, small):
+            h, w = arr.shape[:2]
+
+            def bc1(a):
+                return texture_codecs.compress_bc1(a.tobytes(), a.shape[1], a.shape[0])
+
+            expected = (bc1(arr) + subst.bc1a_encode(arr, bc1)
+                        + texture_codecs.compress_bc3(arr.tobytes(), w, h))
+            if etcpak is not None:
+                self.assertEqual(bc1(arr), etcpak.compress_bc1(arr.tobytes(), w, h))
+                self.assertEqual(texture_codecs.compress_bc3(arr.tobytes(), w, h),
+                                 etcpak.compress_bc3(arr.tobytes(), w, h))
+            script = f"""
+import {{ encodeBlocks }} from {json.dumps((REPO / "web" / "dxt.js").as_uri())};
+import {{ readFileSync }} from 'node:fs';
+const input = readFileSync(0);
+for (const fmt of ['DXT1', 'DXT1A', 'DXT5']) {{
+  const size = {h} * {w} / (fmt === 'DXT5' ? 1 : 2);
+  const dst = new Uint8Array(size + 16).subarray(8, size + 8);
+  encodeBlocks(input, {w}, {h}, fmt, dst);
+  process.stdout.write(dst);
+}}
+"""
+            r = subprocess.run([node, "--input-type=module", "-e", script], input=arr.tobytes(),
+                               capture_output=True, check=True)
+            self.assertEqual(hashlib.sha256(r.stdout).hexdigest(), hashlib.sha256(expected).hexdigest(),
+                             f"mismatch for {w}x{h}")
+
+    def test_strided_non_contiguous_inputs_match_reference(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        from unittest.mock import patch
+
+        rng = np.random.default_rng(4242)
+        base = rng.integers(0, 256, (16, 24, 4), dtype=np.uint8)
+        cases = [
+            ("reversed", base[::-1], 24, 16),
+            ("transposed", base.transpose(1, 0, 2), 16, 24),
+            ("reversed-memoryview", memoryview(base[::-1]), 24, 16),
+        ]
+
+        class _NodeDxt:
+            @staticmethod
+            def encode(src_mv, w, h, fmt, dst_mv):
+                assert src_mv.c_contiguous and src_mv.format == "B" and src_mv.ndim == 1
+                script = f"""
+import {{ encodeBlocks }} from {json.dumps((REPO / "web" / "dxt.js").as_uri())};
+import {{ readFileSync }} from 'node:fs';
+const input = readFileSync(0);
+const dst = new Uint8Array({dst_mv.nbytes});
+encodeBlocks(input, {w}, {h}, {json.dumps(fmt)}, dst);
+process.stdout.write(dst);
+"""
+                r = subprocess.run([node, "--input-type=module", "-e", script], input=src_mv.tobytes(),
+                                   capture_output=True, check=True)
+                dst_mv[:] = r.stdout
+
+        for label, inp, w, h in cases:
+            contig_bytes = np.ascontiguousarray(np.asarray(inp)).tobytes()
+            ref_bc1 = texture_codecs.compress_bc1(contig_bytes, w, h)
+            ref_bc3 = texture_codecs.compress_bc3(contig_bytes, w, h)
+            # Pure-NumPy path on non-contiguous input.
+            self.assertEqual(texture_codecs.compress_bc1(inp, w, h), ref_bc1, f"numpy bc1 {label}")
+            self.assertEqual(texture_codecs.compress_bc3(inp, w, h), ref_bc3, f"numpy bc3 {label}")
+            # JS DXT path on non-contiguous input.
+            with patch.object(texture_codecs, "rubinite_dxt", _NodeDxt):
+                self.assertEqual(texture_codecs.compress_bc1(inp, w, h), ref_bc1, f"js bc1 {label}")
+                self.assertEqual(texture_codecs.compress_bc3(inp, w, h), ref_bc3, f"js bc3 {label}")
+
 
 class CrunchStandIn(unittest.TestCase):
     def test_refuses_what_isnt_crunch(self):
@@ -956,6 +1057,437 @@ class TestBaseBundleAndPages(unittest.TestCase):
             # Re-assembling over an already-assembled site directory succeeds cleanly.
             self.stage_web.assemble_site(site, radical_root=self.radical)
             self.assertTrue((site / "web" / "index.html").is_file())
+            self.assertTrue((site / "web" / "dxt.js").is_file())
+
+
+class TestParallelBuild(unittest.TestCase):
+    """Sharded sprite audit, LPT work partitioning, merge_parts parity/cleanup, MemoryError propagation,
+    and single-read strip_inline."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stage_web = _stage_web()
+        sys.path.insert(0, str(REPO / "scripts"))
+        import locate
+
+        locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
+        import builder
+        import strip_inline
+        import subst
+        import texture_build
+
+        cls.builder = builder
+        cls.strip_inline = strip_inline
+        cls.subst = subst
+        cls.texture_build = texture_build
+
+    def test_node_syntax_all_web_js(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        for rel in ("web/app.js", "web/worker.js", "web/pyrun.js", "web/dxt.js", "web/vpk.js",
+                    "scripts/vita/web_headless.mjs"):
+            r = subprocess.run([node, "--check", str(REPO / rel)], capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, f"{rel}: {r.stderr}")
+
+    def test_stage_web_includes_dxt_js(self):
+        self.assertIn("dxt.js", self.stage_web.WEB_FILES)
+
+    def test_texture_memory_error_reaches_worker_retry(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        tex = SimpleNamespace(m_Name="sprite", m_Width=8, m_Height=8, m_IsReadable=False)
+        obj = SimpleNamespace(assets_file=SimpleNamespace(name="sprites"), type=SimpleNamespace(name="Texture2D"),
+                              read=lambda: tex, path_id=1)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("UnityPy.load", return_value=SimpleNamespace(objects=[obj])), \
+                patch.object(self.texture_build, "texture_bytes", side_effect=MemoryError):
+            with self.assertRaises(MemoryError):
+                self.texture_build.build_file((tmp, "sprites", None, None, {}))
+
+        # Audit Pass 1 and Pass 2 must also propagate MemoryError instead of silently tainting.
+        bad_spr = SimpleNamespace(assets_file=SimpleNamespace(name="a.assets"), type=SimpleNamespace(name="Sprite"),
+                                  path_id=10, read_typetree=lambda: (_ for _ in ()).throw(MemoryError()))
+        with patch.object(self.texture_build, "_load_with_externals",
+                          return_value=(SimpleNamespace(objects=[bad_spr]), [])):
+            with self.assertRaises(MemoryError):
+                self.texture_build._audit_pass1_file(("/tmp", "a.assets"))
+
+        bad_mb = SimpleNamespace(assets_file=SimpleNamespace(name="a.assets"),
+                                 type=SimpleNamespace(name="MonoBehaviour"), path_id=20,
+                                 get_raw_data=lambda: (_ for _ in ()).throw(MemoryError()))
+        with patch.object(self.texture_build, "_load_with_externals",
+                          return_value=(SimpleNamespace(objects=[bad_mb]), [])):
+            with self.assertRaises(MemoryError):
+                self.texture_build._audit_pass2_scan_file(
+                    ("/tmp", "a.assets", {("a.assets", 1)}, {}, set(), set(), set())
+                )
+
+        # Legacy _sprite_texture_ids fallback must also propagate MemoryError.
+        bad_legacy_spr = SimpleNamespace(assets_file=SimpleNamespace(name="a.assets"),
+                                         type=SimpleNamespace(name="Sprite"),
+                                         parse_as_dict=lambda: (_ for _ in ()).throw(MemoryError()))
+        with self.assertRaises(MemoryError):
+            self.texture_build._sprite_texture_ids(SimpleNamespace(objects=[bad_legacy_spr]), "a.assets")
+
+    def test_sharded_audit_matches_monolithic_with_64bit_path_ids(self):
+        import struct
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        tb = self.texture_build
+        # Include 64-bit signed path IDs beyond IEEE-754 float64 exact integer range (> 2^53 and negative).
+        pid_ok = (1 << 60) + 123456789
+        pid_tainted = -((1 << 59) + 987654321)
+        pid_spr1 = (1 << 58) + 111
+        pid_spr2 = (1 << 58) + 222
+        pid_spr_x = -((1 << 57) + 333)
+        pid_mb_taint = (1 << 56) + 444
+
+        class FakeObj:
+            def __init__(self, fname, pid, tname, data=None, raw=b"", fail_tt=False):
+                self.assets_file = SimpleNamespace(name=fname)
+                self.path_id = pid
+                self.type = SimpleNamespace(name=tname)
+                self._data = data
+                self._raw = raw
+                self._fail_tt = fail_tt
+
+            def read(self):
+                return self._data
+
+            def read_typetree(self):
+                if self._fail_tt:
+                    raise RuntimeError("bad typetree")
+                return self._data
+
+            def get_raw_data(self):
+                return self._raw
+
+        def mk_tex(fname, pid):
+            return FakeObj(fname, pid, "Texture2D", SimpleNamespace(
+                m_Width=100, m_Height=100, m_IsReadable=False,
+                m_TextureSettings=SimpleNamespace(m_FilterMode=0),
+            ))
+
+        def mk_spr(fname, pid, fid, tpid, x, y, w, h):
+            return FakeObj(fname, pid, "Sprite", {"m_RD": {
+                "texture": {"m_FileID": fid, "m_PathID": tpid},
+                "textureRect": {"x": x, "y": y, "width": w, "height": h},
+            }})
+
+        mb_hdr = struct.pack("<iqiiqi", 0, 0, 1, 0, 0, 0)
+        file_a = [
+            mk_tex("a.assets", pid_ok),
+            mk_tex("a.assets", pid_tainted),
+            mk_spr("a.assets", pid_spr1, 0, pid_ok, 10, 10, 20, 20),
+            mk_spr("a.assets", pid_spr2, 0, pid_tainted, 5, 5, 10, 10),
+        ]
+        # File B has a cross-file Sprite on pid_ok AND a MonoBehaviour tainting pid_tainted.
+        file_b = [
+            mk_spr("b.assets", pid_spr_x, 1, pid_ok, 40, 50, 15, 25),
+            FakeObj("b.assets", pid_mb_taint, "MonoBehaviour", raw=mb_hdr + struct.pack("<iq", 1, pid_tainted)),
+        ]
+        # File C has a failed typetree object with no candidate refs.
+        file_c = [
+            FakeObj("c.assets", 999, "ParticleSystem", raw=b"\0" * 32, fail_tt=True),
+        ]
+        files = ["a.assets", "b.assets", "c.assets"]
+
+        def fake_load(_data_dir, fname):
+            if fname == "a.assets":
+                return SimpleNamespace(objects=file_a), []
+            if fname == "b.assets":
+                return SimpleNamespace(objects=file_b), ["a.assets"]
+            return SimpleNamespace(objects=file_c), []
+
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(self.subst, "serialized_files", return_value=files), \
+                patch.object(tb, "_load_with_externals", side_effect=fake_load):
+            mono = tb.audit_sprite_textures(td, jobs=1)
+            # Run sharded in non-canonical shard order (["c.assets", "b.assets"] and ["a.assets"]).
+            shards = [["c.assets", "b.assets"], ["a.assets"]]
+            p1_jsons = [tb.audit_pass1_shard(td, s) for s in shards]
+            state, query_json = tb.audit_merge_pass1_shards(files, p1_jsons)
+            self.assertIsNotNone(query_json)
+            p2_jsons = [tb.audit_pass2_shard(td, s, query_json) for s in shards]
+            sharded = tb.audit_finalize_shards(state, p2_jsons)
+
+            self.assertEqual(sharded, mono)
+            self.assertEqual(sharded["a.assets"]["sprite_ids"], {pid_ok, pid_tainted})
+            self.assertEqual(list(sharded["a.assets"]["mask_boxes"].keys()), [pid_ok])
+            self.assertEqual(sharded["a.assets"]["mask_boxes"][pid_ok], [(10.0, 10.0, 30.0, 30.0), (40.0, 50.0, 55.0, 75.0)])
+
+            # Subset dump/load preserves exact 64-bit IDs and only includes requested files.
+            sub = tb.load_sprite_audit_subset(tb.dump_sprite_audit_subset(sharded, ["a.assets"]))
+            self.assertEqual(sub, {"a.assets": sharded["a.assets"]})
+            self.assertEqual(tb.load_sprite_audit_subset(tb.dump_sprite_audit_subset(sharded, ["b.assets"])), {})
+
+    def test_split_work_keeps_textures_with_stripped_and_distributes_tables(self):
+        plan = {
+            "data": [
+                {"path": "big.assets", "how": "stripped", "source_size": 200 << 20},
+                {"path": "events.json", "how": "events"},
+                {"path": "skins.tsv", "how": "skins"},
+                {"path": "video/videos.tsv", "how": "videos"},
+                {"path": "Master.bank", "how": "game", "size": 100 << 20},
+            ],
+            "texture_pack": {
+                "fields": ["file", "path_id", "data_size"],
+                "records": [
+                    ["big.assets", 1, 100 << 20],
+                    ["big.assets", 2, 100 << 20],
+                    ["mid.assets", 3, 250 << 20],
+                    ["small.assets", 4, 20 << 20],
+                ],
+            },
+        }
+        groups = self.builder.split_work(plan, 3)
+        self.assertEqual(len(groups), 3)
+        all_files = [f for g in groups for f in g["files"]]
+        all_tables = [t for g in groups for t in g["tables"]]
+        self.assertEqual(sorted(all_files), ["big.assets", "mid.assets", "small.assets"])
+        self.assertEqual(sorted(all_tables), ["events", "skins", "videos"])
+        # Single worker gets everything.
+        one = self.builder.split_work(plan, 1)
+        self.assertEqual(sorted(one[0]["files"]), ["big.assets", "mid.assets", "small.assets"])
+        self.assertEqual(sorted(one[0]["tables"]), ["events", "skins", "videos"])
+
+    def test_merge_matches_serial_and_rejects_missing_duplicate_or_damaged_parts(self):
+        pack = {
+            "fields": ["file", "path_id"],
+            "records": [["b.assets", 2], ["a.assets", 1]],
+        }
+        plan = {"build": "Steam build 27284952", "texture_pack": pack}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            serial = self.subst.Writer(plan["build"])
+            for i, (name, pid) in enumerate(pack["records"]):
+                pixels = bytes([pid] * 256) if i else bytes(range(256))
+                readable = bool(i == 0)
+                asset = self.subst.AssetInfo(
+                    name, 8, 8, 4, 1, len(pixels), self.subst.INLINE, None, 0, len(pixels),
+                    hashlib.sha256(pixels).digest(), readable=readable,
+                )
+                part = self.subst.Writer(plan["build"])
+                for writer in (serial, part):
+                    writer.add(name, pid, asset, self.subst.RGBA8, 8, 8, 1, pixels, approved_readable=readable)
+                part.write(root / f"source-{1 - i}")
+            serial.write(root / "serial")
+
+            def merge(n, damage=False):
+                for i in range(n):
+                    shutil.copytree(root / f"source-{i % 2}", root / f"part-{i}", dirs_exist_ok=True)
+                if damage:
+                    (root / "part-0" / self.subst.CONTAINER).write_bytes(b"damaged")
+                return self.builder.merge_parts(plan, root, n, lambda *_: None)
+
+            msha, stats = merge(2)
+            self.assertEqual(stats["textures"], 2)
+            self.assertFalse(list(root.glob("part-*")))
+            for name in ("manifest.bin", self.subst.CONTAINER):
+                self.assertEqual((root / "serial" / name).read_bytes(),
+                                 (root / "data" / "radical-textures" / name).read_bytes())
+            self.assertEqual(msha, hashlib.sha256((root / "serial" / "manifest.bin").read_bytes()).hexdigest())
+            with self.assertRaisesRegex(self.builder.Refused, "missing textures"):
+                merge(1)
+            self.assertFalse(list(root.glob("part-*")))
+            with self.assertRaisesRegex(self.builder.Refused, "duplicate texture"):
+                merge(3)
+            self.assertFalse(list(root.glob("part-*")))
+            with self.assertRaisesRegex(self.builder.Refused, "damaged texture"):
+                merge(2, damage=True)
+            self.assertFalse(list(root.glob("part-*")))
+
+    def test_browser_helper_rpc_failure_classification(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        # Verify web/worker.js listens for incoming request deserialization errors and web/app.js uses
+        # attachCoordinatorWorker so both `{ event: 'messageerror' }` and native `messageerror` reject cleanly.
+        worker_src = (REPO / "web" / "worker.js").read_text(encoding="utf-8")
+        self.assertIn("self.addEventListener('messageerror'", worker_src)
+        self.assertIn("refused:", worker_src)
+        app_src = (REPO / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("attachCoordinatorWorker", app_src)
+
+        radical = self.stage_web.locate.radical(needs=("web_builder",), exe=False)
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            shutil.copy2(REPO / "web" / "pyrun.js", tmp / "pyrun.js")
+            shutil.copy2(radical / "tools" / "web-builder" / "base_crypto.js", tmp / "base_crypto.js")
+            pyrun_url = (tmp / "pyrun.js").as_uri()
+            script = f"""
+import assert from 'node:assert/strict';
+import {{ attachCoordinatorWorker, attachHelperWorker, BuildFailure }} from {json.dumps(pyrun_url)};
+
+function makeMockWorker(onPost) {{
+  return {{
+    terminated: false,
+    onmessage: null,
+    onerror: null,
+    onmessageerror: null,
+    postMessage(msg) {{ onPost(this, msg); }},
+    terminate() {{ this.terminated = true; }},
+  }};
+}}
+
+function makeCoordinatorMock(onPost) {{
+  const listeners = new Map();
+  return {{
+    terminated: false,
+    addEventListener(type, fn) {{
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    }},
+    emit(type, ev) {{
+      for (const fn of listeners.get(type) || []) fn(ev);
+    }},
+    postMessage(msg) {{ onPost(this, msg); }},
+    terminate() {{ this.terminated = true; }},
+  }};
+}}
+
+// 1. Validation refusal -> BuildFailure (fails fast, never retried serially).
+{{
+  const w = makeMockWorker((self, msg) => queueMicrotask(() => self.onmessage({{
+    data: {{ id: msg.id, result: {{ refused: 'texture hash mismatch' }} }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => err instanceof BuildFailure && /hash mismatch/.test(err.message));
+}}
+
+// 2. Unavailable / OOM -> plain Error (NOT BuildFailure -> triggers serial fallback).
+{{
+  const w = makeMockWorker((self, msg) => queueMicrotask(() => self.onmessage({{
+    data: {{ id: msg.id, result: {{ unavailable: 'MemoryError' }} }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /MemoryError/.test(err.message));
+}}
+
+// 3. Transport / bindWorkerApi failure -> plain Error (NOT BuildFailure -> triggers serial fallback).
+{{
+  const w = makeMockWorker((self, msg) => queueMicrotask(() => self.onmessage({{
+    data: {{ id: msg.id, failure: 'DataCloneError: transfer failed' }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /DataCloneError/.test(err.message));
+}}
+
+// 4. Synchronous postMessage throw -> rejects cleanly as plain Error without wedging pending map.
+{{
+  const w = makeMockWorker(() => {{ throw new Error('DataCloneError sync'); }});
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /DataCloneError sync/.test(err.message));
+}}
+
+// 5. Response onmessageerror -> rejects pending promise as plain Error.
+{{
+  const w = makeMockWorker((self) => queueMicrotask(() => self.onmessageerror()));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /Could not read worker result/.test(err.message));
+}}
+
+// 6. Helper request deserialization error (event: 'messageerror') -> rejects pending promise instead of hanging.
+{{
+  const w = makeMockWorker((self) => queueMicrotask(() => self.onmessage({{
+    data: {{ event: 'messageerror', error: 'Worker could not read request' }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('audit1', []), (err) => !(err instanceof BuildFailure) && /could not read request/i.test(err.message));
+}}
+
+// 7. Worker crash (onerror) -> calls preventDefault() and rejects as plain Error.
+{{
+  let prevented = false;
+  const w = makeMockWorker((self) => queueMicrotask(() => self.onerror({{
+    message: 'RuntimeError: memory access out of bounds',
+    preventDefault() {{ prevented = true; }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /out of bounds/.test(err.message));
+  assert.equal(prevented, true);
+}}
+
+// 8. Coordinator worker: incoming `{{ event: 'messageerror' }}` rejects pending call, terminates, and resets.
+{{
+  let dead = false;
+  const w = makeCoordinatorMock((self) => queueMicrotask(() => self.emit('message', {{
+    data: {{ event: 'messageerror', error: 'Worker could not read request' }},
+  }})));
+  const c = attachCoordinatorWorker(w, {{ onDead: () => {{ dead = true; }} }});
+  await assert.rejects(() => c.call('check', []), /could not read the request/i);
+  assert.equal(w.terminated, true);
+  assert.equal(dead, true);
+}}
+
+// 9. Coordinator worker: native `messageerror` event rejects pending call, terminates, and resets.
+{{
+  let dead = false;
+  const w = makeCoordinatorMock((self) => queueMicrotask(() => self.emit('messageerror', {{}})));
+  const c = attachCoordinatorWorker(w, {{ onDead: () => {{ dead = true; }} }});
+  await assert.rejects(() => c.call('build', []), /could not read the worker result/i);
+  assert.equal(w.terminated, true);
+  assert.equal(dead, true);
+}}
+
+// 10. Coordinator worker: synchronous postMessage throw rejects cleanly without hanging.
+{{
+  const w = makeCoordinatorMock(() => {{ throw new Error('DataCloneError page'); }});
+  const c = attachCoordinatorWorker(w, {{}});
+  await assert.rejects(() => c.call('check', []), /DataCloneError page/);
+}}
+
+console.log('RPC_OK');
+"""
+            r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
+            self.assertEqual(r.stdout.strip(), "RPC_OK")
+
+    def test_strip_inline_single_read_parity(self):
+        from unittest.mock import patch
+
+        sample = GAME / "Rubinite_Data" / "sharedassets13.assets"
+        if not sample.is_file():
+            # Synthetic check that _objects passes bytes directly to UnityPy.load when data is provided.
+            seen = []
+
+            class FakeSF:
+                header = type("H", (), {"version": 22})()
+                objects = {}
+
+            with patch("UnityPy.load", side_effect=lambda arg: (seen.append(type(arg)), type("E", (), {"files": {"f": FakeSF()}})())[1]):
+                self.strip_inline._objects(Path("fake.assets"), b"raw-bytes")
+            self.assertEqual(seen, [bytes])
+            return
+
+        # Real file check: strip(path, ids) reads path once and matches strip(path, ids, data=raw) byte-for-byte.
+        raw = sample.read_bytes()
+        sf, objs = self.strip_inline._objects(sample, raw)
+        inline_ids = {
+            o.path_id for o in objs
+            if o.type.name == "Texture2D"
+            and not (o.read().m_StreamData and o.read().m_StreamData.size)
+            and len(o.read().image_data or b"") > 0
+        }
+        self.assertTrue(inline_ids)
+        load_args = []
+        import UnityPy
+        real_load = UnityPy.load
+
+        def spy_load(arg):
+            load_args.append(type(arg))
+            return real_load(arg)
+
+        with patch("UnityPy.load", side_effect=spy_load):
+            out1, cut1 = self.strip_inline.strip(sample, inline_ids)
+            out2, cut2 = self.strip_inline.strip(sample, inline_ids, data=raw)
+        self.assertEqual(load_args, [bytes, bytes])
+        self.assertEqual(out1, out2)
+        self.assertEqual(cut1, cut2)
+        self.strip_inline.verify(sample, out1, inline_ids)
 
 
 if __name__ == "__main__":

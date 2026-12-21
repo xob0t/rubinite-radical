@@ -76,6 +76,7 @@ jobs:
           node --check web/app.js
           node --check web/worker.js
           node --check web/pyrun.js
+          node --check web/dxt.js
           node --check web/vpk.js
 
       - name: Assemble clean static UI site

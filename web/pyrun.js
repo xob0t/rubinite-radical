@@ -28,19 +28,25 @@ async function checked(bytes, spec, what) {
   return bytes;
 }
 
+function writeFsFile(py, fullPath, bytes) {
+  const slash = fullPath.lastIndexOf('/');
+  if (slash > 0) py.FS.mkdirTree(fullPath.slice(0, slash));
+  py.FS.writeFile(fullPath, bytes);
+}
+
 // The port's Python (py/files.json lists each with its SHA-256) into /py, UnityPy's pure-Python reader unpacked
 // beside it, then builder.setup(): texture_codecs.py stands in for etcpak and texture2ddecoder.
 export async function installPython(py, fetchBytes) {
   const listing = JSON.parse(new TextDecoder().decode(await fetchBytes('py/files.json')));
   py.FS.mkdirTree('/py');
-  for (const f of listing.files) {
+  await Promise.all(listing.files.map(async (f) => {
     const bytes = await checked(await fetchBytes(`py/${f.path}`), f, `py/${f.path}`);
     if (f.path === 'packages.zip') {
       py.unpackArchive(bytes, 'zip', { extractDir: '/py' });
     } else {
-      py.FS.writeFile(`/py/${f.path}`, bytes);
+      writeFsFile(py, `/py/${f.path}`, bytes);
     }
-  }
+  }));
   py.runPython('import sys\nsys.path.insert(0, "/py")\nimport builder\nbuilder.setup()');
   return listing.packages;
 }
@@ -60,15 +66,15 @@ export async function installBase(py, fetchBytes, pinned, { names = PY_BASE_FILE
   if (store && !storeFiles.length) {
     throw new Error(`base-manifest.json lists no ${STORE_DIR} images; the site is incomplete.`);
   }
-  py.FS.mkdirTree(`/base/${STORE_DIR}`);
-  for (const rel of [...names, ...storeFiles]) {
+  const inputs = await Promise.all([...names, ...storeFiles].map(async (rel) => {
     const spec = files[rel];
     if (!spec) throw new Error(`base-manifest.json doesn't list ${rel}; the site is incomplete.`);
     const bytes = spec.encrypted
       ? await readBaseFile((p) => fetchBytes(`base/${p}`), spec, master)
       : await checked(await fetchBytes(`base/${rel}`), spec, `base/${rel}`);
-    py.FS.writeFile(`/base/${rel}`, bytes);
-  }
+    return [rel, bytes];
+  }));
+  for (const [rel, bytes] of inputs) writeFsFile(py, `/base/${rel}`, bytes);
 }
 
 // Checks the install mounted at gameDir: first against the game pack's pins (builder.inspect names the first differing
@@ -116,8 +122,154 @@ export function baseCryptoMessage(err) {
     + 'server, or this site needs the current Steam build of Rubinite. Reload the page and try again.';
 }
 
-// builder.build() in Pyodide: returns {entries, summary}, entries [[vpk name, "game"|"out", path]].
-export function runBuild(py, { gameDir, log, progress }) {
-  const res = py.globals.get('builder').build(gameDir, '/base', '/out', log, progress);
-  return res.toJs({ dict_converter: Object.fromEntries });
+// A validation refusal from a helper worker (Refused in Python) that will also fail serially.
+export class BuildFailure extends Error {}
+
+// Attaches RPC + error handling to a browser helper Web Worker. Validation refusals (`{ refused }`)
+// reject with BuildFailure (fail fast); transport, deserialization, crash, postMessage, and unexpected
+// runtime/OOM failures reject with a plain Error so the coordinator falls back to a single worker.
+export function attachHelperWorker(helper, index, onLine, onStep) {
+  let nextId = 0;
+  const pending = new Map();
+  let deadError = null;
+
+  function failAll(error) {
+    if (!deadError) deadError = error;
+    for (const { reject } of pending.values()) reject(deadError);
+    pending.clear();
+  }
+
+  helper.onerror = (event) => {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    failAll(new Error((event && event.message) || 'Worker stopped'));
+  };
+  helper.onmessageerror = () => failAll(new Error('Could not read worker result'));
+  helper.onmessage = ({ data }) => {
+    if (!data || typeof data !== 'object') {
+      failAll(new Error('Malformed worker message'));
+      return;
+    }
+    if (data.event === 'line') {
+      onLine(`Worker ${index + 1}: ${data.text}`);
+    } else if (data.event === 'step') {
+      onStep(data.fraction, data.text);
+    } else if (data.event === 'messageerror') {
+      failAll(new Error(data.error || 'Worker could not read request'));
+    } else {
+      const entry = pending.get(data.id);
+      if (!entry) return;
+      pending.delete(data.id);
+      if (data.result?.refused) {
+        entry.reject(new BuildFailure(data.result.refused));
+      } else if (data.result?.unavailable) {
+        entry.reject(new Error(data.result.unavailable));
+      } else if ('failure' in data) {
+        // Any uncaught bindWorkerApi / postMessage / transfer error is a retryable worker failure.
+        entry.reject(new Error(data.failure || 'Worker RPC failed'));
+      } else {
+        entry.resolve(data.result);
+      }
+    }
+  };
+
+  return {
+    call(fn, args) {
+      if (deadError) return Promise.reject(deadError);
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        try {
+          helper.postMessage({ id, fn, args });
+        } catch (err) {
+          pending.delete(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+    },
+    terminate() {
+      failAll(new Error('Worker terminated'));
+      helper.terminate();
+    },
+  };
+}
+
+// Attaches RPC + crash/deserialization handling to the page's coordinator Web Worker.
+// Rejects all pending calls and terminates/resets the worker on error, native messageerror,
+// or an incoming `{ event: 'messageerror' }` sent by the worker's own messageerror listener.
+export function attachCoordinatorWorker(worker, { onLine = () => {}, onStep = () => {}, onDead = () => {} } = {}) {
+  const waiting = new Map();
+  let lastId = 0;
+  let dead = false;
+
+  function failAll(reason) {
+    if (dead) return;
+    dead = true;
+    const err = new Error(reason);
+    for (const { reject } of waiting.values()) reject(err);
+    waiting.clear();
+    try { worker.terminate(); } catch { /* ignore */ }
+    onDead();
+  }
+
+  worker.addEventListener('message', ({ data }) => {
+    if (!data || typeof data !== 'object') {
+      failAll('The builder received a malformed worker message. Close other tabs and try again.');
+      return;
+    }
+    if (data.event === 'line') {
+      onLine(data.text);
+    } else if (data.event === 'step') {
+      onStep(data.fraction, data.text);
+    } else if (data.event === 'messageerror') {
+      failAll(`The builder could not read the request (${data.error || 'messageerror'}). Close other tabs and try again.`);
+    } else {
+      const entry = waiting.get(data.id);
+      if (!entry) return;
+      waiting.delete(data.id);
+      if ('failure' in data) entry.reject(new Error(data.failure));
+      else entry.resolve(data.result);
+    }
+  });
+  worker.addEventListener('messageerror', () => {
+    failAll('The builder could not read the worker result. Close other tabs and try again.');
+  });
+  worker.addEventListener('error', (event) => {
+    failAll(`The builder stopped (${(event && event.message) || 'out of memory?'}). Close other tabs and try again.`);
+  });
+
+  return {
+    call(fn, args) {
+      if (dead) return Promise.reject(new Error('The builder worker stopped. Try again.'));
+      const id = ++lastId;
+      return new Promise((resolve, reject) => {
+        waiting.set(id, { resolve, reject });
+        try {
+          worker.postMessage({ id, fn, args });
+        } catch (err) {
+          waiting.delete(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+    },
+    terminate() {
+      failAll('The builder worker was stopped.');
+    },
+  };
+}
+
+// Keep the checked Python inputs alive while optional parallel helpers prepare worker parts.
+export async function runBuild(py, { gameDir, log, progress, prepare = () => 0, onlyTextures = undefined }) {
+  const builder = py.globals.get('builder');
+  let inputs, result;
+  try {
+    inputs = builder.check_inputs(gameDir, '/base', log, progress);
+    const parts = onlyTextures ? 0 : await prepare();
+    const finishProgress = parts ? (f, text) => progress(0.88 + 0.12 * f, text) : progress;
+    result = builder.finish_build(inputs, '/out', log, finishProgress, parts, onlyTextures);
+    return result.toJs({ dict_converter: Object.fromEntries });
+  } finally {
+    result?.destroy();
+    inputs?.destroy();
+    builder.destroy();
+  }
 }

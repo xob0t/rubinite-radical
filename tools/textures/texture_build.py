@@ -12,11 +12,13 @@ folder.
 """
 
 import collections
+import gc
 import hashlib
 import json
 import os
 import re
 import struct
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -24,6 +26,15 @@ from pathlib import Path
 import subst  # noqa: E402  (Radical's tools/texture-subst/subst.py, on sys.path by the caller)
 
 import rules  # noqa: E402
+
+# The browser worker supplies a zero-copy block encoder (web/dxt.js). The CLI,
+# tests and standalone Pyodide callers still use the shared reference encoder.
+rubinite_dxt = None
+if sys.platform == "emscripten":
+    try:
+        import rubinite_dxt
+    except ImportError:
+        pass
 
 HERE = Path(__file__).resolve().parent
 ALLOWLIST = HERE / "readable_allowlist.json"
@@ -321,148 +332,169 @@ def _audit_pass1_file(args):
     sr_links = []
     failed_pids = set()
 
-    for o in env.objects:
-        if o.assets_file.name != name:
-            continue
-        t = o.type.name
-        ok = (low, o.path_id)
-        if t == "Texture2D":
-            tx = o.read()
-            tex_meta[ok] = (tx.m_Width, tx.m_Height, tx.m_TextureSettings.m_FilterMode, bool(tx.m_IsReadable))
-        elif t == "MonoScript":
-            try:
-                d = o.read_typetree()
-                scripts[ok] = (d.get("m_Namespace", ""), d.get("m_ClassName", "?"))
-            except Exception:  # noqa: BLE001
-                failed_pids.add(o.path_id)
-        elif t == "Sprite":
-            try:
-                d = o.read_typetree()
-            except Exception:  # noqa: BLE001
-                failed_pids.add(o.path_id)
+    try:
+        for o in env.objects:
+            if o.assets_file.name != name:
                 continue
-            rd = d.get("m_RD", {}) or {}
-            tp = rd.get("texture", {}) or {}
-            tk = _resolve_pptr(low, ext, int(tp.get("m_FileID", 0)), int(tp.get("m_PathID", 0)))
-            if tk is not None:
-                sprite_to_tex[ok] = tk
+            t = o.type.name
+            ok = (low, o.path_id)
+            if t == "Texture2D":
+                tx = o.read()
+                tex_meta[ok] = (tx.m_Width, tx.m_Height, tx.m_TextureSettings.m_FilterMode, bool(tx.m_IsReadable))
+            elif t == "MonoScript":
                 try:
-                    sprite_boxes[tk].append(extract_sprite_uv_box(d))
+                    d = o.read_typetree()
+                    scripts[ok] = (d.get("m_Namespace", ""), d.get("m_ClassName", "?"))
+                except MemoryError:
+                    raise
                 except Exception:  # noqa: BLE001
-                    non_sprite.add(tk)
-            at = rd.get("alphaTexture", {}) or {}
-            ak = _resolve_pptr(low, ext, int(at.get("m_FileID", 0)), int(at.get("m_PathID", 0)))
-            if ak is not None:
-                non_sprite.add(ak)
-            for st in rd.get("secondaryTextures", []) or []:
-                sp = (st or {}).get("texture", {}) or {}
+                    failed_pids.add(o.path_id)
+            elif t == "Sprite":
+                try:
+                    d = o.read_typetree()
+                except MemoryError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    failed_pids.add(o.path_id)
+                    continue
+                rd = d.get("m_RD", {}) or {}
+                tp = rd.get("texture", {}) or {}
+                tk = _resolve_pptr(low, ext, int(tp.get("m_FileID", 0)), int(tp.get("m_PathID", 0)))
+                if tk is not None:
+                    sprite_to_tex[ok] = tk
+                    try:
+                        sprite_boxes[tk].append(extract_sprite_uv_box(d))
+                    except MemoryError:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        non_sprite.add(tk)
+                at = rd.get("alphaTexture", {}) or {}
+                ak = _resolve_pptr(low, ext, int(at.get("m_FileID", 0)), int(at.get("m_PathID", 0)))
+                if ak is not None:
+                    non_sprite.add(ak)
+                for st in rd.get("secondaryTextures", []) or []:
+                    sp = (st or {}).get("texture", {}) or {}
+                    sk = _resolve_pptr(low, ext, int(sp.get("m_FileID", 0)), int(sp.get("m_PathID", 0)))
+                    if sk is not None:
+                        non_sprite.add(sk)
+            elif t == "SpriteRenderer":
+                try:
+                    d = o.read_typetree()
+                except MemoryError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    failed_pids.add(o.path_id)
+                    continue
+                sp = d.get("m_Sprite", {}) or {}
                 sk = _resolve_pptr(low, ext, int(sp.get("m_FileID", 0)), int(sp.get("m_PathID", 0)))
-                if sk is not None:
-                    non_sprite.add(sk)
-        elif t == "SpriteRenderer":
-            try:
-                d = o.read_typetree()
-            except Exception:  # noqa: BLE001
-                failed_pids.add(o.path_id)
-                continue
-            sp = d.get("m_Sprite", {}) or {}
-            sk = _resolve_pptr(low, ext, int(sp.get("m_FileID", 0)), int(sp.get("m_PathID", 0)))
-            mats = []
-            for mp in d.get("m_Materials", []) or []:
-                if not isinstance(mp, dict) or "m_FileID" not in mp or "m_PathID" not in mp:
-                    mats.append(("__invalid__", 0))
+                mats = []
+                for mp in d.get("m_Materials", []) or []:
+                    if not isinstance(mp, dict) or "m_FileID" not in mp or "m_PathID" not in mp:
+                        mats.append(("__invalid__", 0))
+                        continue
+                    mfid, mpid = _strict_int(mp["m_FileID"]), _strict_int(mp["m_PathID"])
+                    if mfid is None or mpid is None:
+                        mats.append(("__invalid__", 0))
+                        continue
+                    if mfid == 0 and mpid == 0:
+                        continue
+                    mk = _resolve_pptr(low, ext, mfid, mpid)
+                    mats.append(mk if mk is not None else ("__invalid__", mpid))
+                if sk is not None and mats:
+                    sr_links.append((sk, mats))
+            elif t == "AnimationClip":
+                try:
+                    d = o.read_typetree()
+                except MemoryError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    failed_pids.add(o.path_id)
                     continue
-                mfid, mpid = _strict_int(mp["m_FileID"]), _strict_int(mp["m_PathID"])
-                if mfid is None or mpid is None:
-                    mats.append(("__invalid__", 0))
+                cbc = d.get("m_ClipBindingConstant", {}) or {}
+                for p in cbc.get("pptrCurveMapping", []) or []:
+                    if isinstance(p, dict):
+                        rk = _resolve_pptr(low, ext, int(p.get("m_FileID", 0)), int(p.get("m_PathID", 0)))
+                        if rk is not None:
+                            anim_refs.add(rk)
+            elif t == "Material":
+                try:
+                    d = o.read_typetree()
+                except MemoryError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    failed_pids.add(o.path_id)
                     continue
-                if mfid == 0 and mpid == 0:
-                    continue
-                mk = _resolve_pptr(low, ext, mfid, mpid)
-                mats.append(mk if mk is not None else ("__invalid__", mpid))
-            if sk is not None and mats:
-                sr_links.append((sk, mats))
-        elif t == "AnimationClip":
-            try:
-                d = o.read_typetree()
-            except Exception:  # noqa: BLE001
-                failed_pids.add(o.path_id)
-                continue
-            cbc = d.get("m_ClipBindingConstant", {}) or {}
-            for p in cbc.get("pptrCurveMapping", []) or []:
-                if isinstance(p, dict):
-                    rk = _resolve_pptr(low, ext, int(p.get("m_FileID", 0)), int(p.get("m_PathID", 0)))
-                    if rk is not None:
-                        anim_refs.add(rk)
-        elif t == "Material":
-            try:
-                d = o.read_typetree()
-            except Exception:  # noqa: BLE001
-                failed_pids.add(o.path_id)
-                continue
-            sp = d.get("m_Shader")
-            if sp is None:
-                shk = None
-            elif not isinstance(sp, dict) or "m_FileID" not in sp or "m_PathID" not in sp:
-                shk = ("__invalid__", 0)
-            else:
-                sfid, spid = _strict_int(sp["m_FileID"]), _strict_int(sp["m_PathID"])
-                if sfid is None or spid is None:
-                    shk = ("__invalid__", 0)
-                elif sfid == 0 and spid == 0:
+                sp = d.get("m_Shader")
+                if sp is None:
                     shk = None
+                elif not isinstance(sp, dict) or "m_FileID" not in sp or "m_PathID" not in sp:
+                    shk = ("__invalid__", 0)
                 else:
-                    shk = _resolve_pptr(low, ext, sfid, spid)
-                    if shk is None:
-                        shk = ("__invalid__", spid)
-            materials[ok] = (d.get("m_Name", ""), shk)
-            refs = []
-            _walk_pptrs(d, refs)
-            for fid, pid in refs:
-                rk = _resolve_pptr(low, ext, int(fid), int(pid))
-                if rk is not None:
-                    non_sprite.add(rk)
-        elif t == "Shader":
-            try:
-                d = o.read_typetree()
-            except Exception:  # noqa: BLE001
-                failed_pids.add(o.path_id)
-                continue
-            sname = (d.get("m_ParsedForm", {}) or {}).get("m_Name") or d.get("m_Name") or ""
-            shaders[ok] = sname
-            refs = []
-            _walk_pptrs(d, refs)
-            for fid, pid in refs:
-                rk = _resolve_pptr(low, ext, int(fid), int(pid))
-                if rk is not None:
-                    non_sprite.add(rk)
-        elif t == "ResourceManager":
-            # Only m_Container (assets directly loadable via Resources.Load<Texture2D>), not m_DependentAssets.
-            try:
-                d = o.read_typetree()
-            except Exception:  # noqa: BLE001
-                failed_pids.add(o.path_id)
-                continue
-            for entry in d.get("m_Container", []) or []:
-                ptr = entry[1] if isinstance(entry, (list, tuple)) else entry.get("second", {})
-                if isinstance(ptr, dict):
-                    rk = _resolve_pptr(low, ext, int(ptr.get("m_FileID", 0)), int(ptr.get("m_PathID", 0)))
+                    sfid, spid = _strict_int(sp["m_FileID"]), _strict_int(sp["m_PathID"])
+                    if sfid is None or spid is None:
+                        shk = ("__invalid__", 0)
+                    elif sfid == 0 and spid == 0:
+                        shk = None
+                    else:
+                        shk = _resolve_pptr(low, ext, sfid, spid)
+                        if shk is None:
+                            shk = ("__invalid__", spid)
+                materials[ok] = (d.get("m_Name", ""), shk)
+                refs = []
+                _walk_pptrs(d, refs)
+                for fid, pid in refs:
+                    rk = _resolve_pptr(low, ext, int(fid), int(pid))
                     if rk is not None:
                         non_sprite.add(rk)
-        elif t == "MonoBehaviour" or t in _AUDIT_SKIP_CLASSES:
-            continue
-        else:
-            try:
-                d = o.read_typetree()
-            except Exception:  # noqa: BLE001
-                failed_pids.add(o.path_id)
+            elif t == "Shader":
+                try:
+                    d = o.read_typetree()
+                except MemoryError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    failed_pids.add(o.path_id)
+                    continue
+                sname = (d.get("m_ParsedForm", {}) or {}).get("m_Name") or d.get("m_Name") or ""
+                shaders[ok] = sname
+                refs = []
+                _walk_pptrs(d, refs)
+                for fid, pid in refs:
+                    rk = _resolve_pptr(low, ext, int(fid), int(pid))
+                    if rk is not None:
+                        non_sprite.add(rk)
+            elif t == "ResourceManager":
+                # Only m_Container (assets directly loadable via Resources.Load<Texture2D>), not m_DependentAssets.
+                try:
+                    d = o.read_typetree()
+                except MemoryError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    failed_pids.add(o.path_id)
+                    continue
+                for entry in d.get("m_Container", []) or []:
+                    ptr = entry[1] if isinstance(entry, (list, tuple)) else entry.get("second", {})
+                    if isinstance(ptr, dict):
+                        rk = _resolve_pptr(low, ext, int(ptr.get("m_FileID", 0)), int(ptr.get("m_PathID", 0)))
+                        if rk is not None:
+                            non_sprite.add(rk)
+            elif t == "MonoBehaviour" or t in _AUDIT_SKIP_CLASSES:
                 continue
-            refs = []
-            _walk_pptrs(d, refs)
-            for fid, pid in refs:
-                rk = _resolve_pptr(low, ext, int(fid), int(pid))
-                if rk is not None:
-                    non_sprite.add(rk)
+            else:
+                try:
+                    d = o.read_typetree()
+                except MemoryError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    failed_pids.add(o.path_id)
+                    continue
+                refs = []
+                _walk_pptrs(d, refs)
+                for fid, pid in refs:
+                    rk = _resolve_pptr(low, ext, int(fid), int(pid))
+                    if rk is not None:
+                        non_sprite.add(rk)
+    finally:
+        del env
 
     return tex_meta, dict(sprite_boxes), sprite_to_tex, non_sprite, anim_refs, shaders, materials, scripts, sr_links, failed_pids
 
@@ -479,96 +511,81 @@ def _audit_pass2_scan_file(args):
     3) Any `get_raw_data()` failure fails closed by tainting all candidate Texture2Ds."""
     data_dir, name, cand_keys, cand_sprite_to_tex, image_scripts, default_mats, failed_pids = args
     env, ext = _load_with_externals(data_dir, name)
-    low = name.lower()
-    index = {e: i + 1 for i, e in enumerate(ext)}
+    try:
+        low = name.lower()
+        index = {e: i + 1 for i, e in enumerate(ext)}
 
-    tex_patterns = {}
-    for f, pid in cand_keys:
-        fid = 0 if f == low else index.get(f)
-        if fid is not None:
-            tex_patterns[struct.pack("<iq", fid, pid)] = (f, pid)
+        tex_patterns = {}
+        for f, pid in cand_keys:
+            fid = 0 if f == low else index.get(f)
+            if fid is not None:
+                tex_patterns[struct.pack("<iq", fid, pid)] = (f, pid)
 
-    spr_patterns = {}
-    for (f, pid), tk in cand_sprite_to_tex.items():
-        fid = 0 if f == low else index.get(f)
-        if fid is not None:
-            spr_patterns[struct.pack("<iq", fid, pid)] = tk
+        spr_patterns = {}
+        for (f, pid), tk in cand_sprite_to_tex.items():
+            fid = 0 if f == low else index.get(f)
+            if fid is not None:
+                spr_patterns[struct.pack("<iq", fid, pid)] = tk
 
-    hits = set()
-    if not tex_patterns and not spr_patterns:
-        return hits
+        hits = set()
+        if not tex_patterns and not spr_patterns:
+            return hits
 
-    def _scan_raw(raw, start, scan_sprites):
-        for i in range(start, len(raw) - 11, 4):
-            ch = raw[i:i + 12]
-            if ch in tex_patterns:
-                hits.add(tex_patterns[ch])
-            if scan_sprites and ch in spr_patterns:
-                hits.add(spr_patterns[ch])
+        def _scan_raw(raw, start, scan_sprites):
+            for i in range(start, len(raw) - 11, 4):
+                ch = raw[i:i + 12]
+                if ch in tex_patterns:
+                    hits.add(tex_patterns[ch])
+                if scan_sprites and ch in spr_patterns:
+                    hits.add(spr_patterns[ch])
 
-    for o in env.objects:
-        if o.assets_file.name != name:
-            continue
-        if o.path_id in failed_pids:
+        for o in env.objects:
+            if o.assets_file.name != name:
+                continue
+            if o.path_id in failed_pids:
+                try:
+                    raw = bytes(o.get_raw_data())
+                except MemoryError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    return set(cand_keys)
+                _scan_raw(raw, 0, True)
+                continue
+            if o.type.name != "MonoBehaviour":
+                continue
             try:
                 raw = bytes(o.get_raw_data())
+            except MemoryError:
+                raise
             except Exception:  # noqa: BLE001
                 return set(cand_keys)
-            _scan_raw(raw, 0, True)
-            continue
-        if o.type.name != "MonoBehaviour":
-            continue
-        try:
-            raw = bytes(o.get_raw_data())
-        except Exception:  # noqa: BLE001
-            return set(cand_keys)
-        if len(raw) < 32:
-            _scan_raw(raw, 0, True)
-            continue
-        n = struct.unpack_from("<i", raw, 28)[0]
-        fields = 32 + n + (-n) % 4 if n >= 0 else -1
-        if n < 0 or fields > len(raw):
-            # Malformed MonoBehaviour header (or truncated name alignment padding): fail closed.
-            _scan_raw(raw, 0, True)
-            continue
-        sk = _resolve_pptr(low, ext, *struct.unpack_from("<iq", raw, 16))
-        is_default_ui_image = False
-        if sk in image_scripts and fields + 12 <= len(raw):
-            mfid, mpid = struct.unpack_from("<iq", raw, fields)
-            if mfid == 0 and mpid == 0:
-                is_default_ui_image = True
-            else:
-                mk = _resolve_pptr(low, ext, mfid, mpid)
-                if mk is not None and mk in default_mats:
+            if len(raw) < 32:
+                _scan_raw(raw, 0, True)
+                continue
+            n = struct.unpack_from("<i", raw, 28)[0]
+            fields = 32 + n + (-n) % 4 if n >= 0 else -1
+            if n < 0 or fields > len(raw):
+                # Malformed MonoBehaviour header (or truncated name alignment padding): fail closed.
+                _scan_raw(raw, 0, True)
+                continue
+            sk = _resolve_pptr(low, ext, *struct.unpack_from("<iq", raw, 16))
+            is_default_ui_image = False
+            if sk in image_scripts and fields + 12 <= len(raw):
+                mfid, mpid = struct.unpack_from("<iq", raw, fields)
+                if mfid == 0 and mpid == 0:
                     is_default_ui_image = True
-        _scan_raw(raw, fields, not is_default_ui_image)
-    return hits
+                else:
+                    mk = _resolve_pptr(low, ext, mfid, mpid)
+                    if mk is not None and mk in default_mats:
+                        is_default_ui_image = True
+            _scan_raw(raw, fields, not is_default_ui_image)
+        return hits
+    finally:
+        del env
 
 
-def audit_sprite_textures(data_dir, jobs=1):
-    """Cross-file audit of Sprite and non-Sprite Texture2D references across every serialized file in `data_dir`.
-
-    Returns `{file_lower: {"sprite_ids": set[int], "mask_boxes": {pid: [(x0, y0, x1, y1), ...]}}}`:
-    - `sprite_ids`: every Texture2D path_id in that file referenced by any Sprite's `m_RD.texture`;
-    - `mask_boxes`: ONLY eligible Sprite-exclusive Point Texture2Ds (`filter_mode == POINT`, `isReadable == False`,
-      `>= 1` Sprite reference, zero non-Sprite references across Materials, ParticleSystems, AnimationClips,
-      MonoBehaviours, ResourceManager.m_Container, Sprite.alphaTexture/secondaryTextures, and zero SpriteRenderer /
-      UI Image bindings using non-default/custom shaders), mapped to the full cross-file union of referencing Sprites'
-      reachable pixel bounding boxes."""
-    data_dir = Path(data_dir)
-    if not data_dir.is_dir():
-        return {}
-    files = subst.serialized_files(data_dir)
-    if not files:
-        return {}
-
-    p1_jobs = [(str(data_dir), f) for f in files]
-    if jobs > 1:
-        with ProcessPoolExecutor(max_workers=jobs) as pool:
-            p1_results = list(pool.map(_audit_pass1_file, p1_jobs))
-    else:
-        p1_results = [_audit_pass1_file(j) for j in p1_jobs]
-
+def audit_pass1_merge(files, p1_results):
+    """Merges Pass 1 results in canonical `files` order and computes the Pass 2 candidate set and inputs."""
     tex_meta = {}
     sprite_raw_boxes = collections.defaultdict(list)
     sprite_to_tex = {}
@@ -620,18 +637,27 @@ def audit_sprite_textures(data_dir, jobs=1):
     cand_sprite_to_tex = {sk: tk for sk, tk in sprite_to_tex.items() if tk in cand_keys}
     image_scripts = {k for k, (ns, cls) in scripts.items() if cls == "Image" and ns == "UnityEngine.UI"}
 
-    if cand_keys:
-        p2_jobs = [
-            (str(data_dir), f, cand_keys, cand_sprite_to_tex, image_scripts, default_mats, failed_by_file.get(f, set()))
-            for f in files
-        ]
-        if jobs > 1:
-            with ProcessPoolExecutor(max_workers=jobs) as pool:
-                for hits in pool.map(_audit_pass2_scan_file, p2_jobs):
-                    non_sprite |= hits
-        else:
-            for j in p2_jobs:
-                non_sprite |= _audit_pass2_scan_file(j)
+    return {
+        "files": list(files),
+        "tex_meta": tex_meta,
+        "sprite_raw_boxes": dict(sprite_raw_boxes),
+        "non_sprite": non_sprite,
+        "cand_keys": cand_keys,
+        "cand_sprite_to_tex": cand_sprite_to_tex,
+        "image_scripts": image_scripts,
+        "default_mats": default_mats,
+        "failed_by_file": failed_by_file,
+    }
+
+
+def audit_pass2_finalize(state, p2_hits):
+    """Applies Pass 2 taint hits onto `state` from `audit_pass1_merge` and returns per-file audit dicts."""
+    tex_meta = state["tex_meta"]
+    sprite_raw_boxes = state["sprite_raw_boxes"]
+    cand_keys = state["cand_keys"]
+    non_sprite = set(state["non_sprite"])
+    for hits in p2_hits:
+        non_sprite |= hits
 
     per_file = collections.defaultdict(lambda: {"sprite_ids": set(), "mask_boxes": {}})
     for k in sprite_raw_boxes:
@@ -653,6 +679,184 @@ def audit_sprite_textures(data_dir, jobs=1):
             if resolved:
                 per_file[f_low]["mask_boxes"][pid] = resolved
     return dict(per_file)
+
+
+def _encode_pass1_result(res):
+    tm, sb, st, ns, ar, sh, ma, sc, srl, fp = res
+    return {
+        "tm": [[f, pid, w, h, filt, rd] for (f, pid), (w, h, filt, rd) in tm.items()],
+        "sb": [
+            [f, pid, [[list(box), list(uv) if uv is not None else None] for box, uv in boxes]]
+            for (f, pid), boxes in sb.items()
+        ],
+        "st": [[sf, spid, tf, tpid] for (sf, spid), (tf, tpid) in st.items()],
+        "ns": [[f, pid] for f, pid in ns],
+        "ar": [[f, pid] for f, pid in ar],
+        "sh": [[f, pid, sname] for (f, pid), sname in sh.items()],
+        "ma": [[f, pid, mname, [shk[0], shk[1]] if shk is not None else None] for (f, pid), (mname, shk) in ma.items()],
+        "sc": [[f, pid, ns_s, cls] for (f, pid), (ns_s, cls) in sc.items()],
+        "srl": [[[sf, spid], [[mf, mpid] for mf, mpid in mats]] for (sf, spid), mats in srl],
+        "fp": list(fp),
+    }
+
+
+def _decode_pass1_result(d):
+    tm = {(f, pid): (w, h, filt, rd) for f, pid, w, h, filt, rd in d["tm"]}
+    sb = {
+        (f, pid): [(tuple(box), tuple(uv) if uv is not None else None) for box, uv in boxes]
+        for f, pid, boxes in d["sb"]
+    }
+    st = {(sf, spid): (tf, tpid) for sf, spid, tf, tpid in d["st"]}
+    ns = {(f, pid) for f, pid in d["ns"]}
+    ar = {(f, pid) for f, pid in d["ar"]}
+    sh = {(f, pid): sname for f, pid, sname in d["sh"]}
+    ma = {(f, pid): (mname, tuple(shk) if shk is not None else None) for f, pid, mname, shk in d["ma"]}
+    sc = {(f, pid): (ns_s, cls) for f, pid, ns_s, cls in d["sc"]}
+    srl = [((sf, spid), [(mf, mpid) for mf, mpid in mats]) for (sf, spid), mats in d["srl"]]
+    fp = set(d["fp"])
+    return tm, sb, st, ns, ar, sh, ma, sc, srl, fp
+
+
+def audit_pass1_shard(data_dir, files):
+    """Runs Pass 1 on a subset of serialized files and returns a Python-JSON payload (preserving 64-bit path IDs)."""
+    data_str = str(data_dir)
+    out = {}
+    for i, f in enumerate(files):
+        out[f] = _encode_pass1_result(_audit_pass1_file((data_str, f)))
+        if (i + 1) % 8 == 0:
+            gc.collect()
+    gc.collect()
+    return json.dumps(out, separators=(",", ":"))
+
+
+def audit_merge_pass1_shards(all_files, shard_jsons):
+    """Merges Pass 1 shard JSONs in canonical `all_files` order. Returns `(state, pass2_query_json_or_None)`."""
+    by_file = {}
+    for raw in shard_jsons:
+        if not raw:
+            continue
+        for fname, encoded in json.loads(raw).items():
+            if fname in by_file:
+                raise ValueError(f"duplicate audit pass 1 result for {fname}")
+            by_file[fname] = _decode_pass1_result(encoded)
+    missing = [f for f in all_files if f not in by_file]
+    if missing:
+        raise ValueError(f"missing audit pass 1 results for {len(missing)} files, first {missing[0]}")
+    extra = sorted(set(by_file) - set(all_files))
+    if extra:
+        raise ValueError(f"unexpected audit pass 1 results for {len(extra)} files, first {extra[0]}")
+    state = audit_pass1_merge(all_files, [by_file[f] for f in all_files])
+    if not state["cand_keys"]:
+        return state, None
+    query = {
+        "ck": [[f, pid] for f, pid in state["cand_keys"]],
+        "cst": [[sf, spid, tf, tpid] for (sf, spid), (tf, tpid) in state["cand_sprite_to_tex"].items()],
+        "is": [[f, pid] for f, pid in state["image_scripts"]],
+        "dm": [[f, pid] for f, pid in state["default_mats"]],
+        "fp": {f: list(pids) for f, pids in state["failed_by_file"].items() if pids},
+    }
+    return state, json.dumps(query, separators=(",", ":"))
+
+
+def audit_pass2_shard(data_dir, files, query_json):
+    """Runs Pass 2 raw-byte scans on a subset of serialized files and returns a JSON list of tainted keys."""
+    if not files or not query_json:
+        return "[]"
+    q = json.loads(query_json)
+    cand_keys = {(f, pid) for f, pid in q["ck"]}
+    if not cand_keys:
+        return "[]"
+    cand_sprite_to_tex = {(sf, spid): (tf, tpid) for sf, spid, tf, tpid in q["cst"]}
+    image_scripts = {(f, pid) for f, pid in q["is"]}
+    default_mats = {(f, pid) for f, pid in q["dm"]}
+    failed_by_file = {f: set(pids) for f, pids in q["fp"].items()}
+    data_str = str(data_dir)
+    hits = set()
+    for i, f in enumerate(files):
+        hits |= _audit_pass2_scan_file(
+            (data_str, f, cand_keys, cand_sprite_to_tex, image_scripts, default_mats, failed_by_file.get(f, set()))
+        )
+        if (i + 1) % 8 == 0:
+            gc.collect()
+    gc.collect()
+    return json.dumps([[f, pid] for f, pid in hits], separators=(",", ":"))
+
+
+def audit_finalize_shards(state, hit_jsons):
+    """Finalizes `sprite_audit` from `state` and Pass 2 shard JSON hit lists."""
+    p2_hits = [{(f, pid) for f, pid in json.loads(raw)} for raw in hit_jsons if raw]
+    return audit_pass2_finalize(state, p2_hits)
+
+
+def dump_sprite_audit_subset(sprite_audit, files):
+    """Serializes only the `sprite_audit` entries for `files` to Python JSON (preserving 64-bit path IDs)."""
+    want = {f.lower() for f in files}
+    out = {}
+    for f_low in sorted(want):
+        entry = sprite_audit.get(f_low)
+        if entry is None:
+            continue
+        out[f_low] = {
+            "s": sorted(entry["sprite_ids"]),
+            "m": [[pid, [list(box) for box in boxes]] for pid, boxes in entry["mask_boxes"].items()],
+        }
+    return json.dumps(out, separators=(",", ":"))
+
+
+def load_sprite_audit_subset(audit_json):
+    """Deserializes a `dump_sprite_audit_subset` payload back into `{file_lower: {"sprite_ids", "mask_boxes"}}`."""
+    if not audit_json:
+        return {}
+    raw = json.loads(audit_json)
+    return {
+        f_low: {
+            "sprite_ids": set(entry["s"]),
+            "mask_boxes": {pid: [tuple(box) for box in boxes] for pid, boxes in entry["m"]},
+        }
+        for f_low, entry in raw.items()
+    }
+
+
+def audit_sprite_textures(data_dir, jobs=1):
+    """Cross-file audit of Sprite and non-Sprite Texture2D references across every serialized file in `data_dir`.
+
+    Returns `{file_lower: {"sprite_ids": set[int], "mask_boxes": {pid: [(x0, y0, x1, y1), ...]}}}`:
+    - `sprite_ids`: every Texture2D path_id in that file referenced by any Sprite's `m_RD.texture`;
+    - `mask_boxes`: ONLY eligible Sprite-exclusive Point Texture2Ds (`filter_mode == POINT`, `isReadable == False`,
+      `>= 1` Sprite reference, zero non-Sprite references across Materials, ParticleSystems, AnimationClips,
+      MonoBehaviours, ResourceManager.m_Container, Sprite.alphaTexture/secondaryTextures, and zero SpriteRenderer /
+      UI Image bindings using non-default/custom shaders), mapped to the full cross-file union of referencing Sprites'
+      reachable pixel bounding boxes."""
+    data_dir = Path(data_dir)
+    if not data_dir.is_dir():
+        return {}
+    files = subst.serialized_files(data_dir)
+    if not files:
+        return {}
+
+    p1_jobs = [(str(data_dir), f) for f in files]
+    if jobs > 1:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            p1_results = list(pool.map(_audit_pass1_file, p1_jobs))
+    else:
+        p1_results = [_audit_pass1_file(j) for j in p1_jobs]
+
+    state = audit_pass1_merge(files, p1_results)
+
+    p2_hits = []
+    if state["cand_keys"]:
+        p2_jobs = [
+            (str(data_dir), f, state["cand_keys"], state["cand_sprite_to_tex"], state["image_scripts"],
+             state["default_mats"], state["failed_by_file"].get(f, set()))
+            for f in files
+        ]
+        if jobs > 1:
+            with ProcessPoolExecutor(max_workers=jobs) as pool:
+                p2_hits = list(pool.map(_audit_pass2_scan_file, p2_jobs))
+        else:
+            p2_hits = [_audit_pass2_scan_file(j) for j in p2_jobs]
+
+    return audit_pass2_finalize(state, p2_hits)
 
 
 def _audit_sprite_textures_cached(data_dir, jobs=1):
@@ -691,6 +895,8 @@ def _sprite_texture_ids(env, file_name):
             continue
         try:
             d = obj.parse_as_dict()
+        except MemoryError:
+            raise
         except Exception:  # noqa: BLE001
             continue
         tex = d.get("m_RD", {}).get("texture", {})
@@ -701,10 +907,9 @@ def _sprite_texture_ids(env, file_name):
     return ids
 
 
-def build_file(job):
-    """Every Texture2D the pack takes of one serialized file: [(key, AssetInfo dict, format, w, h, mips, texels,
-    decision)]. job: (data folder, file name, name regex or None, path IDs or None, approved readable allowlist[,
-    optional per-file sprite audit dict])."""
+def iter_file(job):
+    """Yields each Texture2D the pack takes of one serialized file: (key, AssetInfo dict, format, w, h, mips, texels,
+    decision). Streaming one texture at a time keeps uncompressed texels out of memory in Pyodide workers."""
     if len(job) == 6:
         data_dir, name, only, path_ids, approved, file_audit = job
     else:
@@ -715,78 +920,96 @@ def build_file(job):
     env = UnityPy.load(str(Path(data_dir) / name))
     sprite_tex_ids = file_audit.get("sprite_ids") if file_audit is not None else None
     mask_boxes_by_pid = file_audit.get("mask_boxes", {}) if file_audit is not None else {}
-    out = []
-    for obj in env.objects:
-        if obj.assets_file.name != name or obj.type.name != "Texture2D":
-            continue
-        if path_ids is not None and obj.path_id not in path_ids:
-            continue
-        tex = obj.read()
-        if only and not re.search(only, tex.m_Name):
-            continue
-        if not substitutable(tex, (name, obj.path_id), approved):
-            continue
-        t0 = time.time()
-        try:
-            raw = texture_bytes(data_dir, tex)
-            rgba = decode_rgba(tex, raw)
-        except Exception as e:  # noqa: BLE001
-            out.append(((name, obj.path_id), None, None, 0, 0, 0, None, {"name": tex.m_Name, "error": str(e)}))
-            continue
-        sha = hashlib.sha256(raw).digest()
-        info = subst.asset_info(tex, sha)
-        ts = tex.m_TextureSettings
-        filter_mode = ts.m_FilterMode
-        wrap_u = getattr(ts, "m_WrapU", getattr(ts, "m_WrapMode", 1))
-        wrap_v = getattr(ts, "m_WrapV", wrap_u)
-        raw_repeat = (wrap_u == rules.WRAP_REPEAT) or (wrap_v == rules.WRAP_REPEAT)
-        wrap_repeat = False
-        if raw_repeat and filter_mode == rules.POINT:
-            if sprite_tex_ids is None:
-                sprite_tex_ids = _sprite_texture_ids_cached(env, data_dir, name)
-            wrap_repeat = obj.path_id not in sprite_tex_ids
+    try:
+        for obj in env.objects:
+            if obj.assets_file.name != name or obj.type.name != "Texture2D":
+                continue
+            if path_ids is not None and obj.path_id not in path_ids:
+                continue
+            tex = obj.read()
+            if only and not re.search(only, tex.m_Name):
+                continue
+            if not substitutable(tex, (name, obj.path_id), approved):
+                continue
+            t0 = time.time()
+            try:
+                raw = texture_bytes(data_dir, tex)
+                rgba = decode_rgba(tex, raw)
+            except MemoryError:
+                raise  # Let the browser retry with a single Python heap.
+            except Exception as e:  # noqa: BLE001
+                yield ((name, obj.path_id), None, None, 0, 0, 0, None, {"name": tex.m_Name, "error": str(e)})
+                continue
+            sha = hashlib.sha256(raw).digest()
+            info = subst.asset_info(tex, sha)
+            ts = tex.m_TextureSettings
+            filter_mode = ts.m_FilterMode
+            wrap_u = getattr(ts, "m_WrapU", getattr(ts, "m_WrapMode", 1))
+            wrap_v = getattr(ts, "m_WrapV", wrap_u)
+            raw_repeat = (wrap_u == rules.WRAP_REPEAT) or (wrap_v == rules.WRAP_REPEAT)
+            wrap_repeat = False
+            if raw_repeat and filter_mode == rules.POINT:
+                if sprite_tex_ids is None:
+                    sprite_tex_ids = _sprite_texture_ids_cached(env, data_dir, name)
+                wrap_repeat = obj.path_id not in sprite_tex_ids
 
-        # Mask dead pixels strictly outside referencing Sprites' reachable rects/UVs on Sprite-exclusive non-readable
-        # Point textures before counting unique colors and encoding.
-        dead_pixels = 0
-        if filter_mode == rules.POINT and not tex.m_IsReadable:
-            boxes = mask_boxes_by_pid.get(obj.path_id)
-            if boxes:
-                rgba, dead_pixels = rules.mask_outside_rects(rgba, boxes, margin=1)
+            # Mask dead pixels strictly outside referencing Sprites' reachable rects/UVs on Sprite-exclusive
+            # non-readable Point textures before counting unique colors and encoding.
+            dead_pixels = 0
+            if filter_mode == rules.POINT and not tex.m_IsReadable:
+                boxes = mask_boxes_by_pid.get(obj.path_id)
+                if boxes:
+                    rgba, dead_pixels = rules.mask_outside_rects(rgba, boxes, margin=1)
 
-        cache = {}
+            cache = {}
 
-        def at(w, h, point=False, rgba=rgba, cache=cache):
-            key = (w, h, point)
-            if key not in cache:
-                cache[key] = rules.resample(rgba, w, h, point=point)
-            return cache[key]
+            def at(w, h, point=False, rgba=rgba, cache=cache):
+                key = (w, h, point)
+                if key not in cache:
+                    cache[key] = rules.resample(rgba, w, h, point=point)
+                return cache[key]
 
-        p8_cache = {}
-        fmt, w, h, mips, why = rules.decide(tex.m_Name, tex.m_Width, tex.m_Height, int(tex.m_TextureFormat),
-                                            tex.m_MipCount, filter_mode, at, rgba, wrap_repeat=wrap_repeat,
-                                            p8_cache=p8_cache)
-        if fmt == "P8_ABGR" and why == "p8-quant" and "bytes" in p8_cache and (w, h) == (tex.m_Width, tex.m_Height):
-            texels = p8_cache["bytes"]
-        else:
-            level = at(w, h, point=(filter_mode == rules.POINT))
-            if fmt == "P8_ABGR" and why == "p8-quant":
-                texels = subst.encode_paletted(level, bits=8, quantize=True)
+            p8_cache = {}
+            fmt, w, h, mips, why = rules.decide(tex.m_Name, tex.m_Width, tex.m_Height, int(tex.m_TextureFormat),
+                                                tex.m_MipCount, filter_mode, at, rgba, wrap_repeat=wrap_repeat,
+                                                p8_cache=p8_cache)
+            if fmt == "P8_ABGR" and why == "p8-quant" and "bytes" in p8_cache and (w, h) == (tex.m_Width, tex.m_Height):
+                texels = p8_cache["bytes"]
             else:
-                texels = subst.mip_chain(level, FORMATS[fmt], mips)
-        decision = {"name": tex.m_Name, "logical": [tex.m_Width, tex.m_Height], "source_format": int(tex.m_TextureFormat),
-                    "readable": bool(tex.m_IsReadable), "filter": filter_mode, "wrap": [wrap_u, wrap_v],
-                    "wrap_repeat": wrap_repeat, "source_bytes": info.data_size, "stored": [w, h], "format": fmt,
-                    "mips": mips, "why": why, "texel_bytes": len(texels), "seconds": round(time.time() - t0, 3)}
-        if dead_pixels:
-            decision["dead_pixels_masked"] = dead_pixels
-        if "psnr_p8" in p8_cache:
-            decision["psnr_p8"] = p8_cache["psnr_p8"]
-        if "psnr_dxt" in p8_cache:
-            decision["psnr_dxt"] = p8_cache["psnr_dxt"]
-        out.append(((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision))
-        del rgba, cache, raw, p8_cache
-    return out
+                level = at(w, h, point=(filter_mode == rules.POINT))
+                if fmt == "P8_ABGR" and why == "p8-quant":
+                    texels = subst.encode_paletted(level, bits=8, quantize=True)
+                elif rubinite_dxt is not None and mips == 1 and fmt in ("DXT1", "DXT1A", "DXT5") and not (w % 4 or h % 4):
+                    # Borrow the contiguous bottom-first RGBA array directly in JS. Multi-level
+                    # and padded textures still use the shared reference encoder.
+                    import numpy as np
+
+                    level_c = np.ascontiguousarray(level, dtype=np.uint8)
+                    texels = bytearray(subst.level_bytes(FORMATS[fmt], w, h))
+                    rubinite_dxt.encode(memoryview(level_c), w, h, fmt, memoryview(texels))
+                else:
+                    texels = subst.mip_chain(level, FORMATS[fmt], mips)
+            decision = {"name": tex.m_Name, "logical": [tex.m_Width, tex.m_Height], "source_format": int(tex.m_TextureFormat),
+                        "readable": bool(tex.m_IsReadable), "filter": filter_mode, "wrap": [wrap_u, wrap_v],
+                        "wrap_repeat": wrap_repeat, "source_bytes": info.data_size, "stored": [w, h], "format": fmt,
+                        "mips": mips, "why": why, "texel_bytes": len(texels), "seconds": round(time.time() - t0, 3)}
+            if dead_pixels:
+                decision["dead_pixels_masked"] = dead_pixels
+            if "psnr_p8" in p8_cache:
+                decision["psnr_p8"] = p8_cache["psnr_p8"]
+            if "psnr_dxt" in p8_cache:
+                decision["psnr_dxt"] = p8_cache["psnr_dxt"]
+            yield ((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision)
+            del rgba, cache, raw, p8_cache
+    finally:
+        del env
+
+
+def build_file(job):
+    """Every Texture2D the pack takes of one serialized file: [(key, AssetInfo dict, format, w, h, mips, texels,
+    decision)]. job: (data folder, file name, name regex or None, path IDs or None, approved readable allowlist[,
+    optional per-file sprite audit dict])."""
+    return list(iter_file(job))
 
 
 def plan_jobs(textures, data_dir, only, approved, chunk_bytes=64 << 20, sprite_audit=None):

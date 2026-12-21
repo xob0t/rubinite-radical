@@ -22,10 +22,10 @@ class StripError(Exception):
     pass
 
 
-def _objects(path):
+def _objects(path, data=None):
     import UnityPy
 
-    env = UnityPy.load(str(path))
+    env = UnityPy.load(data if data is not None else str(path))
     files = list(env.files.values())
     if len(files) != 1 or not hasattr(files[0], "objects"):
         raise StripError(f"{path}: not one serialized file")
@@ -48,11 +48,12 @@ def _cut(raw, image):
     return raw[:start - 4] + b"\0\0\0\0" + raw[end:]
 
 
-def strip(path, path_ids):
+def strip(path, path_ids, data=None):
     """(new file bytes, [(path_id, name, bytes cut)]) with the inline image data of the Texture2Ds `path_ids` cut out."""
     path = Path(path)
-    data = path.read_bytes()
-    sf, objs = _objects(path)
+    if data is None:
+        data = path.read_bytes()
+    sf, objs = _objects(path, data)
     meta_size, file_size, data_offset = struct.unpack_from(">IQQ", data, 20)
     if data[16] != 0 or file_size != len(data) or data_offset != sf.header.data_offset:
         raise StripError(f"{path}: a header this tool doesn't know")
