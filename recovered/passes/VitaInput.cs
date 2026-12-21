@@ -259,6 +259,7 @@ static class VitaInput
 
     static int PadGlyphs(ModuleDefinition module, List<string> log, List<string> errors)
     {
+        int sites = 0;
         TypeDefinition icons = module.GetType("ControlIconSetting");
         MethodDefinition get = icons == null ? null : icons.Methods.SingleOrDefault(m =>
             m.Name == "GetDataForJoystickController" && m.HasThis && m.HasBody && m.Parameters.Count == 1 &&
@@ -268,22 +269,65 @@ static class VitaInput
             errors.Add("VitaInput: missing ControlIconSetting.GetDataForJoystickController(string)");
             return 0;
         }
-        if (get.Body.Instructions.Any(i => i.Operand is MethodReference &&
-            ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.VitaPadGlyphs")) return 0;
+        TypeReference glyphsType = FindOrMakeCompatType(module, "VitaPadGlyphs");
+        if (!get.Body.Instructions.Any(i => i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.VitaPadGlyphs"))
+        {
+            var resolve = new MethodReference("Resolve", get.ReturnType, glyphsType);
+            resolve.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+            ExpandShortBranches(get.Body);
+            ILProcessor il = get.Body.GetILProcessor();
+            Instruction first = get.Body.Instructions[0];
+            Instruction fallback = il.Create(OpCodes.Pop);
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Call, resolve));
+            il.InsertBefore(first, il.Create(OpCodes.Dup));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, fallback));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            il.InsertBefore(first, fallback);
+            log.Add("VITAINPUT: Vita glyphs for face, shoulder, START and SELECT buttons");
+            sites++;
+        }
 
-        var resolve = new MethodReference("Resolve", get.ReturnType, FindOrMakeCompatType(module, "VitaPadGlyphs"));
-        resolve.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
-        ILProcessor il = get.Body.GetILProcessor();
-        Instruction first = get.Body.Instructions[0];
-        Instruction fallback = il.Create(OpCodes.Pop);
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-        il.InsertBefore(first, il.Create(OpCodes.Call, resolve));
-        il.InsertBefore(first, il.Create(OpCodes.Dup));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, fallback));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
-        il.InsertBefore(first, fallback);
-        log.Add("VITAINPUT: Vita glyphs for START, SELECT, L and R");
-        return 1;
+        // ControllerIcon.SetSprite sizes its UI Image from sprite.rect.size (raw texels) and divides
+        // sprite.pivot by sizeDelta. Supersampled VitaPadGlyphs sprites use 80 PPU vs 40 PPU, so route
+        // them through VitaPadGlyphs.ApplyImageLayout while leaving all other sprites untouched.
+        TypeDefinition icon = module.GetType("ControllerIcon");
+        MethodDefinition setSprite = icon == null ? null : icon.Methods.SingleOrDefault(m =>
+            m.Name == "SetSprite" && m.HasThis && m.HasBody && !m.HasParameters);
+        FieldDefinition targetImage = icon == null ? null : icon.Fields.SingleOrDefault(f => f.Name == "targetImage");
+        if (setSprite == null || targetImage == null)
+        {
+            errors.Add("VitaInput: missing ControllerIcon.SetSprite() or targetImage field");
+            return sites;
+        }
+        if (!setSprite.Body.Instructions.Any(i => i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.VitaPadGlyphs"))
+        {
+            Instruction[] setCalls = setSprite.Body.Instructions.Where(i =>
+                (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+                i.Operand is MethodReference &&
+                ((MethodReference)i.Operand).Name == "set_sprite" &&
+                ((MethodReference)i.Operand).DeclaringType.FullName == "UnityEngine.UI.Image").ToArray();
+            if (setCalls.Length != 1 || setCalls[0].Next == null)
+            {
+                errors.Add("VitaInput: expected 1 Image.set_sprite call in ControllerIcon.SetSprite(), found " + setCalls.Length);
+                return sites;
+            }
+            var applyLayout = new MethodReference("ApplyImageLayout", module.TypeSystem.Boolean, glyphsType);
+            applyLayout.Parameters.Add(new ParameterDefinition(targetImage.FieldType));
+            ExpandShortBranches(setSprite.Body);
+            ILProcessor il = setSprite.Body.GetILProcessor();
+            Instruction after = setCalls[0].Next;
+            il.InsertBefore(after, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(after, il.Create(OpCodes.Ldfld, targetImage));
+            il.InsertBefore(after, il.Create(OpCodes.Call, applyLayout));
+            il.InsertBefore(after, il.Create(OpCodes.Brfalse, after));
+            il.InsertBefore(after, il.Create(OpCodes.Ret));
+            log.Add("VITAINPUT: logical UI sizing for supersampled Vita glyphs in ControllerIcon.SetSprite()");
+            sites++;
+        }
+        return sites;
     }
 
     static int NoKeyboardMode(ModuleDefinition module, List<string> log, List<string> errors)
