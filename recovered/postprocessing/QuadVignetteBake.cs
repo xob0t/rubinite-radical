@@ -1,13 +1,17 @@
-// The alpha of the Vita quad vignette (PostProcessLayer.BakeQuadVignette): the analytic PPv2 Classic vignette
-// (kind 1) or X-PostProcessing RapidVignetteV2 (kind 2) at each texel centre of a W x H texture. Pure System code, so
-// recovered/tests can check it against the per-texel formula.
+// The RGBA texels of the Vita quad vignette (PostProcessLayer.BakeQuadVignette):
+// - kind 1 (PPv2 Vignette Classic): rendered with multiplicative blending (Blend DstColor Zero) so black [0, 0, 0]
+//   borders stay black and non-black pixels match PPv2 Uber's Gamma-space vignette:
+//   dst.rgb * pow(max(lerp(color.rgb, 1, vfactor), 1e-6), 1/2.2), with alpha = 255.
+// - kind 2 (X-PostProcessing RapidVignetteV2): rendered with alpha blending (Sprites/Default), baking
+//   (color.rgb, 1 - vfactor) to match RapidVignetteV2's lerp(color.rgb, dst.rgb, vfactor).
+// Pure System code, so recovered/tests can check it against the per-texel formula.
 //
 // The vignette is re-baked on every frame its parameters change, which is every frame of a vignette tween (a hit or
-// an aim effect: ~25 frames). The per-texel formula took four Math.Pow per texel (9,216 for 64 x 36, ~5.7 ms a frame
-// on the console). Here the column and row terms are taken once (W + H pows), the two pows of the falloff are one
-// (pow(pow(d2, B), 1/2.2) as pow(d2, B / 2.2), with the same 1e-6 floor), and a texel whose column and row terms equal
-// those of one already done (the mirror half of a centred vignette) reuses its value. Merging the pows can move an
-// alpha by one step of 255 at most; recovered/tests/test_quad_vignette_bake.py finds none moved over its sweep.
+// an aim effect: ~25 frames). The per-texel formula took up to six Math.Pow per texel on colored vignettes. Here the
+// column and row terms are taken once (W + H pows), black vignettes merge the falloff and gamma pows into one
+// (pow(d2, B / 2.2)), non-black vignettes evaluate pow(m, 1/2.2) via a 256-entry sqrt(m)-indexed LUT (one Math.Sqrt
+// + linear lerp, max error < 0.06/255), and a texel whose column and row terms equal those of one already done (the
+// mirror half of a centred vignette) reuses its RGBA value.
 using System;
 
 namespace UnityEngine.Rendering.PostProcessing
@@ -15,22 +19,55 @@ namespace UnityEngine.Rendering.PostProcessing
     public static class QuadVignetteBake
     {
         const float Gamma = 0.45454545f;
+        const int GammaLutSteps = 256;
         // pow(1e-6, 1/2.2): the per-texel formula's floor on the falloff before its gamma.
         static readonly float KeepFloor = (float)Math.Pow(1e-6f, Gamma);
+        // LUT indexed by u = sqrt(m) in [0, 1] storing pow(u * u, 1/2.2) * 255; u^(1/1.1) is nearly linear so 256
+        // steps with linear interpolation stays within 0.06 of a byte across [0, 1] with zero per-channel Math.Pow.
+        static readonly float[] s_GammaLut = BuildGammaLut();
 
-        static byte ToByte(float alpha)
+        static float[] BuildGammaLut()
         {
-            int a = (int)Math.Round((double)(alpha * 255f));  // Mathf.RoundToInt
-            return (byte)(a < 0 ? 0 : (a > 255 ? 255 : a));
+            float[] lut = new float[GammaLutSteps + 1];
+            lut[0] = 0f;
+            for (int i = 1; i < GammaLutSteps; i++)
+            {
+                double u = (double)i / (double)GammaLutSteps;
+                lut[i] = (float)(Math.Pow(u * u, Gamma) * 255.0);
+            }
+            lut[GammaLutSteps] = 255f;
+            return lut;
         }
 
-        // kind 1: a = intensity * 3, b = smoothness * 5, c = roundness, d = rounded (0/1); kind 2: a = intensity,
-        // b = sharpness. alpha gets W * H bytes, row-major from the bottom row.
-        public static void Fill(byte[] alpha, int w, int h, int kind, float cx, float cy, float a, float b, float c,
-                                float d, float aspect, float[] colScratch, float[] rowScratch)
+        static byte ToByte(float v)
+        {
+            int r = (int)Math.Round((double)(v * 255f));  // Mathf.RoundToInt
+            return (byte)(r < 0 ? 0 : (r > 255 ? 255 : r));
+        }
+
+        static byte GammaByte(float m)
+        {
+            if (m <= 1e-6f) return 0;
+            if (m >= 1f) return 255;
+            float u = (float)Math.Sqrt(m) * (float)GammaLutSteps;
+            int idx = (int)u;
+            if (idx >= GammaLutSteps) return 255;
+            float v = s_GammaLut[idx] + (s_GammaLut[idx + 1] - s_GammaLut[idx]) * (u - (float)idx);
+            int r = (int)Math.Round((double)v);
+            return (byte)(r < 0 ? 0 : (r > 255 ? 255 : r));
+        }
+
+        // kind 1: a = intensity * 3, b = smoothness * 5, c = roundness, d = rounded (0/1); writes multiplicative
+        //         (outR, outG, outB, 255) per texel.
+        // kind 2: a = intensity, b = sharpness; writes alpha-blended (colorR, colorG, colorB, 1 - vfactor) per texel.
+        // rgba gets W * H * 4 bytes, row-major from the bottom row.
+        public static void FillRgba(byte[] rgba, int w, int h, int kind, float cr, float cg, float cb,
+                                    float cx, float cy, float a, float b, float c, float d, float aspect,
+                                    float[] colScratch, float[] rowScratch)
         {
             float[] col = colScratch;
             float[] row = rowScratch;
+            int rowStride = w * 4;
             if (kind == 1)
             {
                 float roundedAspect = 1f + (aspect - 1f) * d;
@@ -50,33 +87,67 @@ namespace UnityEngine.Rendering.PostProcessing
                     dy = (float)Math.Pow(dy < 1e-6f ? 1e-6f : dy, c);
                     row[y] = dy * dy;
                 }
+                bool isBlack = cr == 0f && cg == 0f && cb == 0f;
+                bool isGray = !isBlack && cr == cg && cg == cb;
                 float e = b * Gamma;
                 for (int y = 0; y < h; y++)
                 {
-                    int at = y * w;
+                    int rowAt = y * rowStride;
                     int mirrorRow = h - 1 - y;
                     if (mirrorRow < y && row[mirrorRow] == row[y])
                     {
-                        Array.Copy(alpha, mirrorRow * w, alpha, at, w);
+                        Array.Copy(rgba, mirrorRow * rowStride, rgba, rowAt, rowStride);
                         continue;
                     }
                     for (int x = 0; x < w; x++)
                     {
+                        int at = rowAt + x * 4;
                         int mirrorCol = w - 1 - x;
                         if (mirrorCol < x && col[mirrorCol] == col[x])
                         {
-                            alpha[at + x] = alpha[at + mirrorCol];
+                            int mAt = rowAt + mirrorCol * 4;
+                            rgba[at] = rgba[mAt];
+                            rgba[at + 1] = rgba[mAt + 1];
+                            rgba[at + 2] = rgba[mAt + 2];
+                            rgba[at + 3] = 255;
                             continue;
                         }
                         float d2 = 1f - (col[x] + row[y]);
                         if (d2 < 1e-6f) d2 = 1e-6f;
-                        float keep = (float)Math.Pow(d2, e);
-                        if (keep < KeepFloor) keep = KeepFloor;
-                        alpha[at + x] = ToByte(1f - keep);
+                        if (isBlack)
+                        {
+                            float keep = (float)Math.Pow(d2, e);
+                            if (keep < KeepFloor) keep = KeepFloor;
+                            byte k = ToByte(keep);
+                            rgba[at] = k;
+                            rgba[at + 1] = k;
+                            rgba[at + 2] = k;
+                            rgba[at + 3] = 255;
+                        }
+                        else if (isGray)
+                        {
+                            float vf = (float)Math.Pow(d2, b);
+                            byte k = GammaByte(cr + (1f - cr) * vf);
+                            rgba[at] = k;
+                            rgba[at + 1] = k;
+                            rgba[at + 2] = k;
+                            rgba[at + 3] = 255;
+                        }
+                        else
+                        {
+                            float vf = (float)Math.Pow(d2, b);
+                            rgba[at] = GammaByte(cr + (1f - cr) * vf);
+                            rgba[at + 1] = GammaByte(cg + (1f - cg) * vf);
+                            rgba[at + 2] = GammaByte(cb + (1f - cb) * vf);
+                            rgba[at + 3] = 255;
+                        }
                     }
                 }
                 return;
             }
+            byte br = ToByte(cr);
+            byte bg = ToByte(cg);
+            byte bb = ToByte(cb);
             float denom = b * 0.799f - 0.8f;
             if (Math.Abs(denom) < 1e-5f) denom = -1e-5f;
             for (int x = 0; x < w; x++)
@@ -91,14 +162,18 @@ namespace UnityEngine.Rendering.PostProcessing
             }
             for (int y = 0; y < h; y++)
             {
-                int at = y * w;
+                int rowAt = y * rowStride;
                 for (int x = 0; x < w; x++)
                 {
                     float len = (float)Math.Sqrt(col[x] + row[y]);
                     float t = (len * (a + b) - 0.8f) / denom;
                     t = t < 0f ? 0f : (t > 1f ? 1f : t);
                     float vf = t * t * (3f - 2f * t);
-                    alpha[at + x] = ToByte(1f - vf);
+                    int at = rowAt + x * 4;
+                    rgba[at] = br;
+                    rgba[at + 1] = bg;
+                    rgba[at + 2] = bb;
+                    rgba[at + 3] = ToByte(1f - vf);
                 }
             }
         }

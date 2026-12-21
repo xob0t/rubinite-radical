@@ -22,8 +22,10 @@ using UnityEngine;
 
 namespace UnityEngine.Rendering.PostProcessing
 {
-    // Analytic screen-space vignette parameters rendered as a single alpha-blended quad on Vita
-    // (avoiding a full-screen OnRenderImage temp RT + extra GXM scene pass).
+    // Analytic screen-space vignette parameters rendered as a single camera quad on Vita
+    // (avoiding a full-screen OnRenderImage temp RT + extra GXM scene pass):
+    // - Kind == 1 (PPv2 Vignette Classic): multiplicative blend (Blend DstColor Zero) matching PPv2 Uber.
+    // - Kind == 2 (X-PostProcessing RapidVignetteV2): alpha blend (Sprites/Default) matching lerp(color, dst, v).
     public struct QuadVignetteParams
     {
         // Kind: 1 = PPv2 Vignette (Classic), 2 = X-PostProcessing RapidVignetteV2.
@@ -40,9 +42,9 @@ namespace UnityEngine.Rendering.PostProcessing
         public bool SameAs(QuadVignetteParams o)
         {
             return Kind == o.Kind &&
-                   Mathf.Abs(Color.r - o.Color.r) <= 1e-3f &&
-                   Mathf.Abs(Color.g - o.Color.g) <= 1e-3f &&
-                   Mathf.Abs(Color.b - o.Color.b) <= 1e-3f &&
+                   Mathf.Abs(Color.r - o.Color.r) <= 1e-5f &&
+                   Mathf.Abs(Color.g - o.Color.g) <= 1e-5f &&
+                   Mathf.Abs(Color.b - o.Color.b) <= 1e-5f &&
                    Mathf.Abs(Center.x - o.Center.x) <= 1e-3f &&
                    Mathf.Abs(Center.y - o.Center.y) <= 1e-3f &&
                    Mathf.Abs(A - o.A) <= 1e-3f &&
@@ -459,6 +461,9 @@ namespace UnityEngine.Rendering.PostProcessing
         SpriteRenderer m_QuadSr;
         Texture2D m_QuadTex;
         Sprite m_QuadSprite;
+        Material m_QuadAlphaMat;
+        Material m_QuadMulMat;
+        bool m_QuadMulMatTried;
         Color32[] m_QuadPixels;
         QuadVignetteParams m_QuadLast;
         float m_QuadLastAspect = -1f;
@@ -499,11 +504,18 @@ namespace UnityEngine.Rendering.PostProcessing
             if (m_QuadGo != null) Destroy(m_QuadGo);
             if (m_QuadSprite != null) Destroy(m_QuadSprite);
             if (m_QuadTex != null) Destroy(m_QuadTex);
+            if (m_QuadMulMat != null) Destroy(m_QuadMulMat);
             m_QuadGo = null;
             m_QuadSr = null;
             m_QuadSprite = null;
             m_QuadTex = null;
+            m_QuadAlphaMat = null;
+            m_QuadMulMat = null;
+            m_QuadMulMatTried = false;
             m_QuadPixels = null;
+            m_QuadRgba = null;
+            m_QuadCols = null;
+            m_QuadRows = null;
             m_QuadHasBaked = false;
             m_QuadLastAspect = -1f;
             m_QuadMode = 0;
@@ -532,6 +544,29 @@ namespace UnityEngine.Rendering.PostProcessing
             return 0;
         }
 
+        Material EnsureQuadMulMaterial()
+        {
+            if (m_QuadMulMat != null) return m_QuadMulMat;
+            if (m_QuadMulMatTried) return null;
+            m_QuadMulMatTried = true;
+            Shader shader = Shader.Find("AllIn1SpriteShader/AllIn1SpriteShader");
+            if (shader == null) return null;
+            // Single-pass Transparent sprite shader (no GrabPass, precompiled empty-keyword variant on Vita) with
+            // dynamic _MySrcMode/_MyDstMode: Blend DstColor (2) Zero (0) computes dst.rgb * src.rgb identically on PC
+            // D3D11 and PS Vita GXM, keeping black [0, 0, 0] borders black and matching PPv2 Uber's multiply vignette.
+            m_QuadMulMat = new Material(shader);
+            m_QuadMulMat.name = "RubVitaVignetteMulMat";
+            m_QuadMulMat.hideFlags = HideFlags.HideAndDontSave;
+            m_QuadMulMat.SetFloat("_MySrcMode", 2f);     // BlendMode.DstColor
+            m_QuadMulMat.SetFloat("_MyDstMode", 0f);     // BlendMode.Zero
+            m_QuadMulMat.SetFloat("_ZWrite", 0f);
+            m_QuadMulMat.SetFloat("_CullingOption", 0f); // CullMode.Off
+            m_QuadMulMat.SetFloat("_ColorMask", 14f);    // RGB only (preserve destination alpha)
+            m_QuadMulMat.SetColor("_Color", Color.white);
+            m_QuadMulMat.SetFloat("_Alpha", 1f);
+            return m_QuadMulMat;
+        }
+
         void EnsureQuadVignette(Camera cam)
         {
             if (m_QuadSr != null) return;
@@ -549,6 +584,7 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadGo.layer = FirstSetLayer(cam.cullingMask);
             m_QuadGo.transform.SetParent(transform, false);
             m_QuadSr = m_QuadGo.AddComponent<SpriteRenderer>();
+            m_QuadAlphaMat = m_QuadSr.sharedMaterial;
             m_QuadSr.sprite = m_QuadSprite;
             m_QuadSr.sortingLayerID = TopSortingLayerId();
             m_QuadSr.sortingOrder = 32700;
@@ -556,25 +592,23 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadSr.enabled = false;
         }
 
-        byte[] m_QuadAlpha;
+        byte[] m_QuadRgba;
         float[] m_QuadCols, m_QuadRows;
 
         void BakeQuadVignette(QuadVignetteParams p, float aspect)
         {
             const int W = 64;
             const int H = 36;
-            byte cr = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.r * 255f), 0, 255);
-            byte cg = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.g * 255f), 0, 255);
-            byte cb = (byte)Mathf.Clamp(Mathf.RoundToInt(p.Color.b * 255f), 0, 255);
-            if (m_QuadAlpha == null)
+            if (m_QuadRgba == null)
             {
-                m_QuadAlpha = new byte[W * H];
+                m_QuadRgba = new byte[W * H * 4];
                 m_QuadCols = new float[W];
                 m_QuadRows = new float[H];
             }
-            QuadVignetteBake.Fill(m_QuadAlpha, W, H, p.Kind == 1 ? 1 : 2, p.Center.x, p.Center.y, p.A, p.B, p.C, p.D,
-                                  aspect, m_QuadCols, m_QuadRows);
-            for (int i = 0; i < W * H; i++) m_QuadPixels[i] = new Color32(cr, cg, cb, m_QuadAlpha[i]);
+            QuadVignetteBake.FillRgba(m_QuadRgba, W, H, p.Kind == 1 ? 1 : 2, p.Color.r, p.Color.g, p.Color.b,
+                                      p.Center.x, p.Center.y, p.A, p.B, p.C, p.D, aspect, m_QuadCols, m_QuadRows);
+            for (int i = 0, o = 0; i < W * H; i++, o += 4)
+                m_QuadPixels[i] = new Color32(m_QuadRgba[o], m_QuadRgba[o + 1], m_QuadRgba[o + 2], m_QuadRgba[o + 3]);
             m_QuadTex.SetPixels32(m_QuadPixels);
             m_QuadTex.Apply(false, false);
             m_QuadLast = p;
@@ -583,10 +617,10 @@ namespace UnityEngine.Rendering.PostProcessing
         }
 
         // Offloads the leading analytic vignette (the sole active Uber Vignette, or the first AfterStack
-        // RapidVignetteV2 when Uber is empty) onto a single alpha-blended camera quad. Because the quad draws inside
-        // the camera's own scene pass before OnRenderImage runs, it preserves exact Unity stack ordering even when
-        // after-stack effects (e.g. GlitchAnalogNoise in MemorySceneGrayScale) also run, saving one full-screen
-        // GXM pass and temp RenderTexture per frame.
+        // RapidVignetteV2 when Uber is empty) onto a single camera quad (multiplicative for PPv2 Classic, alpha-blended
+        // for RapidVignetteV2). Because the quad draws inside the camera's own scene pass before OnRenderImage runs, it
+        // preserves exact Unity stack ordering even when after-stack effects (e.g. GlitchAnalogNoise in
+        // MemorySceneGrayScale) also run, saving one full-screen GXM pass and temp RenderTexture per frame.
         bool TryUpdateQuadVignette(out int quadMode, out PostFxEffect quadAfterEffect)
         {
             quadMode = 0;
@@ -612,7 +646,15 @@ namespace UnityEngine.Rendering.PostProcessing
             if (!eff.TryGetQuadVignette(set, out qp)) return false;
             if (m_Cam == null) m_Cam = GetComponent<Camera>();
             if (m_Cam == null || !m_Cam.orthographic || m_Cam.cullingMask == 0) return false;
+            Material mulMat = null;
+            if (qp.Kind == 1)
+            {
+                mulMat = EnsureQuadMulMaterial();
+                if (mulMat == null) return false;
+            }
             EnsureQuadVignette(m_Cam);
+            Material targetMat = qp.Kind == 1 ? mulMat : m_QuadAlphaMat;
+            if (m_QuadSr.sharedMaterial != targetMat) m_QuadSr.sharedMaterial = targetMat;
             float aspect = m_Cam.aspect;
             if (aspect <= 0.01f) aspect = 16f / 9f;
             if (!m_QuadHasBaked || !qp.SameAs(m_QuadLast) || Mathf.Abs(aspect - m_QuadLastAspect) > 1e-3f)
