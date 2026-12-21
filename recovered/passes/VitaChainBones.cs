@@ -33,32 +33,14 @@ static class VitaChainBones
             errors.Add("VitaChainBones: ChainBones is missing UpdateRig or its pose fields");
             return 0;
         }
-        foreach (Instruction ins in rig.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == "TryUpdate" && mr.DeclaringType.FullName == "RubCompat.VitaChainBones") return 0;
-        }
+        if (PassHelpers.HasCallTo(rig, "RubCompat.VitaChainBones", "TryUpdate")) return 0;
 
-        AssemblyNameReference compatRef = module.AssemblyReferences
-            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        var compat = new TypeReference("RubCompat", "VitaChainBones", module, compatRef);
-        var fn = new MethodReference("TryUpdate", module.TypeSystem.Boolean, compat) { HasThis = false };
-        fn.Parameters.Add(new ParameterDefinition(chain));
-        fn.Parameters.Add(new ParameterDefinition(fLast.FieldType));
-        fn.Parameters.Add(new ParameterDefinition(fLocal.FieldType));
-        fn.Parameters.Add(new ParameterDefinition(fOffsets.FieldType));
-        fn.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-        fn.Parameters.Add(new ParameterDefinition(fPinned.FieldType));
+        TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaChainBones");
+        MethodReference fn = PassHelpers.MakeCompatMethod(compat, "TryUpdate", module.TypeSystem.Boolean,
+            chain, fLast.FieldType, fLocal.FieldType, fOffsets.FieldType, module.TypeSystem.Boolean, fPinned.FieldType);
 
-        ILProcessor il = rig.Body.GetILProcessor();
         Instruction first = rig.Body.Instructions[0];
-        Instruction[] head =
-        {
+        PassHelpers.Prepend(rig,
             Instruction.Create(OpCodes.Ldarg_0),
             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fLast),
             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fLocal),
@@ -67,9 +49,7 @@ static class VitaChainBones
             Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPinned),
             Instruction.Create(OpCodes.Call, fn),
             Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Ret),
-        };
-        foreach (Instruction i in head) il.InsertBefore(first, i);
+            Instruction.Create(OpCodes.Ret));
         log.Add("VITACHAINBONES: ChainBones.UpdateRig (1)");
         return 1;
     }

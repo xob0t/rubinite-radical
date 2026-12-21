@@ -6,6 +6,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,11 +14,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 CG_DIR = REPO / "recovered" / "cg"
 MANIFEST = CG_DIR / "cg-programs.txt"
-
-CSC_PATHS = [
-    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
-]
+sys.path.insert(0, str(REPO / "recovered" / "tests"))
+from _helpers import find_csc  # noqa: E402
 
 EXPECTED_MANIFEST_ENTRIES = {
     ("Hidden/Pug-PostProcessing/EdgeDetectionRoberts", "0", "-"),
@@ -34,9 +32,8 @@ EXPECTED_MANIFEST_ENTRIES = {
 }
 
 POSTFX_CG_FILES = [
-    "edge-detection-roberts.vert.cg",
+    "postfx-fullscreen.vert.cg",
     "edge-detection-roberts.frag.cg",
-    "glitch-fullscreen.vert.cg",
     "glitch-analog-noise.frag.cg",
     "glitch-digital-stripe.frag.cg",
     "glitch-image-block.frag.cg",
@@ -59,14 +56,6 @@ EXPECTED_VITA_WHITELIST = [
     "GlitchScanLineJitter",
     "GlitchTileJitter",
 ]
-
-
-def find_csc():
-    for p in CSC_PATHS:
-        if p.is_file():
-            return p
-    found = shutil.which("csc")
-    return Path(found) if found else None
 
 
 class VitaPostFxTest(unittest.TestCase):

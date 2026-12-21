@@ -37,14 +37,10 @@ locate.radical_tools("web-builder", exe=False, needs=("web_builder",))
 import rubinite_trophies  # noqa: E402
 import trp  # noqa: E402
 
-_build_spec = importlib.util.spec_from_file_location("rubinite_build_trp_test", REPO / "recovered" / "build.py")
-build_wrapper = importlib.util.module_from_spec(_build_spec)
-_build_spec.loader.exec_module(build_wrapper)
+sys.path.insert(0, str(REPO / "recovered" / "tests"))
+from _helpers import find_cecil, find_csc  # noqa: E402
 
-CSC_PATHS = (
-    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
-)
+build_wrapper = locate.load_port_build()
 
 
 def _make_png(size, color):
@@ -553,30 +549,10 @@ static class TrophyPassDriver
 """
 
 
-def _find_csc():
-    for p in CSC_PATHS:
-        if p.is_file():
-            return p
-    found = shutil.which("csc")
-    return Path(found) if found else None
-
-
-def _find_cecil():
-    env = os.environ.get("MONO_CECIL")
-    if env and Path(env).is_file():
-        return Path(env)
-    port = locate.port(required=False)
-    if port is not None:
-        cand = port / "tools" / "external" / "mono.cecil-0.10.0-beta6" / "Mono.Cecil.dll"
-        if cand.is_file():
-            return cand
-    return None
-
-
 class PlatformTrophyILTest(unittest.TestCase):
     def test_platform_pass_trophy_wiring_on_real_assembly(self):
-        csc = _find_csc()
-        cecil = _find_cecil()
+        csc = find_csc()
+        cecil = find_cecil(locate)
         managed = locate.default_game() / "Rubinite_Data" / "Managed"
         if csc is None or cecil is None or not (managed / "Assembly-CSharp.dll").is_file():
             self.skipTest("csc.exe, Mono.Cecil.dll, or Rubinite install not available")
@@ -600,6 +576,7 @@ class PlatformTrophyILTest(unittest.TestCase):
                 f"/r:{managed / 'PugTool.dll'}",
                 f"/r:{managed / 'UnityEngine.CoreModule.dll'}",
                 f"/out:{exe}",
+                str(REPO / "recovered" / "passes" / "PassHelpers.cs"),
                 str(REPO / "recovered" / "passes" / "Platform.cs"),
                 str(REPO / "recovered" / "compat" / "RubTrophies.cs"),
                 str(driver),

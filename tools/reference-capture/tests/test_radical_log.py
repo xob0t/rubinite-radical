@@ -53,6 +53,22 @@ class ParseRadicalLog(unittest.TestCase):
         self.assertIn("3 LoadScene line(s) name no frame", err)
         self.assertIn("TutorialLevel", err)
 
+    def test_perf_compare_imports_without_winreg(self):
+        import subprocess
+
+        perf_path = Path(__file__).resolve().parents[2] / "perf_compare.py"
+        code = (
+            "import importlib.util, sys\n"
+            "sys.modules['winreg'] = None\n"
+            f"spec = importlib.util.spec_from_file_location('_test_perf_compare_linux', {str(perf_path)!r})\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "assert callable(mod.parse_radical_log)\n"
+            "assert 'capture' not in sys.modules\n"
+        )
+        res = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

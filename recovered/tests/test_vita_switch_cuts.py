@@ -1,17 +1,14 @@
 """Unit tests for VitaSwitchCuts.ShouldRedrawLightMask motion-threshold rules."""
 
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-
-CSC_PATHS = (
-    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
-)
+sys.path.insert(0, str(REPO / "recovered" / "tests"))
+from _helpers import find_csc  # noqa: E402
 
 HARNESS = r"""
 using System;
@@ -118,14 +115,6 @@ static class Harness
     }
 }
 """
-
-
-def find_csc():
-    for p in CSC_PATHS:
-        if p.is_file():
-            return p
-    found = shutil.which("csc")
-    return Path(found) if found else None
 
 
 class VitaSwitchCutsTest(unittest.TestCase):

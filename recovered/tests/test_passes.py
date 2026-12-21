@@ -21,12 +21,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 PASSES = REPO / "recovered" / "passes"
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "recovered" / "tests"))
 import locate  # noqa: E402
-
-CSC_PATHS = [
-    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
-]
+from _helpers import find_cecil, find_csc  # noqa: E402
 
 DRIVER_CS = r"""
 using System;
@@ -99,7 +96,7 @@ static class PassTestDriver
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
             if (vsSites != 12) throw new Exception("Expected 12 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
-            if (scSites < 14) throw new Exception("Expected >= 14 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
+            if (scSites < 13) throw new Exception("Expected >= 13 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
             if (vrSites != 1) throw new Exception("Expected 1 VitaRenderCuts site on Assembly-CSharp, got " + vrSites);
             int vlSites = RunPass("VitaLowCuts(Assembly-CSharp)", mod, VitaLowCuts.Run);
@@ -138,7 +135,7 @@ static class PassTestDriver
                 checkGuarded(be.Methods.Single(m => m.Name == "Broken" && m.Parameters.Count == 1), "s_BrokenOn", "OnBrokenCommitted");
             }
             int vhSites = RunPass("VitaHotScriptCuts(Assembly-CSharp)", mod, VitaHotScriptCuts.Run);
-            if (vhSites != 35) throw new Exception("Expected 35 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
+            if (vhSites != 34) throw new Exception("Expected 34 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
             // Verify PC zero-overhead guard on every Mirror patch (ldsfld s_Mirror + brfalse before args),
             // and verify Mirror.LateUpdate sets initCameraRender = true BEFORE calling RenderCameraToSprite
             // so a capture exception cannot trigger an infinite per-frame retry loop.
@@ -520,6 +517,8 @@ static class PassTestDriver
             if (vscFpSites != 1) throw new Exception("Expected 1 VitaStaticCosmetics site on firstpass, got " + vscFpSites);
             int vaFpSites = RunPass("VitaArenaScriptCuts(firstpass)", mod, VitaArenaScriptCuts.Run);
             if (vaFpSites != 3) throw new Exception("Expected 3 VitaArenaScriptCuts sites on firstpass, got " + vaFpSites);
+            int vcbFpSites = RunPass("VitaChainBones(firstpass)", mod, VitaChainBones.Run);
+            if (vcbFpSites != 1) throw new Exception("Expected 1 VitaChainBones site on firstpass, got " + vcbFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");
             mod.Write(fpOut);
             ModuleDefinition fpCheck = ReadMod(fpOut, managed);
@@ -531,6 +530,8 @@ static class PassTestDriver
                 throw new Exception("VitaStaticCosmetics on firstpass must be idempotent");
             if (RunPass("VitaArenaScriptCuts(firstpass, again)", fpCheck, VitaArenaScriptCuts.Run) != 0)
                 throw new Exception("VitaArenaScriptCuts on firstpass must be idempotent");
+            if (RunPass("VitaChainBones(firstpass, again)", fpCheck, VitaChainBones.Run) != 0)
+                throw new Exception("VitaChainBones on firstpass must be idempotent");
             {
                 MethodDefinition bmLate = fpCheck.GetType("BlendModes.BlendModeEffect").Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
                 var ins = bmLate.Body.Instructions;
@@ -629,30 +630,10 @@ static class PassTestDriver
 """
 
 
-def find_csc():
-    for p in CSC_PATHS:
-        if p.is_file():
-            return p
-    found = shutil.which("csc")
-    return Path(found) if found else None
-
-
-def find_cecil():
-    env = os.environ.get("MONO_CECIL")
-    if env and Path(env).is_file():
-        return Path(env)
-    port = locate.port(required=False)
-    if port is not None:
-        cand = port / "tools" / "external" / "mono.cecil-0.10.0-beta6" / "Mono.Cecil.dll"
-        if cand.is_file():
-            return cand
-    return None
-
-
 class CecilPassesTest(unittest.TestCase):
     def test_compile_and_run_on_rubinite_assemblies(self):
         csc = find_csc()
-        cecil = find_cecil()
+        cecil = find_cecil(locate)
         if csc is None or cecil is None:
             self.skipTest("csc.exe or Mono.Cecil.dll not available")
 
@@ -671,25 +652,7 @@ class CecilPassesTest(unittest.TestCase):
                 "/warnaserror+",
                 f"/r:{cecil}",
                 f"/out:{exe}",
-                str(PASSES / "Platform.cs"),
-                str(PASSES / "RubiniteFixes.cs"),
-                str(PASSES / "FmodRedirect.cs"),
-                str(PASSES / "TextAnimatorEffects.cs"),
-                str(PASSES / "VideoRedirect.cs"),
-                str(PASSES / "VitaInput.cs"),
-                str(PASSES / "VitaPerf.cs"),
-                str(PASSES / "VitaSwitchCuts.cs"),
-                str(PASSES / "VitaScriptCuts.cs"),
-                str(PASSES / "VitaRenderCuts.cs"),
-                str(PASSES / "VitaLowCuts.cs"),
-                str(PASSES / "VitaQuality.cs"),
-                str(PASSES / "VitaFontAtlases.cs"),
-                str(PASSES / "VitaStaticCosmetics.cs"),
-                str(PASSES / "VitaHotScriptCuts.cs"),
-                str(PASSES / "VitaBossScriptCuts.cs"),
-                str(PASSES / "VitaArenaScriptCuts.cs"),
-                str(driver),
-            ]
+            ] + [str(f) for f in sorted(PASSES.glob("*.cs"))] + [str(driver)]
             res = subprocess.run(compile_cmd, capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"csc failed:\n{res.stdout}\n{res.stderr}")
 

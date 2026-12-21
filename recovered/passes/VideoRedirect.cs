@@ -70,26 +70,6 @@ static class VideoRedirect
         return sites;
     }
 
-    static TypeReference CompatTypeRef(ModuleDefinition module)
-    {
-        AssemblyNameReference scope = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (scope == null)
-        {
-            scope = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(scope);
-        }
-        return new TypeReference(CompatAssembly, CompatType, module, scope);
-    }
-
-    static IEnumerable<TypeDefinition> AllTypes(ModuleDefinition module)
-    {
-        var stack = new Stack<TypeDefinition>(module.Types);
-        while (stack.Count > 0)
-        {
-            TypeDefinition t = stack.Pop();
-            yield return t;
-            foreach (TypeDefinition n in t.NestedTypes) stack.Push(n);
-        }
-    }
+    static TypeReference CompatTypeRef(ModuleDefinition module) { return PassHelpers.FindOrMakeCompatType(module, CompatType); }
+    static IEnumerable<TypeDefinition> AllTypes(ModuleDefinition module) { return PassHelpers.AllTypes(module.Types); }
 }

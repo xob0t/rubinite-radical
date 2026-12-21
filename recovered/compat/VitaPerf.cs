@@ -109,26 +109,8 @@ namespace RubCompat
             }
         }
 
-        static bool DetectVita()
-        {
-            try
-            {
-                return string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        internal static string ReadEnv(string rubiniteName, string radicalName)
-        {
-            string val = Environment.GetEnvironmentVariable(rubiniteName);
-            if (!string.IsNullOrEmpty(val)) return val.Trim();
-            val = Environment.GetEnvironmentVariable(radicalName);
-            if (!string.IsNullOrEmpty(val)) return val.Trim();
-            return null;
-        }
+        static bool DetectVita() { return VitaEnv.IsVita(); }
+        internal static string ReadEnv(string rubiniteName, string radicalName) { return VitaEnv.Get(rubiniteName, radicalName); }
 
         static string EnvOrDefault(string rubiniteName, string radicalName, string vitaDefault, string pcDefault)
         {

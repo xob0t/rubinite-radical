@@ -31,19 +31,12 @@ static class VitaStaticCosmetics
             return 0;
         }
 
-        AssemblyNameReference compatRef = module.AssemblyReferences
-            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        var compatTypeRef = new TypeReference("RubCompat", "VitaStaticCosmetics", module, compatRef);
+        TypeReference compatTypeRef = PassHelpers.FindOrMakeCompatType(module, "VitaStaticCosmetics");
 
         int sites = 0;
         if (isMain)
         {
-            sites += PatchInstall(module, compatTypeRef, log, errors);
+            sites += PassHelpers.PatchApplicationCoreInstall(module, compatTypeRef, "VitaStaticCosmetics", "VITA_STATIC_COSMETICS install -> ApplicationCore.Awake", log, errors);
             sites += PatchBrokenExplosion(module, compatTypeRef, log, errors);
         }
         if (isFirstpass)
@@ -53,49 +46,11 @@ static class VitaStaticCosmetics
         return sites;
     }
 
-    static bool HasCallTo(MethodDefinition method, string methodName)
-    {
-        if (method == null || !method.HasBody) return false;
-        foreach (Instruction ins in method.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == methodName && mr.DeclaringType != null && mr.DeclaringType.FullName == CompatType)
-                return true;
-        }
-        return false;
-    }
-
-    static MethodReference MakeCompat(
-        TypeReference compatTypeRef,
-        string name,
-        TypeReference ret,
-        params TypeReference[] ptypes)
-    {
-        var mr = new MethodReference(name, ret, compatTypeRef) { HasThis = false };
-        for (int i = 0; i < ptypes.Length; i++)
-            mr.Parameters.Add(new ParameterDefinition(ptypes[i]));
-        return mr;
-    }
-
-    static FieldReference MakeCompatBoolField(ModuleDefinition module, TypeReference compatTypeRef, string name)
-    {
-        return new FieldReference(name, module.TypeSystem.Boolean, compatTypeRef);
-    }
-
-    static void Prepend(MethodDefinition method, params Instruction[] ins)
-    {
-        ILProcessor il = method.Body.GetILProcessor();
-        Instruction first = method.Body.Instructions[0];
-        for (int i = 0; i < ins.Length; i++)
-            il.InsertBefore(first, ins[i]);
-    }
-
-    static TypeReference FindCoreType(ModuleDefinition module, string ns, string name)
-    {
-        foreach (TypeReference tr in module.GetTypeReferences())
-            if (tr.Namespace == ns && tr.Name == name) return tr;
-        return null;
-    }
+    static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
+    static MethodReference MakeCompat(TypeReference compatTypeRef, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, ret, ptypes); }
+    static FieldReference MakeCompatBoolField(ModuleDefinition module, TypeReference compatTypeRef, string name) { return PassHelpers.MakeCompatBool(module, compatTypeRef, name); }
+    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
+    static TypeReference FindCoreType(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
 
     static MethodReference FindMethodRef(ModuleDefinition module, string declFullName, string name, int paramCount)
     {
@@ -107,23 +62,6 @@ static class VitaStaticCosmetics
                 return m;
         }
         return null;
-    }
-
-    static int PatchInstall(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition app = module.GetType("ApplicationCore");
-        MethodDefinition awake = app != null ? app.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters) : null;
-        if (awake == null || !awake.HasBody)
-        {
-            errors.Add("VitaStaticCosmetics: ApplicationCore.Awake not found");
-            return 0;
-        }
-        if (HasCallTo(awake, "Install")) return 0;
-
-        MethodReference installRef = MakeCompat(compat, "Install", module.TypeSystem.Void);
-        Prepend(awake, Instruction.Create(OpCodes.Call, installRef));
-        log.Add("VITA_STATIC_COSMETICS install -> ApplicationCore.Awake");
-        return 1;
     }
 
     static int PatchBrokenExplosion(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)

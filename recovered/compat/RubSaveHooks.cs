@@ -61,27 +61,17 @@ namespace RubCompat
         static readonly HashSet<string> s_KnownExistingDirs = new HashSet<string>(StringComparer.Ordinal);
         static readonly HashSet<string> s_KnownNoLegacyFlagsDirs = new HashSet<string>(StringComparer.Ordinal);
 
-        static bool ParseBool(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            return fallback;
-        }
-
         public static void Install()
         {
             if (s_Installed) return;
             s_Installed = true;
 
-            string target = "pc";
-            try { target = Radical.Runtime.Target() ?? "pc"; }
-            catch { target = "pc"; }
-            bool isVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
+            string target = VitaEnv.Target();
+            if (target.Length == 0) target = "pc";
+            bool isVita = VitaEnv.IsVita();
 
-            bool asyncOn = ParseBool(VitaPerf.ReadEnv("RUBINITE_ASYNC_SAVE", "RADICAL_GAME_ASYNC_SAVE"), isVita);
-            bool compactOn = ParseBool(VitaPerf.ReadEnv("RUBINITE_COMPACT_SAVE", "RADICAL_GAME_COMPACT_SAVE"), isVita);
+            bool asyncOn = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ASYNC_SAVE", "RADICAL_GAME_ASYNC_SAVE"), isVita);
+            bool compactOn = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_COMPACT_SAVE", "RADICAL_GAME_COMPACT_SAVE"), isVita);
 
             RubSaveCrypto.SetAsyncWrites(asyncOn);
             RubSaveCrypto.SetCompactJson(compactOn);

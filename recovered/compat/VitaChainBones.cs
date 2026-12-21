@@ -39,18 +39,7 @@ namespace RubCompat
         {
             if (s_State == 0)
             {
-                bool vita = false;
-                try { vita = string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
-                catch { vita = false; }
-                string v = Environment.GetEnvironmentVariable("RUBINITE_CHAIN_BONES");
-                if (string.IsNullOrEmpty(v)) v = Environment.GetEnvironmentVariable("RADICAL_GAME_CHAIN_BONES");
-                bool on = vita;
-                if (!string.IsNullOrEmpty(v))
-                {
-                    string s = v.Trim().ToLowerInvariant();
-                    if (s == "1" || s == "on" || s == "true" || s == "yes") on = true;
-                    else if (s == "0" || s == "off" || s == "false" || s == "no") on = false;
-                }
+                bool on = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_CHAIN_BONES", "RADICAL_GAME_CHAIN_BONES"), VitaEnv.IsVita());
                 s_State = on ? 1 : 2;
                 Debug.Log("RUB_CHAIN_BONES fast path " + (on ? "on" : "off"));
             }

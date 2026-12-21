@@ -36,17 +36,10 @@ static class VitaSwitchCuts
             return 0;
         }
 
-        AssemblyNameReference compatRef = module.AssemblyReferences
-            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        var compatTypeRef = new TypeReference("RubCompat", "VitaSwitchCuts", module, compatRef);
+        TypeReference compatTypeRef = PassHelpers.FindOrMakeCompatType(module, "VitaSwitchCuts");
 
         int sites = 0;
-        sites += PatchApplicationCoreAwake(module, compatTypeRef, log, errors);
+        sites += PassHelpers.PatchApplicationCoreInstall(module, compatTypeRef, "VitaSwitchCuts", "VITASWITCH: ApplicationCore.Awake -> Install()", log, errors);
         sites += PatchLightMaskThrottle(module, compatTypeRef, log, errors);
         sites += PatchFocusBarThrottle(module, compatTypeRef, log, errors);
         sites += PatchAnimatorIdleSleep(module, compatTypeRef, log, errors);
@@ -59,38 +52,9 @@ static class VitaSwitchCuts
         return sites;
     }
 
-    static bool HasCallTo(MethodDefinition method, string typeFullName, string methodName)
-    {
-        if (method == null || !method.HasBody) return false;
-        foreach (Instruction ins in method.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == methodName && mr.DeclaringType != null && mr.DeclaringType.FullName == typeFullName)
-                return true;
-        }
-        return false;
-    }
-
-    static MethodReference MakeCompatCall(
-        ModuleDefinition module,
-        TypeReference compatTypeRef,
-        string name,
-        TypeReference returnType,
-        params TypeReference[] paramTypes)
-    {
-        var mr = new MethodReference(name, returnType, compatTypeRef) { HasThis = false };
-        for (int i = 0; i < paramTypes.Length; i++)
-            mr.Parameters.Add(new ParameterDefinition(paramTypes[i]));
-        return mr;
-    }
-
-    static void Prepend(MethodDefinition method, params Instruction[] instructions)
-    {
-        ILProcessor il = method.Body.GetILProcessor();
-        Instruction first = method.Body.Instructions[0];
-        for (int i = 0; i < instructions.Length; i++)
-            il.InsertBefore(first, instructions[i]);
-    }
+    static bool HasCallTo(MethodDefinition method, string typeFullName, string methodName) { return PassHelpers.HasCallTo(method, typeFullName, methodName); }
+    static MethodReference MakeCompatCall(ModuleDefinition module, TypeReference compatTypeRef, string name, TypeReference returnType, params TypeReference[] paramTypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, returnType, paramTypes); }
+    static void Prepend(MethodDefinition method, params Instruction[] instructions) { PassHelpers.Prepend(method, instructions); }
 
     static void ReplaceBody(MethodDefinition method, params Instruction[] instructions)
     {
@@ -133,23 +97,6 @@ static class VitaSwitchCuts
                 }
             }
         return null;
-    }
-
-    static int PatchApplicationCoreAwake(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
-    {
-        TypeDefinition core = module.GetType("ApplicationCore");
-        MethodDefinition awake = core == null ? null : core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
-        if (awake == null)
-        {
-            errors.Add("VitaSwitchCuts: ApplicationCore.Awake not found");
-            return 0;
-        }
-        if (HasCallTo(awake, CompatType, "Install")) return 0;
-
-        MethodReference install = MakeCompatCall(module, compatTypeRef, "Install", module.TypeSystem.Void);
-        Prepend(awake, Instruction.Create(OpCodes.Call, install));
-        log.Add("VITASWITCH: ApplicationCore.Awake -> Install()");
-        return 1;
     }
 
     static int PatchLightMaskThrottle(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)

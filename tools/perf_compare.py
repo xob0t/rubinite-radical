@@ -17,36 +17,16 @@ import argparse
 import re
 import statistics
 import sys
+import sys
 from pathlib import Path
+
+_REFCAP = Path(__file__).resolve().parent / "reference-capture"
+if str(_REFCAP) not in sys.path:
+    sys.path.insert(0, str(_REFCAP))
+from radical_log import parse_radical_log  # noqa: E402
 
 
 TRANSIENT_SCENES = ("SceneTransition",)
-
-
-def parse_radical_log(path: Path):
-    """Return [(frame, scene_name)] for every LoadScene line in radical.log."""
-    loads = []
-    frame = 0
-    tag = re.compile(r"\[frame (\d+)")
-    end = re.compile(r"I progress frame (\d+) end")
-    load = re.compile(r"I scene\s+LoadScene\(\d+ '([^']+)'")
-    own = re.compile(r"\[(?:frame (\d+)|before frame 0)\]\s*$")
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            m = load.search(line)
-            if m:
-                o = own.search(line)
-                if o:
-                    frame = int(o.group(1) or 0)
-                loads.append((frame, m.group(1)))
-                continue
-            m = tag.search(line)
-            if m:
-                frame = int(m.group(1))
-            m = end.search(line)
-            if m:
-                frame = int(m.group(1)) + 1
-    return loads
 
 
 def scene_load_map(loads):

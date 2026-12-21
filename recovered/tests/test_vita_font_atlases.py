@@ -11,9 +11,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO / "tools") not in sys.path:
     sys.path.insert(0, str(REPO / "tools"))
+if str(REPO / "recovered" / "tests") not in sys.path:
+    sys.path.insert(0, str(REPO / "recovered" / "tests"))
 import first_use_list  # noqa: E402
-CSC = [Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-       Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe")]
+from _helpers import find_csc  # noqa: E402
 
 STUBS = r"""
 using System;
@@ -350,7 +351,7 @@ static class Driver
 
 class VitaFontAtlasesTest(unittest.TestCase):
     def test_rule(self):
-        csc = next((p for p in CSC if p.is_file()), None)
+        csc = find_csc()
         if csc is None:
             self.skipTest("csc.exe not available")
         with tempfile.TemporaryDirectory() as tmp:
@@ -358,6 +359,7 @@ class VitaFontAtlasesTest(unittest.TestCase):
             (tmp / "Driver.cs").write_text(STUBS, encoding="utf-8")
             exe = tmp / "Driver.exe"
             res = subprocess.run([str(csc), "/nologo", "/langversion:5", "/warnaserror+", f"/out:{exe}",
+                                  str(REPO / "recovered" / "compat" / "VitaEnv.cs"),
                                   str(REPO / "recovered" / "compat" / "VitaFontAtlases.cs"), str(tmp / "Driver.cs")],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

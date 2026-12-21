@@ -87,23 +87,9 @@ namespace RubCompat
         static Dictionary<int, int> s_Served;
         static readonly Dictionary<int, CharCacheEntry> s_Chars = new Dictionary<int, CharCacheEntry>();
 
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
-
         public static bool Resolve(bool isVita, string raw)
         {
-            if (!string.IsNullOrEmpty(raw))
-            {
-                string s = raw.Trim().ToLowerInvariant();
-                if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-                if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            }
-            return isVita;
+            return VitaEnv.ParseBool(raw, isVita);
         }
 
         // Prepended to ApplicationCore.Awake (passes/VitaFontAtlases.cs).
@@ -111,10 +97,7 @@ namespace RubCompat
         {
             if (s_Installed) return;
             s_Installed = true;
-            bool isVita = false;
-            try { isVita = string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
-            catch { isVita = false; }
-            s_On = Resolve(isVita, GetEnv("RUBINITE_FONT_ATLAS_UNLOAD", "RADICAL_GAME_FONT_ATLAS_UNLOAD"));
+            s_On = Resolve(VitaEnv.IsVita(), VitaEnv.Get("RUBINITE_FONT_ATLAS_UNLOAD", "RADICAL_GAME_FONT_ATLAS_UNLOAD"));
             if (!s_On) return;
             SceneManager.sceneLoaded += OnSceneLoaded;
             Canvas.preWillRenderCanvases += OnPreWillRenderCanvases;

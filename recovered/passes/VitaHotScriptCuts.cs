@@ -5,7 +5,7 @@
 //   - tools/downgrade/rewriter/Perf9.cs (FlipOnlyOnChange)
 //
 // Dispatches automatically by module:
-//   - Assembly-CSharp.dll: Install, SpriteSync, SetSortOrder, SortOrderSetter, LightFlash,
+//   - Assembly-CSharp.dll: Install, SpriteSync, SetSortOrder, SortOrderSetter,
 //                          InControl (RefreshActionSetPolling + CheckuUknownDevice),
 //                          GamePlayCore / MenuCore / PushReciver / PlayerCore,
 //                          PlagueRootMaskCameraThrottle / PoisonWaterLifecycle,
@@ -35,23 +35,15 @@ static class VitaHotScriptCuts
             return 0;
         }
 
-        AssemblyNameReference compatRef = module.AssemblyReferences
-            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        var compat = new TypeReference("RubCompat", "VitaHotScriptCuts", module, compatRef);
+        TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaHotScriptCuts");
 
         int sites = 0;
         if (isMain)
         {
-            sites += PatchInstall(module, compat, log, errors);
+            sites += PassHelpers.PatchApplicationCoreInstall(module, compat, "VitaHotScriptCuts", "VITAHOTSCRIPT: ApplicationCore.Awake -> Install()", log, errors);
             sites += PatchSpriteSync(module, compat, log, errors);
             sites += PatchSetSortOrder(module, compat, log, errors);
             sites += PatchSortOrderSetter(module, compat, log, errors);
-            sites += PatchLightFlash(module, compat, log, errors);
             sites += PatchInControlAppCore(module, compat, log, errors);
             sites += PatchGamePlayCore(module, compat, log, errors);
             sites += PatchMaskThrottle(module, compat, log, errors);
@@ -73,17 +65,7 @@ static class VitaHotScriptCuts
 
     // ------------------------------------------------------------ helpers
 
-    static bool HasCallTo(MethodDefinition method, string methodName)
-    {
-        if (method == null || !method.HasBody) return false;
-        foreach (Instruction ins in method.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == methodName && mr.DeclaringType != null && mr.DeclaringType.FullName == CompatType)
-                return true;
-        }
-        return false;
-    }
+    static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
 
     static bool HasFieldRead(MethodDefinition method, string fieldName)
     {
@@ -98,77 +80,12 @@ static class VitaHotScriptCuts
         return false;
     }
 
-    static MethodReference MakeCompat(TypeReference compat, string name, TypeReference ret, params TypeReference[] ptypes)
-    {
-        var mr = new MethodReference(name, ret, compat) { HasThis = false };
-        for (int i = 0; i < ptypes.Length; i++)
-            mr.Parameters.Add(new ParameterDefinition(ptypes[i]));
-        return mr;
-    }
-
-    static FieldReference MakeCompatBool(ModuleDefinition module, TypeReference compat, string name)
-    {
-        return new FieldReference(name, module.TypeSystem.Boolean, compat);
-    }
-
-    static FieldDefinition EnsureNonSerializedField(TypeDefinition type, string name, TypeReference fieldType)
-    {
-        FieldDefinition existing = type.Fields.FirstOrDefault(x => x.Name == name);
-        if (existing != null) return existing;
-        var field = new FieldDefinition(name, FieldAttributes.Private | FieldAttributes.NotSerialized, fieldType);
-        type.Fields.Add(field);
-        return field;
-    }
-
-    static void ExpandShortBranches(MethodBody body)
-    {
-        foreach (Instruction i in body.Instructions)
-        {
-            if (i.OpCode == OpCodes.Br_S) i.OpCode = OpCodes.Br;
-            else if (i.OpCode == OpCodes.Brfalse_S) i.OpCode = OpCodes.Brfalse;
-            else if (i.OpCode == OpCodes.Brtrue_S) i.OpCode = OpCodes.Brtrue;
-            else if (i.OpCode == OpCodes.Beq_S) i.OpCode = OpCodes.Beq;
-            else if (i.OpCode == OpCodes.Bge_S) i.OpCode = OpCodes.Bge;
-            else if (i.OpCode == OpCodes.Bgt_S) i.OpCode = OpCodes.Bgt;
-            else if (i.OpCode == OpCodes.Ble_S) i.OpCode = OpCodes.Ble;
-            else if (i.OpCode == OpCodes.Blt_S) i.OpCode = OpCodes.Blt;
-            else if (i.OpCode == OpCodes.Bne_Un_S) i.OpCode = OpCodes.Bne_Un;
-            else if (i.OpCode == OpCodes.Bge_Un_S) i.OpCode = OpCodes.Bge_Un;
-            else if (i.OpCode == OpCodes.Bgt_Un_S) i.OpCode = OpCodes.Bgt_Un;
-            else if (i.OpCode == OpCodes.Ble_Un_S) i.OpCode = OpCodes.Ble_Un;
-            else if (i.OpCode == OpCodes.Blt_Un_S) i.OpCode = OpCodes.Blt_Un;
-            else if (i.OpCode == OpCodes.Leave_S) i.OpCode = OpCodes.Leave;
-        }
-    }
-
-    static void Prepend(MethodDefinition method, params Instruction[] ins)
-    {
-        ExpandShortBranches(method.Body);
-        ILProcessor il = method.Body.GetILProcessor();
-        Instruction first = method.Body.Instructions[0];
-        for (int i = 0; i < ins.Length; i++)
-            il.InsertBefore(first, ins[i]);
-    }
-
-    static TypeReference FindTypeRef(ModuleDefinition module, string ns, string name)
-    {
-        foreach (TypeReference tr in module.GetTypeReferences())
-            if (tr.Namespace == ns && tr.Name == name) return tr;
-        return null;
-    }
-
-    // ------------------------------------------------------------ Install
-
-    static int PatchInstall(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition core = module.GetType("ApplicationCore");
-        MethodDefinition awake = core == null ? null : core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
-        if (awake == null) { errors.Add("VitaHotScriptCuts: ApplicationCore.Awake not found"); return 0; }
-        if (HasCallTo(awake, "Install")) return 0;
-        Prepend(awake, Instruction.Create(OpCodes.Call, MakeCompat(compat, "Install", module.TypeSystem.Void)));
-        log.Add("VITAHOTSCRIPT: ApplicationCore.Awake -> Install()");
-        return 1;
-    }
+    static MethodReference MakeCompat(TypeReference compat, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compat, name, ret, ptypes); }
+    static FieldReference MakeCompatBool(ModuleDefinition module, TypeReference compat, string name) { return PassHelpers.MakeCompatBool(module, compat, name); }
+    static FieldDefinition EnsureNonSerializedField(TypeDefinition type, string name, TypeReference fieldType) { return PassHelpers.EnsureNonSerializedField(type, name, fieldType, false); }
+    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
+    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
+    static TypeReference FindTypeRef(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
 
     // ------------------------------------------------------------ 1. SetSpriteByAnotherSpriteRenderer
 
@@ -335,54 +252,6 @@ static class VitaHotScriptCuts
 
         if (sites > 0) log.Add("VITAHOTSCRIPT: SortOrderSetter cuts (" + sites + ")");
         return sites;
-    }
-
-    static int PatchLightFlash(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition t = module.GetType("LightFlash");
-        if (t == null) { errors.Add("VitaHotScriptCuts: LightFlash not found"); return 0; }
-        MethodDefinition hub = t.Methods.FirstOrDefault(m => m.Name == "HubUpdate" && !m.HasParameters && m.HasBody);
-        FieldDefinition fSr = t.Fields.FirstOrDefault(f => f.Name == "lightRenderer");
-        FieldDefinition fStarted = t.Fields.FirstOrDefault(f => f.Name == "started");
-        FieldDefinition fDelayTimer = t.Fields.FirstOrDefault(f => f.Name == "delayTimer");
-        FieldDefinition fTimer = t.Fields.FirstOrDefault(f => f.Name == "timer");
-        FieldDefinition fOriginAlpha = t.Fields.FirstOrDefault(f => f.Name == "originAlpha");
-        FieldDefinition fCurveEnd = t.Fields.FirstOrDefault(f => f.Name == "curveEndTime");
-        FieldDefinition fCurAlpha = t.Fields.FirstOrDefault(f => f.Name == "currentAlphaScale");
-        if (hub == null || fSr == null || fStarted == null || fDelayTimer == null || fTimer == null ||
-            fOriginAlpha == null || fCurveEnd == null || fCurAlpha == null)
-        {
-            errors.Add("VitaHotScriptCuts: LightFlash missing expected members");
-            return 0;
-        }
-        if (HasCallTo(hub, "HandleLightFlashHubUpdate")) return 0;
-
-        FieldReference flag = MakeCompatBool(module, compat, "s_SortOrder");
-        MethodReference fn = MakeCompat(compat, "HandleLightFlashHubUpdate", module.TypeSystem.Void,
-            t,
-            fSr.FieldType,
-            module.TypeSystem.Boolean,
-            new ByReferenceType(module.TypeSystem.Single),
-            new ByReferenceType(module.TypeSystem.Single),
-            module.TypeSystem.Single,
-            module.TypeSystem.Single,
-            new ByReferenceType(module.TypeSystem.Single));
-        Instruction first = hub.Body.Instructions[0];
-        Prepend(hub,
-            Instruction.Create(OpCodes.Ldsfld, flag),
-            Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Ldarg_0),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSr),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fStarted),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fDelayTimer),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fTimer),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fOriginAlpha),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fCurveEnd),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fCurAlpha),
-            Instruction.Create(OpCodes.Call, fn),
-            Instruction.Create(OpCodes.Ret));
-        log.Add("VITAHOTSCRIPT: LightFlash.HubUpdate -> HandleLightFlashHubUpdate");
-        return 1;
     }
 
     // ------------------------------------------------------------ 3. InControl (ApplicationCore + UnityMouseProvider)

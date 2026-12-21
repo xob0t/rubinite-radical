@@ -133,41 +133,15 @@ namespace RubCompat
         static int s_CheckGroup;
         static int s_PropMainTex = -1;
 
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
-
-        static bool ParseBool(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            return fallback;
-        }
-
-        static int ParseInt(string raw, int fallback, int min)
-        {
-            int v;
-            if (string.IsNullOrEmpty(raw) || !int.TryParse(raw, out v)) return fallback;
-            return v < min ? min : v;
-        }
-
         public static void Install()
         {
             if (s_Installed) return;
             s_Installed = true;
-            bool vita = false;
-            try { vita = string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
-            catch { vita = false; }
-            s_On = ParseBool(GetEnv("RUBINITE_STATIC_SPRITES", "RADICAL_GAME_STATIC_SPRITES"), vita);
-            s_MinGroup = ParseInt(GetEnv("RUBINITE_STATIC_SPRITES_MIN", "RADICAL_GAME_STATIC_SPRITES_MIN"), 8, 2);
-            s_MinWorth = ParseInt(GetEnv("RUBINITE_STATIC_SPRITES_WORTH", "RADICAL_GAME_STATIC_SPRITES_WORTH"), 48, 2);
-            s_CheckPerFrame = ParseInt(GetEnv("RUBINITE_STATIC_SPRITES_CHECK", "RADICAL_GAME_STATIC_SPRITES_CHECK"), 3, 1);
+            bool vita = VitaEnv.IsVita();
+            s_On = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_STATIC_SPRITES", "RADICAL_GAME_STATIC_SPRITES"), vita);
+            s_MinGroup = VitaEnv.ParseIntMin(VitaEnv.Get("RUBINITE_STATIC_SPRITES_MIN", "RADICAL_GAME_STATIC_SPRITES_MIN"), 8, 2);
+            s_MinWorth = VitaEnv.ParseIntMin(VitaEnv.Get("RUBINITE_STATIC_SPRITES_WORTH", "RADICAL_GAME_STATIC_SPRITES_WORTH"), 48, 2);
+            s_CheckPerFrame = VitaEnv.ParseIntMin(VitaEnv.Get("RUBINITE_STATIC_SPRITES_CHECK", "RADICAL_GAME_STATIC_SPRITES_CHECK"), 3, 1);
             Debug.Log("RubCompat.VitaStaticSprites: on=" + (s_On ? 1 : 0) + " min=" + s_MinGroup + " worth=" + s_MinWorth +
                       " check=" + s_CheckPerFrame);
             if (!s_On) return;

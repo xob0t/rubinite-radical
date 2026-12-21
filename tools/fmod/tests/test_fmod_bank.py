@@ -11,24 +11,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "tools" / "fmod"))
+sys.path.insert(0, str(REPO / "recovered" / "tests"))
 import fmod_bank as fb  # noqa: E402
 import fmod_rules as fr  # noqa: E402
 import locate  # noqa: E402
-
-CSC_PATHS = [
-    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
-]
+from _helpers import find_csc  # noqa: E402
 
 EXPECTED_CRCS = {0xC4C30A29, 0x355295CA, 0x20591E7A, 0xD6E0BBD4}
-
-
-def find_csc():
-    for p in CSC_PATHS:
-        if p.is_file():
-            return p
-    found = shutil.which("csc")
-    return Path(found) if found else None
 
 
 class FmodBankExporterTest(unittest.TestCase):
@@ -270,6 +259,7 @@ class FmodBankExporterTest(unittest.TestCase):
             for name in refs:
                 shutil.copyfile(managed / name, exe.parent / name)
                 cmd.append(f"/r:{exe.parent / name}")
+            cmd.append(str(compat / "VitaEnv.cs"))
             cmd.extend(str(compat / f"Fmod{name}.cs") for name in ("Json", "Runtime", "Native", "Instance"))
             cmd.append(str(Path(__file__).with_name("ResumeFade.cs")))
             for args in (cmd, [str(exe)]):
@@ -294,6 +284,7 @@ class FmodBankExporterTest(unittest.TestCase):
                 "/warnaserror+",
                 f"/out:{exe}",
             ]
+            cmd.append(str(compat / "VitaEnv.cs"))
             cmd.extend(str(compat / f"Fmod{name}.cs") for name in ("Json", "Runtime", "Native", "Instance"))
             cmd.append(str(Path(__file__).with_name("VoiceRevive.cs")))
             for args in (cmd, [str(exe)]):
@@ -361,6 +352,7 @@ class FmodBankExporterTest(unittest.TestCase):
                 f"/r:{managed / 'FMODUnity.dll'}",
                 f"/r:{managed / 'Assembly-CSharp.dll'}",
                 f"/out:{out_dll}",
+                str(compat / "VitaEnv.cs"),
                 str(compat / "FmodJson.cs"),
                 str(compat / "FmodNative.cs"),
                 str(compat / "FmodRuntime.cs"),

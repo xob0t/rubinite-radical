@@ -172,7 +172,7 @@ namespace RubCompat
 
         public override bool CanDrawDirectToBackbuffer { get { return true; } }
 
-        // Negative _RenderViewportScaleFactor tells edge-detection-roberts.vert.cg to flip sampled V for direct-to-
+        // Negative _RenderViewportScaleFactor tells postfx-fullscreen.vert.cg to flip sampled V for direct-to-
         // backbuffer draws on Vita (dst == null), eliminating an extra full-screen temp RT and trailing Graphics.Blit.
         static float ViewportScale(RenderTexture dst)
         {

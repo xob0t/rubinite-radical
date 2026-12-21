@@ -18,47 +18,16 @@ static class VitaFontAtlases
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
         if (module.GetType("ApplicationCore") != null)
-            return PatchApplicationCore(module, log, errors);
+            return PassHelpers.PatchApplicationCoreInstall(module, PassHelpers.FindOrMakeCompatType(module, "VitaFontAtlases"), "VitaFontAtlases", "VITA_FONT_ATLASES install -> ApplicationCore.Awake", log, errors);
         if (module.GetType("TMPro.TMP_FontAssetUtilities") != null)
             return PatchTextMeshPro(module, log, errors);
         errors.Add("VitaFontAtlases: unexpected module " + module.Name);
         return 0;
     }
 
-    static AssemblyNameReference EnsureCompatRef(ModuleDefinition module)
-    {
-        AssemblyNameReference compatRef = module.AssemblyReferences
-            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        return compatRef;
-    }
-
-    static int PatchApplicationCore(ModuleDefinition module, List<string> log, List<string> errors)
-    {
-        TypeDefinition app = module.GetType("ApplicationCore");
-        MethodDefinition awake = app.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters);
-        if (awake == null || !awake.HasBody)
-        {
-            errors.Add("VitaFontAtlases: ApplicationCore.Awake not found");
-            return 0;
-        }
-        if (AlreadyCalls(awake, "Install")) return 0;
-
-        var compat = new TypeReference("RubCompat", "VitaFontAtlases", module, EnsureCompatRef(module));
-        var install = new MethodReference("Install", module.TypeSystem.Void, compat) { HasThis = false };
-        ILProcessor il = awake.Body.GetILProcessor();
-        il.InsertBefore(awake.Body.Instructions[0], il.Create(OpCodes.Call, install));
-        log.Add("VITA_FONT_ATLASES install -> ApplicationCore.Awake");
-        return 1;
-    }
-
     static int PatchTextMeshPro(ModuleDefinition module, List<string> log, List<string> errors)
     {
-        var compat = new TypeReference("RubCompat", "VitaFontAtlases", module, EnsureCompatRef(module));
+        TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaFontAtlases");
         var hasHiddenField = new FieldReference("s_HasHidden", module.TypeSystem.Boolean, compat);
         var ensureUnicode = new MethodReference("EnsureFallbackForUnicode", module.TypeSystem.Void, compat) { HasThis = false };
         ensureUnicode.Parameters.Add(new ParameterDefinition(module.TypeSystem.UInt32));
@@ -134,16 +103,7 @@ static class VitaFontAtlases
         return sites;
     }
 
-    static bool AlreadyCalls(MethodDefinition m, string methodName)
-    {
-        foreach (Instruction ins in m.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == methodName && mr.DeclaringType != null && mr.DeclaringType.FullName == CompatType)
-                return true;
-        }
-        return false;
-    }
+    static bool AlreadyCalls(MethodDefinition m, string methodName) { return PassHelpers.HasCallTo(m, CompatType, methodName); }
 
     static Instruction LoadArg(ILProcessor il, int index)
     {
@@ -154,27 +114,7 @@ static class VitaFontAtlases
         return il.Create(OpCodes.Ldarg, index);
     }
 
-    static void ExpandShortBranches(MethodBody body)
-    {
-        foreach (Instruction ins in body.Instructions)
-        {
-            OpCode c = ins.OpCode;
-            if (c == OpCodes.Br_S) ins.OpCode = OpCodes.Br;
-            else if (c == OpCodes.Brfalse_S) ins.OpCode = OpCodes.Brfalse;
-            else if (c == OpCodes.Brtrue_S) ins.OpCode = OpCodes.Brtrue;
-            else if (c == OpCodes.Beq_S) ins.OpCode = OpCodes.Beq;
-            else if (c == OpCodes.Bge_S) ins.OpCode = OpCodes.Bge;
-            else if (c == OpCodes.Bgt_S) ins.OpCode = OpCodes.Bgt;
-            else if (c == OpCodes.Ble_S) ins.OpCode = OpCodes.Ble;
-            else if (c == OpCodes.Blt_S) ins.OpCode = OpCodes.Blt;
-            else if (c == OpCodes.Bne_Un_S) ins.OpCode = OpCodes.Bne_Un;
-            else if (c == OpCodes.Bge_Un_S) ins.OpCode = OpCodes.Bge_Un;
-            else if (c == OpCodes.Bgt_Un_S) ins.OpCode = OpCodes.Bgt_Un;
-            else if (c == OpCodes.Ble_Un_S) ins.OpCode = OpCodes.Ble_Un;
-            else if (c == OpCodes.Blt_Un_S) ins.OpCode = OpCodes.Blt_Un;
-            else if (c == OpCodes.Leave_S) ins.OpCode = OpCodes.Leave;
-        }
-    }
+    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
 
     // Rewrites a TMP lookup method with:
     // 1) Entry fast-path guard: if (s_HasHidden [&& flagArg]) EnsureFallbackFor*(keyArg);

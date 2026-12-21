@@ -22,10 +22,40 @@ namespace RubCompat
         static bool s_Running;
         static int s_Frame;
         static int s_InstallTries;
+        static int s_MainCamFrame = -1;
+        static Camera s_MainCam;
+        static Transform s_MainCamTr;
 
         public static int Count
         {
             get { return s_Running ? s_Frame : Time.frameCount; }
+        }
+
+        // Per-frame cached Camera.main and its Transform shared across Vita cuts.
+        public static Camera MainCamera(out Transform camTr)
+        {
+            int frame = Count;
+            if (frame != s_MainCamFrame || s_MainCam == null || !s_MainCam.isActiveAndEnabled)
+            {
+                s_MainCamFrame = frame;
+                s_MainCam = Camera.main;
+                s_MainCamTr = s_MainCam != null ? s_MainCam.transform : null;
+            }
+            camTr = s_MainCamTr;
+            return s_MainCam;
+        }
+
+        public static Camera MainCamera()
+        {
+            Transform unused;
+            return MainCamera(out unused);
+        }
+
+        public static void ClearMainCamera()
+        {
+            s_MainCamFrame = -1;
+            s_MainCam = null;
+            s_MainCamTr = null;
         }
 
         sealed class FrameClockTick { }
@@ -44,11 +74,7 @@ namespace RubCompat
                 string env = Environment.GetEnvironmentVariable("RUBINITE_FRAME_CLOCK");
                 if (env == "0") s_Enabled = false;
                 else if (env == "1") s_Enabled = true;
-                else
-                {
-                    try { s_Enabled = string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
-                    catch { s_Enabled = false; }
-                }
+                else s_Enabled = VitaEnv.IsVita();
                 Debug.Log("RubCompat.FrameClock: " + (s_Enabled ? "on" : "off"));
             }
             if (s_Enabled) Hook();
