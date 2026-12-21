@@ -53,6 +53,17 @@ class ParseRadicalLog(unittest.TestCase):
         self.assertIn("3 LoadScene line(s) name no frame", err)
         self.assertIn("TutorialLevel", err)
 
+    def test_perf_compare_imports_without_winreg(self):
+        import importlib.util
+        from unittest import mock
+
+        perf_path = Path(__file__).resolve().parents[2] / "perf_compare.py"
+        with mock.patch.dict(sys.modules, {"winreg": None}):
+            spec = importlib.util.spec_from_file_location("_test_perf_compare_linux", perf_path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self.assertIs(mod.parse_radical_log, parse_radical_log)
+
 
 if __name__ == "__main__":
     unittest.main()

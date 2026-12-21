@@ -23,7 +23,7 @@ from pathlib import Path
 _REFCAP = Path(__file__).resolve().parent / "reference-capture"
 if str(_REFCAP) not in sys.path:
     sys.path.insert(0, str(_REFCAP))
-from capture import parse_radical_log  # noqa: E402
+from radical_log import parse_radical_log  # noqa: E402
 
 
 TRANSIENT_SCENES = ("SceneTransition",)

@@ -36,8 +36,6 @@ Rubinite Vita (https://github.com/xob0t/rubinite-vita, MIT, (c) 2026 xob0t)
   - PS Vita Low-preset cosmetic pruning & ParkCosmeticScripts (adapted from
     tools/downgrade/compat/Low.cs, tools/downgrade/rewriter/Perf8.cs, and tools/downgrade/compat/Perf8.cs):
       recovered/passes/VitaLowCuts.cs and recovered/compat/VitaLowCuts.cs;
-  - Microbenchmark harness (adapted from tools/downgrade/compat/FrameCosts.cs):
-      recovered/compat/RubBench.cs;
   - Vita game-level performance passes, runtime controls & fight benchmark harness:
       recovered/passes/VitaPerf.cs (RouteFixedStep, ScaleStepCounters, HoldFrameRate,
       SkipIdleUniTaskRunners), recovered/compat/VitaPerf.cs (from tools/downgrade/compat/FrameCosts.cs),

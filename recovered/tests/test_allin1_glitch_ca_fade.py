@@ -175,6 +175,18 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
         ca_pp = preprocess_cg(base_src, {"CHROMABERR_ON", "HAS__ChromAberrAmount", "HAS__ChromAberrAlpha"})
         self.assertIn("if (_ChromAberrAmount != 0.0)", ca_pp)
 
+        # DISTORT_ON must exclude CHROMABERR_ON and COLORRAMP_ON to match the former allin1-distort.frag.cg
+        # (no extra SGX543 instructions or translucent-pixel changes when CA is zero).
+        dist_ca_pp = preprocess_cg(base_src, {
+            "DISTORT_ON", "CHROMABERR_ON", "COLORRAMP_ON",
+            "HAS__ChromAberrAmount", "HAS__ChromAberrAlpha",
+            "HAS__ColorRampLuminosity", "HAS__ColorRampBlend",
+        })
+        self.assertNotIn("_ChromAberrAmount", dist_ca_pp)
+        self.assertNotIn("_ColorRampTex", dist_ca_pp)
+        self.assertNotIn("caOff", dist_ca_pp)
+        self.assertNotIn("crLum", dist_ca_pp)
+
         for fname in ALLIN1_FRAGS:
             src = (CG_DIR / fname).read_text(encoding="utf-8")
             # GLITCH_ON + FADE_ON (no OUTBASE_ON): baseAlpha must NOT be sampled outside FADE_ON's if block.
@@ -323,6 +335,7 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
             ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 118, 3),
             ("allin1.frag.cg", ["BLURISHD_ON", "BLUR_ON", "GLITCH_ON"] + base_u + blur_u + glitch_u, 40, 1),
             ("allin1.frag.cg", ["DISTORT_ON"] + base_u + dist_u, 10, 2),
+            ("allin1.frag.cg", ["DISTORT_ON", "CHROMABERR_ON", "COLORRAMP_ON"] + base_u + dist_u + ca_u, 10, 2),
             ("allin1.frag.cg", ["BLURISHD_ON", "BLUR_ON", "DISTORT_ON", "GLITCH_ON"] + base_u + blur_u + dist_u + glitch_u, 45, 2),
         ]
 

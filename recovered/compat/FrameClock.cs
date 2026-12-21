@@ -35,7 +35,7 @@ namespace RubCompat
         public static Camera MainCamera(out Transform camTr)
         {
             int frame = Count;
-            if (frame != s_MainCamFrame || s_MainCam == null)
+            if (frame != s_MainCamFrame || s_MainCam == null || !s_MainCam.isActiveAndEnabled)
             {
                 s_MainCamFrame = frame;
                 s_MainCam = Camera.main;
