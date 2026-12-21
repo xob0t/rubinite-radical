@@ -132,6 +132,48 @@ for (const fmt of ['DXT1', 'DXT1A', 'DXT5']) {{
             self.assertEqual(hashlib.sha256(r.stdout).hexdigest(), hashlib.sha256(expected).hexdigest(),
                              f"mismatch for {w}x{h}")
 
+    def test_strided_non_contiguous_inputs_match_reference(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        from unittest.mock import patch
+
+        rng = np.random.default_rng(4242)
+        base = rng.integers(0, 256, (16, 24, 4), dtype=np.uint8)
+        cases = [
+            ("reversed", base[::-1], 24, 16),
+            ("transposed", base.transpose(1, 0, 2), 16, 24),
+            ("reversed-memoryview", memoryview(base[::-1]), 24, 16),
+        ]
+
+        class _NodeDxt:
+            @staticmethod
+            def encode(src_mv, w, h, fmt, dst_mv):
+                assert src_mv.c_contiguous and src_mv.format == "B" and src_mv.ndim == 1
+                script = f"""
+import {{ encodeBlocks }} from {json.dumps((REPO / "web" / "dxt.js").as_uri())};
+import {{ readFileSync }} from 'node:fs';
+const input = readFileSync(0);
+const dst = new Uint8Array({dst_mv.nbytes});
+encodeBlocks(input, {w}, {h}, {json.dumps(fmt)}, dst);
+process.stdout.write(dst);
+"""
+                r = subprocess.run([node, "--input-type=module", "-e", script], input=src_mv.tobytes(),
+                                   capture_output=True, check=True)
+                dst_mv[:] = r.stdout
+
+        for label, inp, w, h in cases:
+            contig_bytes = np.ascontiguousarray(np.asarray(inp)).tobytes()
+            ref_bc1 = texture_codecs.compress_bc1(contig_bytes, w, h)
+            ref_bc3 = texture_codecs.compress_bc3(contig_bytes, w, h)
+            # Pure-NumPy path on non-contiguous input.
+            self.assertEqual(texture_codecs.compress_bc1(inp, w, h), ref_bc1, f"numpy bc1 {label}")
+            self.assertEqual(texture_codecs.compress_bc3(inp, w, h), ref_bc3, f"numpy bc3 {label}")
+            # JS DXT path on non-contiguous input.
+            with patch.object(texture_codecs, "rubinite_dxt", _NodeDxt):
+                self.assertEqual(texture_codecs.compress_bc1(inp, w, h), ref_bc1, f"js bc1 {label}")
+                self.assertEqual(texture_codecs.compress_bc3(inp, w, h), ref_bc3, f"js bc3 {label}")
+
 
 class CrunchStandIn(unittest.TestCase):
     def test_refuses_what_isnt_crunch(self):
@@ -1082,6 +1124,13 @@ class TestParallelBuild(unittest.TestCase):
                     ("/tmp", "a.assets", {("a.assets", 1)}, {}, set(), set(), set())
                 )
 
+        # Legacy _sprite_texture_ids fallback must also propagate MemoryError.
+        bad_legacy_spr = SimpleNamespace(assets_file=SimpleNamespace(name="a.assets"),
+                                         type=SimpleNamespace(name="Sprite"),
+                                         parse_as_dict=lambda: (_ for _ in ()).throw(MemoryError()))
+        with self.assertRaises(MemoryError):
+            self.texture_build._sprite_texture_ids(SimpleNamespace(objects=[bad_legacy_spr]), "a.assets")
+
     def test_sharded_audit_matches_monolithic_with_64bit_path_ids(self):
         import struct
         from types import SimpleNamespace
@@ -1243,10 +1292,111 @@ class TestParallelBuild(unittest.TestCase):
             self.assertEqual(msha, hashlib.sha256((root / "serial" / "manifest.bin").read_bytes()).hexdigest())
             with self.assertRaisesRegex(self.builder.Refused, "missing textures"):
                 merge(1)
+            self.assertFalse(list(root.glob("part-*")))
             with self.assertRaisesRegex(self.builder.Refused, "duplicate texture"):
                 merge(3)
+            self.assertFalse(list(root.glob("part-*")))
             with self.assertRaisesRegex(self.builder.Refused, "damaged texture"):
                 merge(2, damage=True)
+            self.assertFalse(list(root.glob("part-*")))
+
+    def test_browser_helper_rpc_failure_classification(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        # Verify web/worker.js listens for incoming request deserialization errors too.
+        worker_src = (REPO / "web" / "worker.js").read_text(encoding="utf-8")
+        self.assertIn("self.addEventListener('messageerror'", worker_src)
+        self.assertIn("refused:", worker_src)
+
+        radical = self.stage_web.locate.radical(needs=("web_builder",), exe=False)
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            shutil.copy2(REPO / "web" / "pyrun.js", tmp / "pyrun.js")
+            shutil.copy2(radical / "tools" / "web-builder" / "base_crypto.js", tmp / "base_crypto.js")
+            pyrun_url = (tmp / "pyrun.js").as_uri()
+            script = f"""
+import assert from 'node:assert/strict';
+import {{ attachHelperWorker, BuildFailure }} from {json.dumps(pyrun_url)};
+
+function makeMockWorker(onPost) {{
+  return {{
+    terminated: false,
+    onmessage: null,
+    onerror: null,
+    onmessageerror: null,
+    postMessage(msg) {{ onPost(this, msg); }},
+    terminate() {{ this.terminated = true; }},
+  }};
+}}
+
+// 1. Validation refusal -> BuildFailure (fails fast, never retried serially).
+{{
+  const w = makeMockWorker((self, msg) => queueMicrotask(() => self.onmessage({{
+    data: {{ id: msg.id, result: {{ refused: 'texture hash mismatch' }} }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => err instanceof BuildFailure && /hash mismatch/.test(err.message));
+}}
+
+// 2. Unavailable / OOM -> plain Error (NOT BuildFailure -> triggers serial fallback).
+{{
+  const w = makeMockWorker((self, msg) => queueMicrotask(() => self.onmessage({{
+    data: {{ id: msg.id, result: {{ unavailable: 'MemoryError' }} }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /MemoryError/.test(err.message));
+}}
+
+// 3. Transport / bindWorkerApi failure -> plain Error (NOT BuildFailure -> triggers serial fallback).
+{{
+  const w = makeMockWorker((self, msg) => queueMicrotask(() => self.onmessage({{
+    data: {{ id: msg.id, failure: 'DataCloneError: transfer failed' }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /DataCloneError/.test(err.message));
+}}
+
+// 4. Synchronous postMessage throw -> rejects cleanly as plain Error without wedging pending map.
+{{
+  const w = makeMockWorker(() => {{ throw new Error('DataCloneError sync'); }});
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /DataCloneError sync/.test(err.message));
+}}
+
+// 5. Response onmessageerror -> rejects pending promise as plain Error.
+{{
+  const w = makeMockWorker((self) => queueMicrotask(() => self.onmessageerror()));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /Could not read worker result/.test(err.message));
+}}
+
+// 6. Helper request deserialization error (event: 'messageerror') -> rejects pending promise instead of hanging.
+{{
+  const w = makeMockWorker((self) => queueMicrotask(() => self.onmessage({{
+    data: {{ event: 'messageerror', error: 'Worker could not read request' }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('audit1', []), (err) => !(err instanceof BuildFailure) && /could not read request/i.test(err.message));
+}}
+
+// 7. Worker crash (onerror) -> calls preventDefault() and rejects as plain Error.
+{{
+  let prevented = false;
+  const w = makeMockWorker((self) => queueMicrotask(() => self.onerror({{
+    message: 'RuntimeError: memory access out of bounds',
+    preventDefault() {{ prevented = true; }},
+  }})));
+  const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
+  await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /out of bounds/.test(err.message));
+  assert.equal(prevented, true);
+}}
+
+console.log('RPC_OK');
+"""
+            r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
+            self.assertEqual(r.stdout.strip(), "RPC_OK")
 
     def test_strip_inline_single_read_parity(self):
         from unittest.mock import patch

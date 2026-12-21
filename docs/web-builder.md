@@ -241,15 +241,22 @@ Headless runs with `scripts/vita/web_headless.mjs` on this PC (Pyodide 314.0.8 u
 install read through NODEFS, where the page uses WORKERFS), all three modes producing the exact same 575,265,886-byte
 `Rubinite.vpk` (identical `manifest.bin`, `textures.bin`, and VPK SHA-256):
 
-| Mode | Audit | Textures / parts | Total | Speedup | Main WASM heap | Process RSS |
-|---|---:|---:|---:|---:|---:|---:|
-| Baseline (`--workers 1 --no-js-dxt`) | ~135 s (serial) | 328.2 s (serial pack) | **499.2 s (8m 19s)** | 1.00× | 1,584 MiB | 1,891 MiB |
-| JS DXT (`--workers 1`) | ~115 s (serial) | 219.4 s (serial pack) | **368.8 s (6m 09s)** | 1.35× | 1,488 MiB | 1,908 MiB |
-| Parallel + JS DXT (`--workers 4`) | 43.3 s (39.0 + 4.3 s, incl. worker boot) | 85.2 s (4 workers) + 1.7 s merge | **148.0 s (2m 28s)** | **3.37×** | **129.5 MiB** | **522 MiB** |
+| Mode | Audit | Textures / parts | Total | Speedup | Main WASM heap | Peak RSS (sampled) | End RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Baseline (`--workers 1 --no-js-dxt`) | ~135 s (serial) | 328.2 s (serial pack) | **499.2 s (8m 19s)** | 1.00× | 1,584 MiB | ~1.9 GiB | 1,891 MiB |
+| JS DXT (`--workers 1`) | ~115 s (serial) | 219.4 s (serial pack) | **368.8 s (6m 09s)** | 1.35× | 1,239–1,488 MiB | **1.67 GiB** | 1,644 MiB |
+| Parallel + JS DXT (`--workers 4`) | 43.3–44.9 s (incl. worker boot) | 85.2–85.4 s (4 workers) + 1.7–1.9 s merge | **148.0–152.4 s (2m 28s–2m 32s)** | **~3.3×** | 129.5 MiB | **3.64 GiB** | 562 MiB |
 
-4-worker phase breakdown: Pyodide setup `2.7 s`, build check & base decryption `0.4 s`, 120 game files checked `2 s`,
-sharded sprite audit pass 1 `39.0 s` + pass 2 `4.3 s`, parallel textures/cuts/tables `85.2 s`, pack merge & verify
-`1.7 s`, LiveArea + trophies + verify `~9 s`, VPK write `3.8 s`.
+4-worker phase breakdown (`148.0–152.4 s` across two runs): Pyodide setup `2.7–3.3 s`, build check & base decryption
+`0.4–0.5 s`, 120 game files checked `2 s`, sharded sprite audit pass 1 `39.0–40.1 s` + pass 2 `4.3–4.8 s`, parallel
+textures/cuts/tables `85.2–85.4 s`, pack merge & verify `1.7–1.9 s`, LiveArea + trophies + verify `~9 s`, VPK write
+`3.8 s`.
+
+Each helper worker holds its own Pyodide WASM heap while active, so 4-worker builds peak higher in aggregate RSS
+(`3.64 GiB` sampled during parallel packing, dropping back to `562 MiB` once helpers terminate before merge and VPK
+streaming) than a single worker (`1.67 GiB` peak RSS). That is why `workerCount()` caps helpers at
+`min(4, floor(hardwareConcurrency / 2), floor(deviceMemory / 2))` and falls back to one worker if any helper runs out
+of memory.
 
 Against the command-line build of the same game build (`recovered/build.py` VPK + `stage_data.py --local`), the
 texture pack's `manifest.bin` (`7001f162803f…`) and `textures.bin` (`edbc2bb4a991…`), all 13 cut copies, the trimmed

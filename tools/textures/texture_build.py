@@ -895,6 +895,8 @@ def _sprite_texture_ids(env, file_name):
             continue
         try:
             d = obj.parse_as_dict()
+        except MemoryError:
+            raise
         except Exception:  # noqa: BLE001
             continue
         tex = d.get("m_RD", {}).get("texture", {})

@@ -422,33 +422,39 @@ def merge_parts(plan, out, count, progress):
     writer = subst.Writer(plan["build"])
     expected = _texture_records(plan)
     by_format = collections.Counter()
-    for i in range(count):
-        folder = out / f"part-{i}"
-        if not folder.exists():
-            continue
-        manifest = subst.read_manifest((folder / "manifest.bin").read_bytes())
-        if manifest.build != writer.build or [name for name, _ in manifest.containers] != [subst.CONTAINER]:
-            raise Refused(f"unexpected texture pack from worker {i + 1}")
-        with (folder / subst.CONTAINER).open("rb") as f:
-            for r in manifest.textures:
-                if expected.pop((r.file, r.path_id), None) is None:
-                    raise Refused(f"unexpected or duplicate texture {r.file} {r.path_id}")
-                f.seek(r.offset)
-                block = f.read(r.stored_size)
-                if len(block) != r.stored_size or hashlib.sha256(block).digest() != r.sha256:
-                    raise Refused(f"damaged texture {r.file} {r.path_id} from worker {i + 1}")
-                writer.items.append((
-                    r.file, r.path_id, r.asset, r.fmt, r.codec, r.mips, r.width, r.height, block, r.texel_bytes,
-                ))
-                by_format[subst.FORMAT_NAMES[r.fmt]] += r.texel_bytes
-        # The writer owns the blocks now. Release the temporary MEMFS copy
-        # before reading the next worker part or allocating the combined container.
-        (folder / subst.CONTAINER).unlink()
-        (folder / "manifest.bin").unlink()
-        folder.rmdir()
-        progress(0.05 + 0.35 * (i + 1) / count, "Joining texture packs")
-    if expected:
-        raise Refused(f"{len(expected)} missing textures from workers")
+    try:
+        for i in range(count):
+            folder = out / f"part-{i}"
+            if not folder.exists():
+                continue
+            manifest = subst.read_manifest((folder / "manifest.bin").read_bytes())
+            if manifest.build != writer.build or [name for name, _ in manifest.containers] != [subst.CONTAINER]:
+                raise Refused(f"unexpected texture pack from worker {i + 1}")
+            with (folder / subst.CONTAINER).open("rb") as f:
+                for r in manifest.textures:
+                    if expected.pop((r.file, r.path_id), None) is None:
+                        raise Refused(f"unexpected or duplicate texture {r.file} {r.path_id}")
+                    f.seek(r.offset)
+                    block = f.read(r.stored_size)
+                    if len(block) != r.stored_size or hashlib.sha256(block).digest() != r.sha256:
+                        raise Refused(f"damaged texture {r.file} {r.path_id} from worker {i + 1}")
+                    writer.items.append((
+                        r.file, r.path_id, r.asset, r.fmt, r.codec, r.mips, r.width, r.height, block, r.texel_bytes,
+                    ))
+                    by_format[subst.FORMAT_NAMES[r.fmt]] += r.texel_bytes
+            # The writer owns the blocks now. Release the temporary MEMFS copy
+            # before reading the next worker part or allocating the combined container.
+            (folder / subst.CONTAINER).unlink()
+            (folder / "manifest.bin").unlink()
+            folder.rmdir()
+            progress(0.05 + 0.35 * (i + 1) / count, "Joining texture packs")
+        if expected:
+            raise Refused(f"{len(expected)} missing textures from workers")
+    finally:
+        for i in range(count):
+            folder = out / f"part-{i}"
+            if folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
     progress(0.45, "Verifying texture pack")
     return _finish_pack(writer, plan, out / "data" / "radical-textures", by_format, start)
 

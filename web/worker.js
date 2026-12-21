@@ -5,7 +5,7 @@
 import { encode } from './dxt.js';
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { PACKAGES, checkInstall, installPython, runBuild } from './pyrun.js?v=3';
+import { BuildFailure, PACKAGES, attachHelperWorker, checkInstall, installPython, runBuild } from './pyrun.js?v=3';
 
 const HINT = 'Stage the site with python -I scripts/vita/stage_web.py.';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -64,59 +64,20 @@ function ownedBytes(bytes) {
     : bytes.slice();
 }
 
-class BuildFailure extends Error {}
+function workerErrorResult(error) {
+  let msg = (error && error.message) || String(error);
+  if (error && error.type === 'Refused') {
+    if (msg.includes('Traceback (most recent call last)')) {
+      self.postMessage({ event: 'line', text: msg });
+      msg = msg.trim().split('\n').pop();
+    }
+    return { refused: msg };
+  }
+  return { unavailable: msg };
+}
 
 function spawnHelper(index, onLine, onStep) {
-  const helper = new Worker(import.meta.url, { type: 'module' });
-  let nextId = 0;
-  const pending = new Map();
-  let deadError = null;
-
-  function failAll(error) {
-    if (!deadError) deadError = error;
-    for (const { reject } of pending.values()) reject(deadError);
-    pending.clear();
-  }
-
-  helper.onerror = (event) => {
-    event.preventDefault();
-    failAll(new Error(event.message || 'Worker stopped'));
-  };
-  helper.onmessageerror = () => failAll(new Error('Could not read worker result'));
-  helper.onmessage = ({ data }) => {
-    if (data.event === 'line') {
-      onLine(`Worker ${index + 1}: ${data.text}`);
-    } else if (data.event === 'step') {
-      onStep(data.fraction, data.text);
-    } else {
-      const entry = pending.get(data.id);
-      if (!entry) return;
-      pending.delete(data.id);
-      if (data.result?.unavailable) {
-        entry.reject(new Error(data.result.unavailable));
-      } else if ('failure' in data) {
-        // A rejected game file or failed texture check will also fail serially.
-        entry.reject(new BuildFailure(data.failure));
-      } else {
-        entry.resolve(data.result);
-      }
-    }
-  };
-
-  return {
-    call(fn, args) {
-      if (deadError) return Promise.reject(deadError);
-      const id = ++nextId;
-      return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        helper.postMessage({ id, fn, args });
-      });
-    },
-    terminate() {
-      failAll(new Error('Worker terminated'));
-      helper.terminate();
-    },
-  };
+  return attachHelperWorker(new Worker(import.meta.url, { type: 'module' }), index, onLine, onStep);
 }
 
 async function prepareParts(py, files, log, progress) {
@@ -191,6 +152,7 @@ async function prepareParts(py, files, log, progress) {
     if (error instanceof BuildFailure) throw error;
     log(`Parallel build stopped (${error.message}). Retrying with one worker.`);
     clearOutput(py);
+    // Reset to 8% (right after the already-completed game-file check) for the serial retry.
     progress(0.08, 'Restarting build with one worker');
     return 0;
   } finally {
@@ -204,6 +166,10 @@ async function prepareParts(py, files, log, progress) {
 
 const log = (text) => self.postMessage({ event: 'line', text });
 const progress = (fraction, text) => self.postMessage({ event: 'step', fraction, text });
+
+self.addEventListener('messageerror', () => {
+  self.postMessage({ event: 'messageerror', error: 'Worker could not read request' });
+});
 
 bindWorkerApi({
   async audit1(files, base, sources, auditFiles) {
@@ -220,8 +186,7 @@ bindWorkerApi({
         builder.destroy();
       }
     } catch (error) {
-      if (error.type === 'Refused') throw error;
-      return { unavailable: error.message || String(error) };
+      return workerErrorResult(error);
     }
   },
 
@@ -236,8 +201,7 @@ bindWorkerApi({
         builder.destroy();
       }
     } catch (error) {
-      if (error.type === 'Refused') throw error;
-      return { unavailable: error.message || String(error) };
+      return workerErrorResult(error);
     }
   },
 
@@ -258,10 +222,7 @@ bindWorkerApi({
         builder.destroy();
       }
     } catch (error) {
-      // Pyodide exposes the Python exception class as type. Refused means the
-      // input failed validation. Resource failures can occur even after startup.
-      if (error.type === 'Refused') throw error;
-      return { unavailable: error.message || String(error) };
+      return workerErrorResult(error);
     }
   },
 
@@ -296,25 +257,28 @@ bindWorkerApi({
     if (!verified) throw new Error('Select and check the game folder first.');
     const py = await python();
     clearOutput(py);
-    const res = await runBuild(py, {
-      gameDir: '/game',
-      log,
-      progress,
-      prepare: () => prepareParts(py, verified, log, progress),
-    });
-    const outputs = [];
-    const game = [];
-    const transfer = [];
-    for (const [dst, kind, path] of res.entries) {
-      if (kind === 'out') {
-        const bytes = ownedBytes(py.FS.readFile(path));
-        outputs.push([dst, bytes.buffer]);
-        transfer.push(bytes.buffer);
-      } else {
-        game.push([dst, path]);
+    try {
+      const res = await runBuild(py, {
+        gameDir: '/game',
+        log,
+        progress,
+        prepare: () => prepareParts(py, verified, log, progress),
+      });
+      const outputs = [];
+      const game = [];
+      const transfer = [];
+      for (const [dst, kind, path] of res.entries) {
+        if (kind === 'out') {
+          const bytes = ownedBytes(py.FS.readFile(path));
+          outputs.push([dst, bytes.buffer]);
+          transfer.push(bytes.buffer);
+        } else {
+          game.push([dst, path]);
+        }
       }
+      return { summary: res.summary, outputs, game, transfer };
+    } finally {
+      clearOutput(py);
     }
-    clearOutput(py);
-    return { summary: res.summary, outputs, game, transfer };
   },
 });

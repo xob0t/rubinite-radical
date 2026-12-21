@@ -83,6 +83,10 @@ if (!isMainThread) {
   const log = (text) => parentPort.postMessage({ event: 'line', text });
   const progress = (fraction, text) => parentPort.postMessage({ event: 'step', fraction, text });
 
+  parentPort.on('messageerror', () => {
+    parentPort.postMessage({ event: 'messageerror', error: 'Worker could not read request' });
+  });
+
   parentPort.on('message', async ({ id, fn, args }) => {
     try {
       if (fn === 'audit1') {
@@ -130,11 +134,11 @@ if (!isMainThread) {
       }
     } catch (error) {
       if (error && error.type === 'Refused') {
-        let failure = error.message || String(error);
-        if (failure.includes('Traceback (most recent call last)')) {
-          failure = failure.trim().split('\n').pop();
+        let refused = error.message || String(error);
+        if (refused.includes('Traceback (most recent call last)')) {
+          refused = refused.trim().split('\n').pop();
         }
-        parentPort.postMessage({ id, failure });
+        parentPort.postMessage({ id, result: { refused } });
       } else {
         parentPort.postMessage({ id, result: { unavailable: (error && error.message) || String(error) } });
       }
@@ -162,11 +166,19 @@ if (!isMainThread) {
   const useJsDxt = !a['no-js-dxt'];
   const t0 = Date.now();
   const times = {};
-  const mark = (name, since) => { times[name] = +((Date.now() - since) / 1000).toFixed(1); return Date.now(); };
+  let peakRss = process.memoryUsage().rss;
+  const sampleRss = () => {
+    const r = process.memoryUsage().rss;
+    if (r > peakRss) peakRss = r;
+  };
+  const rssSampler = setInterval(sampleRss, 250);
+  rssSampler.unref();
+  const mark = (name, since) => { sampleRss(); times[name] = +((Date.now() - since) / 1000).toFixed(1); return Date.now(); };
   const log = (text) => console.log(text);
 
+  try {
   const { loadPyodide } = await import(pathToFileURL(join(pyodideDir, 'pyodide.mjs')).href);
-  const { PACKAGES, checkInstall, installPython, readBaseChecked, runBuild } = await import(
+  const { BuildFailure, PACKAGES, checkInstall, installPython, readBaseChecked, runBuild } = await import(
     pathToFileURL(join(web, 'pyrun.js')).href);
   const { readBaseManifest, writeVpk } = await import(pathToFileURL(join(web, 'vpk.js')).href);
   const { ZipStreamWriter } = await import(pathToFileURL(join(web, 'zip_stream.js')).href);
@@ -208,8 +220,6 @@ if (!isMainThread) {
     if (text !== lastStep) { lastStep = text; if (!text.startsWith('Textures:')) log(line); }
   };
 
-  class BuildFailure extends Error {}
-
   const selfPath = fileURLToPath(import.meta.url);
   function spawnHelper(workerIndex) {
     const w = new Worker(selfPath, {
@@ -235,14 +245,18 @@ if (!isMainThread) {
         log(`Worker ${workerIndex + 1}: ${data.text}`);
       } else if (data.event === 'step') {
         // Per-worker progress is suppressed in headless log noise.
+      } else if (data.event === 'messageerror') {
+        failAll(new Error(data.error || 'Worker could not read request'));
       } else {
         const entry = pending.get(data.id);
         if (!entry) return;
         pending.delete(data.id);
-        if (data.result?.unavailable) {
+        if (data.result?.refused) {
+          entry.reject(new BuildFailure(data.result.refused));
+        } else if (data.result?.unavailable) {
           entry.reject(new Error(data.result.unavailable));
         } else if ('failure' in data) {
-          entry.reject(new BuildFailure(data.failure));
+          entry.reject(new Error(data.failure || 'Worker RPC failed'));
         } else {
           entry.resolve(data.result);
         }
@@ -255,7 +269,12 @@ if (!isMainThread) {
         const id = ++nextId;
         return new Promise((resolve, reject) => {
           pending.set(id, { resolve, reject });
-          w.postMessage({ id, fn, args });
+          try {
+            w.postMessage({ id, fn, args });
+          } catch (err) {
+            pending.delete(id);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
         });
       },
       terminate() {
@@ -390,6 +409,7 @@ if (!isMainThread) {
     t = mark('write_vpk', t);
   }
   times.total = +((Date.now() - t0) / 1000).toFixed(1);
+  sampleRss();
   const mem = process.memoryUsage();
   console.log(JSON.stringify({
     build: verdict.build,
@@ -406,6 +426,11 @@ if (!isMainThread) {
     times,
     python: versions,
     wasm_heap_bytes: py._module.HEAP8.length,
-    rss_bytes: mem.rss,
+    peak_rss_bytes: peakRss,
+    end_rss_bytes: mem.rss,
+    rss_bytes: peakRss,
   }));
+  } finally {
+    clearInterval(rssSampler);
+  }
 }

@@ -122,6 +122,77 @@ export function baseCryptoMessage(err) {
     + 'server, or this site needs the current Steam build of Rubinite. Reload the page and try again.';
 }
 
+// A validation refusal from a helper worker (Refused in Python) that will also fail serially.
+export class BuildFailure extends Error {}
+
+// Attaches RPC + error handling to a browser helper Web Worker. Validation refusals (`{ refused }`)
+// reject with BuildFailure (fail fast); transport, deserialization, crash, postMessage, and unexpected
+// runtime/OOM failures reject with a plain Error so the coordinator falls back to a single worker.
+export function attachHelperWorker(helper, index, onLine, onStep) {
+  let nextId = 0;
+  const pending = new Map();
+  let deadError = null;
+
+  function failAll(error) {
+    if (!deadError) deadError = error;
+    for (const { reject } of pending.values()) reject(deadError);
+    pending.clear();
+  }
+
+  helper.onerror = (event) => {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    failAll(new Error((event && event.message) || 'Worker stopped'));
+  };
+  helper.onmessageerror = () => failAll(new Error('Could not read worker result'));
+  helper.onmessage = ({ data }) => {
+    if (!data || typeof data !== 'object') {
+      failAll(new Error('Malformed worker message'));
+      return;
+    }
+    if (data.event === 'line') {
+      onLine(`Worker ${index + 1}: ${data.text}`);
+    } else if (data.event === 'step') {
+      onStep(data.fraction, data.text);
+    } else if (data.event === 'messageerror') {
+      failAll(new Error(data.error || 'Worker could not read request'));
+    } else {
+      const entry = pending.get(data.id);
+      if (!entry) return;
+      pending.delete(data.id);
+      if (data.result?.refused) {
+        entry.reject(new BuildFailure(data.result.refused));
+      } else if (data.result?.unavailable) {
+        entry.reject(new Error(data.result.unavailable));
+      } else if ('failure' in data) {
+        // Any uncaught bindWorkerApi / postMessage / transfer error is a retryable worker failure.
+        entry.reject(new Error(data.failure || 'Worker RPC failed'));
+      } else {
+        entry.resolve(data.result);
+      }
+    }
+  };
+
+  return {
+    call(fn, args) {
+      if (deadError) return Promise.reject(deadError);
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        try {
+          helper.postMessage({ id, fn, args });
+        } catch (err) {
+          pending.delete(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+    },
+    terminate() {
+      failAll(new Error('Worker terminated'));
+      helper.terminate();
+    },
+  };
+}
+
 // Keep the checked Python inputs alive while optional parallel helpers prepare worker parts.
 export async function runBuild(py, { gameDir, log, progress, prepare = () => 0, onlyTextures = undefined }) {
   const builder = py.globals.get('builder');
