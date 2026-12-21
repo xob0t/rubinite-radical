@@ -166,6 +166,21 @@ class VitaPostFxTest(unittest.TestCase):
         vita_branch = layer.split("if (PostFxEffects.skipEmpty)", 1)[1].split("PostFxEffects.EnsureBuiltins();", 1)[0]
         self.assertNotIn("GetTemporary(src.width, src.height, 0, src.format)", vita_branch)
 
+        # QuadVignette Kind 1 (PPv2 Classic) must use multiplicative Blend DstColor Zero via AllIn1SpriteShader
+        # (single-pass Transparent sprite shader, no GrabPass, precompiled on Vita) while Kind 2 (RapidVignetteV2)
+        # keeps Sprites/Default alpha blending, with clean material switching and disposal.
+        self.assertIn('Shader.Find("AllIn1SpriteShader/AllIn1SpriteShader")', layer)
+        self.assertIn('m_QuadMulMat.SetFloat("_MySrcMode", 2f);', layer)
+        self.assertIn('m_QuadMulMat.SetFloat("_MyDstMode", 0f);', layer)
+        self.assertIn('m_QuadMulMat.SetFloat("_ColorMask", 14f);', layer)
+        self.assertIn("Material targetMat = qp.Kind == 1 ? mulMat : m_QuadAlphaMat;", layer)
+        self.assertIn("if (m_QuadSr.sharedMaterial != targetMat) m_QuadSr.sharedMaterial = targetMat;", layer)
+        self.assertIn("if (m_QuadMulMat != null) Destroy(m_QuadMulMat);", layer)
+        self.assertNotIn("Destroy(m_QuadAlphaMat)", layer)
+        self.assertIn("QuadVignetteBake.FillRgba(", layer)
+        manifest_text = MANIFEST.read_text(encoding="utf-8")
+        self.assertIn("program\tAllIn1SpriteShader/AllIn1SpriteShader\t0\t-\tallin1.vert.cg\tallin1.frag.cg", manifest_text)
+
     def test_glitch_cg_shaders_avoid_transcendental_sin_and_pow17(self):
         for fn in (
             "glitch-analog-noise.frag.cg",
