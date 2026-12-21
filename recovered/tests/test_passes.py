@@ -94,7 +94,7 @@ static class PassTestDriver
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 4) throw new Exception("Expected 4 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
-            if (vsSites != 12) throw new Exception("Expected 12 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
+            if (vsSites != 13) throw new Exception("Expected 13 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
             if (scSites < 13) throw new Exception("Expected >= 13 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
@@ -277,9 +277,12 @@ static class PassTestDriver
             {
                 TypeDefinition goe = check.GetType("GameOverEffect");
                 MethodDefinition goeApply = goe.Methods.Single(m => m.Name == "ApplySingleRender" && !m.HasParameters);
+                MethodDefinition goeKeep = goe.Methods.Single(m => m.Name == "KeepSingleRender" && !m.HasParameters);
                 MethodDefinition goeRestore = goe.Methods.Single(m => m.Name == "RestoreSingleRender" && !m.HasParameters);
                 if (!goeApply.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "GameOverApplySingleRender"))
                     throw new Exception("GameOverEffect.ApplySingleRender missing VitaSwitchCuts.GameOverApplySingleRender call");
+                if (!goeKeep.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "GameOverKeepSingleRender"))
+                    throw new Exception("GameOverEffect.KeepSingleRender missing VitaSwitchCuts.GameOverKeepSingleRender call");
                 if (!goeRestore.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "GameOverRestoreSingleRender"))
                     throw new Exception("GameOverEffect.RestoreSingleRender missing VitaSwitchCuts.GameOverRestoreSingleRender call");
                 TypeDefinition ds = check.GetType("DataSaver");
@@ -402,18 +405,37 @@ static class PassTestDriver
         }
 
         // 4. Cinemachine: RubiniteFixes (StripCinemachineOptional: remove Unity.Postprocessing.Runtime + Unity.2D.PixelPerfect)
+        //    + VitaSwitchCuts (CinemachineCullingMask on 5 Camera.get_cullingMask sites) + VitaArenaScriptCuts
         {
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "Cinemachine.dll"), managed);
             int sites = RunPass("RubiniteFixes(Cinemachine)", mod, RubiniteFixes.Run);
             if (sites < 2) throw new Exception("Expected >= 2 optional-package strip sites on Cinemachine, got " + sites);
+            int vsCmSites = RunPass("VitaSwitchCuts(Cinemachine)", mod, VitaSwitchCuts.Run);
+            if (vsCmSites != 5) throw new Exception("Expected 5 VitaSwitchCuts sites on Cinemachine, got " + vsCmSites);
             int vaCmSites = RunPass("VitaArenaScriptCuts(Cinemachine)", mod, VitaArenaScriptCuts.Run);
             if (vaCmSites < 14) throw new Exception("Expected >= 14 VitaArenaScriptCuts sites on Cinemachine, got " + vaCmSites);
             string outPath = Path.Combine(outDir, "Cinemachine.dll");
             mod.Write(outPath);
 
             ModuleDefinition check = ReadMod(outPath, managed);
+            if (RunPass("VitaSwitchCuts(Cinemachine, again)", check, VitaSwitchCuts.Run) != 0)
+                throw new Exception("VitaSwitchCuts on Cinemachine must be idempotent");
             if (RunPass("VitaArenaScriptCuts(Cinemachine, again)", check, VitaArenaScriptCuts.Run) != 0)
                 throw new Exception("VitaArenaScriptCuts on Cinemachine must be idempotent");
+            int cmMaskCalls = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Count(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                            ((MethodReference)i.Operand).Name == "CinemachineCullingMask" &&
+                            ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.VitaSwitchCuts");
+            if (cmMaskCalls != 5)
+                throw new Exception("Expected 5 VitaSwitchCuts.CinemachineCullingMask calls in Cinemachine, got " + cmMaskCalls);
+            int rawCmMaskCalls = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Count(i => (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) && i.Operand is MethodReference &&
+                            ((MethodReference)i.Operand).Name == "get_cullingMask" &&
+                            ((MethodReference)i.Operand).DeclaringType.FullName == "UnityEngine.Camera");
+            if (rawCmMaskCalls != 0)
+                throw new Exception("Expected 0 raw Camera.get_cullingMask calls left in Cinemachine, got " + rawCmMaskCalls);
             foreach (string asm in new[] { "Unity.Postprocessing.Runtime", "Unity.2D.PixelPerfect" })
             {
                 if (check.AssemblyReferences.Any(a => string.Equals(a.Name, asm, StringComparison.OrdinalIgnoreCase)))
