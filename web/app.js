@@ -1,7 +1,7 @@
 // Rubinite PS Vita browser builder: the page. Flow after xob0t/t2d-radical's web/app.js (MIT, (c) 2026 xob0t).
 // Needs Chrome / Edge (File System Access API) to stream the ~600 MB VPK to disk.
 import { ZipStreamWriter } from './zip_stream.js';
-import { readBaseChecked } from './pyrun.js';
+import { readBaseChecked } from './pyrun.js?v=3';
 import { readBaseManifest, writeVpk } from './vpk.js';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
@@ -88,7 +88,7 @@ let lastId = 0;
 
 function call(fn, ...args) {
   if (!worker) {
-    worker = new Worker('worker.js', { type: 'module' });
+    worker = new Worker('worker.js?v=3', { type: 'module' });
     worker.addEventListener('message', ({ data }) => {
       if (data.event === 'line') ui.log.push(data.text);
       else if (data.event === 'step') ui.step = [data.fraction, data.text];

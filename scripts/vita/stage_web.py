@@ -128,7 +128,7 @@ STORE_DIR = "store"  # web/base/store/<source name>: Steam's store images, check
 # one file (shader-cache.bin) or a folder (shader-cache/...).
 ENCRYPTED = ("eboot.bin", "shader-cache.bin", "plan.json", "first-use.txt")
 ENCRYPTED_DIRS = ("shader-cache/",)
-WEB_FILES = ("index.html", "app.js", "worker.js", "style.css", "pyrun.js", "vpk.js", "favicon.svg")
+WEB_FILES = ("index.html", "app.js", "worker.js", "style.css", "pyrun.js", "dxt.js", "vpk.js", "favicon.svg")
 # UnityPy's reader, pure Python (no UnityPyBoost), and what it imports that Pyodide doesn't ship.
 PY_PACKAGES = ("UnityPy", "tpk_ar")
 

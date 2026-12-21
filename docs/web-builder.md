@@ -56,6 +56,31 @@ pure-Python reader (no UnityPyBoost) and Pillow from Pyodide. Two native modules
   26 crunched textures of the game.
 DXT1/DXT5/BC7 sources decode with Pillow's own BCn decoder, as UnityPy does on the command line.
 
+For single-level `DXT1`, `DXT1A`, and `DXT5` textures with dimensions divisible by four (including `p8-quant` vs DXT
+PSNR evaluations in `tools/textures/rules.py` and BC1/BC3 calls in `tools/textures/texture_codecs.py`), `web/dxt.js`
+encodes 4×4 blocks directly from Pyodide memory in V8 JIT without full-frame NumPy temporaries. The NumPy
+implementation in `tools/textures/texture_codecs.py` and `subst.bc1a_encode` handles padded textures, desktop runs,
+and standalone Pyodide callers.
+
+### Parallel workers and sharded sprite audit
+
+After verifying the untouched game files, the builder divides the remaining work across up to four Web Workers. Each
+worker has its own Pyodide heap, so the count is capped at `min(4, floor(hardwareConcurrency / 2), floor(deviceMemory / 2))`.
+Smaller machines stay on one worker, and any helper startup, crash, or out-of-memory failure clears `/out` and retries
+cleanly on one worker (validation refusals still fail fast).
+
+1. **Sharded sprite audit:** `audit_sprite_textures` runs its Pass 1 metadata/Sprite scan sharded across the workers
+   (balanced by non-texture metadata size), merges Pass 1 on the coordinator, runs Pass 2 raw-byte MonoBehaviour scans
+   sharded across the same workers, and sends each worker only the `sprite_audit` subset for its assigned files
+   (passing opaque Python JSON so 64-bit Unity `path_id`s never pass through JS `Number`).
+2. **Parallel packing, inline stripping, and tables:** serialized files (kept together with their textures and
+   `strip_inline` cuts) and the three port tables (`events.json`, `skins.tsv`, `videos.tsv`) are LPT-scheduled across
+   the workers. Each worker streams one texture at a time directly into LZ4-HC9 blocks in a temporary `part-<i>` pack
+   and reads each stripped `.assets` file once (`strip_inline.strip(..., data=raw)`).
+3. **Merge and verify:** the main worker joins the temporary worker packs in `plan.json` order without recompressing
+   their LZ4 blocks, verifies every block's SHA-256 and completeness, deletes each temporary `part-<i>` folder as it is
+   consumed, and verifies the finished `manifest.bin` and `textures.bin` against the command-line pack.
+
 The browser's pack is checked texture by texture against the command-line pack of the same build: `plan.json` holds,
 for each of the 1,883 textures, its format, size, mips, the SHA-256 of its source bytes and of its encoded texels.
 Making that check pass found a Radical bug: `subst.bc1a_encode` (DXT1 with one-bit alpha) depended on numpy's
@@ -210,33 +235,27 @@ Radical's `tools/web-builder/base_crypto.py` (staging) and `base_crypto.js` (the
   repo's files, the type-tree schema or UnityPy: common Unity names (`AnimationClip`, `CanvasRenderer`...) and the
   names the game pack and texture rules give.
 
-## Measured (Steam build 27284952, 2026-12-12)
+## Measured (Steam build 27284952, v0.1.0 base)
 
-The headless run below, on this PC, one Pyodide worker (Pyodide 314.0.8 under Node 24, V8 like Chrome; the install
-read through NODEFS, where the page uses WORKERFS):
+Headless runs with `scripts/vita/web_headless.mjs` on this PC (Pyodide 314.0.8 under Node 24, V8 like Chrome; the
+install read through NODEFS, where the page uses WORKERFS), all three modes producing the exact same 575,265,886-byte
+`Rubinite.vpk` (identical `manifest.bin`, `textures.bin`, and VPK SHA-256):
 
-| Phase | Time |
-|---|---|
-| Pyodide, packages, the port's Python | 2.3 s (cached wheels; the page also downloads ~30 MB the first time) |
-| Build check (pinned files) | 0.3 s |
-| The 120 game files checked (407 MiB) | 1 s |
-| Texture pack, 1,883 textures | 351 s |
-| Cut copies (13 + 1) | 20 s |
-| Events table, skins, video table | 15 s |
-| LiveArea | 6 s |
-| Writing the VPK (598 MB) | 3 s |
-| **Total** | **392 s (6.5 min)** |
+| Mode | Audit | Textures / parts | Total | Speedup | Main WASM heap | Process RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline (`--workers 1 --no-js-dxt`) | ~135 s (serial) | 328.2 s (serial pack) | **499.2 s (8m 19s)** | 1.00× | 1,584 MiB | 1,891 MiB |
+| JS DXT (`--workers 1`) | ~115 s (serial) | 219.4 s (serial pack) | **368.8 s (6m 09s)** | 1.35× | 1,488 MiB | 1,908 MiB |
+| Parallel + JS DXT (`--workers 4`) | 43.3 s (39.0 + 4.3 s, incl. worker boot) | 85.2 s (4 workers) + 1.7 s merge | **148.0 s (2m 28s)** | **3.37×** | **129.5 MiB** | **522 MiB** |
 
-Memory: the wasm heap peaked at 1.6 GiB, the Node process at 2.0 GB.
+4-worker phase breakdown: Pyodide setup `2.7 s`, build check & base decryption `0.4 s`, 120 game files checked `2 s`,
+sharded sprite audit pass 1 `39.0 s` + pass 2 `4.3 s`, parallel textures/cuts/tables `85.2 s`, pack merge & verify
+`1.7 s`, LiveArea + trophies + verify `~9 s`, VPK write `3.8 s`.
 
-Against the command-line build of the same game build (`recovered/build.py` VPK + `stage_data.py --local`), file by
-file: 226 of the browser VPK's 232 files are the same bytes, the texture pack's `manifest.bin` and `textures.bin`
-included. The rest:
-- `radical-game.txt`: `data app0:/data` and `schemas app0:/typetrees` (the CLI VPK reads `ux0:radical-data`);
-- `typetrees/6000.3.23f1.bin` and `data/...`: in the VPK, where the CLI stages them to `ux0:radical-data/rubinite`;
-- the four LiveArea PNGs: the same pixels (bg0.png differs on a few pixels by at most 10/255), other PNG bytes
-  (Pyodide's Pillow 12.2, the CLI's 12.3);
-- `videos.tsv` and the 13 `.rvid` stills: no stills yet.
+Against the command-line build of the same game build (`recovered/build.py` VPK + `stage_data.py --local`), the
+texture pack's `manifest.bin` (`7001f162803f…`) and `textures.bin` (`edbc2bb4a991…`), all 13 cut copies, the trimmed
+stream, `events.json`, `skins.tsv`, and `TROPHY.TRP` match byte for byte. The only differences from the CLI staging
+are `radical-game.txt` (`app0:/data` vs `ux0:radical-data`), the LiveArea PNG encoding (Pillow 12.2 vs 12.3), and the
+13 omitted `.rvid` tutorial stills (`videos.tsv` without stills).
 
 WORKERFS reads through `FileReaderSync`, slower for UnityPy's many small reads than NODEFS: the page's time will be
 somewhat longer than this; not measured in a browser (no browser windows on this PC).
@@ -244,11 +263,22 @@ somewhat longer than this; not measured in a browser (no browser windows on this
 ## Checking it
 
 `scripts/vita/web_headless.mjs` runs the staged site's build under Node with the Pyodide release the page loads, the
-site's own `pyrun.js`, `vpk.js` and `zip_stream.js`, and the install mounted read-only. No browser window:
+site's own `pyrun.js`, `dxt.js`, `vpk.js` and `zip_stream.js`, and the install mounted read-only. No browser window:
 
 ```
 npm install --prefix work/web-node pyodide@314.0.8
-node scripts/vita/web_headless.mjs --site work/web-site --out work/web-headless/Rubinite.vpk
+node scripts/vita/web_headless.mjs --site work/web-site --out work/web-headless/Rubinite.vpk [--workers 4] [--no-js-dxt]
+```
+
+Unit tests and syntax checks:
+
+```
+python -I -B -m unittest discover -v -s recovered/tests -p test_web_builder.py
+node --check web/app.js
+node --check web/worker.js
+node --check web/pyrun.js
+node --check web/dxt.js
+node --check web/vpk.js
 ```
 
 ## On a PS Vita console
@@ -321,4 +351,3 @@ To ship a new base release:
   ffmpeg; the page has no decoder. Without them the tutorial windows keep their timing and show no picture. Next: decode
   with the browser's own `<video>`/WebCodecs into the same RVID archives (JPEG stills won't be ffmpeg's bytes, so
   `plan.json` would check their count and sizes, not hashes).
-- **One worker.** The textures run on one Pyodide worker; several workers would divide the time.

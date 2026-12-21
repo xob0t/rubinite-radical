@@ -28,19 +28,25 @@ async function checked(bytes, spec, what) {
   return bytes;
 }
 
+function writeFsFile(py, fullPath, bytes) {
+  const slash = fullPath.lastIndexOf('/');
+  if (slash > 0) py.FS.mkdirTree(fullPath.slice(0, slash));
+  py.FS.writeFile(fullPath, bytes);
+}
+
 // The port's Python (py/files.json lists each with its SHA-256) into /py, UnityPy's pure-Python reader unpacked
 // beside it, then builder.setup(): texture_codecs.py stands in for etcpak and texture2ddecoder.
 export async function installPython(py, fetchBytes) {
   const listing = JSON.parse(new TextDecoder().decode(await fetchBytes('py/files.json')));
   py.FS.mkdirTree('/py');
-  for (const f of listing.files) {
+  await Promise.all(listing.files.map(async (f) => {
     const bytes = await checked(await fetchBytes(`py/${f.path}`), f, `py/${f.path}`);
     if (f.path === 'packages.zip') {
       py.unpackArchive(bytes, 'zip', { extractDir: '/py' });
     } else {
-      py.FS.writeFile(`/py/${f.path}`, bytes);
+      writeFsFile(py, `/py/${f.path}`, bytes);
     }
-  }
+  }));
   py.runPython('import sys\nsys.path.insert(0, "/py")\nimport builder\nbuilder.setup()');
   return listing.packages;
 }
@@ -60,15 +66,15 @@ export async function installBase(py, fetchBytes, pinned, { names = PY_BASE_FILE
   if (store && !storeFiles.length) {
     throw new Error(`base-manifest.json lists no ${STORE_DIR} images; the site is incomplete.`);
   }
-  py.FS.mkdirTree(`/base/${STORE_DIR}`);
-  for (const rel of [...names, ...storeFiles]) {
+  const inputs = await Promise.all([...names, ...storeFiles].map(async (rel) => {
     const spec = files[rel];
     if (!spec) throw new Error(`base-manifest.json doesn't list ${rel}; the site is incomplete.`);
     const bytes = spec.encrypted
       ? await readBaseFile((p) => fetchBytes(`base/${p}`), spec, master)
       : await checked(await fetchBytes(`base/${rel}`), spec, `base/${rel}`);
-    py.FS.writeFile(`/base/${rel}`, bytes);
-  }
+    return [rel, bytes];
+  }));
+  for (const [rel, bytes] of inputs) writeFsFile(py, `/base/${rel}`, bytes);
 }
 
 // Checks the install mounted at gameDir: first against the game pack's pins (builder.inspect names the first differing
@@ -116,8 +122,19 @@ export function baseCryptoMessage(err) {
     + 'server, or this site needs the current Steam build of Rubinite. Reload the page and try again.';
 }
 
-// builder.build() in Pyodide: returns {entries, summary}, entries [[vpk name, "game"|"out", path]].
-export function runBuild(py, { gameDir, log, progress }) {
-  const res = py.globals.get('builder').build(gameDir, '/base', '/out', log, progress);
-  return res.toJs({ dict_converter: Object.fromEntries });
+// Keep the checked Python inputs alive while optional parallel helpers prepare worker parts.
+export async function runBuild(py, { gameDir, log, progress, prepare = () => 0, onlyTextures = undefined }) {
+  const builder = py.globals.get('builder');
+  let inputs, result;
+  try {
+    inputs = builder.check_inputs(gameDir, '/base', log, progress);
+    const parts = onlyTextures ? 0 : await prepare();
+    const finishProgress = parts ? (f, text) => progress(0.88 + 0.12 * f, text) : progress;
+    result = builder.finish_build(inputs, '/out', log, finishProgress, parts, onlyTextures);
+    return result.toJs({ dict_converter: Object.fromEntries });
+  } finally {
+    result?.destroy();
+    inputs?.destroy();
+    builder.destroy();
+  }
 }
