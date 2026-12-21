@@ -218,8 +218,8 @@ static class Driver
             Tuple.Create("Square",   sqr, 14f, 16f),
             Tuple.Create("L",        l,   14f, 12f),
             Tuple.Create("R",        r,   14f, 12f),
-            Tuple.Create("START",    st,  24f, 12f),
-            Tuple.Create("SELECT",   sel, 26f, 12f),
+            Tuple.Create("START",    st,  25f, 12f),
+            Tuple.Create("SELECT",   sel, 29f, 12f),
         };
         var rects = new List<Rect>();
         foreach (var entry in all)
@@ -245,7 +245,7 @@ static class Driver
                 rects.Add(sp.rect);
 
                 // Check 1-texel outer border has alpha == 0 (no edge clipping or neighbor bleed)
-                // and transparent pixels do not carry white RGB (no white bilinear haloing).
+                // and every transparent pixel carries non-black, non-white rim RGB bleed (no haloing).
                 int rx = (int)sp.rect.x, ry = (int)sp.rect.y, rw = (int)sp.rect.width, rh = (int)sp.rect.height;
                 long sum = 0;
                 for (int py = 0; py < rh; py++)
@@ -257,7 +257,10 @@ static class Driver
                         if (border)
                             Assert(c.a == 0, entry.Item1 + " f" + f + " border pixel (" + px + "," + py + ") not transparent: a=" + c.a);
                         if (c.a == 0)
+                        {
+                            Assert(c.r > 0 || c.g > 0 || c.b > 0, entry.Item1 + " transparent pixel has black RGB (dark halo risk)");
                             Assert(!(c.r == 255 && c.g == 255 && c.b == 255), entry.Item1 + " transparent pixel has white RGB");
+                        }
                         sum += (long)c.r + c.g + c.b + c.a * 4L;
                     }
                 }

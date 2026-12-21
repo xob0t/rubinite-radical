@@ -62,36 +62,41 @@ namespace RubCompat
         static readonly Rgb FaceLo = new Rgb(6f, 6f, 6f);
 
         // Vector stroke segments in normalized [0..1] x [0..1] (y down) for crisp L, R, S, T, A, E, C.
-        static readonly float[] SegL = { 0.16f, 0.05f, 0.16f, 0.95f, 0.16f, 0.95f, 0.88f, 0.95f };
-        static readonly float[] SegR = {
-            0.14f, 0.05f, 0.14f, 0.95f, 0.14f, 0.05f, 0.62f, 0.05f,
-            0.62f, 0.05f, 0.86f, 0.19f, 0.86f, 0.19f, 0.86f, 0.38f,
-            0.86f, 0.38f, 0.62f, 0.52f, 0.14f, 0.52f, 0.62f, 0.52f,
-            0.50f, 0.52f, 0.88f, 0.95f
-        };
-        static readonly float[] SegS = {
-            0.86f, 0.14f, 0.68f, 0.05f, 0.68f, 0.05f, 0.28f, 0.05f,
-            0.28f, 0.05f, 0.12f, 0.18f, 0.12f, 0.18f, 0.12f, 0.36f,
-            0.12f, 0.36f, 0.28f, 0.48f, 0.28f, 0.48f, 0.72f, 0.52f,
-            0.72f, 0.52f, 0.88f, 0.64f, 0.88f, 0.64f, 0.88f, 0.82f,
-            0.88f, 0.82f, 0.70f, 0.95f, 0.70f, 0.95f, 0.26f, 0.95f,
-            0.26f, 0.95f, 0.10f, 0.85f
-        };
-        static readonly float[] SegT = { 0.04f, 0.05f, 0.96f, 0.05f, 0.50f, 0.05f, 0.50f, 0.95f };
-        static readonly float[] SegA = {
-            0.08f, 0.95f, 0.50f, 0.05f, 0.50f, 0.05f, 0.92f, 0.95f,
-            0.22f, 0.64f, 0.78f, 0.64f
-        };
-        static readonly float[] SegE = {
-            0.86f, 0.05f, 0.14f, 0.05f, 0.14f, 0.05f, 0.14f, 0.95f,
-            0.14f, 0.95f, 0.88f, 0.95f, 0.14f, 0.50f, 0.76f, 0.50f
-        };
-        static readonly float[] SegC = {
-            0.88f, 0.16f, 0.68f, 0.05f, 0.68f, 0.05f, 0.30f, 0.05f,
-            0.30f, 0.05f, 0.12f, 0.22f, 0.12f, 0.22f, 0.12f, 0.78f,
-            0.12f, 0.78f, 0.30f, 0.95f, 0.30f, 0.95f, 0.68f, 0.95f,
-            0.68f, 0.95f, 0.88f, 0.84f
-        };
+        // Kept in a nested class so PC builds (which call ApplyImageLayout -> s_Atlas == null) never
+        // allocate stroke arrays during static type initialization.
+        static class StrokeData
+        {
+            public static readonly float[] SegL = { 0.16f, 0.05f, 0.16f, 0.95f, 0.16f, 0.95f, 0.88f, 0.95f };
+            public static readonly float[] SegR = {
+                0.14f, 0.05f, 0.14f, 0.95f, 0.14f, 0.05f, 0.62f, 0.05f,
+                0.62f, 0.05f, 0.86f, 0.19f, 0.86f, 0.19f, 0.86f, 0.38f,
+                0.86f, 0.38f, 0.62f, 0.52f, 0.14f, 0.52f, 0.62f, 0.52f,
+                0.50f, 0.52f, 0.88f, 0.95f
+            };
+            public static readonly float[] SegS = {
+                0.86f, 0.14f, 0.68f, 0.05f, 0.68f, 0.05f, 0.28f, 0.05f,
+                0.28f, 0.05f, 0.12f, 0.18f, 0.12f, 0.18f, 0.12f, 0.36f,
+                0.12f, 0.36f, 0.28f, 0.48f, 0.28f, 0.48f, 0.72f, 0.52f,
+                0.72f, 0.52f, 0.88f, 0.64f, 0.88f, 0.64f, 0.88f, 0.82f,
+                0.88f, 0.82f, 0.70f, 0.95f, 0.70f, 0.95f, 0.26f, 0.95f,
+                0.26f, 0.95f, 0.10f, 0.85f
+            };
+            public static readonly float[] SegT = { 0.04f, 0.05f, 0.96f, 0.05f, 0.50f, 0.05f, 0.50f, 0.95f };
+            public static readonly float[] SegA = {
+                0.08f, 0.95f, 0.50f, 0.05f, 0.50f, 0.05f, 0.92f, 0.95f,
+                0.22f, 0.64f, 0.78f, 0.64f
+            };
+            public static readonly float[] SegE = {
+                0.86f, 0.05f, 0.14f, 0.05f, 0.14f, 0.05f, 0.14f, 0.95f,
+                0.14f, 0.95f, 0.88f, 0.95f, 0.14f, 0.50f, 0.76f, 0.50f
+            };
+            public static readonly float[] SegC = {
+                0.88f, 0.16f, 0.68f, 0.05f, 0.68f, 0.05f, 0.30f, 0.05f,
+                0.30f, 0.05f, 0.12f, 0.22f, 0.12f, 0.22f, 0.12f, 0.78f,
+                0.12f, 0.78f, 0.30f, 0.95f, 0.30f, 0.95f, 0.68f, 0.95f,
+                0.68f, 0.95f, 0.88f, 0.84f
+            };
+        }
 
         // Called before ControlIconSetting.GetDataForJoystickController's device switch.
         // Leave the original lookup in charge on PC and for sticks / D-pad / unknown handles.
@@ -155,21 +160,20 @@ namespace RubCompat
             if (s_Atlas != null) return;
 
             var pixels = new Color32[AtlasWidth * AtlasHeight];
-            // Atlas packing (256x128 = 128 KiB RGBA32, all 32 sprites with transparent gutters):
-            //   Left  (x=0..117):  4 face rows x 4 frames of 28x32 at x=1+f*29, y=row*32
-            //   Right (x=118..255): 5 strips of 24px height at y=1+strip*25:
-            //     strip 0: START[0](118,48)  START[1](168,48)  L[0](218,28)
-            //     strip 1: START[2](118,48)  START[3](168,48)  L[1](218,28)
-            //     strip 2: SELECT[0](118,52) SELECT[1](172,52) R[0](226,28)
-            //     strip 3: SELECT[2](118,52) SELECT[3](172,52) R[1](226,28)
-            //     strip 4: L[2](118,28) L[3](148,28) R[2](178,28) R[3](208,28)
+            // Atlas packing (256x128 = 128 KiB RGBA32, all 32 sprites preserving exact baseline
+            // logical dimensions: Face 14x16, L/R 14x12, START 25x12, SELECT 29x12):
+            //   Left  (x=0..114):  4 face rows x 4 frames of 28x32 at x=f*29, y=row*32
+            //                      (1px horizontal gap between columns; internal transparent outer borders)
+            //   Right (x=116..253): 5 strips of 24px height at y=1+strip*25 (1px gap between strips/cols):
+            //     strips 0..3: SELECT[f](116,58)  START[f](175,50)  L[f](226,28)
+            //     strip 4:     R[0](116,28) R[1](146,28) R[2](176,28) R[3](206,28)
             var triRects = new Rect[4];
             var cirRects = new Rect[4];
             var crsRects = new Rect[4];
             var sqrRects = new Rect[4];
             for (int f = 0; f < 4; ++f)
             {
-                int rx = 1 + f * 29;
+                int rx = f * 29;
                 triRects[f] = new Rect(rx, 0, 28, 32);
                 cirRects[f] = new Rect(rx, 32, 28, 32);
                 crsRects[f] = new Rect(rx, 64, 28, 32);
@@ -180,39 +184,39 @@ namespace RubCompat
                 DrawFace(pixels, rx, 96, 3, PalSquare, f);
             }
 
-            var startRects = new Rect[]
-            {
-                new Rect(118, 1, 48, 24),
-                new Rect(168, 1, 48, 24),
-                new Rect(118, 26, 48, 24),
-                new Rect(168, 26, 48, 24),
-            };
             var selectRects = new Rect[]
             {
-                new Rect(118, 51, 52, 24),
-                new Rect(172, 51, 52, 24),
-                new Rect(118, 76, 52, 24),
-                new Rect(172, 76, 52, 24),
+                new Rect(116, 1, 58, 24),
+                new Rect(116, 26, 58, 24),
+                new Rect(116, 51, 58, 24),
+                new Rect(116, 76, 58, 24),
+            };
+            var startRects = new Rect[]
+            {
+                new Rect(175, 1, 50, 24),
+                new Rect(175, 26, 50, 24),
+                new Rect(175, 51, 50, 24),
+                new Rect(175, 76, 50, 24),
             };
             var leftRects = new Rect[]
             {
-                new Rect(218, 1, 28, 24),
-                new Rect(218, 26, 28, 24),
-                new Rect(118, 101, 28, 24),
-                new Rect(148, 101, 28, 24),
+                new Rect(226, 1, 28, 24),
+                new Rect(226, 26, 28, 24),
+                new Rect(226, 51, 28, 24),
+                new Rect(226, 76, 28, 24),
             };
             var rightRects = new Rect[]
             {
-                new Rect(226, 51, 28, 24),
-                new Rect(226, 76, 28, 24),
-                new Rect(178, 101, 28, 24),
-                new Rect(208, 101, 28, 24),
+                new Rect(116, 101, 28, 24),
+                new Rect(146, 101, 28, 24),
+                new Rect(176, 101, 28, 24),
+                new Rect(206, 101, 28, 24),
             };
 
             for (int f = 0; f < 4; ++f)
             {
-                DrawPill(pixels, (int)startRects[f].x, (int)startRects[f].y, "START", 24f, f);
-                DrawPill(pixels, (int)selectRects[f].x, (int)selectRects[f].y, "SELECT", 26f, f);
+                DrawPill(pixels, (int)startRects[f].x, (int)startRects[f].y, "START", 25f, f);
+                DrawPill(pixels, (int)selectRects[f].x, (int)selectRects[f].y, "SELECT", 29f, f);
                 DrawShoulder(pixels, (int)leftRects[f].x, (int)leftRects[f].y, true, f);
                 DrawShoulder(pixels, (int)rightRects[f].x, (int)rightRects[f].y, false, f);
             }
@@ -330,13 +334,13 @@ namespace RubCompat
         {
             switch (ch)
             {
-                case 'L': return SegL;
-                case 'R': return SegR;
-                case 'S': return SegS;
-                case 'T': return SegT;
-                case 'A': return SegA;
-                case 'E': return SegE;
-                default: return SegC;
+                case 'L': return StrokeData.SegL;
+                case 'R': return StrokeData.SegR;
+                case 'S': return StrokeData.SegS;
+                case 'T': return StrokeData.SegT;
+                case 'A': return StrokeData.SegA;
+                case 'E': return StrokeData.SegE;
+                default: return StrokeData.SegC;
             }
         }
 
@@ -502,8 +506,8 @@ namespace RubCompat
             float rad = hyCap < 3.6f ? hyCap : 3.6f;
 
             int n = label.Length;
-            float chW = n == 5 ? 2.95f : 2.65f;
-            float gap = n == 5 ? 0.85f : 0.78f;
+            float chW = n == 5 ? 3.05f : 2.95f;
+            float gap = n == 5 ? 0.90f : 0.85f;
             float totalW = n * chW + (n - 1) * gap;
             float xStart = (lw - totalW) * 0.5f;
             const float chH = 4.4f;

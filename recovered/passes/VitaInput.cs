@@ -314,16 +314,37 @@ static class VitaInput
                 errors.Add("VitaInput: expected 1 Image.set_sprite call in ControllerIcon.SetSprite(), found " + setCalls.Length);
                 return sites;
             }
+            // Locate the RectTransform.set_sizeDelta -> set_pivot layout block immediately following
+            // Image.set_sprite and branch past only that block so any trailing instructions still run.
+            Instruction afterSprite = setCalls[0].Next;
+            Instruction setSize = null;
+            Instruction setPivot = null;
+            for (Instruction cur = afterSprite; cur != null; cur = cur.Next)
+            {
+                if ((cur.OpCode == OpCodes.Call || cur.OpCode == OpCodes.Callvirt) && cur.Operand is MethodReference)
+                {
+                    var mr = (MethodReference)cur.Operand;
+                    if (mr.DeclaringType.FullName == "UnityEngine.RectTransform")
+                    {
+                        if (mr.Name == "set_sizeDelta" && setSize == null) setSize = cur;
+                        else if (mr.Name == "set_pivot" && setSize != null && setPivot == null) setPivot = cur;
+                    }
+                }
+            }
+            if (setSize == null || setPivot == null || setPivot.Next == null)
+            {
+                errors.Add("VitaInput: expected RectTransform.set_sizeDelta followed by set_pivot after Image.set_sprite in ControllerIcon.SetSprite()");
+                return sites;
+            }
             var applyLayout = new MethodReference("ApplyImageLayout", module.TypeSystem.Boolean, glyphsType);
             applyLayout.Parameters.Add(new ParameterDefinition(targetImage.FieldType));
             ExpandShortBranches(setSprite.Body);
             ILProcessor il = setSprite.Body.GetILProcessor();
-            Instruction after = setCalls[0].Next;
-            il.InsertBefore(after, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(after, il.Create(OpCodes.Ldfld, targetImage));
-            il.InsertBefore(after, il.Create(OpCodes.Call, applyLayout));
-            il.InsertBefore(after, il.Create(OpCodes.Brfalse, after));
-            il.InsertBefore(after, il.Create(OpCodes.Ret));
+            Instruction afterLayout = setPivot.Next;
+            il.InsertBefore(afterSprite, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(afterSprite, il.Create(OpCodes.Ldfld, targetImage));
+            il.InsertBefore(afterSprite, il.Create(OpCodes.Call, applyLayout));
+            il.InsertBefore(afterSprite, il.Create(OpCodes.Brtrue, afterLayout));
             log.Add("VITAINPUT: logical UI sizing for supersampled Vita glyphs in ControllerIcon.SetSprite()");
             sites++;
         }

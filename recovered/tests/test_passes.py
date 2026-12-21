@@ -258,16 +258,21 @@ static class PassTestDriver
                         break;
                     }
                 }
-                if (setIdx < 0 || setIdx + 5 >= ins.Count ||
+                int pivotIdx = -1;
+                for (int i = setIdx + 1; i < ins.Count; i++)
+                {
+                    var mr = ins[i].Operand as MethodReference;
+                    if (mr != null && mr.Name == "set_pivot" && mr.DeclaringType.FullName == "UnityEngine.RectTransform") { pivotIdx = i; break; }
+                }
+                if (setIdx < 0 || pivotIdx < 0 || pivotIdx + 1 >= ins.Count ||
                     ins[setIdx + 1].OpCode != OpCodes.Ldarg_0 ||
                     ins[setIdx + 2].OpCode != OpCodes.Ldfld ||
                     ((FieldReference)ins[setIdx + 2].Operand).Name != "targetImage" ||
                     ins[setIdx + 3].OpCode != OpCodes.Call ||
                     ((MethodReference)ins[setIdx + 3].Operand).FullName != "System.Boolean RubCompat.VitaPadGlyphs::ApplyImageLayout(UnityEngine.UI.Image)" ||
-                    ins[setIdx + 4].OpCode != OpCodes.Brfalse ||
-                    ins[setIdx + 4].Operand != ins[setIdx + 6] ||
-                    ins[setIdx + 5].OpCode != OpCodes.Ret)
-                    throw new Exception("ControllerIcon.SetSprite must call VitaPadGlyphs.ApplyImageLayout(targetImage) after Image.set_sprite and fall through on false");
+                    ins[setIdx + 4].OpCode != OpCodes.Brtrue ||
+                    ins[setIdx + 4].Operand != ins[pivotIdx + 1])
+                    throw new Exception("ControllerIcon.SetSprite must call VitaPadGlyphs.ApplyImageLayout(targetImage) after Image.set_sprite and branch past set_pivot on true");
             }
             if (RunPass("BindDummyShadow again", check, RubiniteFixes.BindDummyShadow) != 0)
                 throw new Exception("BindDummyShadow must be idempotent");
