@@ -63,13 +63,7 @@ DRAW_ONLY = ("Image", "RawImage")
 SKIP = (".resS", ".resource", ".json", ".info", ".config")
 
 
-def port_build_module():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("rubinite_port_build", REPO / "recovered" / "build.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+port_build_module = locate.load_port_build
 
 
 def serialized_files(data_dir):

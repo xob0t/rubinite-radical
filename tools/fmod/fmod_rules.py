@@ -22,7 +22,7 @@ import fmod_bank as fb  # noqa: E402
 
 SILENT_DB = -60.0
 DEFAULT_STREAM_MIN_SECONDS = 30.0
-# Steam build 26734516 counts: fail fast if a bank update changes structure unexpectedly.
+# Steam build 27284952 counts: fail fast if a bank update changes structure unexpectedly.
 EXPECTED = {
     "banks": 16,
     "events": 966,

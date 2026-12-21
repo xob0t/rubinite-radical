@@ -492,11 +492,7 @@ namespace RubFmod
             Radical.Audio.SetSourceBus(source, busId, inputScale);
         }
 
-        static bool DetectVita()
-        {
-            try { return string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
-            catch { return false; }
-        }
+        static bool DetectVita() { return RubCompat.VitaEnv.IsVita(); }
 
         static string LoadEventsJsonText()
         {

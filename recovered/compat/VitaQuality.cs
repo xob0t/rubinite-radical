@@ -49,21 +49,7 @@ namespace RubCompat
         static int s_QualityOverride = -1; // -1 = use save file; 0 = High, 1 = Medium, 2 = Low
 
         // A/B and scoreboard harness state (off unless RUBINITE_QUALITY_AB / RUBINITE_WARP_SCENE is set).
-        static string s_AbMode;
-        static float s_AbSegSeconds;
-        static int s_AbSegment = -1;
-        static float s_AbStartTime = -1f;
-        static string s_AbScene;
-        static int s_AbSegFrames;
-        static float s_AbSegStartReal;
-        static int s_AbSettleFrame = -1;
-        static string s_WarpScene;
-        static bool s_Warped;
-        static bool s_TitleReached;
-        static int s_TitleFrame = -1;
-        static int s_WarpQuitAfter;
-        static int s_ScoreboardStartFrame = -1;
-        static float s_ScoreboardStartReal;
+        static readonly VitaAbHarness s_Ab = new VitaAbHarness("RUB_QUAL");
         static bool s_BeforeRenderHooked;
         static bool s_RtDump;
         static int s_NextRtDumpFrame = 600;
@@ -104,23 +90,6 @@ namespace RubCompat
             "FoucsTutorial",
         };
 
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
-
-        static bool ParseBool(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            return fallback;
-        }
-
         // RUBINITE_SLICE_RT_SCALE = <0.25..1>: the slice screen's texture at that share of its size on each side.
         public static float ResolveSliceScale(bool isVita, string raw)
         {
@@ -154,7 +123,7 @@ namespace RubCompat
 
         public static bool ResolveHidePcSettings(bool isVita, string raw)
         {
-            return !ParseBool(raw, !isVita);
+            return !VitaEnv.ParseBool(raw, !isVita);
         }
 
         static void EnsureInit()
@@ -162,46 +131,26 @@ namespace RubCompat
             if (s_Installed) return;
             s_Installed = true;
 
-            string target = "pc";
-            try { target = Radical.Runtime.Target() ?? "pc"; }
-            catch { target = "pc"; }
-            s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
+            string target = VitaEnv.Target();
+            if (target.Length == 0) target = "pc";
+            s_IsVita = VitaEnv.IsVita();
 
-            s_QualityOverride = ResolveQualityOverride(s_IsVita, GetEnv("RUBINITE_GRAPHIC_QUALITY", "RADICAL_GAME_GRAPHIC_QUALITY"));
-            s_HidePcSettings = ResolveHidePcSettings(s_IsVita, GetEnv("RUBINITE_PC_SETTINGS", "RADICAL_GAME_PC_SETTINGS"));
-            s_RtCap = ParseBool(GetEnv("RUBINITE_RT_CAP", "RADICAL_GAME_RT_CAP"), s_IsVita);
-            s_HalfMasks = ParseBool(GetEnv("RUBINITE_RT_HALF", "RADICAL_GAME_RT_HALF"), s_IsVita);
-            s_ShownMasks = ParseBool(GetEnv("RUBINITE_RT_SHOWN", "RADICAL_GAME_RT_SHOWN"), s_IsVita);
-            s_PixelSnap = ParseBool(GetEnv("RUBINITE_UI_PIXEL_SNAP", "RADICAL_GAME_UI_PIXEL_SNAP"), s_IsVita);
-            s_RtDump = ParseBool(GetEnv("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP"), false);
-            s_SliceScale = ResolveSliceScale(s_IsVita, GetEnv("RUBINITE_SLICE_RT_SCALE", "RADICAL_GAME_SLICE_RT_SCALE"));
+            s_QualityOverride = ResolveQualityOverride(s_IsVita, VitaEnv.Get("RUBINITE_GRAPHIC_QUALITY", "RADICAL_GAME_GRAPHIC_QUALITY"));
+            s_HidePcSettings = ResolveHidePcSettings(s_IsVita, VitaEnv.Get("RUBINITE_PC_SETTINGS", "RADICAL_GAME_PC_SETTINGS"));
+            s_RtCap = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RT_CAP", "RADICAL_GAME_RT_CAP"), s_IsVita);
+            s_HalfMasks = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RT_HALF", "RADICAL_GAME_RT_HALF"), s_IsVita);
+            s_ShownMasks = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RT_SHOWN", "RADICAL_GAME_RT_SHOWN"), s_IsVita);
+            s_PixelSnap = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_UI_PIXEL_SNAP", "RADICAL_GAME_UI_PIXEL_SNAP"), s_IsVita);
+            s_RtDump = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP"), false);
+            s_SliceScale = ResolveSliceScale(s_IsVita, VitaEnv.Get("RUBINITE_SLICE_RT_SCALE", "RADICAL_GAME_SLICE_RT_SCALE"));
 
-            bool benchEnabled = ParseBool(GetEnv("RUBINITE_QUALITY_BENCH", "RADICAL_GAME_QUALITY_BENCH"), false);
+            bool benchEnabled = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_QUALITY_BENCH", "RADICAL_GAME_QUALITY_BENCH"), false);
             if (benchEnabled)
             {
-                string ab = GetEnv("RUBINITE_QUALITY_AB", "RADICAL_GAME_QUALITY_AB");
-                if (!string.IsNullOrEmpty(ab))
-                {
-                    string[] parts = ab.Split(':');
-                    s_AbMode = parts[0].Trim().ToLowerInvariant();
-                    float secs = 15f;
-                    if (parts.Length >= 2)
-                    {
-                        float parsed;
-                        if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= 3f)
-                            secs = parsed;
-                    }
-                    s_AbSegSeconds = secs;
-                }
-                s_WarpScene = GetEnv("RUBINITE_WARP_SCENE", "RADICAL_GAME_WARP_SCENE");
-                string quitAfterRaw = GetEnv("RUBINITE_WARP_QUIT_AFTER", "RADICAL_GAME_WARP_QUIT_AFTER");
-                int quitAfter;
-                if (!string.IsNullOrEmpty(quitAfterRaw) &&
-                    int.TryParse(quitAfterRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out quitAfter) &&
-                    quitAfter > 0)
-                    s_WarpQuitAfter = quitAfter;
+                s_Ab.Configure(VitaEnv.Get("RUBINITE_QUALITY_AB", "RADICAL_GAME_QUALITY_AB"), VitaEnv.Get("RUBINITE_WARP_SCENE", "RADICAL_GAME_WARP_SCENE"), 15f);
+                s_Ab.ScoreboardFrames = VitaEnv.ParseIntMin(VitaEnv.Get("RUBINITE_WARP_QUIT_AFTER", "RADICAL_GAME_WARP_QUIT_AFTER"), 0, 0);
             }
-            if ((!string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene) || s_WarpQuitAfter > 0 || s_RtDump) && !s_BeforeRenderHooked)
+            if ((s_Ab.HasWork || s_Ab.ScoreboardFrames > 0 || s_RtDump) && !s_BeforeRenderHooked)
             {
                 s_BeforeRenderHooked = true;
                 var host = new GameObject("RubVitaQualityAb");
@@ -209,7 +158,7 @@ namespace RubCompat
                 host.AddComponent<AbRunner>();
             }
 
-            if (s_RtCap || !string.IsNullOrEmpty(s_AbMode) || s_RtDump || s_ShownMasks || s_PixelSnap)
+            if (s_RtCap || !string.IsNullOrEmpty(s_Ab.Mode) || s_RtDump || s_ShownMasks || s_PixelSnap)
                 SceneManager.sceneLoaded += OnSceneLoaded;
 
             Debug.Log(
@@ -221,7 +170,7 @@ namespace RubCompat
                 " rt_half=" + (s_HalfMasks ? "1" : "0") +
                 " rt_shown=" + (s_ShownMasks ? "1" : "0") +
                 " ui_pixel_snap=" + (s_PixelSnap ? "1" : "0") +
-                (string.IsNullOrEmpty(s_AbMode) ? "" : " ab=" + s_AbMode + ":" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
+                (string.IsNullOrEmpty(s_Ab.Mode) ? "" : " ab=" + s_Ab.Mode + ":" + s_Ab.SegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
         }
 
         static string QualityName(int q)
@@ -324,7 +273,7 @@ namespace RubCompat
 
         static float MaskScaleOf(float scale, RenderTexture rt)
         {
-            if (!s_RtCap && s_AbMode == "rt-cap" && Screen.width == 960 && Screen.height == 544)
+            if (!s_RtCap && s_Ab.Mode == "rt-cap" && Screen.width == 960 && Screen.height == 544)
                 return scale * 2.0f; // Faithfully emulate pre-PR 1920x1080 SetResolution target during rt-cap A-side.
             if (!s_HalfMasks || rt == null || scale <= 0.5f) return scale;
             // On Medium/Low, DataSaver.GetRenderScale() already scales by 0.5x/0.25x; only halve extraScale on High.
@@ -442,7 +391,7 @@ namespace RubCompat
         public static void ApplyRenderTextureScaling(string sceneName)
         {
             EnsureInit();
-            if (!s_RtCap && string.IsNullOrEmpty(s_AbMode))
+            if (!s_RtCap && string.IsNullOrEmpty(s_Ab.Mode))
             {
                 if (s_RtDump) DumpRenderTextures(sceneName);
                 return;
@@ -588,138 +537,32 @@ namespace RubCompat
                 string sc = SceneManager.GetActiveScene().name ?? "";
                 DumpRenderTextures("frame_" + Time.frameCount + "_" + sc);
             }
-            string active = SceneManager.GetActiveScene().name ?? "";
-            if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
-            {
-                s_TitleReached = true;
-                s_TitleFrame = Time.frameCount;
-            }
-
-            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && Time.frameCount >= s_TitleFrame + 90)
-            {
-                s_Warped = true;
-                if (!string.Equals(s_WarpScene, "TitleMenu", StringComparison.OrdinalIgnoreCase))
+            s_Ab.Tick(
+                Time.frameCount,
+                delegate(bool isB, int seg)
                 {
-                    Debug.Log("RUB_QUAL_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + Time.frameCount);
-                    try
+                    if (s_Ab.Mode == "quality")
                     {
-                        PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(s_WarpScene);
+                        s_QualityOverride = isB ? 2 : 0; // Low (0.25x) vs High (1.0x)
+                        s_HalfMasks = isB;
+                        s_RtCap = true;
                     }
-                    catch (Exception e)
+                    else
                     {
-                        Debug.Log("RUB_QUAL_WARP LoadLevel exception: " + e.Message + "; falling back to SceneManager.LoadScene");
-                        SceneManager.LoadScene(s_WarpScene);
+                        s_RtCap = isB;
+                        s_HalfMasks = isB;
+                        s_QualityOverride = isB ? 2 : 0;
                     }
-                }
-                return;
-            }
-
-            if (s_AbScene == null && !string.IsNullOrEmpty(active))
-            {
-                bool matchTarget = !string.IsNullOrEmpty(s_WarpScene)
-                    ? string.Equals(active, s_WarpScene, StringComparison.OrdinalIgnoreCase)
-                    : (!string.Equals(active, "GameStartup", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "SceneTransition", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase));
-                if (matchTarget && !string.IsNullOrEmpty(s_AbMode))
+                    ApplyRenderTextureScaling(s_Ab.ActiveAbScene + ":AB" + seg);
+                    RefreshResizers();
+                },
+                delegate(bool isB)
                 {
-                    s_AbScene = active;
-                    s_AbSettleFrame = Time.frameCount + 30;
-                    s_AbStartTime = -1f;
-                    s_AbSegment = -1;
-                    s_AbSegFrames = 0;
-                    Debug.Log("RUB_QUAL_AB armed on scene=" + active + " mode=" + s_AbMode + " seg=" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture) + "s settle_frame=" + s_AbSettleFrame);
-                }
-                else if (matchTarget && string.IsNullOrEmpty(s_AbMode) && s_WarpQuitAfter > 0 && s_ScoreboardStartFrame < 0)
-                {
-                    s_AbScene = active;
-                    s_AbSettleFrame = Time.frameCount + 30;
-                    Debug.Log("RUB_SCOREBOARD armed on scene=" + active + " target_frames=" + s_WarpQuitAfter + " settle_frame=" + s_AbSettleFrame);
-                }
-            }
-            if (string.IsNullOrEmpty(s_AbScene)) return;
-
-            // Steady-state scoreboard capture mode (no A/B toggle): wait settle frames, measure N frames, then quit cleanly.
-            if (string.IsNullOrEmpty(s_AbMode) && s_WarpQuitAfter > 0)
-            {
-                if (s_ScoreboardStartFrame < 0)
-                {
-                    if (s_AbSettleFrame < 0 || Time.frameCount < s_AbSettleFrame) return;
-                    s_ScoreboardStartFrame = Time.frameCount;
-                    s_ScoreboardStartReal = Time.realtimeSinceStartup;
-                    Debug.Log("RUB_SCOREBOARD_START scene=" + s_AbScene + " frame=" + s_ScoreboardStartFrame);
-                    if (s_RtDump) DumpRenderTextures(s_AbScene + "_steady");
-                    return;
-                }
-                int elapsedFrames = Time.frameCount - s_ScoreboardStartFrame;
-                if (elapsedFrames >= s_WarpQuitAfter)
-                {
-                    float dt = Mathf.Max(0.001f, Time.realtimeSinceStartup - s_ScoreboardStartReal);
-                    float avgMs = (dt * 1000f) / (float)elapsedFrames;
-                    Debug.Log("RUB_SCOREBOARD_END scene=" + s_AbScene + " start_frame=" + s_ScoreboardStartFrame +
-                        " end_frame=" + Time.frameCount + " frames=" + elapsedFrames +
-                        " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
-                        " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " fps=" + (elapsedFrames / dt).ToString("0.0", CultureInfo.InvariantCulture));
-                    s_WarpQuitAfter = 0;
-                    Application.Quit();
-                }
-                return;
-            }
-
-            if (string.IsNullOrEmpty(s_AbMode)) return;
-            if (s_AbStartTime < 0f)
-            {
-                if (s_AbSettleFrame < 0 || Time.frameCount < s_AbSettleFrame) return;
-                s_AbStartTime = Time.realtimeSinceStartup;
-            }
-            float now = Time.realtimeSinceStartup;
-            float elapsed = now - s_AbStartTime;
-            int seg = (int)(elapsed / s_AbSegSeconds);
-            if (seg != s_AbSegment)
-            {
-                if (s_AbSegment >= 0 && s_AbSegFrames > 0)
-                {
-                    float dt = Mathf.Max(0.001f, now - s_AbSegStartReal);
-                    float avgMs = (dt * 1000f) / (float)s_AbSegFrames;
-                    Debug.Log("RUB_QUAL_AB_END seg=" + s_AbSegment + " scene=" + s_AbScene +
-                        " end_frame=" + Time.frameCount + " frames=" + s_AbSegFrames +
-                        " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
-                        " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " fps=" + (s_AbSegFrames / dt).ToString("0.0", CultureInfo.InvariantCulture));
-                }
-                if (seg >= 4)
-                {
-                    Debug.Log("RUB_QUAL_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + Time.frameCount);
-                    s_AbScene = null;
-                    Application.Quit();
-                    return;
-                }
-                s_AbSegment = seg;
-                s_AbSegFrames = 0;
-                s_AbSegStartReal = now;
-                // A-B-B-A pattern: seg 0 = A (baseline High), seg 1 = B (Low), seg 2 = B (Low), seg 3 = A (High).
-                int phase = seg % 4;
-                bool isB = (phase == 1 || phase == 2);
-                if (s_AbMode == "quality")
-                {
-                    s_QualityOverride = isB ? 2 : 0; // Low (0.25x) vs High (1.0x)
-                    s_HalfMasks = isB;
-                    s_RtCap = true;
-                }
-                else
-                {
-                    s_RtCap = isB;
-                    s_HalfMasks = isB;
-                    s_QualityOverride = isB ? 2 : 0;
-                }
-                ApplyRenderTextureScaling(s_AbScene + ":AB" + seg);
-                RefreshResizers();
-                Debug.Log("RUB_QUAL_AB_START seg=" + seg + " side=" + (isB ? "B(LOW)" : "A(HIGH)") +
-                    " scene=" + s_AbScene + " frame=" + Time.frameCount +
-                    " quality=" + QualityName(s_QualityOverride) + " rt_cap=" + (s_RtCap ? "1" : "0") + " rt_half=" + (s_HalfMasks ? "1" : "0"));
-            }
-            s_AbSegFrames++;
+                    return " quality=" + QualityName(s_QualityOverride) + " rt_cap=" + (s_RtCap ? "1" : "0") + " rt_half=" + (s_HalfMasks ? "1" : "0");
+                },
+                null,
+                delegate(bool isB) { return isB ? "B(LOW)" : "A(HIGH)"; },
+                delegate(string sc) { if (s_RtDump) DumpRenderTextures(sc + "_steady"); });
         }
 
         // --- Vita Settings Menu Cleanup (adapted from xob0t/rubinite-vita MIT compat/Menus.cs, zero reflection) ---

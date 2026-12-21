@@ -67,26 +67,7 @@ namespace RubCompat
 
         // Optional A-B-B-A runner & scene warp.
         static bool s_RunnerSpawned;
-        static string s_AbMode;
-        static float s_AbSegSeconds = 10f;
-        static int s_AbSegment = -1;
-        static float s_AbStartTime = -1f;
-        static string s_AbScene;
-        static int s_AbSegFrames;
-        static float s_AbSegStartReal;
-        static int s_AbSettleFrame = -1;
-        static string s_WarpScene;
-        static bool s_Warped;
-        static bool s_TitleReached;
-        static int s_TitleFrame = -1;
-
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
+        static readonly VitaAbHarness s_Ab = new VitaAbHarness("RUB_RENDER");
 
         static int ParseGrassMode(string raw, int fallback)
         {
@@ -111,31 +92,16 @@ namespace RubCompat
             if (s_Installed) return;
             s_Installed = true;
 
-            string target = "pc";
-            try { target = Radical.Runtime.Target() ?? "pc"; }
-            catch { target = "pc"; }
-            s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
+            string target = VitaEnv.Target();
+            if (target.Length == 0) target = "pc";
+            s_IsVita = VitaEnv.IsVita();
 
-            s_GrassMode = ParseGrassMode(GetEnv("RUBINITE_GRASS_SHARE", "RADICAL_GAME_GRASS_SHARE"), s_IsVita ? ModeStatic : ModeOff);
+            s_GrassMode = ParseGrassMode(VitaEnv.Get("RUBINITE_GRASS_SHARE", "RADICAL_GAME_GRASS_SHARE"), s_IsVita ? ModeStatic : ModeOff);
             if (s_GrassMode != ModeOff) s_ConfiguredOnMode = s_GrassMode;
 
-            string ab = GetEnv("RUBINITE_RENDER_AB", "RADICAL_GAME_RENDER_AB");
-            if (!string.IsNullOrEmpty(ab))
-            {
-                string[] parts = ab.Split(':');
-                s_AbMode = parts[0].Trim().ToLowerInvariant();
-                float secs = 10f;
-                if (parts.Length >= 2)
-                {
-                    float parsed;
-                    if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= 3f)
-                        secs = parsed;
-                }
-                s_AbSegSeconds = secs;
-            }
-            s_WarpScene = GetEnv("RUBINITE_RENDER_WARP", "RADICAL_GAME_RENDER_WARP");
+            s_Ab.Configure(VitaEnv.Get("RUBINITE_RENDER_AB", "RADICAL_GAME_RENDER_AB"), VitaEnv.Get("RUBINITE_RENDER_WARP", "RADICAL_GAME_RENDER_WARP"));
 
-            bool needRunner = s_GrassMode != ModeOff || !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
+            bool needRunner = s_GrassMode != ModeOff || s_Ab.HasWork;
             if (needRunner)
             {
                 SceneManager.sceneLoaded += OnSceneLoaded;
@@ -413,7 +379,7 @@ namespace RubCompat
 
         static void ApplyAbState(bool on)
         {
-            if (s_AbMode == "all" || s_AbMode == "grass")
+            if (s_Ab.Mode == "all" || s_Ab.Mode == "grass")
             {
                 s_GrassMode = on ? s_ConfiguredOnMode : ModeOff;
                 if (on) ShareGrassInActiveScenes();
@@ -438,91 +404,8 @@ namespace RubCompat
                 }
             }
 
-            if (string.IsNullOrEmpty(s_AbMode) && string.IsNullOrEmpty(s_WarpScene)) return;
-
-            float now = Time.realtimeSinceStartup;
-            string active = SceneManager.GetActiveScene().name ?? "";
-
-            if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
-            {
-                s_TitleReached = true;
-                s_TitleFrame = frame;
-            }
-            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && frame >= s_TitleFrame + 90)
-            {
-                s_Warped = true;
-                if (!string.Equals(s_WarpScene, "TitleMenu", StringComparison.OrdinalIgnoreCase))
-                {
-                    Debug.Log("RUB_RENDER_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + frame);
-                    try
-                    {
-                        PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(s_WarpScene);
-                    }
-                    catch (Exception e)
-                    {
-                        Debug.Log("RUB_RENDER_WARP LoadLevel exception: " + e.Message + "; falling back to SceneManager.LoadScene");
-                        SceneManager.LoadScene(s_WarpScene);
-                    }
-                }
-                return;
-            }
-
-            if (s_AbScene == null && !string.IsNullOrEmpty(active) && !string.IsNullOrEmpty(s_AbMode))
-            {
-                bool matchTarget = !string.IsNullOrEmpty(s_WarpScene)
-                    ? string.Equals(active, s_WarpScene, StringComparison.OrdinalIgnoreCase)
-                    : (!string.Equals(active, "GameStartup", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "SceneTransition", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase));
-                if (matchTarget)
-                {
-                    s_AbScene = active;
-                    s_AbSettleFrame = frame + 30;
-                    s_AbStartTime = -1f;
-                    s_AbSegment = -1;
-                    s_AbSegFrames = 0;
-                    Debug.Log("RUB_RENDER_AB armed on scene=" + active + " mode=" + s_AbMode +
-                        " seg=" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture) + "s settle_frame=" + s_AbSettleFrame);
-                }
-            }
-
-            if (string.IsNullOrEmpty(s_AbMode) || string.IsNullOrEmpty(s_AbScene)) return;
-            if (s_AbStartTime < 0f)
-            {
-                if (s_AbSettleFrame < 0 || frame < s_AbSettleFrame) return;
-                s_AbStartTime = now;
-            }
-
-            int seg = (int)((now - s_AbStartTime) / s_AbSegSeconds);
-            if (seg != s_AbSegment)
-            {
-                if (s_AbSegment >= 0 && s_AbSegFrames > 0)
-                {
-                    float dt = Mathf.Max(0.001f, now - s_AbSegStartReal);
-                    float avgMs = (dt * 1000f) / (float)s_AbSegFrames;
-                    Debug.Log("RUB_RENDER_AB_END seg=" + s_AbSegment + " scene=" + s_AbScene +
-                        " end_frame=" + frame + " frames=" + s_AbSegFrames +
-                        " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
-                        " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " fps=" + (s_AbSegFrames / dt).ToString("0.0", CultureInfo.InvariantCulture));
-                }
-                if (seg >= 4)
-                {
-                    Debug.Log("RUB_RENDER_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + frame);
-                    s_AbScene = null;
-                    Application.Quit();
-                    return;
-                }
-                s_AbSegment = seg;
-                s_AbSegFrames = 0;
-                s_AbSegStartReal = now;
-                int phase = seg % 4;
-                bool isB = (phase == 1 || phase == 2);
-                ApplyAbState(isB);
-                Debug.Log("RUB_RENDER_AB_START seg=" + seg + " side=" + (isB ? "B(ON)" : "A(OFF)") +
-                    " scene=" + s_AbScene + " frame=" + frame);
-            }
-            s_AbSegFrames++;
+            if (!s_Ab.HasWork) return;
+            s_Ab.Tick(frame, delegate(bool isB, int seg) { ApplyAbState(isB); }, null, null, null, null);
         }
     }
 }

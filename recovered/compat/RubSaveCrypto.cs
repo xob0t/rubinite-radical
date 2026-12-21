@@ -883,15 +883,16 @@ namespace RubCompat
                 }
 
                 if (errMsg != null)
-                {
-                    Action<string> cb = OnAsyncWriteError;
-                    if (cb != null)
-                    {
-                        try { cb(errMsg); }
-                        catch { }
-                    }
-                }
+                    InvokeAsyncError(errMsg);
             }
+        }
+
+        static void InvokeAsyncError(string errMsg)
+        {
+            Action<string> cb = OnAsyncWriteError;
+            if (cb == null) return;
+            try { cb(errMsg); }
+            catch { }
         }
 
         static bool IsPendingOrInFlightKeyLocked(string key)

@@ -13,7 +13,7 @@ from test_allin1_changecolor_hsv import f16, f32, preprocess_cg, sat
 
 REPO = Path(__file__).resolve().parents[2]
 CG_DIR = REPO / "recovered" / "cg"
-ALLIN1_FRAGS = ("allin1-base.frag.cg", "allin1-distort.frag.cg")
+ALLIN1_FRAGS = ("allin1.frag.cg",)
 
 
 def frac32(x: float) -> float:
@@ -171,7 +171,7 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
             self.assertIn("if (abs(_GlitchAmount) > 0.0001)", code_only, fname)
 
     def test_chromaberr_uniform_guard_and_fade_basealpha_inside_branch(self):
-        base_src = (CG_DIR / "allin1-base.frag.cg").read_text(encoding="utf-8")
+        base_src = (CG_DIR / "allin1.frag.cg").read_text(encoding="utf-8")
         ca_pp = preprocess_cg(base_src, {"CHROMABERR_ON", "HAS__ChromAberrAmount", "HAS__ChromAberrAlpha"})
         self.assertIn("if (_ChromAberrAmount != 0.0)", ca_pp)
 
@@ -315,15 +315,15 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
         # Actual shipped AllIn1SpriteShader fragment blobs selected by Radical in MirrorRoom 5_Room_doff:
         #   - Blob 344: FADE_ON + CHROMABERR_ON (FakeGlitch_FinalMirror idle clone, GLITCH_ON disabled)
         #   - Blob 352: FADE_ON + CHROMABERR_ON + GLITCH_ON (FakeGlitch_FinalMirror active ShowScaryMira)
-        #   - Mira_InfiniteCorridor (low preset): BLURISHD_ON + BLUR_ON + GLITCH_ON on allin1-base
-        #   - Mira_InfiniteCorridor (full): BLURISHD_ON + BLUR_ON + DISTORT_ON + GLITCH_ON on allin1-distort
+        #   - Mira_InfiniteCorridor (low preset): BLURISHD_ON + BLUR_ON + GLITCH_ON
+        #   - Mira_InfiniteCorridor (full): BLURISHD_ON + BLUR_ON + DISTORT_ON + GLITCH_ON
         cases = [
-            ("allin1-base.frag.cg", base_u, 4, 1),
-            ("allin1-base.frag.cg", ["FADE_ON", "CHROMABERR_ON"] + base_u + ca_u + fade_u, 62, 3),
-            ("allin1-base.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 118, 3),
-            ("allin1-base.frag.cg", ["BLURISHD_ON", "BLUR_ON", "GLITCH_ON"] + base_u + blur_u + glitch_u, 40, 1),
-            ("allin1-distort.frag.cg", base_u + dist_u, 10, 2),
-            ("allin1-distort.frag.cg", ["BLURISHD_ON", "BLUR_ON", "DISTORT_ON", "GLITCH_ON"] + base_u + blur_u + dist_u + glitch_u, 45, 2),
+            ("allin1.frag.cg", base_u, 4, 1),
+            ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON"] + base_u + ca_u + fade_u, 62, 3),
+            ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 118, 3),
+            ("allin1.frag.cg", ["BLURISHD_ON", "BLUR_ON", "GLITCH_ON"] + base_u + blur_u + glitch_u, 40, 1),
+            ("allin1.frag.cg", ["DISTORT_ON"] + base_u + dist_u, 10, 2),
+            ("allin1.frag.cg", ["BLURISHD_ON", "BLUR_ON", "DISTORT_ON", "GLITCH_ON"] + base_u + blur_u + dist_u + glitch_u, 45, 2),
         ]
 
         with tempfile.TemporaryDirectory() as td:

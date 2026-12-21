@@ -1,2 +1,0 @@
-# Preservation roots for Rubinite microbenchmark runs under --dn2cpp-no-root-all.
-RubCompat.RubBench::Run

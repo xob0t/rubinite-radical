@@ -57,7 +57,7 @@ namespace RubCompat
 
         static void InitDistortDump()
         {
-            string raw = GetEnv("RUBINITE_LOW_DUMP_DRAWS", "RADICAL_GAME_LOW_DUMP_DRAWS");
+            string raw = VitaEnv.Get("RUBINITE_LOW_DUMP_DRAWS", "RADICAL_GAME_LOW_DUMP_DRAWS");
             if (string.IsNullOrEmpty(raw)) return;
             var frames = new List<int>();
             string[] parts = raw.Split(s_Comma);

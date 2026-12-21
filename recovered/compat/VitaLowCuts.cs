@@ -225,45 +225,8 @@ namespace RubCompat
         static int s_DumpSampleCount;
 
         // Optional A-B-B-A runner & scene warp.
-        static string s_AbMode;
+        static readonly VitaAbHarness s_Ab = new VitaAbHarness("RUB_LOW");
         static string s_AbOnPreset = LowDefault;
-        static float s_AbSegSeconds = 10f;
-        static int s_AbSegment = -1;
-        static float s_AbStartTime = -1f;
-        static string s_AbScene;
-        static int s_AbSegFrames;
-        static float s_AbSegStartReal;
-        static int s_AbSettleFrame = -1;
-        static string s_WarpScene;
-        static bool s_Warped;
-        static bool s_TitleReached;
-        static int s_TitleFrame = -1;
-
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
-
-        static bool ParseBool(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            return fallback;
-        }
-
-        static float ParseFloat(string raw, float fallback, float minVal, float maxVal)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            float f;
-            if (float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out f))
-                return Mathf.Clamp(f, minVal, maxVal);
-            return fallback;
-        }
 
         // ---- Init & wiring ----
 
@@ -317,7 +280,7 @@ namespace RubCompat
 
         static bool HasAbOrWarp()
         {
-            return !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
+            return s_Ab.HasWork;
         }
 
         static bool HasOffLightCamera()
@@ -477,47 +440,32 @@ namespace RubCompat
             if (s_Installed) return;
             s_Installed = true;
 
-            string target = "pc";
-            try { target = Radical.Runtime.Target() ?? "pc"; }
-            catch { target = "pc"; }
-            s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
+            string target = VitaEnv.Target();
+            if (target.Length == 0) target = "pc";
+            s_IsVita = VitaEnv.IsVita();
 
-            s_Flat = ParseFloat(GetEnv("RUBINITE_LOW_FLAT", "RADICAL_GAME_LOW_FLAT"), 0.5f, 0f, 1f);
-            s_Share = ParseFloat(GetEnv("RUBINITE_LOW_SHARE", "RADICAL_GAME_LOW_SHARE"), 0.5f, 0.05f, 1f);
-            s_BurstShare = ParseFloat(GetEnv("RUBINITE_LOW_BURST_SHARE", "RADICAL_GAME_LOW_BURST_SHARE"), 0.4f, 0.1f, 1f);
-            s_DumpGlow = ParseBool(GetEnv("RUBINITE_LOW_DUMP_GLOW", "RADICAL_GAME_LOW_DUMP_GLOW"), false);
-            s_DumpParticles = ParseBool(GetEnv("RUBINITE_LOW_DUMP_PARTICLES", "RADICAL_GAME_LOW_DUMP_PARTICLES"), false);
-            s_CosmeticOff = ResolveDefaultCosmeticOff(s_IsVita, GetEnv("RUBINITE_COSMETIC_OFF", "RADICAL_GAME_COSMETIC_OFF"));
+            s_Flat = VitaEnv.ParseFloat(VitaEnv.Get("RUBINITE_LOW_FLAT", "RADICAL_GAME_LOW_FLAT"), 0.5f, 0f, 1f);
+            s_Share = VitaEnv.ParseFloat(VitaEnv.Get("RUBINITE_LOW_SHARE", "RADICAL_GAME_LOW_SHARE"), 0.5f, 0.05f, 1f);
+            s_BurstShare = VitaEnv.ParseFloat(VitaEnv.Get("RUBINITE_LOW_BURST_SHARE", "RADICAL_GAME_LOW_BURST_SHARE"), 0.4f, 0.1f, 1f);
+            s_DumpGlow = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_LOW_DUMP_GLOW", "RADICAL_GAME_LOW_DUMP_GLOW"), false);
+            s_DumpParticles = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_LOW_DUMP_PARTICLES", "RADICAL_GAME_LOW_DUMP_PARTICLES"), false);
+            s_CosmeticOff = ResolveDefaultCosmeticOff(s_IsVita, VitaEnv.Get("RUBINITE_COSMETIC_OFF", "RADICAL_GAME_COSMETIC_OFF"));
             InitDistortDump();
 
-            string presetRaw = ResolveDefaultPreset(s_IsVita, GetEnv("RUBINITE_LOW_PRESET", "RADICAL_GAME_LOW_PRESET"));
+            string presetRaw = ResolveDefaultPreset(s_IsVita, VitaEnv.Get("RUBINITE_LOW_PRESET", "RADICAL_GAME_LOW_PRESET"));
             if (!ParsePreset(presetRaw))
             {
                 Debug.Log("RubCompat.VitaLowCuts: invalid preset '" + presetRaw + "', falling back to off");
                 ParsePreset("off");
             }
 
-            string ab = GetEnv("RUBINITE_LOW_AB", "RADICAL_GAME_LOW_AB");
-            if (!string.IsNullOrEmpty(ab))
-            {
-                string[] parts = ab.Split(':');
-                s_AbMode = parts[0].Trim().ToLowerInvariant();
-                float secs = 10f;
-                if (parts.Length >= 2)
-                {
-                    float parsed;
-                    if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= 3f)
-                        secs = parsed;
-                }
-                s_AbSegSeconds = secs;
-                if (s_AbMode != "all" && s_AbMode != "low" && s_AbMode != "cosmetic")
-                    s_AbOnPreset = s_AbMode;
-            }
-            s_WarpScene = GetEnv("RUBINITE_LOW_WARP", "RADICAL_GAME_LOW_WARP");
+            s_Ab.Configure(VitaEnv.Get("RUBINITE_LOW_AB", "RADICAL_GAME_LOW_AB"), VitaEnv.Get("RUBINITE_LOW_WARP", "RADICAL_GAME_LOW_WARP"));
+            if (!string.IsNullOrEmpty(s_Ab.Mode) && s_Ab.Mode != "all" && s_Ab.Mode != "low" && s_Ab.Mode != "cosmetic")
+                s_AbOnPreset = s_Ab.Mode;
 
             SyncSwitchThrottleFlags(null);
 
-            if (NeedsHook(s_Config, s_AbMode, s_WarpScene, s_DumpParticles || HasDrawDump))
+            if (NeedsHook(s_Config, s_Ab.Mode, s_Ab.WarpScene, s_DumpParticles || HasDrawDump))
                 EnsureHooked();
 
             Debug.Log(
@@ -1972,8 +1920,8 @@ namespace RubCompat
 
         static void ApplyAbState(bool on)
         {
-            bool doLow = (s_AbMode != "cosmetic");
-            bool doCos = (s_AbMode == "all" || s_AbMode == "cosmetic");
+            bool doLow = (s_Ab.Mode != "cosmetic");
+            bool doCos = (s_Ab.Mode == "all" || s_Ab.Mode == "cosmetic");
 
             if (doLow)
             {
@@ -2036,91 +1984,18 @@ namespace RubCompat
 
             if (!HasAbOrWarp()) return;
 
-            float now = Time.realtimeSinceStartup;
-            string active = SceneManager.GetActiveScene().name ?? "";
-            if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
-            {
-                s_TitleReached = true;
-                s_TitleFrame = frame;
-            }
-            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && frame >= s_TitleFrame + 90)
-            {
-                s_Warped = true;
-                if (!string.Equals(s_WarpScene, "TitleMenu", StringComparison.OrdinalIgnoreCase))
+            s_Ab.Tick(
+                frame,
+                delegate(bool isB, int seg) { ApplyAbState(isB); },
+                delegate(bool isB)
                 {
-                    Debug.Log("RUB_LOW_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + frame);
-                    try
-                    {
-                        PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(s_WarpScene);
-                    }
-                    catch (Exception e)
-                    {
-                        Debug.Log("RUB_LOW_WARP LoadLevel exception: " + e.Message + "; falling back to SceneManager.LoadScene");
-                        SceneManager.LoadScene(s_WarpScene);
-                    }
-                }
-                return;
-            }
-
-            if (s_AbScene == null && !string.IsNullOrEmpty(active) && !string.IsNullOrEmpty(s_AbMode))
-            {
-                bool matchTarget = !string.IsNullOrEmpty(s_WarpScene)
-                    ? string.Equals(active, s_WarpScene, StringComparison.OrdinalIgnoreCase)
-                    : (!string.Equals(active, "GameStartup", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "SceneTransition", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase));
-                if (matchTarget)
-                {
-                    s_AbScene = active;
-                    s_AbSettleFrame = frame + 30;
-                    s_AbStartTime = -1f;
-                    s_AbSegment = -1;
-                    s_AbSegFrames = 0;
-                    Debug.Log("RUB_LOW_AB armed on scene=" + active + " mode=" + s_AbMode +
-                        " seg=" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture) + "s settle_frame=" + s_AbSettleFrame);
-                }
-            }
-
-            if (string.IsNullOrEmpty(s_AbMode) || string.IsNullOrEmpty(s_AbScene)) return;
-            if (s_AbStartTime < 0f)
-            {
-                if (s_AbSettleFrame < 0 || frame < s_AbSettleFrame) return;
-                s_AbStartTime = now;
-            }
-
-            int seg = (int)((now - s_AbStartTime) / s_AbSegSeconds);
-            if (seg != s_AbSegment)
-            {
-                if (s_AbSegment >= 0 && s_AbSegFrames > 0)
-                {
-                    float dt = Mathf.Max(0.001f, now - s_AbSegStartReal);
-                    float avgMs = (dt * 1000f) / (float)s_AbSegFrames;
-                    Debug.Log("RUB_LOW_AB_END seg=" + s_AbSegment + " scene=" + s_AbScene +
-                        " end_frame=" + frame + " frames=" + s_AbSegFrames +
-                        " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
-                        " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " fps=" + (s_AbSegFrames / dt).ToString("0.0", CultureInfo.InvariantCulture));
-                }
-                if (seg >= 4)
-                {
-                    Debug.Log("RUB_LOW_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + frame);
-                    s_AbScene = null;
-                    Application.Quit();
-                    return;
-                }
-                s_AbSegment = seg;
-                s_AbSegFrames = 0;
-                s_AbSegStartReal = now;
-                int phase = seg % 4;
-                bool isB = (phase == 1 || phase == 2);
-                ApplyAbState(isB);
-                Debug.Log("RUB_LOW_AB_START seg=" + seg + " side=" + (isB ? "B(ON)" : "A(OFF)") +
-                    " scene=" + s_AbScene + " frame=" + frame +
-                    " offR=" + s_OffRenderers.Count + " offB=" + s_OffBehaviours.Count +
-                    " offC=" + (s_OffCameras.Count + s_UiFolds.Count) +
-                    " cutPs=" + s_CutPs.Count + " stopPs=" + s_StoppedPs.Count);
-            }
-            s_AbSegFrames++;
+                    return " offR=" + s_OffRenderers.Count + " offB=" + s_OffBehaviours.Count +
+                        " offC=" + (s_OffCameras.Count + s_UiFolds.Count) +
+                        " cutPs=" + s_CutPs.Count + " stopPs=" + s_StoppedPs.Count;
+                },
+                null,
+                null,
+                null);
         }
     }
 }

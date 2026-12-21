@@ -307,18 +307,18 @@ Before it: current as of radical `cab4f2a` + this repo `8faba7d` (2026-12-10), a
 | Route | Frames | Boss death frame | Exit / Ending Transition |
 |---|---:|---:|---|
 | `beast-win` | 16025 | 2766 | `ExecutionCutScene` (~2801) |
-| `witch-win` | 10000 | 6249 | `ExecutionCutScene_SecondRun` (~6662) → `EndingSeaCutscene` (~9938) |
-| `plague-root-win` | 8000 | 6375 | `IsPlagueRootDefeated` achievement unlock |
+| `witch-win` | 10000 | 6507 | `ExecutionCutScene_SecondRun` (~6662) → `EndingSeaCutscene` (~9938) |
+| `plague-root-win` | 8000 | 5610 | `IsPlagueRootDefeated` achievement unlock |
 | `queen-win` | 10200 | 6192 | `QueenDisapper` → `BloodSea` (~8569) |
 | `nestling-win` | 9200 | 6540 | `ExecutionCutScene` (~7439) |
-| `eyes-tree-win` | 5600 | 2970 | `exit=on` (~4406) → `BackFromEyesTreeLevel` (~4844) |
+| `eyes-tree-win` | 5600 | 3207 | `exit=on` (~4406) → `BackFromEyesTreeLevel` (~4844) |
 | `master-win` | 8600 | 6513 | `ExecutionCutScene_First` (~6719) → `MasterMemoryAndExecution` (~7895) |
-| `ghost-win` | 13100 | 9339 | `ExecutionCutScene` (~9002) → `Corridor3` (~11365) |
-| `guardian-win` | 13100 | 7643 | `ExecutionCutScene1` (~7718) |
-| `plague-win` | 7000 | 5277 | `ExecutionCutScene` (~5219) |
-| `cult-win` | 8000 | 5955 | `ExecutionCutScene` (~6149) |
-| `guardian2-win` | 8500 | 7146 | `ExecutionCutScene2` (~6518) |
-| `witch-first-run-win` | 10300 | 6816 | `ExecutionCutScene` (~7547) → `FirstRunEnding` (~9034) |
+| `ghost-win` | 13100 | 7527 | `ExecutionCutScene` (~9002) → `Corridor3` (~11365) |
+| `guardian-win` | 13100 | 7569 | `ExecutionCutScene1` (~7718) |
+| `plague-win` | 7000 | 5061 | `ExecutionCutScene` (~5219) |
+| `cult-win` | 8000 | 6204 | `ExecutionCutScene` (~6149) |
+| `guardian2-win` | 8500 | 6573 | `ExecutionCutScene2` (~6518) |
+| `witch-first-run-win` | 10300 | 6819 | `ExecutionCutScene` (~7547) → `FirstRunEnding` (~9034) |
 | `dark-ruby-win` | 7600 | 5253 | `DarkRubyFinishCutscene` → `MasterSceneCamp` |
 
 The last five (added 2026-12-10, radical `fbdbcf3` + this repo's routes) cover the fights the first nine didn't:

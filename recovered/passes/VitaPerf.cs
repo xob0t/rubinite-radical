@@ -855,36 +855,6 @@ static class VitaPerf
         return 1;
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
-    {
-        AssemblyNameReference compatRef = module.AssemblyReferences.FirstOrDefault(a =>
-            string.Equals(a.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        return new TypeReference("RubCompat", typeName, module, compatRef);
-    }
-
-    static void ExpandShortBranches(MethodBody body)
-    {
-        foreach (Instruction ins in body.Instructions)
-        {
-            if (ins.OpCode == OpCodes.Br_S) ins.OpCode = OpCodes.Br;
-            else if (ins.OpCode == OpCodes.Brfalse_S) ins.OpCode = OpCodes.Brfalse;
-            else if (ins.OpCode == OpCodes.Brtrue_S) ins.OpCode = OpCodes.Brtrue;
-            else if (ins.OpCode == OpCodes.Beq_S) ins.OpCode = OpCodes.Beq;
-            else if (ins.OpCode == OpCodes.Bge_S) ins.OpCode = OpCodes.Bge;
-            else if (ins.OpCode == OpCodes.Bgt_S) ins.OpCode = OpCodes.Bgt;
-            else if (ins.OpCode == OpCodes.Ble_S) ins.OpCode = OpCodes.Ble;
-            else if (ins.OpCode == OpCodes.Blt_S) ins.OpCode = OpCodes.Blt;
-            else if (ins.OpCode == OpCodes.Bne_Un_S) ins.OpCode = OpCodes.Bne_Un;
-            else if (ins.OpCode == OpCodes.Bge_Un_S) ins.OpCode = OpCodes.Bge_Un;
-            else if (ins.OpCode == OpCodes.Bgt_Un_S) ins.OpCode = OpCodes.Bgt_Un;
-            else if (ins.OpCode == OpCodes.Ble_Un_S) ins.OpCode = OpCodes.Ble_Un;
-            else if (ins.OpCode == OpCodes.Blt_Un_S) ins.OpCode = OpCodes.Blt_Un;
-            else if (ins.OpCode == OpCodes.Leave_S) ins.OpCode = OpCodes.Leave;
-        }
-    }
+    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
+    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
 }

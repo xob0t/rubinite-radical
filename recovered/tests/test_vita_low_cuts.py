@@ -12,12 +12,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "recovered" / "tests"))
 import locate  # noqa: E402
-
-CSC_PATHS = [
-    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
-]
+from _helpers import find_csc  # noqa: E402
 
 TEST_DRIVER_CS = r"""
 using System;
@@ -640,14 +637,6 @@ static class VitaLowCutsUnitDriver
     }
 }
 """
-
-
-def find_csc():
-    for p in CSC_PATHS:
-        if p.is_file():
-            return p
-    found = shutil.which("csc")
-    return Path(found) if found else None
 
 
 class VitaLowCutsTest(unittest.TestCase):

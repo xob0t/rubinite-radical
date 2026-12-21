@@ -1,6 +1,7 @@
-// Hidden/X-PostProcessing/RapidVignetteV2 pass 0 & 1 vertex program (exact translation of DXBC).
+// Shared fullscreen-triangle vertex program for PostFX passes (EdgeDetectionRoberts, RapidVignetteV2,
+// and Hidden/X-PostProcessing/Glitch/*; exact translation of DXBC).
 // Negative _RenderViewportScaleFactor signals a direct-to-backbuffer draw on Vita (dst == null), flipping the
-// sampled texture V coordinate (+0.5*y + 0.5) while keeping vignette screen UV (-0.5*y + 0.5) invariant so no
+// sampled texture V coordinate (+0.5*y + 0.5) while keeping screen UV (-0.5*y + 0.5) invariant so no
 // intermediate RT or trailing Graphics.Blit is needed.
 #ifdef HAS__RenderViewportScaleFactor
 uniform float _RenderViewportScaleFactor;

@@ -13,6 +13,7 @@ finds Radical's checkout, loads that module from it by path and describes this r
 Before a tool uses Radical, Locator checks Radical's tools/api.json against API below.
 """
 
+import hashlib
 import importlib.util
 import os
 import sys
@@ -68,3 +69,26 @@ def default_game():
 def sources():
     """Git revisions and Radical API versions used by a build or run."""
     return LOCATOR.sources("rubinite-radical")
+
+
+def sha256_file(path, chunk=1 << 20):
+    """Streaming SHA-256 hex digest of a file."""
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for data in iter(lambda: f.read(chunk), b""):
+            h.update(data)
+    return h.hexdigest()
+
+
+_port_build = None
+
+
+def load_port_build():
+    """Load recovered/build.py under a unique module name (Radical's build.py is 'build')."""
+    global _port_build
+    if _port_build is None:
+        spec = importlib.util.spec_from_file_location("rubinite_port_build", REPO / "recovered" / "build.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _port_build = mod
+    return _port_build

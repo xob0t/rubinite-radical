@@ -2,15 +2,14 @@
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/rewriter/Perf.cs  (RouteSpriteCulling)
 //   - tools/downgrade/rewriter/Perf3.cs (ThrottleBlendChecks)
-//   - tools/downgrade/rewriter/Perf4.cs (NoKeyboardReads, LighterFocusItems,
-//                                        CachedCanvasGraphic, RouteBurnParticles)
+//   - tools/downgrade/rewriter/Perf4.cs (NoKeyboardReads, LighterFocusItems, RouteBurnParticles)
 //   - tools/downgrade/rewriter/Perf8.cs (CacheMaskees, SleepIdleLavas, SleepIdleEyes, SleepScrubbedHud, QuietHiddenIcons)
 //
 // Dispatches by types present in `module`:
 //   - InControl.dll:                 NoKeyboardReads
 //   - Assembly-CSharp-firstpass.dll: ThrottleBlendChecks, CacheMaskees
 //   - Assembly-CSharp.dll:           Install, RouteSpriteCulling, LighterFocusItems,
-//                                    CachedCanvasGraphic, RouteBurnParticles,
+//                                    RouteBurnParticles,
 //                                    SleepIdleLavas, SleepIdleEyes, SleepScrubbedHud, QuietHiddenIcons
 
 using System;
@@ -35,14 +34,7 @@ static class VitaScriptCuts
             return 0;
         }
 
-        AssemblyNameReference compatRef = module.AssemblyReferences
-            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        var compatTypeRef = new TypeReference("RubCompat", "VitaScriptCuts", module, compatRef);
+        TypeReference compatTypeRef = PassHelpers.FindOrMakeCompatType(module, "VitaScriptCuts");
 
         int sites = 0;
         if (isInControl)
@@ -54,10 +46,9 @@ static class VitaScriptCuts
         }
         if (isMain)
         {
-            sites += PatchInstall(module, compatTypeRef, log, errors);
+            sites += PassHelpers.PatchApplicationCoreInstall(module, compatTypeRef, "VitaScriptCuts", "VITASCRIPT: ApplicationCore.Awake -> Install()", log, errors);
             sites += PatchSpriteCulling(module, compatTypeRef, log, errors);
             sites += PatchLighterFocusItems(module, compatTypeRef, log, errors);
-            sites += PatchCachedCanvasGraphic(module, compatTypeRef, log, errors);
             sites += PatchBurnParticles(module, compatTypeRef, log, errors);
             sites += PatchSleepIdleLavas(module, compatTypeRef, log, errors);
             sites += PatchSleepIdleEyes(module, compatTypeRef, log, errors);
@@ -67,54 +58,11 @@ static class VitaScriptCuts
         return sites;
     }
 
-    static bool HasCallTo(MethodDefinition method, string methodName)
-    {
-        if (method == null || !method.HasBody) return false;
-        foreach (Instruction ins in method.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == methodName && mr.DeclaringType != null && mr.DeclaringType.FullName == CompatType)
-                return true;
-        }
-        return false;
-    }
-
-    static MethodReference MakeCompat(
-        TypeReference compatTypeRef,
-        string name,
-        TypeReference ret,
-        params TypeReference[] ptypes)
-    {
-        var mr = new MethodReference(name, ret, compatTypeRef) { HasThis = false };
-        for (int i = 0; i < ptypes.Length; i++)
-            mr.Parameters.Add(new ParameterDefinition(ptypes[i]));
-        return mr;
-    }
-
-    static void Prepend(MethodDefinition method, params Instruction[] ins)
-    {
-        ILProcessor il = method.Body.GetILProcessor();
-        Instruction first = method.Body.Instructions[0];
-        for (int i = 0; i < ins.Length; i++)
-            il.InsertBefore(first, ins[i]);
-    }
-
-    static TypeReference FindCoreType(ModuleDefinition module, string ns, string name)
-    {
-        foreach (TypeReference tr in module.GetTypeReferences())
-            if (tr.Namespace == ns && tr.Name == name) return tr;
-        return null;
-    }
-
-    static MethodDefinition EnsureEnableMethod(ModuleDefinition module, TypeDefinition type, string name)
-    {
-        MethodDefinition m = type.Methods.FirstOrDefault(x => x.Name == name && !x.HasParameters && !x.IsStatic);
-        if (m != null) return m;
-        m = new MethodDefinition(name, MethodAttributes.Private | MethodAttributes.HideBySig, module.TypeSystem.Void);
-        m.Body.GetILProcessor().Emit(OpCodes.Ret);
-        type.Methods.Add(m);
-        return m;
-    }
+    static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
+    static MethodReference MakeCompat(TypeReference compatTypeRef, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, ret, ptypes); }
+    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
+    static TypeReference FindCoreType(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
+    static MethodDefinition EnsureEnableMethod(ModuleDefinition module, TypeDefinition type, string name) { return PassHelpers.EnsureLifecycleMethod(module, type, name); }
 
     static int PatchNoKeyboard(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
@@ -175,17 +123,6 @@ static class VitaScriptCuts
         return n;
     }
 
-    static int PatchInstall(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition core = module.GetType("ApplicationCore");
-        MethodDefinition awake = core == null ? null : core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
-        if (awake == null) { errors.Add("VitaScriptCuts: ApplicationCore.Awake not found"); return 0; }
-        if (HasCallTo(awake, "Install")) return 0;
-        Prepend(awake, Instruction.Create(OpCodes.Call, MakeCompat(compat, "Install", module.TypeSystem.Void)));
-        log.Add("VITASCRIPT: ApplicationCore.Awake -> Install()");
-        return 1;
-    }
-
     static int PatchSpriteCulling(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("CullSpriteRenddereByCamera");
@@ -226,30 +163,6 @@ static class VitaScriptCuts
             }
         }
         if (n > 0) log.Add("VITASCRIPT: FocusItem.Update -> FocusWallEvery (" + n + ")");
-        return n;
-    }
-
-    static int PatchCachedCanvasGraphic(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition t = module.GetType("CanvasIdleDisabler");
-        MethodDefinition late = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
-        if (late == null) { errors.Add("VitaScriptCuts: CanvasIdleDisabler.LateUpdate not found"); return 0; }
-        if (HasCallTo(late, "CanvasGraphic")) return 0;
-        int n = 0;
-        foreach (Instruction ins in late.Body.Instructions)
-        {
-            var gm = ins.Operand as GenericInstanceMethod;
-            if (gm != null && (ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
-                gm.Name == "GetComponentInChildren" && gm.GenericArguments.Count == 1 &&
-                gm.GenericArguments[0].FullName == "UnityEngine.UI.Graphic" && gm.Parameters.Count == 1)
-            {
-                ins.OpCode = OpCodes.Call;
-                ins.Operand = MakeCompat(compat, "CanvasGraphic", gm.GenericArguments[0], gm.DeclaringType, module.TypeSystem.Boolean);
-                n++;
-            }
-        }
-        if (n == 0) errors.Add("VitaScriptCuts: CanvasIdleDisabler.LateUpdate had no GetComponentInChildren<Graphic>(bool)");
-        else log.Add("VITASCRIPT: CanvasIdleDisabler.LateUpdate -> CanvasGraphic");
         return n;
     }
 

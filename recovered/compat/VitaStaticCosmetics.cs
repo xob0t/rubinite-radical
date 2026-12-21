@@ -57,44 +57,15 @@ namespace RubCompat
             "phase",
         };
 
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v;
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v;
-        }
-
-        static bool ParseBool(string raw, bool def)
-        {
-            if (string.IsNullOrEmpty(raw)) return def;
-            raw = raw.Trim().ToLowerInvariant();
-            if (raw == "1" || raw == "true" || raw == "on" || raw == "yes") return true;
-            if (raw == "0" || raw == "false" || raw == "off" || raw == "no") return false;
-            return def;
-        }
-
-        static bool DetectVita()
-        {
-            try
-            {
-                return string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         public static void Install()
         {
             if (s_Installed) return;
             s_Installed = true;
-            s_IsVita = DetectVita();
+            s_IsVita = VitaEnv.IsVita();
 
-            bool master = ParseBool(GetEnv("RUBINITE_STATIC_COSMETICS", "RADICAL_GAME_STATIC_COSMETICS"), s_IsVita);
-            s_BrokenOn = ParseBool(GetEnv("RUBINITE_STATIC_BROKEN", "RADICAL_GAME_STATIC_BROKEN"), master);
-            s_BlendModeOn = ParseBool(GetEnv("RUBINITE_STATIC_BLENDMODE", "RADICAL_GAME_STATIC_BLENDMODE"), master);
+            bool master = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_STATIC_COSMETICS", "RADICAL_GAME_STATIC_COSMETICS"), s_IsVita);
+            s_BrokenOn = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_STATIC_BROKEN", "RADICAL_GAME_STATIC_BROKEN"), master);
+            s_BlendModeOn = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_STATIC_BLENDMODE", "RADICAL_GAME_STATIC_BLENDMODE"), master);
 
             if (!s_BrokenOn && !s_BlendModeOn)
                 return;

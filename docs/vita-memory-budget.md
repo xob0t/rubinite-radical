@@ -295,8 +295,7 @@ whole because the pack's assemblies are rooted whole (dn2cpp's default `rootAll`
   rooted assemblies (game, plugins, packages) are 13.8 MiB direct. If 30-40% of plugin and package code is
   unreachable and 10-20% of the game's, that is *est.* 3-5 MiB direct, 7-11 MiB with pools. Rubinite calls methods
   by name (UnityEvents, animation events, `Invoke`, `SendMessage`, the behaviour trees), so it needs a preserve list
-  built from the scenes and the game's string calls first. The bench VPK (`recovered/bench_vpk.py`) already builds
-  that way.
+  built from the scenes and the game's string calls first.
 - **Dropping assemblies or chains**: the UI Toolkit chain, *est.* 5-11 MiB. Sirenix's attributes, 0.2-0.5. InControl's
   device profiles beyond the Vita pad and the keyboard, *est.* 1-2.
 - **dn2cpp's ILDiet** (the build passes `--no-ildiet`): applies to the BCL's 7.2 MiB direct, *est.* 2-5 MiB if it

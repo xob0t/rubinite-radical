@@ -78,21 +78,8 @@ ATLAS_COMPACT_SAFE_SHADERS = (
 ATLAS_COMPACT_SCHEMA = "6000.3.23f1"
 
 
-def port_build_module():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("rubinite_port_build", REPO / "recovered" / "build.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def file_sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+port_build_module = locate.load_port_build
+file_sha256 = locate.sha256_file
 
 
 def _plain_name(name):

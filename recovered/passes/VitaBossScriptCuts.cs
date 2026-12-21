@@ -4,7 +4,7 @@
 //
 // Runs on Assembly-CSharp.dll:
 //   - Install: ApplicationCore.Awake
-//   - LightFlash: FrameCallbackHub/Runner.Update + LightFlash.HubUpdate (runs before VitaHotScriptCuts fallback)
+//   - LightFlash: FrameCallbackHub/Runner.Update + LightFlash.HubUpdate
 //   - FocusItem: SetAlpha, SetDistanceWarningArrowAngle, HandleDistanceWarningInput
 //   - TreeRootLine: LateUpdate, OnEnable
 //   - EyeMoveController: Update (inserted after VitaLowCuts.ParkCosmetic)
@@ -33,17 +33,10 @@ static class VitaBossScriptCuts
             return 0;
         }
 
-        AssemblyNameReference compatRef = module.AssemblyReferences
-            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        var compat = new TypeReference("RubCompat", "VitaBossScriptCuts", module, compatRef);
+        TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaBossScriptCuts");
 
         int sites = 0;
-        sites += PatchInstall(module, compat, log, errors);
+        sites += PassHelpers.PatchApplicationCoreInstall(module, compat, "VitaBossScriptCuts", "VITABOSSSCRIPT: ApplicationCore.Awake -> Install()", log, errors);
         sites += PatchLightFlash(module, compat, log, errors);
         sites += PatchFocusItem(module, compat, log, errors);
         sites += PatchTreeRootLine(module, compat, log, errors);
@@ -58,112 +51,15 @@ static class VitaBossScriptCuts
 
     // ------------------------------------------------------------ helpers
 
-    static bool HasCallTo(MethodDefinition method, string methodName)
-    {
-        if (method == null || !method.HasBody) return false;
-        foreach (Instruction ins in method.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == methodName && mr.DeclaringType != null && mr.DeclaringType.FullName == CompatType)
-                return true;
-        }
-        return false;
-    }
-
-    static MethodReference MakeCompat(TypeReference compat, string name, TypeReference ret, params TypeReference[] ptypes)
-    {
-        var mr = new MethodReference(name, ret, compat) { HasThis = false };
-        for (int i = 0; i < ptypes.Length; i++)
-            mr.Parameters.Add(new ParameterDefinition(ptypes[i]));
-        return mr;
-    }
-
-    static FieldReference MakeCompatBool(ModuleDefinition module, TypeReference compat, string name)
-    {
-        return new FieldReference(name, module.TypeSystem.Boolean, compat);
-    }
-
-    static FieldDefinition EnsureNonSerializedField(TypeDefinition type, string name, TypeReference fieldType)
-    {
-        FieldDefinition existing = type.Fields.FirstOrDefault(x => x.Name == name);
-        if (existing != null) return existing;
-        var field = new FieldDefinition(name, FieldAttributes.Private | FieldAttributes.NotSerialized, fieldType);
-        type.Fields.Add(field);
-        return field;
-    }
-
-    static MethodDefinition EnsureEnableMethod(ModuleDefinition module, TypeDefinition type, string name)
-    {
-        MethodDefinition m = type.Methods.FirstOrDefault(x => x.Name == name && !x.HasParameters && !x.IsStatic);
-        if (m != null) return m;
-        m = new MethodDefinition(name, MethodAttributes.Private | MethodAttributes.HideBySig, module.TypeSystem.Void);
-        m.Body.GetILProcessor().Emit(OpCodes.Ret);
-        type.Methods.Add(m);
-        return m;
-    }
-
-    static void ExpandShortBranches(MethodBody body)
-    {
-        foreach (Instruction i in body.Instructions)
-        {
-            if (i.OpCode == OpCodes.Br_S) i.OpCode = OpCodes.Br;
-            else if (i.OpCode == OpCodes.Brfalse_S) i.OpCode = OpCodes.Brfalse;
-            else if (i.OpCode == OpCodes.Brtrue_S) i.OpCode = OpCodes.Brtrue;
-            else if (i.OpCode == OpCodes.Beq_S) i.OpCode = OpCodes.Beq;
-            else if (i.OpCode == OpCodes.Bge_S) i.OpCode = OpCodes.Bge;
-            else if (i.OpCode == OpCodes.Bgt_S) i.OpCode = OpCodes.Bgt;
-            else if (i.OpCode == OpCodes.Ble_S) i.OpCode = OpCodes.Ble;
-            else if (i.OpCode == OpCodes.Blt_S) i.OpCode = OpCodes.Blt;
-            else if (i.OpCode == OpCodes.Bne_Un_S) i.OpCode = OpCodes.Bne_Un;
-            else if (i.OpCode == OpCodes.Bge_Un_S) i.OpCode = OpCodes.Bge_Un;
-            else if (i.OpCode == OpCodes.Bgt_Un_S) i.OpCode = OpCodes.Bgt_Un;
-            else if (i.OpCode == OpCodes.Ble_Un_S) i.OpCode = OpCodes.Ble_Un;
-            else if (i.OpCode == OpCodes.Blt_Un_S) i.OpCode = OpCodes.Blt_Un;
-            else if (i.OpCode == OpCodes.Leave_S) i.OpCode = OpCodes.Leave;
-        }
-    }
-
-    static void RedirectBranches(MethodBody body, Instruction oldTarget, Instruction newTarget, Instruction skipInstruction)
-    {
-        foreach (Instruction ins in body.Instructions)
-        {
-            if (ins == skipInstruction) continue;
-            if (ins.Operand == oldTarget)
-            {
-                ins.Operand = newTarget;
-            }
-            else if (ins.Operand is Instruction[])
-            {
-                var targets = (Instruction[])ins.Operand;
-                for (int i = 0; i < targets.Length; i++)
-                    if (targets[i] == oldTarget) targets[i] = newTarget;
-            }
-        }
-        foreach (ExceptionHandler eh in body.ExceptionHandlers)
-        {
-            if (eh.TryStart == oldTarget) eh.TryStart = newTarget;
-            if (eh.TryEnd == oldTarget) eh.TryEnd = newTarget;
-            if (eh.HandlerStart == oldTarget) eh.HandlerStart = newTarget;
-            if (eh.HandlerEnd == oldTarget) eh.HandlerEnd = newTarget;
-            if (eh.FilterStart == oldTarget) eh.FilterStart = newTarget;
-        }
-    }
-
-    static void Prepend(MethodDefinition method, params Instruction[] ins)
-    {
-        ExpandShortBranches(method.Body);
-        ILProcessor il = method.Body.GetILProcessor();
-        Instruction first = method.Body.Instructions[0];
-        for (int i = 0; i < ins.Length; i++)
-            il.InsertBefore(first, ins[i]);
-    }
-
-    static TypeReference FindTypeRef(ModuleDefinition module, string ns, string name)
-    {
-        foreach (TypeReference tr in module.GetTypeReferences())
-            if (tr.Namespace == ns && tr.Name == name) return tr;
-        return null;
-    }
+    static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
+    static MethodReference MakeCompat(TypeReference compat, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compat, name, ret, ptypes); }
+    static FieldReference MakeCompatBool(ModuleDefinition module, TypeReference compat, string name) { return PassHelpers.MakeCompatBool(module, compat, name); }
+    static FieldDefinition EnsureNonSerializedField(TypeDefinition type, string name, TypeReference fieldType) { return PassHelpers.EnsureNonSerializedField(type, name, fieldType, false); }
+    static MethodDefinition EnsureEnableMethod(ModuleDefinition module, TypeDefinition type, string name) { return PassHelpers.EnsureLifecycleMethod(module, type, name); }
+    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
+    static void RedirectBranches(MethodBody body, Instruction oldTarget, Instruction newTarget, Instruction skipInstruction) { PassHelpers.RedirectBranches(body, oldTarget, newTarget, skipInstruction); }
+    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
+    static TypeReference FindTypeRef(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
 
     static int ReplaceGameObjectSetActive(MethodDefinition method, MethodReference helper)
     {
@@ -180,19 +76,6 @@ static class VitaBossScriptCuts
             }
         }
         return count;
-    }
-
-    // ------------------------------------------------------------ Install
-
-    static int PatchInstall(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition core = module.GetType("ApplicationCore");
-        MethodDefinition awake = core == null ? null : core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
-        if (awake == null) { errors.Add("VitaBossScriptCuts: ApplicationCore.Awake not found"); return 0; }
-        if (HasCallTo(awake, "Install")) return 0;
-        Prepend(awake, Instruction.Create(OpCodes.Call, MakeCompat(compat, "Install", module.TypeSystem.Void)));
-        log.Add("VITABOSSSCRIPT: ApplicationCore.Awake -> Install()");
-        return 1;
     }
 
     // ------------------------------------------------------------ 1. LightFlash + FrameCallbackHub

@@ -2,14 +2,13 @@
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/compat/FrameCosts.cs (UnityCulls)
 //   - tools/downgrade/compat/Perf3.cs      (SkipBlendCheck)
-//   - tools/downgrade/compat/Perf4.cs      (NoKeyboard, FocusWallEvery, CanvasGraphic, BurnPlaying/BurnCount)
+//   - tools/downgrade/compat/Perf4.cs      (NoKeyboard, FocusWallEvery, BurnPlaying/BurnCount)
 //   - tools/downgrade/compat/Perf8.cs      (MaskCached, ScalerFreeze, LavaSleep, EyeSleep, HudSleep, IconQuiet)
 //
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_NO_KEYBOARD       = 1|0      Unconditionally skip InControl keyboard GetKey scans (Vita default 1, PC default 0)
 //   RUBINITE_CULL_SPRITES      = unity|game  Disable CullSpriteRenddereByCamera & use native culling (Vita unity, PC game)
 //   RUBINITE_FOCUS_LITE        = 1|0      FocusItem wall-check every 4 frames (Vita 1, PC 0)
-//   RUBINITE_CANVAS_CACHE      = 1|0      Cache active Graphic in CanvasIdleDisabler.LateUpdate (Vita 1, PC 0)
 //   RUBINITE_BLEND_CHECK_EVERY = 1..8     Stagger BlendModeEffect.LateUpdate transparency checks (Vita 4, PC 1)
 //   RUBINITE_MASK_CACHE        = 1|0      ToJ.Mask re-collects maskees every 30th frame while moving (Vita 1, PC 0)
 //   RUBINITE_SCALER_FREEZE     = 1|0      Freeze CanvasScaler after layout at fixed Vita resolution (Vita 1, PC 0)
@@ -38,7 +37,6 @@ namespace RubCompat
         static bool s_NoKeyboard;
         static bool s_UnityCulls;
         static bool s_FocusLite;
-        static bool s_CanvasCache;
         static int s_BlendEvery = 1;
         static bool s_MaskCache;
         static bool s_ScalerFreeze;
@@ -50,9 +48,6 @@ namespace RubCompat
 
         // CullSpriteRenddereByCamera tracking (so A/B can re-enable).
         static readonly List<Behaviour> s_DisabledCullers = new List<Behaviour>();
-
-        // CanvasIdleDisabler active Graphic cache.
-        static readonly Dictionary<int, Graphic> s_CanvasGraphic = new Dictionary<int, Graphic>();
 
         // CanvasScaler freeze state.
         sealed class FrozenScaler
@@ -108,91 +103,37 @@ namespace RubCompat
 
         // Periodic tick & optional A-B-B-A harness.
         static bool s_RunnerSpawned;
-        static string s_AbMode;
-        static float s_AbSegSeconds = 10f;
-        static int s_AbSegment = -1;
-        static float s_AbStartTime = -1f;
-        static string s_AbScene;
-        static int s_AbSegFrames;
-        static float s_AbSegStartReal;
-        static int s_AbSettleFrame = -1;
-        static string s_WarpScene;
-        static bool s_Warped;
-        static bool s_TitleReached;
-        static int s_TitleFrame = -1;
-
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
-
-        static bool ParseBool(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            return fallback;
-        }
-
-        static int ParseInt(string raw, int fallback, int minVal, int maxVal)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            int n;
-            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out n))
-                return Mathf.Clamp(n, minVal, maxVal);
-            return fallback;
-        }
+        static readonly VitaAbHarness s_Ab = new VitaAbHarness("RUB_SCRIPT");
 
         static void EnsureInit()
         {
             if (s_Installed) return;
             s_Installed = true;
 
-            string target = "pc";
-            try { target = Radical.Runtime.Target() ?? "pc"; }
-            catch { target = "pc"; }
-            s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
+            string target = VitaEnv.Target();
+            if (target.Length == 0) target = "pc";
+            s_IsVita = VitaEnv.IsVita();
 
-            s_NoKeyboard = ParseBool(GetEnv("RUBINITE_NO_KEYBOARD", "RADICAL_GAME_NO_KEYBOARD"), s_IsVita);
-            string cullRaw = GetEnv("RUBINITE_CULL_SPRITES", "RADICAL_GAME_CULL_SPRITES");
+            s_NoKeyboard = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_NO_KEYBOARD", "RADICAL_GAME_NO_KEYBOARD"), s_IsVita);
+            string cullRaw = VitaEnv.Get("RUBINITE_CULL_SPRITES", "RADICAL_GAME_CULL_SPRITES");
             s_UnityCulls = string.IsNullOrEmpty(cullRaw)
                 ? s_IsVita
-                : string.Equals(cullRaw, "unity", StringComparison.OrdinalIgnoreCase) || ParseBool(cullRaw, s_IsVita);
-            s_FocusLite = ParseBool(GetEnv("RUBINITE_FOCUS_LITE", "RADICAL_GAME_FOCUS_LITE"), s_IsVita);
-            s_CanvasCache = ParseBool(GetEnv("RUBINITE_CANVAS_CACHE", "RADICAL_GAME_CANVAS_CACHE"), s_IsVita);
-            s_BlendEvery = ParseInt(GetEnv("RUBINITE_BLEND_CHECK_EVERY", "RADICAL_GAME_BLEND_CHECK_EVERY"), s_IsVita ? 4 : 1, 1, 8);
-            s_MaskCache = ParseBool(GetEnv("RUBINITE_MASK_CACHE", "RADICAL_GAME_MASK_CACHE"), s_IsVita);
-            s_ScalerFreeze = ParseBool(GetEnv("RUBINITE_SCALER_FREEZE", "RADICAL_GAME_SCALER_FREEZE"), s_IsVita);
-            s_BurnIdle = ParseBool(GetEnv("RUBINITE_BURN_IDLE", "RADICAL_GAME_BURN_IDLE"), s_IsVita);
-            s_LavaSleep = ParseBool(GetEnv("RUBINITE_LAVA_SLEEP", "RADICAL_GAME_LAVA_SLEEP"), s_IsVita);
-            s_EyeSleep = ParseBool(GetEnv("RUBINITE_EYE_SLEEP", "RADICAL_GAME_EYE_SLEEP"), s_IsVita);
-            s_HudSleep = ParseBool(GetEnv("RUBINITE_HUD_SLEEP", "RADICAL_GAME_HUD_SLEEP"), s_IsVita);
-            s_IconQuiet = ParseBool(GetEnv("RUBINITE_ICON_QUIET", "RADICAL_GAME_ICON_QUIET"), s_IsVita);
+                : string.Equals(cullRaw, "unity", StringComparison.OrdinalIgnoreCase) || VitaEnv.ParseBool(cullRaw, s_IsVita);
+            s_FocusLite = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FOCUS_LITE", "RADICAL_GAME_FOCUS_LITE"), s_IsVita);
+            s_BlendEvery = VitaEnv.ParseInt(VitaEnv.Get("RUBINITE_BLEND_CHECK_EVERY", "RADICAL_GAME_BLEND_CHECK_EVERY"), s_IsVita ? 4 : 1, 1, 8);
+            s_MaskCache = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_MASK_CACHE", "RADICAL_GAME_MASK_CACHE"), s_IsVita);
+            s_ScalerFreeze = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_SCALER_FREEZE", "RADICAL_GAME_SCALER_FREEZE"), s_IsVita);
+            s_BurnIdle = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BURN_IDLE", "RADICAL_GAME_BURN_IDLE"), s_IsVita);
+            s_LavaSleep = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_LAVA_SLEEP", "RADICAL_GAME_LAVA_SLEEP"), s_IsVita);
+            s_EyeSleep = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_EYE_SLEEP", "RADICAL_GAME_EYE_SLEEP"), s_IsVita);
+            s_HudSleep = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_HUD_SLEEP", "RADICAL_GAME_HUD_SLEEP"), s_IsVita);
+            s_IconQuiet = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ICON_QUIET", "RADICAL_GAME_ICON_QUIET"), s_IsVita);
 
-            string ab = GetEnv("RUBINITE_SCRIPT_AB", "RADICAL_GAME_SCRIPT_AB");
-            if (!string.IsNullOrEmpty(ab))
-            {
-                string[] parts = ab.Split(':');
-                s_AbMode = parts[0].Trim().ToLowerInvariant();
-                float secs = 10f;
-                if (parts.Length >= 2)
-                {
-                    float parsed;
-                    if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= 3f)
-                        secs = parsed;
-                }
-                s_AbSegSeconds = secs;
-            }
-            s_WarpScene = GetEnv("RUBINITE_SCRIPT_WARP", "RADICAL_GAME_SCRIPT_WARP");
+            s_Ab.Configure(VitaEnv.Get("RUBINITE_SCRIPT_AB", "RADICAL_GAME_SCRIPT_AB"), VitaEnv.Get("RUBINITE_SCRIPT_WARP", "RADICAL_GAME_SCRIPT_WARP"));
 
             SceneManager.sceneLoaded += OnSceneLoaded;
 
-            bool needRunner = s_ScalerFreeze || s_LavaSleep || s_EyeSleep || s_HudSleep ||
-                              !string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene);
+            bool needRunner = s_ScalerFreeze || s_LavaSleep || s_EyeSleep || s_HudSleep || s_Ab.HasWork;
             if (needRunner && !s_RunnerSpawned)
             {
                 s_RunnerSpawned = true;
@@ -206,7 +147,6 @@ namespace RubCompat
                 " nokb=" + (s_NoKeyboard ? "1" : "0") +
                 " cull=" + (s_UnityCulls ? "unity" : "game") +
                 " focus=" + (s_FocusLite ? "1" : "0") +
-                " canvas=" + (s_CanvasCache ? "1" : "0") +
                 " blend=" + s_BlendEvery +
                 " mask=" + (s_MaskCache ? "1" : "0") +
                 " scaler=" + (s_ScalerFreeze ? "1" : "0") +
@@ -223,12 +163,11 @@ namespace RubCompat
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             s_DisabledCullers.Clear();
-            s_CanvasGraphic.Clear();
             s_IconPending.Clear();
             PruneSleepAnims();
 
             float now = Time.realtimeSinceStartup;
-            if (s_ScalerFreeze || !string.IsNullOrEmpty(s_AbMode))
+            if (s_ScalerFreeze || !string.IsNullOrEmpty(s_Ab.Mode))
             {
                 s_ScalerScans.Clear();
                 s_ScalerScans.Add(now + 1f);
@@ -251,7 +190,7 @@ namespace RubCompat
             SpriteRenderer sr = culler.GetComponent<SpriteRenderer>();
             if (sr != null) sr.enabled = true;
             culler.enabled = false;
-            if (!string.IsNullOrEmpty(s_AbMode)) s_DisabledCullers.Add(culler);
+            if (!string.IsNullOrEmpty(s_Ab.Mode)) s_DisabledCullers.Add(culler);
             return true;
         }
 
@@ -262,22 +201,7 @@ namespace RubCompat
             return s_FocusLite ? 4 : 1;
         }
 
-        // 4. CanvasIdleDisabler.LateUpdate GetComponentInChildren<Graphic>(false) cache
-        public static Graphic CanvasGraphic(Component self, bool includeInactive)
-        {
-            if (!s_Installed) EnsureInit();
-            if (!s_CanvasCache || includeInactive || self == null)
-                return self.GetComponentInChildren<Graphic>(includeInactive);
-            int id = self.GetInstanceID();
-            Graphic g;
-            if (s_CanvasGraphic.TryGetValue(id, out g) && g != null && g.gameObject.activeInHierarchy && g.transform.IsChildOf(self.transform))
-                return g;
-            g = self.GetComponentInChildren<Graphic>(false);
-            s_CanvasGraphic[id] = g;
-            return g;
-        }
-
-        // 6. BlendModes.BlendModeEffect.LateUpdate staggered transparency check
+        // 4. BlendModes.BlendModeEffect.LateUpdate staggered transparency check
         public static bool SkipBlendCheck(MonoBehaviour effect)
         {
             if (!s_Installed) EnsureInit();
@@ -356,7 +280,7 @@ namespace RubCompat
         public static void LavaRegister(MonoBehaviour owner, Animator anim)
         {
             if (!s_Installed) EnsureInit();
-            if (owner == null || (!s_LavaSleep && string.IsNullOrEmpty(s_AbMode))) return;
+            if (owner == null || (!s_LavaSleep && string.IsNullOrEmpty(s_Ab.Mode))) return;
             SleepOf(owner, anim, false);
         }
 
@@ -364,7 +288,7 @@ namespace RubCompat
         {
             if (!s_Installed) EnsureInit();
             if (owner == null) return;
-            if (!s_LavaSleep && string.IsNullOrEmpty(s_AbMode))
+            if (!s_LavaSleep && string.IsNullOrEmpty(s_Ab.Mode))
             {
                 if (s_SleepById.Count == 0) return;
                 SleepAnim existing;
@@ -377,7 +301,7 @@ namespace RubCompat
         public static void EyeRegister(MonoBehaviour owner, Animator anim)
         {
             if (!s_Installed) EnsureInit();
-            if (owner == null || (!s_EyeSleep && string.IsNullOrEmpty(s_AbMode))) return;
+            if (owner == null || (!s_EyeSleep && string.IsNullOrEmpty(s_Ab.Mode))) return;
             SleepOf(owner, anim, true);
         }
 
@@ -385,7 +309,7 @@ namespace RubCompat
         {
             if (!s_Installed) EnsureInit();
             if (owner == null) return;
-            if (!s_EyeSleep && string.IsNullOrEmpty(s_AbMode))
+            if (!s_EyeSleep && string.IsNullOrEmpty(s_Ab.Mode))
             {
                 if (s_SleepById.Count == 0) return;
                 SleepAnim existing;
@@ -664,9 +588,9 @@ namespace RubCompat
 
         static void ApplyAbState(bool on)
         {
-            bool doKb = (s_AbMode == "all" || s_AbMode == "keyboard");
-            bool doScripts = (s_AbMode == "all" || s_AbMode == "scripts");
-            bool doAnims = (s_AbMode == "all" || s_AbMode == "anims");
+            bool doKb = (s_Ab.Mode == "all" || s_Ab.Mode == "keyboard");
+            bool doScripts = (s_Ab.Mode == "all" || s_Ab.Mode == "scripts");
+            bool doAnims = (s_Ab.Mode == "all" || s_Ab.Mode == "anims");
 
             if (doKb) s_NoKeyboard = on;
             if (doScripts)
@@ -679,7 +603,6 @@ namespace RubCompat
                     s_DisabledCullers.Clear();
                 }
                 s_FocusLite = on;
-                s_CanvasCache = on;
                 s_BlendEvery = on ? 4 : 1;
                 s_MaskCache = on;
                 s_BurnIdle = on;
@@ -729,87 +652,10 @@ namespace RubCompat
             TickSleepAnims();
             TickHudAnims();
 
-            if (VitaArenaScriptCuts.s_SleepTick && s_TitleReached && string.IsNullOrEmpty(s_AbMode) && string.IsNullOrEmpty(s_WarpScene))
+            if (VitaArenaScriptCuts.s_SleepTick && s_Ab.TitleReached && !s_Ab.HasWork)
                 return;
 
-            string active = SceneManager.GetActiveScene().name ?? "";
-            if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
-            {
-                s_TitleReached = true;
-                s_TitleFrame = FrameClock.Count;
-            }
-
-            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && FrameClock.Count >= s_TitleFrame + 90)
-            {
-                s_Warped = true;
-                if (!string.Equals(s_WarpScene, "TitleMenu", StringComparison.OrdinalIgnoreCase))
-                {
-                    Debug.Log("RUB_SCRIPT_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + FrameClock.Count);
-                    try
-                    {
-                        PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(s_WarpScene);
-                    }
-                    catch (Exception e)
-                    {
-                        Debug.Log("RUB_SCRIPT_WARP LoadLevel exception: " + e.Message + "; falling back to SceneManager.LoadScene");
-                        SceneManager.LoadScene(s_WarpScene);
-                    }
-                }
-                return;
-            }
-            if (s_AbScene == null && !string.IsNullOrEmpty(active) && !string.IsNullOrEmpty(s_AbMode))
-            {
-                bool matchTarget = !string.IsNullOrEmpty(s_WarpScene)
-                    ? string.Equals(active, s_WarpScene, StringComparison.OrdinalIgnoreCase)
-                    : (!string.Equals(active, "GameStartup", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "SceneTransition", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase));
-                if (matchTarget)
-                {
-                    s_AbScene = active;
-                    s_AbSettleFrame = FrameClock.Count + 30;
-                    s_AbStartTime = -1f;
-                    s_AbSegment = -1;
-                    s_AbSegFrames = 0;
-                    Debug.Log("RUB_SCRIPT_AB armed on scene=" + active + " mode=" + s_AbMode + " seg=" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture) + "s settle_frame=" + s_AbSettleFrame);
-                }
-            }
-            if (string.IsNullOrEmpty(s_AbMode) || string.IsNullOrEmpty(s_AbScene)) return;
-            if (s_AbStartTime < 0f)
-            {
-                if (s_AbSettleFrame < 0 || FrameClock.Count < s_AbSettleFrame) return;
-                s_AbStartTime = now;
-            }
-            int seg = (int)((now - s_AbStartTime) / s_AbSegSeconds);
-            if (seg != s_AbSegment)
-            {
-                if (s_AbSegment >= 0 && s_AbSegFrames > 0)
-                {
-                    float dt = Mathf.Max(0.001f, now - s_AbSegStartReal);
-                    float avgMs = (dt * 1000f) / (float)s_AbSegFrames;
-                    Debug.Log("RUB_SCRIPT_AB_END seg=" + s_AbSegment + " scene=" + s_AbScene +
-                        " end_frame=" + FrameClock.Count + " frames=" + s_AbSegFrames +
-                        " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
-                        " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " fps=" + (s_AbSegFrames / dt).ToString("0.0", CultureInfo.InvariantCulture));
-                }
-                if (seg >= 4)
-                {
-                    Debug.Log("RUB_SCRIPT_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + FrameClock.Count);
-                    s_AbScene = null;
-                    Application.Quit();
-                    return;
-                }
-                s_AbSegment = seg;
-                s_AbSegFrames = 0;
-                s_AbSegStartReal = now;
-                int phase = seg % 4;
-                bool isB = (phase == 1 || phase == 2);
-                ApplyAbState(isB);
-                Debug.Log("RUB_SCRIPT_AB_START seg=" + seg + " side=" + (isB ? "B(ON)" : "A(OFF)") +
-                    " scene=" + s_AbScene + " frame=" + FrameClock.Count);
-            }
-            s_AbSegFrames++;
+            s_Ab.Tick(FrameClock.Count, delegate(bool isB, int seg) { ApplyAbState(isB); }, null, null, null, null);
         }
     }
 }

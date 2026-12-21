@@ -1,7 +1,7 @@
 // RubTrace: a read-only state trace for writing and checking input routes (scripts/input/*.txt).
 //
 // TEST-ONLY. Nothing calls it from the game: a run turns it on through Radical's RADICAL_TEST_CALLS harness
-// (docs/run-harness.md in Radical), e.g. with scripts/input/trace-calls.txt:
+// (docs/run-harness.md in Radical), e.g. with a calls file containing:
 //   frame 1 call RubCompat.RubTrace Install 30
 // and RADICAL_TEST_CALLS_ALLOW="RubCompat.RubTrace.Install(i)". Every `interval` frames it logs one line,
 //   RUB_TRACE f=<frame> t=<time> rt=<realtimeSinceStartup> scene=<active scene> app=<state> ctl=<controller>

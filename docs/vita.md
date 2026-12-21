@@ -220,11 +220,10 @@ it. Names compare without letter case, as Radical opens them.
 | the 4 readable TMP font atlases (a dynamic font asset writes its atlas on the CPU) | 9.0 | into the pack only if the audit learns to read the fonts' population mode and they turn out static | at most 9 |
 | FMOD banks (FSB5 Vorbis, 48 kHz, 125 kbit/s on average) | 208.9 | drop the subsounds no clip plays (WitchCore 19.7, Memory 14.5, Ghost 2.1, ...), rewriting the FSB5 and the events table's indices. First check that no programmer instrument or audio table plays them | about 51 |
 | | | re-encode as lower-rate Vorbis (about 64 kbit/s, 32 kHz for SFX). This needs Radical's FSB5 reader to take setup headers other than FMOD's four, plus listening checks | about 100 more |
-| scene objects (level23 16.6, level35 11.5, level45 10.4, ...) | 116.5 | prune inactive objects nothing enables, as rubinite-vita's `scene_rules.py` did (199k objects). That rewrites scenes, so every reference has to be checked | 30-60 (a guess) |
+| scene objects (level23 16.6, level35 11.5, level45 10.4, ...) | 116.5 | pruned by `tools/scene_cuts/cuts.py` (166,943 of 617,863 objects across 48 level files; see "Scene cuts" below) | done (`level23` 22.8 -> 9.5 MiB) |
 | the texture pack | 53.2 | lower caps for big backgrounds, or more DXT1A | 10-20 |
 | `sharedassets43.assets.resS`: two listed 9.5 MiB textures and a 0.5 MiB Cubemap after them | 24.7 | patch the Cubemap's stream offset in a copy of `sharedassets43.assets` and stage a 0.5 MiB stream file | 24.2 |
 | MonoBehaviours, other serialized data, sprites, animation | 80.7 | little to gain without rewriting scenes | small |
-| TMP atlases kept by the audit (SILVER x2, ARIAL) | 9.0 | parse `m_AtlasPopulationMode` and approve the static ones | up to 9 |
 | legacy Fonts (TTF data in `resources.assets`) | 7.0 | fonts by language, as rubinite-vita did | up to 7 |
 | `unity default resources`, shaders, materials and the rest | 13.5 | none worth it | 0 |
 
@@ -278,9 +277,10 @@ On the console (2026-12-12, one console, the VPK of docs/vs-unity.md, only the s
 | `BeastLevel` after | 9,920 | 11.11 / 10.97 | 59.7 / 59.8 | 20.8 / 20.6 | 62.6 / 66.9 |
 
 Unity 2018.2's own port loads `PlagueRootLevel` in 28.8 s (docs/vs-unity.md). Witch's fps and p99 move with how far
-each run gets into the fire phase (docs/vs-unity.md), not with the cuts. The kernel's free user memory is the same
-(the C heap is reserved up front). The first-use list (recovered/first-use.txt) was recorded on whole scenes, so it
-still reads ahead textures only cut objects used; a new list on the cut data is a follow-up.
+each run gets into the fire phase (docs/vs-unity.md), not with the cuts. (At the time of this December 2026
+measurement the fixed newlib C heap was reserved up front; current builds use Radical's dynamic TLSF heap.) The
+first-use list (recovered/first-use.txt) was recorded on whole scenes, so it still reads ahead textures only cut objects
+used; a new list on the cut data is a follow-up.
 
 ## Shaders
 
@@ -318,7 +318,7 @@ run lists them as `drawn with no Cg program` (Radical logs that on PC as on the 
 | `BlendModes/{SpriteDefault, UIDefault, ParticleDefault}/{Grab, GrabShared0..3, UnifiedGrab}` pass 1 | PC reads the real GrabPass (since radical#162); GXM has none, so each mode the blend unit can draw gets a program and the blend it draws with (`cg-programs.txt`'s seventh field, Radical's `docs/vita-shaders.md`, "Blend modes without GrabPass"; "BlendModes on the Vita" below): the light modes (Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix) as the Switch build's doubled multiply (`blendmodes-light2x`, `Blend DstColor SrcColor`), Multiply, ColorBurn, LinearBurn and DarkerColor as a multiply and Darken as a min (`blendmodes-to-white`), Screen, ColorDodge and LighterColor as a screen, LinearDodge as an add and Lighten as a max (`blendmodes-to-black`), the target's alpha kept; Difference, Exclusion, Subtract and Divide draw a normal straight-alpha blend. All discard `alpha < 0.01` as the DXBC does |
 | `Hidden/Amplify Color/Mask` passes 0, 2, 18, 20 | the 1024x32 LUT, blended by 1 - `_MaskTex` (LightingMap), single-tap Mobile LUT in half precision (passes 0/2 routed to Mobile, matching passes 18/20), with `_Exposure` on HDR passes 2/20 |
 | `Hidden/Amplify Color/Base`, `Blend`, `MaskBlend`, `BlendCache`, `ProcessOnly` passes 0, 2, 18, 20 | unmasked LUT (`Base`), LUT blend (`BlendCache` + `Blend` / `MaskBlend`, used by FocusAiming), and exposure/copy (`ProcessOnly`), single-tap Mobile LUT in half precision (passes 0/2 routed to Mobile, matching passes 18/20) |
-| `Hidden/X-PostProcessing/RapidVignetteV2` passes 0, 1 | exact translation of X-PostProcessing's ClassicMode and ColorMode vignette (`PlagueRootLevel` opening and corridor/memory scenes), with signed `_RenderViewportScaleFactor` Y-flip for zero-copy direct-to-backbuffer output; PPv2's `Hidden/PostProcessing/Uber` `VIGNETTE` subset comes generically from Radical's built-in Cg registry. On Vita, `RubCompat.PostFx` runs in lightweight vignette-only mode (`Vignette,RapidVignetteV2`, no dithering, `OnRenderImage` disabled on frames/cameras with no active vignette, final pass drawn directly into `dst` with zero temp RT and zero trailing blit), skipping expensive passes (`Bloom`, `ColorGrading`, `Grain`, `LensDistortion`, `EdgeDetectionRoberts`, `ColorReplace`, `Glitch*`); set `RUBINITE_POSTFX=0` to disable |
+| `Hidden/X-PostProcessing/RapidVignetteV2` passes 0, 1 | exact translation of X-PostProcessing's ClassicMode and ColorMode vignette (`PlagueRootLevel` opening and corridor/memory scenes), with signed `_RenderViewportScaleFactor` Y-flip for zero-copy direct-to-backbuffer output; PPv2's `Hidden/PostProcessing/Uber` `VIGNETTE` subset comes generically from Radical's built-in Cg registry. On Vita, `RubCompat.PostFx` runs in lightweight profile (`s_VitaWhitelist`: `Vignette`, `RapidVignetteV2`, `EdgeDetectionRoberts`, and all 6 `Glitch*` effects, with `quadVignette` enabled by default, no dithering, `OnRenderImage` disabled on frames/cameras with no active effect, and final pass drawn directly into `dst` with zero temp RT and zero trailing blit), skipping expensive passes (`Bloom`, `ColorGrading`, `Grain`, `LensDistortion`, `ColorReplace`); set `RUBINITE_POSTFX=0` to disable |
 
 Every fragment program that does colour arithmetic does it in `half`, by the rule in Radical's `docs/vita-shaders.md` ("Precision", radical#476): texture results as `(half4)tex2D(...)`, vertex colours as `half4 COLOR0`, and what is computed from them, while texture coordinates, pixel and world distances, `_Time`, procedural noise and the LUT coordinates stay `float` and uniforms are converted where used. The compiler's `fastprecision` option is not a substitute (it also lowers UV, time and world math), and casting a `float4` result through `half4` is dropped by the compiler, so the source itself computes in half. Only the procedural programs whose colour is a uniform times an ALU result (`water-caustic`, `ui-water-caustic`, `dotted-line`, `ui-fire`, `saveslot-fire`), the Amplify LUT blend cache (1024x32) and copy stay `float`. Earlier, thirteen of them (`water`, `fire`, `sprite-blur`, `second-mask-emission`, `sprite`, `color-only`, `particles-unlit`, `allin1-base`, `allin1-distort`, and the four `amplify-{base,blend,mask,maskblend}-lut` Mobile shaders, with passes 0/2 routed to the Mobile LUTs and the four redundant `amplify-*-lut-std` files removed) had gone half together with SGX543MP4+-friendly tap/ALU counts. On the console see "Half-precision colour" below.
 
@@ -394,14 +394,14 @@ The list in the repo is from Steam build `27284952`, recorded on Windows (D3D11,
 
 ## Memory
 
-*(Historical early Vita3K baseline before the memory cuts and texture substitution pack — see [vita-memory-budget.md](vita-memory-budget.md) for current budgets; `recovered/build.py` now defaults to a 128 MiB C heap.)* dn2cpp's metadata and the asset database (104 files, 728,172 objects) took 58 MiB of the C heap before the first
+*(Historical early Vita3K baseline before the memory cuts, texture substitution pack, and dynamic TLSF C heap — see [vita-memory-budget.md](vita-memory-budget.md) for current budgets; Radical now uses a dynamic TLSF C heap that reserves nothing up front, and `recovered/build.py` sets `VITA_HEAP_MB = 128` as a soft speculative cache budget.)* dn2cpp's metadata and the asset database (104 files, 728,172 objects) took 58 MiB of the C heap before the first
 scene. In TitleMenu, at frame 999: C heap 180 MiB in use (245.7 MiB taken), GC heap 36.3 MiB, GXM CDRAM 65.6 MiB,
 LPDDR 16 MiB, kernel user memory free 42.4 MiB, CDRAM free 36.5 MiB. With Radical's default 192 MiB heap the first
 TitleMenu frame ran out of C heap (Radical's host now logs the failing `operator new` with a backtrace), so the
 wrapper originally built with 256 MiB. Eight BC7 textures and two DXT5 ones whose sides aren't powers of two were decoded to
 RGBA8 at upload (GXM has no BC7, and its block formats need power-of-two sides), about 20 MiB of device memory.
 
-`recovered/game-pack.json` opts into `vita.env.RADICAL_VITA_GXM_PREWARM_LPDDR_MIB = "16"` (emitted to `app0:radical-game.txt`; overridable via `run.txt`). Radical defaults LPDDR prewarm to `0` (`radical#349`) because GXM LPDDR shares the kernel user partition with Boehm GC, whereas at the wrapper's default 128 MiB C heap (`recovered/build.py`) Rubinite peaks at ~15.2 MiB LPDDR with ~109 MiB free kernel user RAM (`PlagueRootLevel`, real console: eliminates two 54 ms runtime shared-LPDDR block allocations at `-4.0 MiB` steady-state free user RAM vs `0` MiB prewarm, with neutral fps and `work_ms` p50).
+`recovered/game-pack.json` opts into `vita.env.RADICAL_VITA_GXM_PREWARM_LPDDR_MIB = "16"` (emitted to `app0:radical-game.txt`; overridable via `run.txt`). Radical defaults LPDDR prewarm to `0` (`radical#349`) because GXM LPDDR shares the kernel user partition with Boehm GC, whereas with the wrapper's soft 128 MiB speculative C-heap budget (`VITA_HEAP_MB` in `recovered/build.py`, under Radical's dynamic TLSF heap) Rubinite peaks at ~15.2 MiB LPDDR with ~109 MiB free kernel user RAM (`PlagueRootLevel`, real console: eliminates two 54 ms runtime shared-LPDDR block allocations at `-4.0 MiB` steady-state free user RAM vs `0` MiB prewarm, with neutral fps and `work_ms` p50).
 
 ## Frame times (Vita3K, not the console)
 
@@ -482,7 +482,7 @@ and injects the validated LiveArea set atomically.
 `recovered/passes/VitaScriptCuts.cs` and `recovered/compat/VitaScriptCuts.cs` apply 12 reflection-free, Vita-only script and animator optimizations across `Assembly-CSharp.dll`, `Assembly-CSharp-firstpass.dll`, and `InControl.dll` (adapted from MIT `rubinite-vita`, attributed in `THIRD_PARTY_NOTICES`; PC behavior is unchanged and every cut is overridable via `RUBINITE_*` / `RADICAL_GAME_*`):
 
 - **Input & culling:** `NoKeyboardReads` (unconditionally skips `InControl` keyboard polling when enabled), `RouteSpriteCulling` (disables custom `CullSpriteRenddereByCamera` loops in favor of engine culling).
-- **Script hot spots:** `LighterFocusItems` (`FocusItem` wall-check every 4th frame), `CachedCanvasGraphic` (caches active `Graphic` in `CanvasIdleDisabler`), `ThrottleBlendChecks` (checks blend state every 4th frame), `CacheMaskees` (`ToJ.Mask` re-collects maskees every 30th frame), `ScalerFreeze` (freezes static `CanvasScaler`s until resolution changes), `RouteBurnParticles`, `QuietHiddenIcons`.
+- **Script hot spots:** `LighterFocusItems` (`FocusItem` wall-check every 4th frame), `ThrottleBlendChecks` (checks blend state every 4th frame), `CacheMaskees` (`ToJ.Mask` re-collects maskees every 30th frame), `ScalerFreeze` (freezes static `CanvasScaler`s until resolution changes), `RouteBurnParticles`, `QuietHiddenIcons`. (`CanvasIdleDisabler` is handled directly by `VitaArenaScriptCuts` with a zero-Dictionary per-instance cache.)
 - **Animator idle sleep:** `SleepIdleLavas` (`NestlingLava`), `SleepIdleEyes` (`SmallEye`), `SleepScrubbedHud` (`BossUI` / `PlayerUI` / `BloodDustDisplayWithAnimator`), using Unity 6's `keepAnimatorStateOnDisable` and waking only animators put to sleep by the cut.
 - **Frame number:** the Vita cuts read the frame number through `RubCompat.FrameClock.Count`: a PlayerLoop system right after `TimeUpdate.WaitForLastPresentationAndUpdateTime` reads `Time.frameCount` once a frame, so the cuts' per-object hooks don't each make an engine call. It is `Time.frameCount` itself whenever the system isn't running (PC, before it is in, after a `SetPlayerLoop` dropped it; the cuts' runners notice and put it back). `RUBINITE_FRAME_CLOCK=0|1` overrides the default (on on the PS Vita).
 
@@ -532,7 +532,7 @@ Un-shot fps and GPU memory (1 run each, `RADICAL_FIXED_DT=50`, `RT_HALF=1`):
 
 ### RenderTexture inventory & Vita3K memory before/after (`TutorialLevel`, 3,500 frames)
 
-Measured on `radical` `036251a` + `rubinite-radical` `0b03763`, `TutorialLevel` (`scripts/input/tutorial-lessons.txt`, `RADICAL_FIXED_DT=1`, 3,500 frames, `--clear-saves`):
+Measured on `radical` `036251a` + `rubinite-radical` `0b03763`, `TutorialLevel` (historical `RADICAL_FIXED_DT=1` tutorial route, 3,500 frames, `--clear-saves`):
 
 | Metric | Before (`main`: High, 1080p) | After (`perf-quality-rt`: Low + RT cap) | Delta |
 |---|---:|---:|---:|

@@ -134,9 +134,7 @@ import subst  # noqa: E402  (Radical's tools/texture-subst/subst.py)
 import vita  # noqa: E402  (Radical's tools/recovered/vita.py: remote_base, the Vita host's builds and locks)
 
 # This repo's recovered/build.py (the build identity check), under a name of its own: Radical's build.py is "build".
-_spec = importlib.util.spec_from_file_location("rubinite_port_build", REPO / "recovered" / "build.py")
-port_build = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(port_build)
+port_build = locate.load_port_build()
 
 TEXTURE_PACK = REPO / "work" / "textures" / "pack"
 SCENE_CUTS = REPO / "work" / "scene-cuts"
@@ -425,12 +423,7 @@ def data_files(root, data):
     return out
 
 
-def file_sha256(f):
-    h = hashlib.sha256()
-    with open(f, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+file_sha256 = locate.sha256_file
 
 
 def slim(files, pack_dir, build_name):

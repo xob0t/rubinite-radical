@@ -1,10 +1,40 @@
-// AllIn1SpriteShader (and ScaledTime / UiMask), every variant without a program of its own in this
-// manifest: base sprite (texture times vertex colour, alpha times _Alpha, times _Color), plus
+// AllIn1SpriteShader (and ScaledTime / UiMask), unified for every variant (with or without DISTORT_ON):
+// base sprite (texture times vertex colour, alpha times _Alpha, times _Color), plus DISTORT_ON,
 // GLITCH_ON, CHROMABERR_ON, CHANGECOLOR_ON (CHANGECOLOR1_ON..CHANGECOLOR10_ON), GREYSCALE_ON,
 // COLORRAMP_ON, HITEFFECT_ON, GHOST_ON, INNEROUTLINE_ON, OUTBASE_ON / ONLYOUTLINE_ON, GRADIENT_ON
 // (2-colour GRADIENT2COL_ON, 4-colour, and RADIALGRADIENT_ON), HSV_ON, FADE_ON (with ATLAS_ON),
 // and GLOW_ON in the game DXBC's exact evaluation order.
 uniform sampler2D _MainTex;
+#ifdef DISTORT_ON
+uniform sampler2D _DistortTex;
+#ifdef HAS__DistortAmount
+uniform float _DistortAmount;
+#else
+#define _DistortAmount 0.0
+#endif
+#ifdef HAS__DistortTexXSpeed
+uniform float _DistortTexXSpeed;
+#else
+#define _DistortTexXSpeed 0.0
+#endif
+#ifdef HAS__DistortTexYSpeed
+uniform float _DistortTexYSpeed;
+#else
+#define _DistortTexYSpeed 0.0
+#endif
+#endif
+#if defined(DISTORT_ON) || defined(GLITCH_ON)
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__RandomSeed
+uniform float _RandomSeed;
+#else
+#define _RandomSeed 0.0
+#endif
+#endif
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
@@ -171,18 +201,8 @@ uniform float _HitEffectBlend;
 #endif
 #endif
 #ifdef GLITCH_ON
-#ifdef HAS__Time
-uniform float4 _Time;
-#else
-#define _Time float4(0.0, 0.0, 0.0, 0.0)
-#endif
 #ifdef HAS_globalUnscaledTime
 uniform float globalUnscaledTime;
-#endif
-#ifdef HAS__RandomSeed
-uniform float _RandomSeed;
-#else
-#define _RandomSeed 0.0
 #endif
 #ifdef HAS__GlitchAmount
 uniform float _GlitchAmount;
@@ -361,6 +381,12 @@ half3 apply_cc(half3 rgb, half3 satRgb, half lum, float4 target, float4 newCol, 
     return (m > half(0.0)) ? (lum * (half3)newCol.rgb) : rgb;
 }
 #endif
+#ifdef DISTORT_ON
+float2 signed_frac(float2 v) {
+    float2 s = float2(v.x >= -v.x ? 1.0 : -1.0, v.y >= -v.y ? 1.0 : -1.0);
+    return s * frac(s * v);
+}
+#endif
 #ifdef GLITCH_ON
 // Transcendental-free pseudo-random hash approximation (same approach as glitch-*.frag.cg).
 // Not per-cell seed-identical to DXBC's frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123)
@@ -373,7 +399,17 @@ float glitchHash12(float2 p) {
 }
 #endif
 half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
+#ifdef DISTORT_ON
+    float2 scroll = signed_frac((_Time.x + _RandomSeed) * float2(_DistortTexXSpeed, _DistortTexYSpeed));
+    float2 duv = texcoord.zw;
+#ifdef ATLAS_ON
+    duv *= float2(1.0 / (_MaxXUV - _MinXUV), 1.0 / (_MaxYUV - _MinYUV));
+#endif
+    float distOff = (tex2D(_DistortTex, duv + scroll).r - 0.5) * 0.2 * _DistortAmount;
+    float2 uv = texcoord.xy + distOff;
+#else
     float2 uv = texcoord.xy;
+#endif
 #ifdef GLITCH_ON
     float2 mainUv = uv;
 #ifdef HAS_globalUnscaledTime
@@ -515,7 +551,7 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #endif
 #endif
 #ifdef GRADIENT_ON
-    float2 guv = uv / _MainTex_ST.xy;
+    float2 guv = texcoord.xy / _MainTex_ST.xy;
 #ifdef RADIALGRADIENT_ON
     float2 d = guv - float2(0.5, 0.5);
     float aspect = _MainTex_TexelSize.w / _MainTex_TexelSize.z;

@@ -41,19 +41,12 @@ static class VitaArenaScriptCuts
             return 0;
         }
 
-        AssemblyNameReference compatRef = module.AssemblyReferences
-            .FirstOrDefault(r => string.Equals(r.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        var compat = new TypeReference("RubCompat", "VitaArenaScriptCuts", module, compatRef);
+        TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaArenaScriptCuts");
 
         int sites = 0;
         if (isMain)
         {
-            sites += PatchInstall(module, compat, log, errors);
+            sites += PassHelpers.PatchApplicationCoreInstall(module, compat, "VitaArenaScriptCuts", "VITAARENASCRIPT: ApplicationCore.Awake -> Install()", log, errors);
             sites += PatchColliderTrigger(module, compat, log, errors);
             sites += PatchAroundPointAndGroup(module, compat, log, errors);
             sites += PatchAnimCtrlAndEnemies(module, compat, log, errors);
@@ -76,146 +69,16 @@ static class VitaArenaScriptCuts
 
     // ------------------------------------------------------------ helpers
 
-    static bool HasCallTo(MethodDefinition method, string methodName)
-    {
-        if (method == null || !method.HasBody) return false;
-        foreach (Instruction ins in method.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == methodName && mr.DeclaringType != null && mr.DeclaringType.FullName == CompatType)
-                return true;
-        }
-        return false;
-    }
-
-    static MethodReference MakeCompat(TypeReference compat, string name, TypeReference ret, params TypeReference[] ptypes)
-    {
-        var mr = new MethodReference(name, ret, compat) { HasThis = false };
-        for (int i = 0; i < ptypes.Length; i++)
-            mr.Parameters.Add(new ParameterDefinition(ptypes[i]));
-        return mr;
-    }
-
-    static FieldReference MakeCompatBool(ModuleDefinition module, TypeReference compat, string name)
-    {
-        return new FieldReference(name, module.TypeSystem.Boolean, compat);
-    }
-
-    static FieldDefinition EnsureNonSerializedField(TypeDefinition type, string name, TypeReference fieldType, bool internalAccess)
-    {
-        FieldDefinition existing = type.Fields.FirstOrDefault(x => x.Name == name);
-        if (existing != null) return existing;
-        FieldAttributes attr = (internalAccess ? FieldAttributes.Assembly : FieldAttributes.Private) | FieldAttributes.NotSerialized;
-        var field = new FieldDefinition(name, attr, fieldType);
-        type.Fields.Add(field);
-        return field;
-    }
-
-    static MethodDefinition EnsureLifecycleMethod(ModuleDefinition module, TypeDefinition type, string name)
-    {
-        MethodDefinition m = type.Methods.FirstOrDefault(x => x.Name == name && !x.HasParameters && !x.IsStatic);
-        if (m != null) return m;
-        m = new MethodDefinition(name, MethodAttributes.Private | MethodAttributes.HideBySig, module.TypeSystem.Void);
-        m.Body.GetILProcessor().Emit(OpCodes.Ret);
-        type.Methods.Add(m);
-        return m;
-    }
-
-    static void ExpandShortBranches(MethodBody body)
-    {
-        foreach (Instruction i in body.Instructions)
-        {
-            if (i.OpCode == OpCodes.Br_S) i.OpCode = OpCodes.Br;
-            else if (i.OpCode == OpCodes.Brfalse_S) i.OpCode = OpCodes.Brfalse;
-            else if (i.OpCode == OpCodes.Brtrue_S) i.OpCode = OpCodes.Brtrue;
-            else if (i.OpCode == OpCodes.Beq_S) i.OpCode = OpCodes.Beq;
-            else if (i.OpCode == OpCodes.Bge_S) i.OpCode = OpCodes.Bge;
-            else if (i.OpCode == OpCodes.Bgt_S) i.OpCode = OpCodes.Bgt;
-            else if (i.OpCode == OpCodes.Ble_S) i.OpCode = OpCodes.Ble;
-            else if (i.OpCode == OpCodes.Blt_S) i.OpCode = OpCodes.Blt;
-            else if (i.OpCode == OpCodes.Bne_Un_S) i.OpCode = OpCodes.Bne_Un;
-            else if (i.OpCode == OpCodes.Bge_Un_S) i.OpCode = OpCodes.Bge_Un;
-            else if (i.OpCode == OpCodes.Bgt_Un_S) i.OpCode = OpCodes.Bgt_Un;
-            else if (i.OpCode == OpCodes.Ble_Un_S) i.OpCode = OpCodes.Ble_Un;
-            else if (i.OpCode == OpCodes.Blt_Un_S) i.OpCode = OpCodes.Blt_Un;
-            else if (i.OpCode == OpCodes.Leave_S) i.OpCode = OpCodes.Leave;
-        }
-    }
-
-    static void Prepend(MethodDefinition method, params Instruction[] ins)
-    {
-        ExpandShortBranches(method.Body);
-        ILProcessor il = method.Body.GetILProcessor();
-        Instruction first = method.Body.Instructions[0];
-        for (int i = 0; i < ins.Length; i++)
-            il.InsertBefore(first, ins[i]);
-    }
-
-    static void InsertBeforeAllRets(MethodDefinition method, Func<Instruction[]> makeIns)
-    {
-        ExpandShortBranches(method.Body);
-        ILProcessor il = method.Body.GetILProcessor();
-        List<Instruction> rets = method.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
-        for (int r = 0; r < rets.LengthOrCount(); r++)
-        {
-            Instruction ret = rets[r];
-            Instruction[] added = makeIns();
-            if (added == null || added.Length == 0) continue;
-            // Insert before ret and redirect branches targeting ret to the first inserted instruction.
-            Instruction firstNew = added[0];
-            for (int k = 0; k < added.Length; k++)
-                il.InsertBefore(ret, added[k]);
-            RedirectBranches(method.Body, ret, firstNew, null);
-        }
-    }
-
-    static int LengthOrCount<T>(this List<T> list) { return list.Count; }
-
-    static void RedirectBranches(MethodBody body, Instruction oldTarget, Instruction newTarget, Instruction skipInstruction)
-    {
-        foreach (Instruction ins in body.Instructions)
-        {
-            if (ins == skipInstruction) continue;
-            if (ins.Operand == oldTarget)
-            {
-                ins.Operand = newTarget;
-            }
-            else if (ins.Operand is Instruction[])
-            {
-                var targets = (Instruction[])ins.Operand;
-                for (int i = 0; i < targets.Length; i++)
-                    if (targets[i] == oldTarget) targets[i] = newTarget;
-            }
-        }
-        foreach (ExceptionHandler eh in body.ExceptionHandlers)
-        {
-            if (eh.TryStart == oldTarget) eh.TryStart = newTarget;
-            if (eh.TryEnd == oldTarget) eh.TryEnd = newTarget;
-            if (eh.HandlerStart == oldTarget) eh.HandlerStart = newTarget;
-            if (eh.HandlerEnd == oldTarget) eh.HandlerEnd = newTarget;
-            if (eh.FilterStart == oldTarget) eh.FilterStart = newTarget;
-        }
-    }
-
-    static TypeReference FindTypeRef(ModuleDefinition module, string ns, string name)
-    {
-        foreach (TypeReference tr in module.GetTypeReferences())
-            if (tr.Namespace == ns && tr.Name == name) return tr;
-        return null;
-    }
-
-    // ------------------------------------------------------------ Install
-
-    static int PatchInstall(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
-    {
-        TypeDefinition core = module.GetType("ApplicationCore");
-        MethodDefinition awake = core == null ? null : core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
-        if (awake == null) { errors.Add("VitaArenaScriptCuts: ApplicationCore.Awake not found"); return 0; }
-        if (HasCallTo(awake, "Install")) return 0;
-        Prepend(awake, Instruction.Create(OpCodes.Call, MakeCompat(compat, "Install", module.TypeSystem.Void)));
-        log.Add("VITAARENASCRIPT: ApplicationCore.Awake -> Install()");
-        return 1;
-    }
+    static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
+    static MethodReference MakeCompat(TypeReference compat, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compat, name, ret, ptypes); }
+    static FieldReference MakeCompatBool(ModuleDefinition module, TypeReference compat, string name) { return PassHelpers.MakeCompatBool(module, compat, name); }
+    static FieldDefinition EnsureNonSerializedField(TypeDefinition type, string name, TypeReference fieldType, bool internalAccess) { return PassHelpers.EnsureNonSerializedField(type, name, fieldType, internalAccess); }
+    static MethodDefinition EnsureLifecycleMethod(ModuleDefinition module, TypeDefinition type, string name) { return PassHelpers.EnsureLifecycleMethod(module, type, name); }
+    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
+    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
+    static void InsertBeforeAllRets(MethodDefinition method, Func<Instruction[]> makeIns) { PassHelpers.InsertBeforeRets(method, makeIns); }
+    static void RedirectBranches(MethodBody body, Instruction oldTarget, Instruction newTarget, Instruction skipInstruction) { PassHelpers.RedirectBranches(body, oldTarget, newTarget, skipInstruction); }
+    static TypeReference FindTypeRef(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
 
     // ------------------------------------------------------------ 1. ColliderTrigger + NestlingLava + CombustionTrigger
 

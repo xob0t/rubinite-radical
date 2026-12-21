@@ -6,18 +6,15 @@ and PC stays completely unchanged.
 """
 
 import os
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-
-CSC_PATHS = [
-    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
-]
+sys.path.insert(0, str(REPO / "recovered" / "tests"))
+from _helpers import find_csc  # noqa: E402
 
 STUBS_AND_DRIVER_CS = r"""
 using System;
@@ -546,14 +543,6 @@ static class VitaQualityUnitDriver
 """
 
 
-def find_csc():
-    for p in CSC_PATHS:
-        if p.is_file():
-            return p
-    found = shutil.which("csc")
-    return Path(found) if found else None
-
-
 class VitaQualityTest(unittest.TestCase):
     def test_vita_forces_low_hides_row_and_pc_unchanged(self):
         csc = find_csc()
@@ -573,6 +562,8 @@ class VitaQualityTest(unittest.TestCase):
                 "/optimize+",
                 "/warnaserror+",
                 f"/out:{driver_exe}",
+                str(REPO / "recovered" / "compat" / "VitaEnv.cs"),
+                str(REPO / "recovered" / "compat" / "VitaAbHarness.cs"),
                 str(REPO / "recovered" / "compat" / "VitaQuality.cs"),
                 str(driver_cs),
             ]

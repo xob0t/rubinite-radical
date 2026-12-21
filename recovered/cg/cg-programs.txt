@@ -64,31 +64,28 @@ program	Custom/TilemapMaskWriter	0	-	custom-mask.vert.cg	tilemap-mask-writer.fra
 program	Custom/SpriteMasked	0	-	custom-mask.vert.cg	sprite-masked.frag.cg
 
 # Pug-PostProcessing: EdgeDetectionRoberts (memory transition outline sweep, game over, SpaceParticleEffect).
-program	Hidden/Pug-PostProcessing/EdgeDetectionRoberts	0	-	edge-detection-roberts.vert.cg	edge-detection-roberts.frag.cg
+program	Hidden/Pug-PostProcessing/EdgeDetectionRoberts	0	-	postfx-fullscreen.vert.cg	edge-detection-roberts.frag.cg
 
 # X-PostProcessing: RapidVignetteV2 (PlagueRootLevel opening & corridor/memory vignettes) and the 6 Glitch shaders
 # (sudden/phantom/memory-area transitions and Mirra shadow events; keyword variants such as NEED_TRASH_FRAME,
 # USING_FREQUENCY_INFINITE and JITTER_DIRECTION_HORIZONTAL are also handled via #ifdef in the fragment sources).
 # PPv2's Hidden/PostProcessing/Uber VIGNETTE subset comes from Radical's built-in Cg registry.
-program	Hidden/X-PostProcessing/RapidVignetteV2	0	-	rapid-vignette-v2.vert.cg	rapid-vignette-v2.frag.cg
-program	Hidden/X-PostProcessing/RapidVignetteV2	1	-	rapid-vignette-v2.vert.cg	rapid-vignette-v2-color.frag.cg
-program	Hidden/X-PostProcessing/Glitch/AnalogNoise	0	-	glitch-fullscreen.vert.cg	glitch-analog-noise.frag.cg
-program	Hidden/X-PostProcessing/Glitch/DigitalStripe	0	NEED_TRASH_FRAME	glitch-fullscreen.vert.cg	glitch-digital-stripe.frag.cg
-program	Hidden/X-PostProcessing/Glitch/DigitalStripe	0	-	glitch-fullscreen.vert.cg	glitch-digital-stripe.frag.cg
-program	Hidden/X-PostProcessing/Glitch/ImageBlock	0	-	glitch-fullscreen.vert.cg	glitch-image-block.frag.cg
-program	Hidden/X-PostProcessing/Glitch/ImageBlock	1	-	glitch-fullscreen.vert.cg	glitch-image-block-debug.frag.cg
-program	Hidden/X-PostProcessing/Glitch/ImageBlockV4	0	-	glitch-fullscreen.vert.cg	glitch-image-block-v4.frag.cg
-program	Hidden/X-PostProcessing/Glitch/ScanLineJitter	0	-	glitch-fullscreen.vert.cg	glitch-scanline-jitter.frag.cg
-program	Hidden/X-PostProcessing/Glitch/ScanLineJitter	1	-	glitch-fullscreen.vert.cg	glitch-scanline-jitter-v.frag.cg
-program	Hidden/X-PostProcessing/Glitch/TileJitter	0	-	glitch-fullscreen.vert.cg	glitch-tile-jitter.frag.cg
-program	Hidden/X-PostProcessing/Glitch/TileJitter	1	-	glitch-fullscreen.vert.cg	glitch-tile-jitter-v.frag.cg
+program	Hidden/X-PostProcessing/RapidVignetteV2	0	-	postfx-fullscreen.vert.cg	rapid-vignette-v2.frag.cg
+program	Hidden/X-PostProcessing/RapidVignetteV2	1	-	postfx-fullscreen.vert.cg	rapid-vignette-v2-color.frag.cg
+program	Hidden/X-PostProcessing/Glitch/AnalogNoise	0	-	postfx-fullscreen.vert.cg	glitch-analog-noise.frag.cg
+program	Hidden/X-PostProcessing/Glitch/DigitalStripe	0	NEED_TRASH_FRAME	postfx-fullscreen.vert.cg	glitch-digital-stripe.frag.cg
+program	Hidden/X-PostProcessing/Glitch/DigitalStripe	0	-	postfx-fullscreen.vert.cg	glitch-digital-stripe.frag.cg
+program	Hidden/X-PostProcessing/Glitch/ImageBlock	0	-	postfx-fullscreen.vert.cg	glitch-image-block.frag.cg
+program	Hidden/X-PostProcessing/Glitch/ImageBlock	1	-	postfx-fullscreen.vert.cg	glitch-image-block-debug.frag.cg
+program	Hidden/X-PostProcessing/Glitch/ImageBlockV4	0	-	postfx-fullscreen.vert.cg	glitch-image-block-v4.frag.cg
+program	Hidden/X-PostProcessing/Glitch/ScanLineJitter	0	-	postfx-fullscreen.vert.cg	glitch-scanline-jitter.frag.cg
+program	Hidden/X-PostProcessing/Glitch/ScanLineJitter	1	-	postfx-fullscreen.vert.cg	glitch-scanline-jitter-v.frag.cg
+program	Hidden/X-PostProcessing/Glitch/TileJitter	0	-	postfx-fullscreen.vert.cg	glitch-tile-jitter.frag.cg
+program	Hidden/X-PostProcessing/Glitch/TileJitter	1	-	postfx-fullscreen.vert.cg	glitch-tile-jitter-v.frag.cg
 
-program	AllIn1SpriteShader/AllIn1SpriteShader	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
-program	AllIn1SpriteShader/AllIn1SpriteShader	0	-	allin1.vert.cg	allin1-base.frag.cg
-program	AllIn1SpriteShader/AllIn1SpriteShaderScaledTime	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
-program	AllIn1SpriteShader/AllIn1SpriteShaderScaledTime	0	-	allin1.vert.cg	allin1-base.frag.cg
-program	AllIn1SpriteShader/AllIn1SpriteShaderUiMask	0	DISTORT_ON	allin1.vert.cg	allin1-distort.frag.cg
-program	AllIn1SpriteShader/AllIn1SpriteShaderUiMask	0	-	allin1.vert.cg	allin1-base.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShader	0	-	allin1.vert.cg	allin1.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShaderScaledTime	0	-	allin1.vert.cg	allin1.frag.cg
+program	AllIn1SpriteShader/AllIn1SpriteShaderUiMask	0	-	allin1.vert.cg	allin1.frag.cg
 # BlendModes without a GrabPass (Radical docs/vita-shaders.md, "Blend modes without GrabPass"): each mode the blend
 # unit can draw gets a program and the blend it draws with (the seventh field), the alpha kept. The light modes are
 # the Switch build's doubled multiply, the darkening ones a multiply (Darken a min), the lightening ones a screen

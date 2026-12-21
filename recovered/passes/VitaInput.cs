@@ -348,38 +348,6 @@ static class VitaInput
         return count + 1;
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
-    {
-        TypeDefinition local = module.GetType(CompatAssembly + "." + typeName);
-        if (local != null) return local;
-        AssemblyNameReference scope = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (scope == null)
-        {
-            scope = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(scope);
-        }
-        return new TypeReference(CompatAssembly, typeName, module, scope);
-    }
-
-    static void ExpandShortBranches(MethodBody body)
-    {
-        foreach (Instruction i in body.Instructions)
-        {
-            if (i.OpCode == OpCodes.Br_S) i.OpCode = OpCodes.Br;
-            else if (i.OpCode == OpCodes.Brfalse_S) i.OpCode = OpCodes.Brfalse;
-            else if (i.OpCode == OpCodes.Brtrue_S) i.OpCode = OpCodes.Brtrue;
-            else if (i.OpCode == OpCodes.Beq_S) i.OpCode = OpCodes.Beq;
-            else if (i.OpCode == OpCodes.Bge_S) i.OpCode = OpCodes.Bge;
-            else if (i.OpCode == OpCodes.Bgt_S) i.OpCode = OpCodes.Bgt;
-            else if (i.OpCode == OpCodes.Ble_S) i.OpCode = OpCodes.Ble;
-            else if (i.OpCode == OpCodes.Blt_S) i.OpCode = OpCodes.Blt;
-            else if (i.OpCode == OpCodes.Bne_Un_S) i.OpCode = OpCodes.Bne_Un;
-            else if (i.OpCode == OpCodes.Bge_Un_S) i.OpCode = OpCodes.Bge_Un;
-            else if (i.OpCode == OpCodes.Bgt_Un_S) i.OpCode = OpCodes.Bgt_Un;
-            else if (i.OpCode == OpCodes.Ble_Un_S) i.OpCode = OpCodes.Ble_Un;
-            else if (i.OpCode == OpCodes.Blt_Un_S) i.OpCode = OpCodes.Blt_Un;
-            else if (i.OpCode == OpCodes.Leave_S) i.OpCode = OpCodes.Leave;
-        }
-    }
+    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
+    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
 }

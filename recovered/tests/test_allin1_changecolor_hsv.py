@@ -8,7 +8,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 CG_DIR = REPO / "recovered" / "cg"
-ALLIN1_FRAGS = ("allin1-base.frag.cg", "allin1-distort.frag.cg")
+ALLIN1_FRAGS = ("allin1.frag.cg",)
 
 
 def f16(x: float) -> float:
@@ -126,7 +126,7 @@ def cg_changecolor(
     master_on: bool = True,
     hdr_normalize: bool = True,
 ):
-    """Half-precision Cg evaluation matching allin1-base.frag.cg / allin1-distort.frag.cg."""
+    """Half-precision Cg evaluation matching allin1.frag.cg."""
     c = [f16(f16(tex_rgb[i]) * f16(vtx_rgb[i])) for i in range(3)]
     if not master_on:
         return tuple(c)

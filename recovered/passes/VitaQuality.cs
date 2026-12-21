@@ -333,66 +333,10 @@ static class VitaQuality
 
     static int InsertBeforeRets(MethodDefinition method, Func<ILProcessor, Instruction[]> make)
     {
-        ExpandShortBranches(method.Body);
         ILProcessor il = method.Body.GetILProcessor();
-        var rets = method.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
-        int n = 0;
-        foreach (Instruction ret in rets)
-        {
-            Instruction[] added = make(il);
-            if (added.Length == 0) continue;
-            // Redirect any branch targeting `ret` to the first inserted instruction.
-            foreach (Instruction ins in method.Body.Instructions)
-            {
-                if (ReferenceEquals(ins.Operand, ret))
-                    ins.Operand = added[0];
-                else if (ins.Operand is Instruction[])
-                {
-                    var arr = (Instruction[])ins.Operand;
-                    for (int k = 0; k < arr.Length; k++)
-                        if (ReferenceEquals(arr[k], ret)) arr[k] = added[0];
-                }
-            }
-            foreach (Instruction a in added)
-                il.InsertBefore(ret, a);
-            n++;
-        }
-        return n;
+        return PassHelpers.InsertBeforeRets(method, () => make(il));
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
-    {
-        AssemblyNameReference compatRef = null;
-        foreach (AssemblyNameReference r in module.AssemblyReferences)
-        {
-            if (r.Name == CompatAssembly) { compatRef = r; break; }
-        }
-        if (compatRef == null)
-        {
-            compatRef = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(compatRef);
-        }
-        return new TypeReference("RubCompat", typeName, module, compatRef);
-    }
-
-    static void ExpandShortBranches(MethodBody body)
-    {
-        foreach (Instruction i in body.Instructions)
-        {
-            if (i.OpCode == OpCodes.Br_S) i.OpCode = OpCodes.Br;
-            else if (i.OpCode == OpCodes.Brfalse_S) i.OpCode = OpCodes.Brfalse;
-            else if (i.OpCode == OpCodes.Brtrue_S) i.OpCode = OpCodes.Brtrue;
-            else if (i.OpCode == OpCodes.Beq_S) i.OpCode = OpCodes.Beq;
-            else if (i.OpCode == OpCodes.Bge_S) i.OpCode = OpCodes.Bge;
-            else if (i.OpCode == OpCodes.Bge_Un_S) i.OpCode = OpCodes.Bge_Un;
-            else if (i.OpCode == OpCodes.Bgt_S) i.OpCode = OpCodes.Bgt;
-            else if (i.OpCode == OpCodes.Bgt_Un_S) i.OpCode = OpCodes.Bgt_Un;
-            else if (i.OpCode == OpCodes.Ble_S) i.OpCode = OpCodes.Ble;
-            else if (i.OpCode == OpCodes.Ble_Un_S) i.OpCode = OpCodes.Ble_Un;
-            else if (i.OpCode == OpCodes.Blt_S) i.OpCode = OpCodes.Blt;
-            else if (i.OpCode == OpCodes.Blt_Un_S) i.OpCode = OpCodes.Blt_Un;
-            else if (i.OpCode == OpCodes.Bne_Un_S) i.OpCode = OpCodes.Bne_Un;
-            else if (i.OpCode == OpCodes.Leave_S) i.OpCode = OpCodes.Leave;
-        }
-    }
+    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
+    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
 }

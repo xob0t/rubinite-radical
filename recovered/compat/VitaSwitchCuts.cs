@@ -115,10 +115,6 @@ namespace RubCompat
         static int s_IdFireBottomOffset;
         static int s_IdPixelateAmount;
 
-        // Cached main camera per frame (used by LightMaskThrottled).
-        static Camera s_MainCam;
-        static int s_MainCamFrame = -1;
-
         // Per-camera LightMaskCamera throttle state (keyed by Camera.GetInstanceID()).
         sealed class LightMaskState
         {
@@ -149,55 +145,9 @@ namespace RubCompat
         }
 
         // Optional A-B-B-A harness state (zero overhead when RUBINITE_SWITCH_AB / RUBINITE_SWITCH_WARP unset).
-        static string s_AbMode;
-        static float s_AbSegSeconds = 10f;
-        static int s_AbSegment = -1;
-        static float s_AbStartTime = -1f;
-        static string s_AbScene;
-        static int s_AbSegFrames;
-        static float s_AbSegStartReal;
-        static int s_AbSettleFrame = -1;
+        static readonly VitaAbHarness s_Ab = new VitaAbHarness("RUB_SWITCH");
         static bool s_AbTogglingHalfRate;
-        static string s_WarpScene;
-        static bool s_Warped;
-        static bool s_TitleReached;
-        static int s_TitleFrame = -1;
         static bool s_RunnerSpawned;
-
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
-
-        static bool ParseBool(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            return fallback;
-        }
-
-        static int ParseInt(string raw, int fallback, int minVal, int maxVal)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            int n;
-            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out n))
-                return Mathf.Clamp(n, minVal, maxVal);
-            return fallback;
-        }
-
-        static float ParseFloat(string raw, float fallback, float minVal, float maxVal)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            float f;
-            if (float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out f))
-                return Mathf.Clamp(f, minVal, maxVal);
-            return fallback;
-        }
 
         static int ParseMaskMode(string raw, int fallback)
         {
@@ -216,46 +166,34 @@ namespace RubCompat
             if (s_Installed) return;
             s_Installed = true;
 
-            string target = "pc";
-            try { target = Radical.Runtime.Target() ?? "pc"; }
-            catch { target = "pc"; }
-            s_IsVita = string.Equals(target, "vita", StringComparison.OrdinalIgnoreCase);
+            string target = VitaEnv.Target();
+            if (target.Length == 0) target = "pc";
+            s_IsVita = VitaEnv.IsVita();
 
-            s_LightMaskEvery = ParseInt(GetEnv("RUBINITE_LIGHTMASK_EVERY", "RADICAL_GAME_LIGHTMASK_EVERY"), s_IsVita ? 2 : 1, 1, 8);
-            s_LightMaskSnap = ParseFloat(GetEnv("RUBINITE_LIGHTMASK_SNAP", "RADICAL_GAME_LIGHTMASK_SNAP"), s_IsVita ? 1.0f : 0f, 0f, 100f);
-            s_FocusThrottle = ParseBool(GetEnv("RUBINITE_FOCUS_THROTTLE", "RADICAL_GAME_FOCUS_THROTTLE"), s_IsVita);
-            s_IdleSleep = ParseBool(GetEnv("RUBINITE_IDLE_SLEEP", "RADICAL_GAME_IDLE_SLEEP"), s_IsVita);
-            s_AnimHalfRate = ParseBool(GetEnv("RUBINITE_ANIM_HALFRATE", "RADICAL_GAME_ANIM_HALFRATE"), s_IsVita);
-            s_MaskEvery = ParseMaskMode(GetEnv("RUBINITE_MASK_THROTTLE", "RADICAL_GAME_MASK_THROTTLE"), s_IsVita ? -1 : 0);
-            s_DisableCaustics = ParseBool(GetEnv("RUBINITE_CAUSTIC_DISABLE", "RADICAL_GAME_CAUSTIC_DISABLE"), s_IsVita);
-            s_CroppedQuad = ParseBool(GetEnv("RUBINITE_CROPPED_QUAD", "RADICAL_GAME_CROPPED_QUAD"), s_IsVita);
-            s_FireBaked = ParseBool(GetEnv("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED"), s_IsVita);
-            s_FireCrop = ParseBool(GetEnv("RUBINITE_FIRE_CROP", "RADICAL_GAME_FIRE_CROP"), s_IsVita);
-            s_RingTolerance = ParseBool(GetEnv("RUBINITE_RING_TOLERANCE", "RADICAL_GAME_RING_TOLERANCE"), s_IsVita);
-            s_GameOverSingleRender = ParseBool(GetEnv("RUBINITE_GAMEOVER_SINGLE_RENDER", "RADICAL_GAME_GAMEOVER_SINGLE_RENDER"), s_IsVita);
+            s_LightMaskEvery = VitaEnv.ParseInt(VitaEnv.Get("RUBINITE_LIGHTMASK_EVERY", "RADICAL_GAME_LIGHTMASK_EVERY"), s_IsVita ? 2 : 1, 1, 8);
+            s_LightMaskSnap = VitaEnv.ParseFloat(VitaEnv.Get("RUBINITE_LIGHTMASK_SNAP", "RADICAL_GAME_LIGHTMASK_SNAP"), s_IsVita ? 1.0f : 0f, 0f, 100f);
+            s_FocusThrottle = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FOCUS_THROTTLE", "RADICAL_GAME_FOCUS_THROTTLE"), s_IsVita);
+            s_IdleSleep = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_IDLE_SLEEP", "RADICAL_GAME_IDLE_SLEEP"), s_IsVita);
+            s_AnimHalfRate = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ANIM_HALFRATE", "RADICAL_GAME_ANIM_HALFRATE"), s_IsVita);
+            s_MaskEvery = ParseMaskMode(VitaEnv.Get("RUBINITE_MASK_THROTTLE", "RADICAL_GAME_MASK_THROTTLE"), s_IsVita ? -1 : 0);
+            s_DisableCaustics = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_CAUSTIC_DISABLE", "RADICAL_GAME_CAUSTIC_DISABLE"), s_IsVita);
+            s_CroppedQuad = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_CROPPED_QUAD", "RADICAL_GAME_CROPPED_QUAD"), s_IsVita);
+            s_FireBaked = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED"), s_IsVita);
+            s_FireCrop = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FIRE_CROP", "RADICAL_GAME_FIRE_CROP"), s_IsVita);
+            s_RingTolerance = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RING_TOLERANCE", "RADICAL_GAME_RING_TOLERANCE"), s_IsVita);
+            s_GameOverSingleRender = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_GAMEOVER_SINGLE_RENDER", "RADICAL_GAME_GAMEOVER_SINGLE_RENDER"), s_IsVita);
 
-            string ab = GetEnv("RUBINITE_SWITCH_AB", "RADICAL_GAME_SWITCH_AB");
-            if (!string.IsNullOrEmpty(ab))
+            s_Ab.Configure(VitaEnv.Get("RUBINITE_SWITCH_AB", "RADICAL_GAME_SWITCH_AB"), VitaEnv.Get("RUBINITE_SWITCH_WARP", "RADICAL_GAME_SWITCH_WARP"));
+            if (!string.IsNullOrEmpty(s_Ab.Mode))
             {
-                string[] parts = ab.Split(':');
-                s_AbMode = parts[0].Trim().ToLowerInvariant();
-                float secs = 10f;
-                if (parts.Length >= 2)
-                {
-                    float parsed;
-                    if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && parsed >= 3f)
-                        secs = parsed;
-                }
-                s_AbSegSeconds = secs;
-                s_AbTogglingHalfRate = (s_AbMode == "all" || s_AbMode == "halfrate");
-                if (s_AbMode == "all" || s_AbMode == "focus")
+                s_AbTogglingHalfRate = (s_Ab.Mode == "all" || s_Ab.Mode == "halfrate");
+                if (s_Ab.Mode == "all" || s_Ab.Mode == "focus")
                     s_FocusThrottle = true; // Attach throttles at scene start so Enabled can toggle live in A/B.
             }
-            s_WarpScene = GetEnv("RUBINITE_SWITCH_WARP", "RADICAL_GAME_SWITCH_WARP");
 
             SceneManager.sceneLoaded += OnSceneLoaded;
 
-            if ((!string.IsNullOrEmpty(s_AbMode) || !string.IsNullOrEmpty(s_WarpScene)) && !s_RunnerSpawned)
+            if (s_Ab.HasWork && !s_RunnerSpawned)
             {
                 s_RunnerSpawned = true;
                 var host = new GameObject("RubVitaSwitchAb");
@@ -277,7 +215,7 @@ namespace RubCompat
                 " fire_crop=" + (s_FireCrop ? "1" : "0") +
                 " ring_tolerance=" + (s_RingTolerance ? "1" : "0") +
                 " gameover_single_render=" + (s_GameOverSingleRender ? "1" : "0") +
-                (string.IsNullOrEmpty(s_AbMode) ? "" : " ab=" + s_AbMode + ":" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
+                (string.IsNullOrEmpty(s_Ab.Mode) ? "" : " ab=" + s_Ab.Mode + ":" + s_Ab.SegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
         }
 
         public static void Install()
@@ -287,8 +225,7 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            s_MainCam = null;
-            s_MainCamFrame = -1;
+            FrameClock.ClearMainCamera();
             s_LightMaskStates.Clear();
             s_MaskCamKinds.Clear();
             s_MaskLoggedId = -1;
@@ -450,13 +387,7 @@ namespace RubCompat
 
         static Camera MainCamera()
         {
-            int frame = FrameClock.Count;
-            if (frame != s_MainCamFrame || s_MainCam == null)
-            {
-                s_MainCam = Camera.main;
-                s_MainCamFrame = frame;
-            }
-            return s_MainCam;
+            return FrameClock.MainCamera();
         }
 
         // Pure decision helper (unit-tested in recovered/tests): decides whether LightMaskCamera should
@@ -767,108 +698,35 @@ namespace RubCompat
 
         static void ApplyAbState(bool on)
         {
-            if (s_AbMode == "lightmask" || s_AbMode == "all")
+            if (s_Ab.Mode == "lightmask" || s_Ab.Mode == "all")
                 s_LightMaskEvery = on ? 2 : 1;
-            if (s_AbMode == "focus" || s_AbMode == "all")
+            if (s_Ab.Mode == "focus" || s_Ab.Mode == "all")
                 SwitchFocusBarThrottle.Enabled = on;
-            if (s_AbMode == "idlesleep" || s_AbMode == "all")
+            if (s_Ab.Mode == "idlesleep" || s_Ab.Mode == "all")
             {
                 s_IdleSleep = on;
                 SwitchAnimatorIdleSleep.GlobalEnabled = on;
             }
-            if (s_AbMode == "halfrate" || s_AbMode == "all")
+            if (s_Ab.Mode == "halfrate" || s_Ab.Mode == "all")
                 s_AnimHalfRate = on;
-            if (s_AbMode == "maskcam" || s_AbMode == "all")
+            if (s_Ab.Mode == "maskcam" || s_Ab.Mode == "all")
                 s_MaskEvery = on ? -1 : 0;
         }
 
         static void TickAb()
         {
-            string active = SceneManager.GetActiveScene().name ?? "";
-            if (!s_TitleReached && string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase))
-            {
-                s_TitleReached = true;
-                s_TitleFrame = FrameClock.Count;
-            }
-
-            if (!s_Warped && !string.IsNullOrEmpty(s_WarpScene) && s_TitleReached && FrameClock.Count >= s_TitleFrame + 90)
-            {
-                s_Warped = true;
-                if (!string.Equals(s_WarpScene, "TitleMenu", StringComparison.OrdinalIgnoreCase))
+            s_Ab.Tick(
+                FrameClock.Count,
+                delegate(bool isB, int seg) { ApplyAbState(isB); },
+                delegate(bool isB)
                 {
-                    Debug.Log("RUB_SWITCH_WARP loading scene=" + s_WarpScene + " via ApplicationCore.LoadLevel at frame=" + FrameClock.Count);
-                    try
-                    {
-                        PugTool.Unity.Singleton.SingletonPrefab<ApplicationCore>.Instance.LoadLevel(s_WarpScene);
-                    }
-                    catch (Exception e)
-                    {
-                        Debug.Log("RUB_SWITCH_WARP LoadLevel exception: " + e.Message + "; falling back to SceneManager.LoadScene");
-                        SceneManager.LoadScene(s_WarpScene);
-                    }
-                }
-                return;
-            }
-
-            if (s_AbScene == null && !string.IsNullOrEmpty(active) && !string.IsNullOrEmpty(s_AbMode))
-            {
-                bool matchTarget = !string.IsNullOrEmpty(s_WarpScene)
-                    ? string.Equals(active, s_WarpScene, StringComparison.OrdinalIgnoreCase)
-                    : (!string.Equals(active, "GameStartup", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "SceneTransition", StringComparison.OrdinalIgnoreCase) &&
-                       !string.Equals(active, "TitleMenu", StringComparison.OrdinalIgnoreCase));
-                if (matchTarget)
-                {
-                    s_AbScene = active;
-                    s_AbSettleFrame = FrameClock.Count + 30;
-                    s_AbStartTime = -1f;
-                    s_AbSegment = -1;
-                    s_AbSegFrames = 0;
-                    Debug.Log("RUB_SWITCH_AB armed on scene=" + active + " mode=" + s_AbMode + " seg=" + s_AbSegSeconds.ToString("0.#", CultureInfo.InvariantCulture) + "s settle_frame=" + s_AbSettleFrame);
-                }
-            }
-            if (string.IsNullOrEmpty(s_AbMode) || string.IsNullOrEmpty(s_AbScene)) return;
-            if (s_AbStartTime < 0f)
-            {
-                if (s_AbSettleFrame < 0 || FrameClock.Count < s_AbSettleFrame) return;
-                s_AbStartTime = Time.realtimeSinceStartup;
-            }
-            float now = Time.realtimeSinceStartup;
-            float elapsed = now - s_AbStartTime;
-            int seg = (int)(elapsed / s_AbSegSeconds);
-            if (seg != s_AbSegment)
-            {
-                if (s_AbSegment >= 0 && s_AbSegFrames > 0)
-                {
-                    float dt = Mathf.Max(0.001f, now - s_AbSegStartReal);
-                    float avgMs = (dt * 1000f) / (float)s_AbSegFrames;
-                    Debug.Log("RUB_SWITCH_AB_END seg=" + s_AbSegment + " scene=" + s_AbScene +
-                        " end_frame=" + FrameClock.Count + " frames=" + s_AbSegFrames +
-                        " dt=" + dt.ToString("0.00", CultureInfo.InvariantCulture) + "s" +
-                        " avg_ms=" + avgMs.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " fps=" + (s_AbSegFrames / dt).ToString("0.0", CultureInfo.InvariantCulture) +
-                        " lm_skip=" + s_LightMaskSkipped + " slept=" + s_IdleSlept);
-                }
-                if (seg >= 4)
-                {
-                    Debug.Log("RUB_SWITCH_AB_DONE scene=" + s_AbScene + " mode=" + s_AbMode + " frame=" + FrameClock.Count);
-                    s_AbScene = null;
-                    Application.Quit();
-                    return;
-                }
-                s_AbSegment = seg;
-                s_AbSegFrames = 0;
-                s_AbSegStartReal = now;
-                int phase = seg % 4;
-                bool isB = (phase == 1 || phase == 2);
-                ApplyAbState(isB);
-                Debug.Log("RUB_SWITCH_AB_START seg=" + seg + " side=" + (isB ? "B(ON)" : "A(OFF)") +
-                    " scene=" + s_AbScene + " frame=" + FrameClock.Count +
-                    " lm=" + s_LightMaskEvery + " focus=" + (SwitchFocusBarThrottle.Enabled ? "1" : "0") +
-                    " sleep=" + (s_IdleSleep ? "1" : "0") + " half=" + (s_AnimHalfRate ? "1" : "0") +
-                    " mask=" + s_MaskEvery);
-            }
-            s_AbSegFrames++;
+                    return " lm=" + s_LightMaskEvery + " focus=" + (SwitchFocusBarThrottle.Enabled ? "1" : "0") +
+                        " sleep=" + (s_IdleSleep ? "1" : "0") + " half=" + (s_AnimHalfRate ? "1" : "0") +
+                        " mask=" + s_MaskEvery;
+                },
+                delegate() { return " lm_skip=" + s_LightMaskSkipped + " slept=" + s_IdleSlept; },
+                null,
+                null);
         }
     }
 }

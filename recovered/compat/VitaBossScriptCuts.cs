@@ -44,11 +44,6 @@ namespace RubCompat
         static bool s_HubActive;
         static float s_HubDt;
 
-        // Shared per-frame Camera.main cache.
-        static int s_MainCamFrame = -1;
-        static Camera s_MainCam;
-        static Transform s_MainCamTr;
-
         // Shared per-frame player position cache (for FocusItem).
         static int s_PlayerPosFrame = -1;
         static PlayerCore s_CachedPlayer;
@@ -67,51 +62,22 @@ namespace RubCompat
         static int s_ScreenH;
         static float s_RenderScale;
 
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
-
-        static bool ParseBool(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            return fallback;
-        }
-
-        static bool DetectVita()
-        {
-            try
-            {
-                return string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         public static void Install()
         {
             if (s_Installed) return;
             s_Installed = true;
-            s_IsVita = DetectVita();
+            s_IsVita = VitaEnv.IsVita();
 
-            bool master = ParseBool(GetEnv("RUBINITE_BOSS_SCRIPTS", "RADICAL_GAME_BOSS_SCRIPTS"), s_IsVita);
-            s_LightFlash = ParseBool(GetEnv("RUBINITE_BOSS_LIGHT_FLASH", "RADICAL_GAME_BOSS_LIGHT_FLASH"), master);
-            s_FocusItem = ParseBool(GetEnv("RUBINITE_BOSS_FOCUS_ITEM", "RADICAL_GAME_BOSS_FOCUS_ITEM"), master);
-            s_TreeRootLine = ParseBool(GetEnv("RUBINITE_BOSS_TREE_LINE", "RADICAL_GAME_BOSS_TREE_LINE"), master);
-            s_EyeMove = ParseBool(GetEnv("RUBINITE_BOSS_EYE_MOVE", "RADICAL_GAME_BOSS_EYE_MOVE"), master);
-            s_Parallax = ParseBool(GetEnv("RUBINITE_BOSS_PARALLAX", "RADICAL_GAME_BOSS_PARALLAX"), master);
-            s_PlayerUI = ParseBool(GetEnv("RUBINITE_BOSS_PLAYER_UI", "RADICAL_GAME_BOSS_PLAYER_UI"), master);
-            s_Combustion = ParseBool(GetEnv("RUBINITE_BOSS_COMBUSTION", "RADICAL_GAME_BOSS_COMBUSTION"), master);
-            s_TextSize = ParseBool(GetEnv("RUBINITE_BOSS_TEXT_SIZE", "RADICAL_GAME_BOSS_TEXT_SIZE"), master);
-            s_Misc = ParseBool(GetEnv("RUBINITE_BOSS_MISC", "RADICAL_GAME_BOSS_MISC"), master);
+            bool master = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_SCRIPTS", "RADICAL_GAME_BOSS_SCRIPTS"), s_IsVita);
+            s_LightFlash = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_LIGHT_FLASH", "RADICAL_GAME_BOSS_LIGHT_FLASH"), master);
+            s_FocusItem = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_FOCUS_ITEM", "RADICAL_GAME_BOSS_FOCUS_ITEM"), master);
+            s_TreeRootLine = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_TREE_LINE", "RADICAL_GAME_BOSS_TREE_LINE"), master);
+            s_EyeMove = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_EYE_MOVE", "RADICAL_GAME_BOSS_EYE_MOVE"), master);
+            s_Parallax = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_PARALLAX", "RADICAL_GAME_BOSS_PARALLAX"), master);
+            s_PlayerUI = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_PLAYER_UI", "RADICAL_GAME_BOSS_PLAYER_UI"), master);
+            s_Combustion = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_COMBUSTION", "RADICAL_GAME_BOSS_COMBUSTION"), master);
+            s_TextSize = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_TEXT_SIZE", "RADICAL_GAME_BOSS_TEXT_SIZE"), master);
+            s_Misc = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_MISC", "RADICAL_GAME_BOSS_MISC"), master);
 
             bool any = s_LightFlash || s_FocusItem || s_TreeRootLine || s_EyeMove ||
                        s_Parallax || s_PlayerUI || s_Combustion ||
@@ -136,9 +102,7 @@ namespace RubCompat
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             s_HubActive = false;
-            s_MainCamFrame = -1;
-            s_MainCam = null;
-            s_MainCamTr = null;
+            FrameClock.ClearMainCamera();
             s_PlayerPosFrame = -1;
             s_CachedPlayer = null;
             s_CachedPlayerTr = null;
@@ -149,15 +113,7 @@ namespace RubCompat
 
         static bool TryGetMainCam(out Camera cam, out Transform tr)
         {
-            int f = FrameClock.Count;
-            if (s_MainCamFrame != f)
-            {
-                s_MainCamFrame = f;
-                s_MainCam = Camera.main;
-                s_MainCamTr = (bool)s_MainCam ? s_MainCam.transform : null;
-            }
-            cam = s_MainCam;
-            tr = s_MainCamTr;
+            cam = FrameClock.MainCamera(out tr);
             return !ReferenceEquals(tr, null);
         }
 

@@ -8,10 +8,10 @@ Facts about one PC (which consoles and Vita host it uses, their locks, who else 
 
 - This repo holds everything specific to Rubinite:
   - the Mono game pack (`recovered/game-pack.json`) and Steam/GOG build pins;
-  - Cecil IL passes (`Platform` Steam/Mixpanel/Discord/`ProtonQuitCrashFix` stubs, `FmodRedirect`, `TrimUniTask*`, `TrimJsonConverters`, `TalkNodeListenerFirst`, `RouteForceFriction`, `PlotWalkArrives`, `VitaSettingsMenu`);
+  - Cecil IL passes (`Platform` Steam/Mixpanel/Discord/`ProtonQuitCrashFix`/save/PPv2 stubs, `RubiniteFixes` (`TrimUniTask*`, `TalkNodeListenerFirst`, `RouteForceFriction`, `PlotWalkArrives`, `ElideMainThreadLocks`), `FmodRedirect`, `TextAnimatorEffects`, `VideoRedirect`, `VitaInput`, `VitaPerf`, `VitaQuality`, `VitaFontAtlases`, `VitaSwitchCuts`, `VitaScriptCuts`, `VitaRenderCuts`, `VitaLowCuts`, `VitaStaticCosmetics`, `VitaHotScriptCuts`, `VitaBossScriptCuts`, `VitaArenaScriptCuts`, `VitaChainBones`);
   - Rubinite's managed FMOD Studio 2.3.8 shim (`FmodNative`/`FmodRuntime`/`FmodInstance`) and bank metadata exporter (`fmod_bank.py`);
   - `InControl` Vita pad adapter (`RubVitaInputDevice`) and `SpriteShape`/`SpriteSkin` stand-ins;
-  - Vita texture/font/shader presets, LiveArea & 33/Steam-achievement Trophy recipes, browser VPK builder (`web/`), and the fight autoplay / coverage harness.
+  - Vita texture/font/shader presets, LiveArea & 39 trophies (1 Platinum + 38 Steam achievements), browser VPK builder (`web/`), and the fight autoplay / coverage harness.
 - Anything generic goes in `xob0t/radical` (direct-Mono pack ingestion, `dn2cpp` x64+armv7 multi-assembly rooting, Unity `6000.3` serialization, `PlayerLoop`/Coroutines/Multi-Scene/`Instantiate`, `SpriteRenderer`/`Tilemap`/`SpriteMask`, uGUI/`RectTransform`/TMP, Box2D `Physics2D`, `Animator`/`PlayableDirector`, `ParticleSystem`, multi-subsound FSB5 audio, DXBC->Cg shader pipeline).
 - Fix the cause, not the instance: find a bug's root cause and fix the whole class of bug, in Radical when it is generic or through a generic port mechanism (rule tables, passes) rather than a hook for one object, clip or scene, and check how widespread it is. Patch a single instance only when the systemic fix would do more harm than good or be far too complicated for what it buys, and say why in the PR.
 - When Rubinite needs a new engine feature or hook, open one PR in `xob0t/radical` for the generic side and one PR here for Rubinite's side, naming each other.

@@ -335,26 +335,6 @@ static class FmodRedirect
         return module.TypeSystem.Int32;
     }
 
-    static TypeReference FindOrMakeShimType(ModuleDefinition module)
-    {
-        TypeDefinition local = module.GetType(ShimNamespace + "." + ShimType);
-        if (local != null) return local;
-        AssemblyNameReference scope = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, ShimAssembly, StringComparison.OrdinalIgnoreCase));
-        if (scope == null)
-        {
-            scope = new AssemblyNameReference(ShimAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(scope);
-        }
-        return new TypeReference(ShimNamespace, ShimType, module, scope);
-    }
-
-    static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> types)
-    {
-        foreach (TypeDefinition t in types)
-        {
-            yield return t;
-            foreach (TypeDefinition n in AllTypes(t.NestedTypes)) yield return n;
-        }
-    }
+    static TypeReference FindOrMakeShimType(ModuleDefinition module) { return PassHelpers.FindOrMakeCompatType(module, ShimNamespace, ShimType, ShimAssembly); }
+    static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> types) { return PassHelpers.AllTypes(types); }
 }

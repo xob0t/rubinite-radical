@@ -6,7 +6,7 @@
 // Environment variables (both RUBINITE_* and RADICAL_GAME_* accepted):
 //   RUBINITE_HOT_SCRIPTS       = 1|0  Master switch (Vita default 1, PC default 0)
 //   RUBINITE_HOT_SPRITE_SYNC   = 1|0  SetSpriteByAnotherSpriteRenderer per-instance lookups, writes only on change (default: master)
-//   RUBINITE_HOT_SORT_ORDER    = 1|0  SetSortOrderByAnotherSpriteRenderer + SortOrderSetter + LightFlash, writes only on change (default: master)
+//   RUBINITE_HOT_SORT_ORDER    = 1|0  SetSortOrderByAnotherSpriteRenderer + SortOrderSetter, writes only on change (default: master)
 //   RUBINITE_HOT_INCONTROL     = 1|0  InControl RefreshActionSetPolling + mouse/unknown skip + Pad cache (default: master)
 //   RUBINITE_HOT_GAMEPLAYCORE  = 1|0  GamePlayCore pause/SetActive + MenuCore.Instance + PushReciver + PlayerCore hashes (default: master)
 //   RUBINITE_HOT_MASK_THROTTLE = 1|0  PlagueRootMaskCameraThrottle O(1) PoisonWaterLifecycle tracking (default: master)
@@ -90,40 +90,14 @@ namespace RubCompat
         static readonly int k_GlitchAmountId = Shader.PropertyToID("_GlitchAmount");
         static readonly int k_GlitchSizeId = Shader.PropertyToID("_GlitchSize");
 
-        static string GetEnv(string rubName, string radName)
-        {
-            string v = Environment.GetEnvironmentVariable(rubName);
-            if (!string.IsNullOrEmpty(v)) return v.Trim();
-            v = Environment.GetEnvironmentVariable(radName);
-            return string.IsNullOrEmpty(v) ? null : v.Trim();
-        }
-
-        static bool ParseBool(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string s = raw.ToLowerInvariant();
-            if (s == "1" || s == "on" || s == "true" || s == "yes") return true;
-            if (s == "0" || s == "off" || s == "false" || s == "no") return false;
-            return fallback;
-        }
-
-        static bool DetectVita()
-        {
-            try
-            {
-                return string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
+        static string GetEnv(string rubName, string radName) { return VitaEnv.Get(rubName, radName); }
+        static bool ParseBool(string raw, bool fallback) { return VitaEnv.ParseBool(raw, fallback); }
 
         public static void Install()
         {
             if (s_Installed) return;
             s_Installed = true;
-            s_IsVita = DetectVita();
+            s_IsVita = VitaEnv.IsVita();
 
             bool master = ParseBool(GetEnv("RUBINITE_HOT_SCRIPTS", "RADICAL_GAME_HOT_SCRIPTS"), s_IsVita);
             s_SpriteSync = ParseBool(GetEnv("RUBINITE_HOT_SPRITE_SYNC", "RADICAL_GAME_HOT_SPRITE_SYNC"), master);
@@ -538,36 +512,6 @@ namespace RubCompat
                 sr.sortingOrder = num;
                 lastSortingOrder = num;
             }
-        }
-
-        public static void HandleLightFlashHubUpdate(
-            LightFlash self,
-            SpriteRenderer lightRenderer,
-            bool started,
-            ref float delayTimer,
-            ref float timer,
-            float originAlpha,
-            float curveEndTime,
-            ref float currentAlphaScale)
-        {
-            if (!started) return;
-            float dt = Time.deltaTime;
-            if (delayTimer < self.delay)
-            {
-                delayTimer += dt;
-                return;
-            }
-            currentAlphaScale = self.curve.Evaluate(timer);
-            if (!self.IsUsprite)
-            {
-                Color col = lightRenderer.color;
-                float a = originAlpha * currentAlphaScale;
-                if ((bool)self.intensity) a *= self.intensity.GetValue();
-                col.a = a;
-                lightRenderer.color = col;
-            }
-            timer += dt;
-            if (timer > curveEndTime) timer = 0f;
         }
 
         // ------------------------------------------------------------ 3. InControl
