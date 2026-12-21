@@ -168,9 +168,12 @@ if (!isMainThread) {
   const times = {};
   let peakRss = process.memoryUsage().rss;
   const sampleRss = () => {
-    const r = process.memoryUsage().rss;
+    // Node/libuv process.resourceUsage().maxRSS is the OS high-water-mark RSS in KiB on all
+    // platforms, capturing peaks even when synchronous Pyodide WASM blocks the JS event loop.
+    const r = Math.max(process.memoryUsage().rss, process.resourceUsage().maxRSS * 1024);
     if (r > peakRss) peakRss = r;
   };
+  sampleRss();
   const rssSampler = setInterval(sampleRss, 250);
   rssSampler.unref();
   const mark = (name, since) => { sampleRss(); times[name] = +((Date.now() - since) / 1000).toFixed(1); return Date.now(); };

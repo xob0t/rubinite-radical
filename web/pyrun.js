@@ -193,6 +193,70 @@ export function attachHelperWorker(helper, index, onLine, onStep) {
   };
 }
 
+// Attaches RPC + crash/deserialization handling to the page's coordinator Web Worker.
+// Rejects all pending calls and terminates/resets the worker on error, native messageerror,
+// or an incoming `{ event: 'messageerror' }` sent by the worker's own messageerror listener.
+export function attachCoordinatorWorker(worker, { onLine = () => {}, onStep = () => {}, onDead = () => {} } = {}) {
+  const waiting = new Map();
+  let lastId = 0;
+  let dead = false;
+
+  function failAll(reason) {
+    if (dead) return;
+    dead = true;
+    const err = new Error(reason);
+    for (const { reject } of waiting.values()) reject(err);
+    waiting.clear();
+    try { worker.terminate(); } catch { /* ignore */ }
+    onDead();
+  }
+
+  worker.addEventListener('message', ({ data }) => {
+    if (!data || typeof data !== 'object') {
+      failAll('The builder received a malformed worker message. Close other tabs and try again.');
+      return;
+    }
+    if (data.event === 'line') {
+      onLine(data.text);
+    } else if (data.event === 'step') {
+      onStep(data.fraction, data.text);
+    } else if (data.event === 'messageerror') {
+      failAll(`The builder could not read the request (${data.error || 'messageerror'}). Close other tabs and try again.`);
+    } else {
+      const entry = waiting.get(data.id);
+      if (!entry) return;
+      waiting.delete(data.id);
+      if ('failure' in data) entry.reject(new Error(data.failure));
+      else entry.resolve(data.result);
+    }
+  });
+  worker.addEventListener('messageerror', () => {
+    failAll('The builder could not read the worker result. Close other tabs and try again.');
+  });
+  worker.addEventListener('error', (event) => {
+    failAll(`The builder stopped (${(event && event.message) || 'out of memory?'}). Close other tabs and try again.`);
+  });
+
+  return {
+    call(fn, args) {
+      if (dead) return Promise.reject(new Error('The builder worker stopped. Try again.'));
+      const id = ++lastId;
+      return new Promise((resolve, reject) => {
+        waiting.set(id, { resolve, reject });
+        try {
+          worker.postMessage({ id, fn, args });
+        } catch (err) {
+          waiting.delete(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+    },
+    terminate() {
+      failAll('The builder worker was stopped.');
+    },
+  };
+}
+
 // Keep the checked Python inputs alive while optional parallel helpers prepare worker parts.
 export async function runBuild(py, { gameDir, log, progress, prepare = () => 0, onlyTextures = undefined }) {
   const builder = py.globals.get('builder');

@@ -1304,10 +1304,13 @@ class TestParallelBuild(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
-        # Verify web/worker.js listens for incoming request deserialization errors too.
+        # Verify web/worker.js listens for incoming request deserialization errors and web/app.js uses
+        # attachCoordinatorWorker so both `{ event: 'messageerror' }` and native `messageerror` reject cleanly.
         worker_src = (REPO / "web" / "worker.js").read_text(encoding="utf-8")
         self.assertIn("self.addEventListener('messageerror'", worker_src)
         self.assertIn("refused:", worker_src)
+        app_src = (REPO / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("attachCoordinatorWorker", app_src)
 
         radical = self.stage_web.locate.radical(needs=("web_builder",), exe=False)
         with tempfile.TemporaryDirectory() as td:
@@ -1317,7 +1320,7 @@ class TestParallelBuild(unittest.TestCase):
             pyrun_url = (tmp / "pyrun.js").as_uri()
             script = f"""
 import assert from 'node:assert/strict';
-import {{ attachHelperWorker, BuildFailure }} from {json.dumps(pyrun_url)};
+import {{ attachCoordinatorWorker, attachHelperWorker, BuildFailure }} from {json.dumps(pyrun_url)};
 
 function makeMockWorker(onPost) {{
   return {{
@@ -1325,6 +1328,22 @@ function makeMockWorker(onPost) {{
     onmessage: null,
     onerror: null,
     onmessageerror: null,
+    postMessage(msg) {{ onPost(this, msg); }},
+    terminate() {{ this.terminated = true; }},
+  }};
+}}
+
+function makeCoordinatorMock(onPost) {{
+  const listeners = new Map();
+  return {{
+    terminated: false,
+    addEventListener(type, fn) {{
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    }},
+    emit(type, ev) {{
+      for (const fn of listeners.get(type) || []) fn(ev);
+    }},
     postMessage(msg) {{ onPost(this, msg); }},
     terminate() {{ this.terminated = true; }},
   }};
@@ -1390,6 +1409,35 @@ function makeMockWorker(onPost) {{
   const h = attachHelperWorker(w, 0, () => {{}}, () => {{}});
   await assert.rejects(() => h.call('part', []), (err) => !(err instanceof BuildFailure) && /out of bounds/.test(err.message));
   assert.equal(prevented, true);
+}}
+
+// 8. Coordinator worker: incoming `{{ event: 'messageerror' }}` rejects pending call, terminates, and resets.
+{{
+  let dead = false;
+  const w = makeCoordinatorMock((self) => queueMicrotask(() => self.emit('message', {{
+    data: {{ event: 'messageerror', error: 'Worker could not read request' }},
+  }})));
+  const c = attachCoordinatorWorker(w, {{ onDead: () => {{ dead = true; }} }});
+  await assert.rejects(() => c.call('check', []), /could not read the request/i);
+  assert.equal(w.terminated, true);
+  assert.equal(dead, true);
+}}
+
+// 9. Coordinator worker: native `messageerror` event rejects pending call, terminates, and resets.
+{{
+  let dead = false;
+  const w = makeCoordinatorMock((self) => queueMicrotask(() => self.emit('messageerror', {{}})));
+  const c = attachCoordinatorWorker(w, {{ onDead: () => {{ dead = true; }} }});
+  await assert.rejects(() => c.call('build', []), /could not read the worker result/i);
+  assert.equal(w.terminated, true);
+  assert.equal(dead, true);
+}}
+
+// 10. Coordinator worker: synchronous postMessage throw rejects cleanly without hanging.
+{{
+  const w = makeCoordinatorMock(() => {{ throw new Error('DataCloneError page'); }});
+  const c = attachCoordinatorWorker(w, {{}});
+  await assert.rejects(() => c.call('check', []), /DataCloneError page/);
 }}
 
 console.log('RPC_OK');
