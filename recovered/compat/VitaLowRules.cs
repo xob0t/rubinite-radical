@@ -644,7 +644,8 @@ namespace RubCompat
 
         // Shared eligibility guard for both single-sprite and shared-material group static-distort swaps:
         // Actors, pooled effects, UI, telegraphs, transition masks, magic door barriers and anything
-        // only a mask camera draws keep their material.
+        // only a mask camera draws keep their material. Visible main-camera sprites parented solely
+        // under a Unity SpriteMask (e.g. WaterDecMask/WaterColor_2) stay eligible when ancestorMaskIsSpriteMaskOnly.
         public static bool IsStaticDistortEligible(
             string shader,
             bool distortOn,
@@ -653,13 +654,15 @@ namespace RubCompat
             int layer,
             bool hasExcludedHierarchy,
             bool drawnByMainCamera,
-            string materialName = null)
+            string materialName = null,
+            bool ancestorMaskIsSpriteMaskOnly = false)
         {
             if (!distortOn || hasExcludedHierarchy || layer == 5 || layer == 27 || !drawnByMainCamera) return false;
             if (string.IsNullOrEmpty(shader) || !shader.StartsWith("AllIn1SpriteShader/", StringComparison.Ordinal))
                 return false;
             if (IsTelegraphParticlePath(name, null, ancestorPath)) return false;
-            if (ContainsCI(name, "mask") || ContainsCI(ancestorPath, "mask")) return false;
+            if (ContainsCI(name, "mask")) return false;
+            if (ContainsCI(ancestorPath, "mask") && !ancestorMaskIsSpriteMaskOnly) return false;
             if (!string.IsNullOrEmpty(materialName))
             {
                 if (ContainsCI(materialName, "MemoryTransition") ||
@@ -687,15 +690,166 @@ namespace RubCompat
             int layer,
             bool hasExcludedHierarchy,
             bool drawnByMainCamera,
-            string materialName = null)
+            string materialName = null,
+            bool ancestorMaskIsSpriteMaskOnly = false)
         {
             if (viewArea <= 0f || boundsArea < DistortMinViewShare * viewArea) return false;
-            return IsStaticDistortEligible(shader, distortOn, name, ancestorPath, layer, hasExcludedHierarchy, drawnByMainCamera, materialName);
+            return IsStaticDistortEligible(shader, distortOn, name, ancestorPath, layer, hasExcludedHierarchy, drawnByMainCamera, materialName, ancestorMaskIsSpriteMaskOnly);
         }
 
         public static bool ShouldStaticDistortGroup(int eligibleCount, float totalBoundsArea, float viewArea)
         {
             return eligibleCount >= DistortGroupMinCount && viewArea > 0f && totalBoundsArea >= DistortGroupMinViewShare * viewArea;
+        }
+
+        static bool IsVitaAllIn1CoreKeyword(string kw)
+        {
+            switch (kw)
+            {
+                case "FADE_ON":
+                case "GLITCH_ON":
+                case "CHROMABERR_ON":
+                case "CHANGECOLOR_ON":
+                case "GREYSCALE_ON":
+                case "COLORRAMP_ON":
+                case "HITEFFECT_ON":
+                case "GHOST_ON":
+                case "INNEROUTLINE_ON":
+                case "OUTBASE_ON":
+                case "GRADIENT_ON":
+                case "HSV_ON":
+                case "GLOW_ON":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        static bool IsVitaAllIn1ChangeColorSlotKeyword(string kw)
+        {
+            switch (kw)
+            {
+                case "CHANGECOLOR1_ON":
+                case "CHANGECOLOR2_ON":
+                case "CHANGECOLOR3_ON":
+                case "CHANGECOLOR4_ON":
+                case "CHANGECOLOR5_ON":
+                case "CHANGECOLOR6_ON":
+                case "CHANGECOLOR7_ON":
+                case "CHANGECOLOR8_ON":
+                case "CHANGECOLOR9_ON":
+                case "CHANGECOLOR10_ON":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        // Plans which keywords VitaLowDistort must disable on a cloned AllIn1SpriteShader material so Radical's
+        // select_variant_impl does not fall back onto the original DISTORT_ON variant or silently upgrade to an
+        // unrequested implemented keyword (e.g. Ruby_InWater upgrading WAVEUV_ON+ROUNDWAVEUV_ON+ATLAS_ON -> FADE_ON).
+        // Strips DISTORT_ON plus every keyword that is unimplemented or inert without its parent in allin1.{vert,frag}.cg.
+        // Returns false when no DISTORT_ON-free shipped variant matches without turning on an unrequested implemented effect.
+        public static bool PlanStaticDistortKeywords(string[] currentKeywords, out string[] keywordsToDisable)
+        {
+            if (currentKeywords == null || currentKeywords.Length == 0)
+            {
+                keywordsToDisable = new string[] { "DISTORT_ON" };
+                return true;
+            }
+
+            bool hasFade = false;
+            bool hasGlitch = false;
+            bool hasGradient = false;
+            bool hasOutbase = false;
+            bool hasChangeColor = false;
+            bool hasGlow = false;
+            bool hasGreyscale = false;
+            bool hasChromAberr = false;
+            for (int i = 0; i < currentKeywords.Length; i++)
+            {
+                string kw = currentKeywords[i];
+                if (kw == "FADE_ON") hasFade = true;
+                else if (kw == "GLITCH_ON") hasGlitch = true;
+                else if (kw == "GRADIENT_ON") hasGradient = true;
+                else if (kw == "OUTBASE_ON") hasOutbase = true;
+                else if (kw == "CHANGECOLOR_ON") hasChangeColor = true;
+                else if (kw == "GLOW_ON") hasGlow = true;
+                else if (kw == "GREYSCALE_ON") hasGreyscale = true;
+                else if (kw == "CHROMABERR_ON") hasChromAberr = true;
+            }
+
+            bool hasAtlas = false;
+            bool hasOutbasePixelPerf = false;
+            bool hasOnlyOutline = false;
+            int activeCount = 0;
+            int disableCount = 0;
+            bool sawDistort = false;
+
+            for (int i = 0; i < currentKeywords.Length; i++)
+            {
+                string kw = currentKeywords[i];
+                if (string.IsNullOrEmpty(kw)) continue;
+                if (kw == "DISTORT_ON")
+                {
+                    sawDistort = true;
+                    disableCount++;
+                    continue;
+                }
+                bool keep = IsVitaAllIn1CoreKeyword(kw) ||
+                            (kw == "ATLAS_ON" && (hasFade || hasGlitch)) ||
+                            ((kw == "GRADIENT2COL_ON" || kw == "RADIALGRADIENT_ON") && hasGradient) ||
+                            ((kw == "OUTBASEPIXELPERF_ON" || kw == "ONLYOUTLINE_ON") && hasOutbase) ||
+                            (hasChangeColor && IsVitaAllIn1ChangeColorSlotKeyword(kw));
+                if (keep)
+                {
+                    activeCount++;
+                    if (kw == "ATLAS_ON") hasAtlas = true;
+                    else if (kw == "OUTBASEPIXELPERF_ON") hasOutbasePixelPerf = true;
+                    else if (kw == "ONLYOUTLINE_ON") hasOnlyOutline = true;
+                }
+                else
+                {
+                    disableCount++;
+                }
+            }
+
+            // Guard shipped AllIn1SpriteShader combinations that have no safe DISTORT_ON-free variant under
+            // Radical's select_variant_impl (either silently re-selecting DISTORT_ON on a useless clone, or
+            // upgrading to an unrequested implemented effect):
+            //   - FADE_ON combinations other than (FADE_ON+ATLAS_ON) and (FADE_ON+GREYSCALE_ON+CHROMABERR_ON+GLITCH_ON):
+            //     10 complex multi-effect combinations re-select DISTORT_ON (e.g. Memory4_AlcinaWatcher
+            //     FADE_ON+INNEROUTLINE_ON+ATLAS_ON, Burnt_Grayscale, DoorBarrier_HideEffect), and FADE_ON alone upgrades to GLOW_ON.
+            //   - OUTBASE_ON + OUTBASEPIXELPERF_ON without ONLYOUTLINE_ON -> upgrades to ONLYOUTLINE_ON.
+            //   - GLITCH_ON paired only with ATLAS_ON, GLOW_ON, or GRADIENT_ON -> upgrades to GLOW_ON/COLORRAMP_ON/GRADIENT2COL_ON.
+            bool fadeSafe = !hasFade ||
+                            (activeCount == 2 && hasAtlas) ||
+                            (activeCount == 4 && hasGreyscale && hasChromAberr && hasGlitch);
+            if (!fadeSafe ||
+                (hasOutbase && hasOutbasePixelPerf && !hasOnlyOutline) ||
+                (activeCount == 2 && hasGlitch && (hasAtlas || hasGlow || hasGradient)))
+            {
+                keywordsToDisable = null;
+                return false;
+            }
+
+            int totalDisable = disableCount + (sawDistort ? 0 : 1);
+            keywordsToDisable = new string[totalDisable];
+            int idx = 0;
+            if (!sawDistort) keywordsToDisable[idx++] = "DISTORT_ON";
+            for (int i = 0; i < currentKeywords.Length; i++)
+            {
+                string kw = currentKeywords[i];
+                if (string.IsNullOrEmpty(kw)) continue;
+                bool keep = kw != "DISTORT_ON" &&
+                            (IsVitaAllIn1CoreKeyword(kw) ||
+                             (kw == "ATLAS_ON" && (hasFade || hasGlitch)) ||
+                             ((kw == "GRADIENT2COL_ON" || kw == "RADIALGRADIENT_ON") && hasGradient) ||
+                             ((kw == "OUTBASEPIXELPERF_ON" || kw == "ONLYOUTLINE_ON") && hasOutbase) ||
+                             (hasChangeColor && IsVitaAllIn1ChangeColorSlotKeyword(kw)));
+                if (!keep) keywordsToDisable[idx++] = kw;
+            }
+            return true;
         }
 
         public static bool ShouldRestoreMaterialOnRevert(bool currentIsOurClone)

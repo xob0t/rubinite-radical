@@ -19,6 +19,7 @@ from _helpers import find_csc  # noqa: E402
 
 EXPECTED_MANIFEST_ENTRIES = {
     ("Hidden/Pug-PostProcessing/EdgeDetectionRoberts", "0", "-"),
+    ("Hidden/Pug-PostProcessing/EdgeDetectionRoberts", "1", "-"),
     ("Hidden/X-PostProcessing/Glitch/AnalogNoise", "0", "-"),
     ("Hidden/X-PostProcessing/Glitch/DigitalStripe", "0", "NEED_TRASH_FRAME"),
     ("Hidden/X-PostProcessing/Glitch/DigitalStripe", "0", "-"),
@@ -34,6 +35,7 @@ EXPECTED_MANIFEST_ENTRIES = {
 POSTFX_CG_FILES = [
     "postfx-fullscreen.vert.cg",
     "edge-detection-roberts.frag.cg",
+    "edge-detection-roberts-wide.frag.cg",
     "glitch-analog-noise.frag.cg",
     "glitch-digital-stripe.frag.cg",
     "glitch-image-block.frag.cg",
@@ -184,34 +186,61 @@ class VitaPostFxTest(unittest.TestCase):
         self.assertNotIn("GL.Clear(", blit_fn, "BlitFullscreenTriangle draws opaque fullscreen triangle and must not run redundant GL.Clear")
         edge_cg = (CG_DIR / "edge-detection-roberts.frag.cg").read_text(encoding="utf-8")
         edge_code = "\n".join(ln.split("//", 1)[0] for ln in edge_cg.splitlines())
-        self.assertIn("if (_Params.x <= 1.0)", edge_code)
-        fast_branch = edge_code.split("if (_Params.x <= 1.0)", 1)[1].split("} else {", 1)[0]
-        wide_branch = edge_code.split("} else {", 1)[1].split("half3 bg =", 1)[0]
-        self.assertEqual(fast_branch.count("tex2D("), 2, "fast branch (_Params.x <= 1.0) should add only 2 tex2D calls (4 total with src+mask)")
-        self.assertEqual(wide_branch.count("tex2D("), 4, "wide branch (_Params.x > 1.0) should keep symmetric 4-tap Roberts cross")
-        self.assertIn("0.8164966", fast_branch, "fast branch must use sqrt(2/3) weights to match Roberts cross magnitude")
-        self.assertIn("0.57735", wide_branch, "wide branch must preserve original 1/sqrt(3) luminance projection")
-        self.assertIn("dot(c3 - c0, lum_w)", wide_branch, "wide branch must use scalar luminance diagonal differences")
-        self.assertIn("dot(c1 - c2, lum_w)", wide_branch, "wide branch must use scalar luminance diagonal differences")
-        self.assertNotIn("dot(d1, d1)", wide_branch, "wide branch must not switch to RGB vector norm (changes colored-edge sensitivity)")
-        # Iso-luminant colored-edge regression: (0.3, 0.1, 0.1) vs (0.1, 0.3, 0.1) must yield 0 in both branches.
+        wide_cg = (CG_DIR / "edge-detection-roberts-wide.frag.cg").read_text(encoding="utf-8")
+        wide_code = "\n".join(ln.split("//", 1)[0] for ln in wide_cg.splitlines())
+        self.assertNotIn("if (_Params.x", edge_code, "pass 0 fast shader must not branch on _Params.x")
+        self.assertNotIn("if (_Params.x", wide_code, "pass 1 wide shader must not branch on _Params.x")
+        self.assertNotIn("sqrt(", edge_code, "pass 0 fast shader must be sqrt()-free")
+        self.assertNotIn("sqrt(", wide_code, "pass 1 wide shader must be sqrt()-free")
+        self.assertEqual(edge_code.count("tex2D("), 4, "pass 0 fast shader must use exactly 4 tex2D calls (src+mask+2-tap)")
+        self.assertEqual(wide_code.count("tex2D("), 6, "pass 1 wide shader must use exactly 6 tex2D calls (src+mask+4-tap)")
+        self.assertIn("0.6666667", edge_code, "pass 0 fast shader must fold 2/3 (= sqrt(2/3)^2) into ec_sq")
+        self.assertIn("0.33333334", wide_code, "pass 1 wide shader must fold 1/3 (= (1/sqrt(3))^2) into ec_sq")
+        self.assertIn("SelectEdgeDetectionRobertsPass(e.edgeWidth.value, PostFxEffects.vitaDirectFlip)", postfx)
+
+        # Signed-squared threshold parity across normal, HDR, negative/zero thresholds, zero/negative edge color,
+        # iso-luminant colored edges, and shipped MemoryTransitionPostProcess (0.29 / 15.029 / 0.84 / 0.40).
+        def ref_roberts_channel(gx, gy, k, ec, t1, t2, i1, i2, bg):
+            edge = math.sqrt((gx * gx + gy * gy) * k)
+            sc = edge * ec
+            return ec * i1 if sc > t1 else (ec * i2 if sc > t2 else bg)
+
+        def sq_roberts_channel(gx, gy, k, ec, t1, t2, i1, i2, bg):
+            edge2 = gx * gx + gy * gy
+            ec_sq = max(-30000.0, min(30000.0, ec * abs(ec) * k))
+            t1_s = max(-30000.0, min(30000.0, t1 * abs(t1)))
+            t2_s = max(-30000.0, min(30000.0, t2 * abs(t2)))
+            sc2 = edge2 * ec_sq
+            return ec * i1 if sc2 > t1_s else (ec * i2 if sc2 > t2_s else bg)
+
+        for k in (2.0 / 3.0, 1.0 / 3.0):
+            for gx, gy in ((0.0, 0.0), (0.01, 0.0), (0.0348, 0.0), (0.15, -0.2), (1.5, 1.5)):
+                for ec in (-2.0, 0.0, 0.5, 1.0, 15.029):
+                    for t1, t2 in ((0.84, 0.4), (0.15, 0.08), (0.0, -0.1), (-0.05, -0.2)):
+                        r_val = ref_roberts_channel(gx, gy, k, ec, t1, t2, 0.5, 0.2, 0.33)
+                        s_val = sq_roberts_channel(gx, gy, k, ec, t1, t2, 0.5, 0.2, 0.33)
+                        self.assertAlmostEqual(s_val, r_val, delta=1e-6,
+                                               msg=f"sq mismatch for k={k} g=({gx},{gy}) ec={ec} t=({t1},{t2})")
+
+        # Iso-luminant colored-edge regression: (0.3, 0.1, 0.1) vs (0.1, 0.3, 0.1) must yield 0 in both passes.
         c_left = (0.3, 0.1, 0.1)
         c_right = (0.1, 0.3, 0.1)
-        wide_w = 0.57735
-        wide_gx = sum((c_right[i] - c_left[i]) * wide_w for i in range(3))
-        wide_gy = sum((c_left[i] - c_right[i]) * wide_w for i in range(3))
-        self.assertAlmostEqual((wide_gx * wide_gx + wide_gy * wide_gy) ** 0.5, 0.0, delta=1e-6)
-        fast_w = 0.8164966
-        fast_gx = sum(c_right[i] * fast_w for i in range(3)) - sum(c_left[i] * fast_w for i in range(3))
-        self.assertAlmostEqual(abs(fast_gx), 0.0, delta=1e-6)
+        wide_gx = sum(c_right[i] - c_left[i] for i in range(3))
+        wide_gy = sum(c_left[i] - c_right[i] for i in range(3))
+        self.assertAlmostEqual(wide_gx * wide_gx + wide_gy * wide_gy, 0.0, delta=1e-6)
+        fast_gx = sum(c_right) - sum(c_left)
+        self.assertAlmostEqual(fast_gx * fast_gx, 0.0, delta=1e-6)
+
         # Numerical magnitude parity on shipped MemoryTransitionPostProcess settings
         # (edge width 0.29, edge RGB ~15.029, thresholds 0.84 / 0.4) on a 0.02/px linear grayscale ramp.
         ramp_step = 0.02 * (2.0 * 0.29)
         roberts_mag = ((3.0 * ramp_step * ramp_step) * 2.0) ** 0.5
-        fast_mag = abs(3.0 * ramp_step * fast_w)
+        fast_edge2 = (3.0 * ramp_step) ** 2
+        fast_mag = (fast_edge2 * (2.0 / 3.0)) ** 0.5
         self.assertAlmostEqual(fast_mag * 15.029, roberts_mag * 15.029, delta=1e-3,
-                               msg="fast branch must match Roberts cross scaled edge magnitude (0.427 > 0.4 threshold)")
-        self.assertGreater(fast_mag * 15.029, 0.4)
+                               msg="fast pass must match Roberts cross scaled edge magnitude (0.427 > 0.4 threshold)")
+        self.assertGreater(fast_edge2 * (15.029 * 15.029 * 0.6666667), 0.4 * 0.4)
+        self.assertLess(fast_edge2 * (15.029 * 15.029 * 0.6666667), 0.84 * 0.84)
         manifest_text = MANIFEST.read_text(encoding="utf-8")
         self.assertIn("program\tAllIn1SpriteShader/AllIn1SpriteShader\t0\t-\tallin1.vert.cg\tallin1.frag.cg", manifest_text)
 
@@ -219,21 +248,32 @@ class VitaPostFxTest(unittest.TestCase):
         cgc = shutil.which("psp2cgc")
         if cgc is None:
             self.skipTest("psp2cgc not available")
+        edge_defines = [
+            "-DHAS__ScreenParams", "-DHAS__Params", "-DHAS__EdgeColor",
+            "-DHAS__BackgroundColor", "-DHAS__Threshold1", "-DHAS__Threshold2",
+            "-DHAS__Intensity1", "-DHAS__Intensity2",
+        ]
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
-            edge_gxp = td_path / "edge.gxp"
-            r = subprocess.run(
-                [
-                    cgc, "-profile", "sce_fp_psp2",
-                    "-DHAS__ScreenParams", "-DHAS__Params", "-DHAS__EdgeColor",
-                    "-DHAS__BackgroundColor", "-DHAS__Threshold1", "-DHAS__Threshold2",
-                    "-DHAS__Intensity1", "-DHAS__Intensity2",
-                    "-o", str(edge_gxp), str(CG_DIR / "edge-detection-roberts.frag.cg"),
-                ],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(r.returncode, 0, f"edge-detection-roberts psp2cgc failed:\n{r.stdout}\n{r.stderr}")
-            self.assertGreater(edge_gxp.stat().st_size, 0)
+            for fname, max_instr in (
+                ("edge-detection-roberts.frag.cg", 32),
+                ("edge-detection-roberts-wide.frag.cg", 40),
+            ):
+                out_gxp = td_path / f"{fname}.gxp"
+                r = subprocess.run(
+                    [cgc, "-profile", "sce_fp_psp2", "-O3", "-W4", "-Werror"]
+                    + edge_defines
+                    + ["-o", str(out_gxp), str(CG_DIR / fname)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r.returncode, 0, f"{fname} psp2cgc failed:\n{r.stdout}\n{r.stderr}")
+                blob = out_gxp.read_bytes()
+                self.assertGreater(len(blob), 64)
+                instr = struct.unpack_from("<I", blob, 60)[0]
+                self.assertLessEqual(
+                    instr, max_instr,
+                    f"{fname}: {instr} > {max_instr} SGX543 primary instructions ({len(blob)} B)",
+                )
 
             fire_vs_gxp = td_path / "fire_v.gxp"
             r2 = subprocess.run(
@@ -805,6 +845,32 @@ namespace RubCompat
                 res = subprocess.run(cmd, capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, f"{name} compile failed:\n{res.stdout}\n{res.stderr}")
                 built[f"{name}.dll"] = out
+
+            # Execute PostFx.SelectEdgeDetectionRobertsPass directly from the compiled RubCompat.dll.
+            pass_drv = td_path / "EdgePassDriver.cs"
+            pass_exe = td_path / "EdgePassDriver.exe"
+            pass_drv.write_text(
+                "using System; using RubCompat;\n"
+                "static class EdgePassDriver {\n"
+                "  static void A(bool c, string m) { if (!c) throw new Exception(m); }\n"
+                "  public static int Main() {\n"
+                "    A(PostFx.SelectEdgeDetectionRobertsPass(0.29f, true) == 0, \"Vita 0.29 -> pass 0\");\n"
+                "    A(PostFx.SelectEdgeDetectionRobertsPass(1.0f, true) == 0, \"Vita 1.0 -> pass 0\");\n"
+                "    A(PostFx.SelectEdgeDetectionRobertsPass(1.01f, true) == 1, \"Vita 1.01 -> pass 1\");\n"
+                "    A(PostFx.SelectEdgeDetectionRobertsPass(3.08f, true) == 1, \"Vita Mirra 3.08 -> pass 1\");\n"
+                "    A(PostFx.SelectEdgeDetectionRobertsPass(3.08f, false) == 0, \"PC 3.08 -> pass 0\");\n"
+                "    A(PostFx.SelectEdgeDetectionRobertsPass(0.29f, false) == 0, \"PC 0.29 -> pass 0\");\n"
+                "    Console.WriteLine(\"EDGE_PASS_OK\"); return 0;\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            pcmd = [str(csc), "/nologo", "/langversion:5", "/warnaserror+", f"/out:{pass_exe}", f"/r:{built['RubCompat.dll']}", str(pass_drv)]
+            pres = subprocess.run(pcmd, capture_output=True, text=True)
+            self.assertEqual(pres.returncode, 0, f"EdgePassDriver compile failed:\n{pres.stdout}\n{pres.stderr}")
+            prun = subprocess.run([str(pass_exe)], capture_output=True, text=True)
+            self.assertEqual(prun.returncode, 0, f"EdgePassDriver failed:\n{prun.stdout}\n{prun.stderr}")
+            self.assertIn("EDGE_PASS_OK", prun.stdout)
 
 
 if __name__ == "__main__":

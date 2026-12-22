@@ -1,9 +1,10 @@
 // Hidden/Pug-PostProcessing/EdgeDetectionRoberts pass 0 fragment program (Vita SGX543).
-// Uniform-coherent fast path for sub-pixel/1px edges (_Params.x <= 1.0, e.g. MemoryTransitionPostProcess 0.29):
+// Fast path for sub-pixel/1px edges (_Params.x <= 1.0, e.g. MemoryTransitionPostProcess 0.29):
 // 2-tap forward difference reusing `src` (4 total tex2D calls vs 6, -33% bandwidth) with sqrt(2/3) projection
-// matching Roberts cross linear-ramp gradient magnitude.
-// Wide-edge profiles (_Params.x > 1.0, e.g. MirraShadowEvent_Corridor3_Blink_3 3.08) keep the exact symmetric
-// 4-tap Roberts cross with 1/sqrt(3) luminance projection.
+// matching Roberts cross linear-ramp gradient magnitude, and sqrt()-free signed-squared threshold comparison
+// (f(x) = x * |x| is strictly increasing on R, so e * c > t <=> e^2 * c * |c| > t * |t| for e >= 0).
+// Wide-edge profiles (_Params.x > 1.0, e.g. MirraShadowEvent_Corridor3_Blink_3 3.08) route to pass 1
+// (edge-detection-roberts-wide.frag.cg) via RubCompat.PostFx.SelectEdgeDetectionRobertsPass.
 uniform sampler2D _MainTex;
 uniform sampler2D _MaskTex;
 #ifdef HAS__ScreenParams
@@ -46,46 +47,32 @@ uniform float _Intensity2;
 #else
 #define _Intensity2 0.2
 #endif
-half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
+half4 main(float2 uv_stereo : TEXCOORD1) : COLOR {
+    // Hoist all uniform-only expressions before the mask branch so psp2cgc places them in the secondary program.
+    // 2x _Params.x matches the full 2*step span of +/-step_uv Roberts cross while reusing `src`;
+    // factor 2/3 (= (sqrt(2/3))^2) folds both the 3-channel projection and Roberts diagonal sqrt(2) scaling.
+    float2 step_uv = float2(_Params.x * 2.0, _Params.x * 2.0) / _ScreenParams.xy;
+    half3 ec_sq = (half3)clamp(_EdgeColor.rgb * abs(_EdgeColor.rgb) * 0.6666667, -30000.0, 30000.0);
+    half t1_s = (half)clamp(_Threshold1 * abs(_Threshold1), -30000.0, 30000.0);
+    half t2_s = (half)clamp(_Threshold2 * abs(_Threshold2), -30000.0, 30000.0);
+    half3 hi = (half3)(_EdgeColor.rgb * _Intensity1);
+    half3 lo = (half3)(_EdgeColor.rgb * _Intensity2);
+    half bg_inv = (half)(1.0 - _Params.y);
+    half3 bg_add = (half3)(_BackgroundColor.rgb * _Params.y);
+
     half4 src = (half4)tex2D(_MainTex, uv_stereo);
     half mask = (half)tex2D(_MaskTex, uv_stereo).b;
     if (mask <= (half)0.0) {
         return src;
     }
-    half edge;
-    if (_Params.x <= 1.0) {
-        // 2x _Params.x matches the full 2*step span of +/-step_uv Roberts cross while reusing `src`.
-        // sqrt(2 / 3) compensates both for the 3-channel projection and for Roberts cross summing two
-        // diagonal differences (sqrt(2) * 2*step*g vs single-axis forward difference 2*step*g).
-        float2 step_uv = float2(_Params.x * 2.0, _Params.x * 2.0) / _ScreenParams.xy;
-        half3 c_right = (half3)tex2D(_MainTex, uv_stereo + float2(step_uv.x, 0.0)).rgb;
-        half3 c_up    = (half3)tex2D(_MainTex, uv_stereo + float2(0.0, step_uv.y)).rgb;
-        const half3 lum_w = half3(0.8164966, 0.8164966, 0.8164966);
-        half lum_src = dot(src.rgb, lum_w);
-        half gx = dot(c_right, lum_w) - lum_src;
-        half gy = dot(c_up, lum_w) - lum_src;
-        edge = sqrt(gx * gx + gy * gy);
-    } else {
-        float2 step_uv = float2(_Params.x, _Params.x) / _ScreenParams.xy;
-        half3 c0 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x,  step_uv.y)).rgb;
-        half3 c1 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x, -step_uv.y)).rgb;
-        half3 c2 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x,  step_uv.y)).rgb;
-        half3 c3 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x, -step_uv.y)).rgb;
-        const half3 lum_w = half3(0.57735, 0.57735, 0.57735);
-        half gx = dot(c3 - c0, lum_w);
-        half gy = dot(c1 - c2, lum_w);
-        edge = sqrt(gx * gx + gy * gy);
-    }
-    half3 bg = lerp(src.rgb, (half3)_BackgroundColor.rgb, (half)_Params.y);
-    half3 edge_col = (half3)_EdgeColor.rgb;
-    half3 scaled = edge * edge_col;
-    half t1 = (half)_Threshold1;
-    half t2 = (half)_Threshold2;
-    half3 hi = edge_col * (half)_Intensity1;
-    half3 lo = edge_col * (half)_Intensity2;
-    half3 out_rgb;
-    out_rgb.r = scaled.r > t1 ? hi.r : (scaled.r > t2 ? lo.r : bg.r);
-    out_rgb.g = scaled.g > t1 ? hi.g : (scaled.g > t2 ? lo.g : bg.g);
-    out_rgb.b = scaled.b > t1 ? hi.b : (scaled.b > t2 ? lo.b : bg.b);
+    half3 c_right = (half3)tex2D(_MainTex, uv_stereo + float2(step_uv.x, 0.0)).rgb;
+    half3 c_up    = (half3)tex2D(_MainTex, uv_stereo + float2(0.0, step_uv.y)).rgb;
+    half lum_src = src.r + src.g + src.b;
+    half gx = (c_right.r + c_right.g + c_right.b) - lum_src;
+    half gy = (c_up.r + c_up.g + c_up.b) - lum_src;
+    half edge2 = gx * gx + gy * gy;
+    half3 scaled2 = edge2 * ec_sq;
+    half3 bg = src.rgb * bg_inv + bg_add;
+    half3 out_rgb = (scaled2 > t1_s) ? hi : ((scaled2 > t2_s) ? lo : bg);
     return lerp(src, half4(out_rgb, (half)1.0), mask);
 }

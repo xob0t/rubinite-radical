@@ -1,0 +1,76 @@
+// Hidden/Pug-PostProcessing/EdgeDetectionRoberts pass 1 fragment program (Vita SGX543).
+// Wide-edge path (_Params.x > 1.0, e.g. MirraShadowEvent_Corridor3_Blink_3 3.08): exact symmetric 4-tap
+// Roberts cross with 1/sqrt(3) scalar luminance projection (factor 1/3 folded into ec_sq) and sqrt()-free
+// signed-squared threshold comparison (e * c > t <=> e^2 * c * |c| > t * |t| for e >= 0).
+uniform sampler2D _MainTex;
+uniform sampler2D _MaskTex;
+#ifdef HAS__ScreenParams
+uniform float4 _ScreenParams;
+#else
+#define _ScreenParams float4(960.0, 544.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Params
+uniform float2 _Params;
+#else
+#define _Params float2(0.3, 1.0)
+#endif
+#ifdef HAS__EdgeColor
+uniform float4 _EdgeColor;
+#else
+#define _EdgeColor float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__BackgroundColor
+uniform float4 _BackgroundColor;
+#else
+#define _BackgroundColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Threshold1
+uniform float _Threshold1;
+#else
+#define _Threshold1 0.15
+#endif
+#ifdef HAS__Threshold2
+uniform float _Threshold2;
+#else
+#define _Threshold2 0.08
+#endif
+#ifdef HAS__Intensity1
+uniform float _Intensity1;
+#else
+#define _Intensity1 0.5
+#endif
+#ifdef HAS__Intensity2
+uniform float _Intensity2;
+#else
+#define _Intensity2 0.2
+#endif
+half4 main(float2 uv_stereo : TEXCOORD1) : COLOR {
+    // Hoist all uniform-only expressions before the mask branch so psp2cgc places them in the secondary program.
+    float2 step_uv = float2(_Params.x, _Params.x) / _ScreenParams.xy;
+    half3 ec_sq = (half3)clamp(_EdgeColor.rgb * abs(_EdgeColor.rgb) * 0.33333334, -30000.0, 30000.0);
+    half t1_s = (half)clamp(_Threshold1 * abs(_Threshold1), -30000.0, 30000.0);
+    half t2_s = (half)clamp(_Threshold2 * abs(_Threshold2), -30000.0, 30000.0);
+    half3 hi = (half3)(_EdgeColor.rgb * _Intensity1);
+    half3 lo = (half3)(_EdgeColor.rgb * _Intensity2);
+    half bg_inv = (half)(1.0 - _Params.y);
+    half3 bg_add = (half3)(_BackgroundColor.rgb * _Params.y);
+
+    half4 src = (half4)tex2D(_MainTex, uv_stereo);
+    half mask = (half)tex2D(_MaskTex, uv_stereo).b;
+    if (mask <= (half)0.0) {
+        return src;
+    }
+    half3 c0 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x,  step_uv.y)).rgb;
+    half3 c1 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x, -step_uv.y)).rgb;
+    half3 c2 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x,  step_uv.y)).rgb;
+    half3 c3 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x, -step_uv.y)).rgb;
+    half3 d1 = c3 - c0;
+    half3 d2 = c1 - c2;
+    half gx = d1.r + d1.g + d1.b;
+    half gy = d2.r + d2.g + d2.b;
+    half edge2 = gx * gx + gy * gy;
+    half3 scaled2 = edge2 * ec_sq;
+    half3 bg = src.rgb * bg_inv + bg_add;
+    half3 out_rgb = (scaled2 > t1_s) ? hi : ((scaled2 > t2_s) ? lo : bg);
+    return lerp(src, half4(out_rgb, (half)1.0), mask);
+}

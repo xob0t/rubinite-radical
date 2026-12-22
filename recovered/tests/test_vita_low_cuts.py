@@ -623,6 +623,68 @@ static class VitaLowCutsUnitDriver
             "PoisonWater", "Level_Effect/PoisonWater", 4, false, false), "sprites only a mask camera draws keep distortion");
         Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
             "PoisonWater_Mask", "Level_Effect/PoisonWater_Mask", 0, false, true), "mask sprites keep distortion");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "PoisonWater_Mask", "WaterDecMask/PoisonWater_Mask", 0, false, true, null, true),
+            "mask-named sprite keeps distortion even under a SpriteMask parent");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "WaterColor_2", "[Cutscene]/LyingOnBloodSeaCutscene_DOff/Ruby_RedSea/WaterDecMask/WaterColor_2",
+            0, false, true, "WaterGround_R_Color2", false),
+            "non-SpriteMask mask ancestor still excluded");
+        Assert(VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "WaterColor_2", "[Cutscene]/LyingOnBloodSeaCutscene_DOff/Ruby_RedSea/WaterDecMask/WaterColor_2",
+            0, false, true, "WaterGround_R_Color2", true),
+            "Layer-0 WaterColor_2 under Unity SpriteMask WaterDecMask goes static");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "LightMask_Sprite_White", "TransitionObj/MaskCamera/LightMask_Sprite_White", 27, false, true, "MemoryTransitionMat", true),
+            "Layer 27 MaskCamera stays excluded even if flag were set");
+        Assert(!VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 792f, view,
+            "Crystal", "Dimon/Pivot/Animator/Art/CrystalBrokeInMask/Animator/Crystal", 15, false, true, "Focus_MiddleCrystal_Shine", false),
+            "CrystalBrokeInMask without SpriteMask stays excluded");
+
+        // 6b3. PlanStaticDistortKeywords: strips DISTORT_ON + Cg-unimplemented & dead-dependent keywords,
+        //      and rejects the 5 combinations that would silently upgrade to an unrequested implemented effect.
+        string[] dis;
+        Assert(VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "ATLAS_ON" }, out dis) &&
+            dis.Length == 4,
+            "Ruby_InWater strips DISTORT_ON + WAVEUV_ON + ROUNDWAVEUV_ON + dead ATLAS_ON to plain variant");
+        Assert(VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "OUTBASE_ON", "ONLYOUTLINE_ON", "WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "OUTDIST_ON", "OUTBASEPIXELPERF_ON", "ATLAS_ON" }, out dis) &&
+            dis.Length == 5,
+            "Ruby_InWater_OutLine (OutLine_R) strips DISTORT_ON + unimpl + dead ATLAS_ON, keeping OUTBASE/ONLYOUTLINE/PIXELPERF");
+        Assert(VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "FADE_ON", "WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "ATLAS_ON" }, out dis) &&
+            dis.Length == 3,
+            "WaterColor_2 strips DISTORT_ON + WAVEUV_ON + ROUNDWAVEUV_ON, keeping FADE_ON + ATLAS_ON");
+        Assert(VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "BLUR_ON", "BLURISHD_ON", "GLITCH_ON", "DISTORT_ON" }, out dis) &&
+            dis.Length == 3,
+            "Mira_InfiniteCorridor strips DISTORT_ON + BLUR_ON + BLURISHD_ON, keeping GLITCH_ON");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "OUTBASE_ON", "WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "OUTDIST_ON", "OUTBASEPIXELPERF_ON", "ATLAS_ON" }, out dis),
+            "Ruby_InWater_OutLine (OutLine_W without ONLYOUTLINE_ON) skipped to avoid accidental ONLYOUTLINE_ON upgrade");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "FADE_ON", "DISTORT_ON" }, out dis),
+            "FADE_ON+DISTORT_ON skipped to avoid accidental GLOW_ON upgrade");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "GLITCH_ON", "DISTORT_ON", "BLURISHD_ON", "ATLAS_ON" }, out dis),
+            "GLITCH_ON+ATLAS_ON+DISTORT_ON skipped to avoid accidental GLOW_ON upgrade");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "GLOW_ON", "GLITCH_ON", "DOODLE_ON", "DISTORT_ON", "OUTBASE8DIR_ON", "BLURISHD_ON" }, out dis),
+            "GLOW_ON+GLITCH_ON+DISTORT_ON skipped to avoid accidental COLORRAMP_ON upgrade");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "GRADIENT_ON", "BLUR_ON", "GLITCH_ON", "DISTORT_ON", "BLURISHD_ON" }, out dis),
+            "GRADIENT_ON+GLITCH_ON+DISTORT_ON skipped to avoid accidental GRADIENT2COL_ON upgrade");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "FADE_ON", "INNEROUTLINE_ON", "DISTORT_ON", "ATLAS_ON" }, out dis),
+            "Memory4_AlcinaWatcher (FADE_ON+INNEROUTLINE_ON+ATLAS_ON+DISTORT_ON) skipped because no DISTORT_ON-free variant exists");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "FADE_ON", "GREYSCALE_ON", "INNEROUTLINE_ON", "DISTORT_ON", "ATLAS_ON" }, out dis),
+            "Burnt_Grayscale skipped because no DISTORT_ON-free variant exists");
+        Assert(VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "FADE_ON", "GREYSCALE_ON", "CHROMABERR_ON", "GLITCH_ON", "DISTORT_ON" }, out dis) &&
+            dis.Length == 1,
+            "FADE_ON+GREYSCALE_ON+CHROMABERR_ON+GLITCH_ON+DISTORT_ON accepted (exact DISTORT_ON-free variant exists)");
         Assert(VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 70f, view,
             "Garden_Ash_Burt", "[MemoryArea]/Plot_InteractItem (3)_DefaultOff/Characters_OnPlace/Garden_Ash/Garden_Ash_Burt",
             7, false, true, "Burnt_Grayscale"), "Cut3 inactive burnt ash overlay goes static");
@@ -887,6 +949,175 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertNotIn("OrigRateDist", mesh_src)
         revert_body = mesh_src.split("static void RevertMeshParticles()", 1)[1]
         self.assertNotIn("ParticleSystemRenderMode.Mesh", revert_body)
+        distort_src = (REPO / "recovered" / "compat" / "VitaLowDistort.cs").read_text(encoding="utf-8")
+        self.assertIn("AncestorMaskIsOnlySpriteMask(", distort_src)
+        self.assertIn("cur.GetComponent<SpriteMask>()", distort_src)
+        self.assertIn("PlanStaticDistortKeywords(", distort_src)
+
+    def test_static_distort_keyword_plan_matches_allin1_cg_and_shipped_variants(self):
+        """Verify VitaLowRules.PlanStaticDistortKeywords stays synced with allin1.{vert,frag}.cg and produces
+        zero accidental implemented-keyword upgrades across all 41 shipped AllIn1SpriteShader DISTORT_ON variants."""
+        import re
+        cg_dir = REPO / "recovered" / "cg"
+        cg_kws = set()
+        for fn in ("allin1.vert.cg", "allin1.frag.cg"):
+            txt = (cg_dir / fn).read_text(encoding="utf-8")
+            for m in re.finditer(r"(?:#ifdef|#ifndef|defined\()\s*([A-Z0-9_]+)", txt):
+                kw = m.group(1)
+                if not kw.startswith("HAS_"):
+                    cg_kws.add(kw)
+
+        rules_txt = (REPO / "recovered" / "compat" / "VitaLowRules.cs").read_text(encoding="utf-8")
+        plan_section = rules_txt.split("static bool IsVitaAllIn1CoreKeyword", 1)[1].split("ShouldRestoreMaterialOnRevert", 1)[0]
+        for kw in sorted(cg_kws - {"DISTORT_ON"}):
+            self.assertIn(f'"{kw}"', plan_section, f"AllIn1 Cg keyword {kw} missing from VitaLowRules.PlanStaticDistortKeywords")
+
+        # If Rubinite's shipped resources.assets and cg-jobs.tsv are available, execute the REAL C#
+        # PlanStaticDistortKeywords against ALL shipped DISTORT_ON variants with Radical's exact select_variant_impl!
+        csc = find_csc()
+        res_assets = locate.default_game() / "Rubinite_Data" / "resources.assets"
+        tsv = REPO / "work" / "recovered" / "armv7-shader-cache" / "cg-jobs.tsv"
+        if not tsv.is_file():
+            # Worktrees may keep the shader cache in the main checkout.
+            common = subprocess.run(
+                ["git", "-C", str(REPO), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                capture_output=True, text=True,
+            )
+            if common.returncode == 0:
+                alt = Path(common.stdout.strip()).parent / "work" / "recovered" / "armv7-shader-cache" / "cg-jobs.tsv"
+                if alt.is_file():
+                    tsv = alt
+        if csc is None or not res_assets.is_file() or not tsv.is_file():
+            return
+        try:
+            import UnityPy
+        except ImportError:
+            return
+
+        env_res = UnityPy.load(str(res_assets))
+        kw_names = None
+        for obj in env_res.objects:
+            if obj.type.name == "Shader":
+                tt = obj.read_typetree()
+                pf = tt.get("m_ParsedForm", {})
+                if pf.get("m_Name") == "AllIn1SpriteShader/AllIn1SpriteShader":
+                    kw_names = pf["m_KeywordNames"]
+                    break
+        self.assertIsNotNone(kw_names)
+        kw_idx = {k: i for i, k in enumerate(kw_names)}
+
+        fs_variants = []
+        vs_variants = []
+        for ln in tsv.read_text(encoding="utf-8").splitlines()[1:]:
+            _, stage, label, _ = ln.split("\t")
+            if not label.startswith("AllIn1SpriteShader/AllIn1SpriteShader pass 0 "):
+                continue
+            m = re.match(r"^AllIn1SpriteShader/AllIn1SpriteShader pass 0 (vs|fs)(?: \[(.*?)\])?$", label)
+            if not m:
+                continue
+            st, kw_s = m.groups()
+            names = tuple(kw_s.split()) if kw_s else ()
+            entry = ([kw_idx[k] for k in names], names)
+            (fs_variants if st == "fs" else vs_variants).append(entry)
+        dist_vars = [names for _, names in fs_variants if "DISTORT_ON" in names]
+        self.assertGreaterEqual(len(dist_vars), 40)
+
+        def select_exact_radical(stage_variants, enabled_names):
+            en = [1 if n in enabled_names else 0 for n in kw_names]
+            best = None
+            best_on = best_off = best_rank = 0
+            for ki, names in stage_variants:
+                on = off = rank = 0
+                for k in ki:
+                    if k < len(en) and en[k]:
+                        on += 1
+                    else:
+                        off += 1
+                        rank += k
+                if best is None or on > best_on or (on == best_on and (off < best_off or (off == best_off and rank < best_rank))):
+                    best = names
+                    best_on, best_off, best_rank = on, off, rank
+            return best
+
+        def effective_cg(kws):
+            s = set(kws) & cg_kws
+            if not (s & {"DISTORT_ON", "GLITCH_ON", "FADE_ON"}):
+                s.discard("ATLAS_ON")
+            if "GRADIENT_ON" not in s:
+                s.discard("GRADIENT2COL_ON")
+                s.discard("RADIALGRADIENT_ON")
+            if "OUTBASE_ON" not in s:
+                s.discard("OUTBASEPIXELPERF_ON")
+                s.discard("ONLYOUTLINE_ON")
+            if "CHANGECOLOR_ON" not in s:
+                for i in range(1, 11):
+                    s.discard(f"CHANGECOLOR{i}_ON")
+            return s
+
+        driver = r"""
+using System;
+using RubCompat;
+static class PlanAudit {
+    public static int Main(string[] args) {
+        string line;
+        while ((line = Console.ReadLine()) != null) {
+            string[] kws = line.Length == 0 ? new string[0] : line.Split(' ');
+            string[] dis;
+            bool ok = VitaLowCuts.PlanStaticDistortKeywords(kws, out dis);
+            Console.WriteLine((ok ? "1|" : "0|") + (dis != null ? string.Join(" ", dis) : ""));
+        }
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            drv = tmp_path / "PlanAudit.cs"
+            exe = tmp_path / "PlanAudit.exe"
+            drv.write_text(driver, encoding="utf-8")
+            r = subprocess.run(
+                [str(csc), "/nologo", "/langversion:5", "/warnaserror+", f"/out:{exe}",
+                 str(REPO / "recovered" / "compat" / "VitaLowRules.cs"), str(drv)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            inp = "\n".join(" ".join(v) for v in dist_vars) + "\n"
+            run = subprocess.run([str(exe)], input=inp, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            out_lines = run.stdout.strip().splitlines()
+            self.assertEqual(len(out_lines), len(dist_vars))
+
+        accepted = 0
+        for orig, res_ln in zip(dist_vars, out_lines):
+            flag, dis_str = res_ln.split("|", 1)
+            if flag == "0":
+                continue
+            accepted += 1
+            dis_set = set(dis_str.split()) if dis_str else set()
+            self.assertIn("DISTORT_ON", dis_set)
+            remaining = set(orig) - dis_set
+            pick_fs = select_exact_radical(fs_variants, remaining)
+            pick_vs = select_exact_radical(vs_variants, remaining)
+            # Every accepted clone MUST genuinely drop DISTORT_ON on BOTH fragment and vertex stages,
+            # with zero accidental implemented-keyword upgrades and zero lost implemented keywords.
+            self.assertNotIn("DISTORT_ON", pick_fs, f"Accepted clone silently re-selected DISTORT_ON (fs) on {orig}: remaining={sorted(remaining)} -> {pick_fs}")
+            self.assertNotIn("DISTORT_ON", pick_vs, f"Accepted clone silently re-selected DISTORT_ON (vs) on {orig}: remaining={sorted(remaining)} -> {pick_vs}")
+            want_eff = effective_cg(set(orig) - {"DISTORT_ON"})
+            got_eff = effective_cg(pick_fs)
+            extra = got_eff - want_eff
+            lost = want_eff - got_eff
+            self.assertFalse(extra, f"Accidental implemented-keyword upgrade on {orig}: remaining={sorted(remaining)} -> {pick_fs} (extra={sorted(extra)})")
+            self.assertFalse(lost, f"Lost implemented keyword on {orig}: remaining={sorted(remaining)} -> {pick_fs} (lost={sorted(lost)})")
+            # Specific regressions: Ruby_InWater -> plain (), Ruby_InWater_OutLine (OutLine_R) -> DISTORT_ON-free, WaterColor_2 -> FADE_ON+ATLAS_ON.
+            if set(orig) == {"WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "ATLAS_ON"}:
+                self.assertEqual(pick_fs, (), f"Ruby_InWater must land on plain () variant, got {pick_fs}")
+                self.assertEqual(pick_vs, (), f"Ruby_InWater (vs) must land on plain () variant, got {pick_vs}")
+            elif set(orig) == {"OUTBASE_ON", "ONLYOUTLINE_ON", "WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "OUTDIST_ON", "OUTBASEPIXELPERF_ON", "ATLAS_ON"}:
+                self.assertNotIn("DISTORT_ON", pick_fs, f"Ruby_InWater_OutLine (OutLine_R) must drop DISTORT_ON, got {pick_fs}")
+                self.assertNotIn("DISTORT_ON", pick_vs, f"Ruby_InWater_OutLine (OutLine_R vs) must drop DISTORT_ON, got {pick_vs}")
+            elif set(orig) == {"FADE_ON", "WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "ATLAS_ON"}:
+                self.assertEqual(set(pick_fs), {"FADE_ON", "ATLAS_ON"}, f"WaterColor_2 must land on FADE_ON+ATLAS_ON, got {pick_fs}")
+        self.assertEqual(accepted, 25, f"Expected all 25 safely-strippable DISTORT_ON variants accepted, got {accepted}")
 
     def test_low_preset_rules_and_revert_symmetry(self):
         csc = find_csc()

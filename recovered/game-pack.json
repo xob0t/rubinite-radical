@@ -185,6 +185,7 @@
           "UnityEngine.InputLegacyModule.dll",
           "UnityEngine.AnimationModule.dll",
           "UnityEngine.ParticleSystemModule.dll",
+          "UnityEngine.SpriteMaskModule.dll",
           "UnityEngine.UIModule.dll",
           "UnityEngine.UI.dll",
           "Unity.TextMeshPro.dll",
