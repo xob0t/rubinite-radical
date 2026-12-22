@@ -131,7 +131,6 @@ namespace RubFmod
         internal float Volume, AudibleVolume, CompareVolume, Pan, Ratio;
         internal int Clip;
         internal int StealTier = FmodRuntime.TierSfxActive;
-        internal int EventPriority;
         internal int SourcePriority = -1;
     }
 
@@ -197,28 +196,16 @@ namespace RubFmod
             return isEnvironment ? TierEnvActive : TierSfxActive;
         }
 
-        internal static int ComputeSourcePriority(int tier, int eventPriority)
+        internal static int ComputeSourcePriority(int tier)
         {
             // Unity AudioSource.priority: 0 = highest, 255 = lowest.
-            // Lower eventPriority means higher importance (0..4 in events.json, or 0..256 FMOD Core scale).
-            int step;
-            if (eventPriority <= 4)
-            {
-                int p = eventPriority < 0 ? 0 : eventPriority;
-                step = p * 8;
-            }
-            else
-            {
-                int s = eventPriority / 8;
-                step = s > 32 ? 32 : s;
-            }
             switch (tier)
             {
                 case TierMusicActive: return 16;
                 case TierMusicFading: return 32;
-                case TierSfxActive: return 80 + step;
-                case TierEnvActive: return 160 + step;
-                default: return 224 + (step >> 1);
+                case TierSfxActive: return 96;
+                case TierEnvActive: return 160;
+                default: return 224;
             }
         }
 
@@ -241,6 +228,7 @@ namespace RubFmod
         static GameObject host;
         static AudioListener ownListener;
         static int lastUpdateFrame = -1;
+        internal static int TickSerial;
         internal static bool BusesDirty = true;
         internal static int StateRevision;
         internal static Action OnTick;
@@ -629,6 +617,8 @@ namespace RubFmod
             scenePinnedClips.Clear();
             scenePreloadedSamples = 0;
             scenePreloadedStreams = 0;
+            lastUpdateFrame = -1;
+            TickSerial = 0;
             Application.quitting += () => Quitting = true;
             SceneManager.sceneUnloaded += scene => OnSceneUnloaded(scene);
             SceneManager.sceneLoaded += (scene, mode) => KeepOneListener();
@@ -1007,7 +997,7 @@ namespace RubFmod
 
         internal static int BusyVoices { get { return usedVoices.Count; } }
 
-        internal static FmodVoice Allocate(bool stream, int tier, int eventPriority, float gain, bool reviving)
+        internal static FmodVoice Allocate(bool stream, int tier, float gain, bool reviving)
         {
             if (Quitting) return null;
             if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) BuildPool();
@@ -1020,12 +1010,12 @@ namespace RubFmod
             else
             {
                 FmodVoice victim = FindVictim(stream);
-                if (!CanSteal(victim, tier, eventPriority, gain, reviving))
+                if (!CanSteal(victim, tier, gain, reviving))
                 {
-                    if (!reviving && FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice dropped (t=" + tier + " p=" + eventPriority + " gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
+                    if (!reviving && FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice dropped (t=" + tier + " gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
                     return null;
                 }
-                if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice stolen from " + (victim.Owner != null ? victim.Owner.Event.Data.path : "?") + " (t=" + victim.StealTier + " p=" + victim.EventPriority + " " + victim.CompareVolume.ToString("0.0000") + " < t=" + tier + " p=" + eventPriority + " " + gain.ToString("0.0000") + ")");
+                if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice stolen from " + (victim.Owner != null ? victim.Owner.Event.Data.path : "?") + " (t=" + victim.StealTier + " " + victim.CompareVolume.ToString("0.0000") + " < t=" + tier + " " + gain.ToString("0.0000") + ")");
                 if (victim.Owner != null) victim.Owner.Lose(victim);
                 Free(victim);
                 freeVoices.Remove(victim);
@@ -1040,7 +1030,6 @@ namespace RubFmod
         {
             if (current == null) return true;
             if (candidate.StealTier != current.StealTier) return candidate.StealTier > current.StealTier;
-            if (candidate.EventPriority != current.EventPriority) return candidate.EventPriority > current.EventPriority;
             return candidate.CompareVolume < current.CompareVolume;
         }
 
@@ -1056,21 +1045,20 @@ namespace RubFmod
             return victim;
         }
 
-        static bool CanSteal(FmodVoice victim, int tier, int eventPriority, float gain, bool reviving)
+        static bool CanSteal(FmodVoice victim, int tier, float gain, bool reviving)
         {
             if (victim == null) return false;
             if (tier != victim.StealTier) return tier < victim.StealTier;
-            if (eventPriority != victim.EventPriority) return eventPriority < victim.EventPriority;
             if (reviving) return gain > victim.CompareVolume * 1.05f && gain > victim.CompareVolume + 1e-4f;
             return gain > victim.CompareVolume;
         }
 
-        internal static bool CanAllocate(bool stream, int tier, int eventPriority, float gain, bool reviving)
+        internal static bool CanAllocate(bool stream, int tier, float gain, bool reviving)
         {
             if (Quitting) return false;
             if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) return true;
             if (!(stream && streams >= MaxStreams) && freeVoices.Count > 0) return true;
-            return CanSteal(FindVictim(stream), tier, eventPriority, gain, reviving);
+            return CanSteal(FindVictim(stream), tier, gain, reviving);
         }
 
         internal static void Free(FmodVoice voice)
@@ -1087,7 +1075,6 @@ namespace RubFmod
             voice.PlayOffset = 0;
             voice.CompareVolume = 0f;
             voice.StealTier = TierNonMusicFading;
-            voice.EventPriority = 2;
             voice.SourcePriority = -1;
             if (voice.Stream) streams--;
             voice.Owner = null;
@@ -1252,6 +1239,7 @@ namespace RubFmod
             int frame = Time.frameCount;
             if (Data == null || Quitting || lastUpdateFrame == frame) return;
             lastUpdateFrame = frame;
+            TickSerial++;
             if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
             double now = AudioSettings.dspTime;
