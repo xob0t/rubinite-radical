@@ -107,6 +107,7 @@ namespace RubFmod
         internal int SampleRefs;
         internal int[] Clips;
         internal double LastStart = -1e9;
+        internal double LastAudibilitySwapDsp = -1e9;
         internal readonly List<FmodInstance> Playing = new List<FmodInstance>();
     }
 
@@ -173,6 +174,8 @@ namespace RubFmod
         // Bounded-frequency health check interval for looping and fixed-pitch sync voices so externally stopped
         // or failed AudioSources release their voice/stream slots promptly without per-frame isPlaying polling.
         internal const double PlayingHealthCheckInterval = 0.50;
+        // Stabilization window before audibility-boundary jitter demotes a previously audible active fire to standby.
+        internal const double StandbyAudibilityHysteresis = 0.25;
 
         // Voice steal tiers (lower = higher protection from stealing / Mixer virtualization):
         //   0: Active Music (bus:/Music)
