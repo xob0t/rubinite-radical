@@ -21,31 +21,34 @@ static class Harness
         if (!cond) throw new Exception("ASSERT FAILED: " + msg);
     }
 
-    static bool ShouldRedraw(
-        int frame, int lastFrame, int every, bool targetChanged,
-        float dx, float dy, float dz, float dSize, float snap)
-    {
-        if (targetChanged || lastFrame < 0 || frame < lastFrame) return true;
-        if ((frame - lastFrame) >= every) return true;
-        if (snap <= 0f)
-            return (dx * dx + dy * dy + dz * dz) > 1e-10f || (dSize > 1e-5f || dSize < -1e-5f);
-        return (dx * dx + dy * dy + dz * dz) > (snap * snap) || (dSize > 0.25f || dSize < -0.25f);
-    }
-
     public static int Main()
     {
-        // First render always draws.
-        Assert(ShouldRedraw(10, -1, 2, false, 0f, 0f, 0f, 0f, 1.0f), "first frame draws");
+        // First render always draws (production VitaSwitchCuts.ShouldRedrawLightMask).
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(10, -1, 2, false, 0f, 0f, 0f, 0f, 1.0f), "first frame draws");
         // Smooth panning under snap threshold (1.0 world unit) respects every=2 cadence.
-        Assert(!ShouldRedraw(11, 10, 2, false, 0.15f, -0.08f, 0f, 0.02f, 1.0f), "smooth pan skipped on odd frame");
-        Assert(ShouldRedraw(12, 10, 2, false, 0.15f, -0.08f, 0f, 0.02f, 1.0f), "smooth pan draws on cadence frame");
+        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0.15f, -0.08f, 0f, 0.02f, 1.0f), "smooth pan skipped on odd frame");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0.15f, -0.08f, 0f, 0.02f, 1.0f), "smooth pan draws on cadence frame");
         // Large camera cut/teleport (>1.0 unit) or zoom jump (>0.25) forces immediate off-cadence redraw.
-        Assert(ShouldRedraw(11, 10, 2, false, 1.2f, 0f, 0f, 0f, 1.0f), "camera jump redraws immediately");
-        Assert(ShouldRedraw(11, 10, 2, false, 0f, 0f, 0f, 0.30f, 1.0f), "zoom jump redraws immediately");
-        Assert(ShouldRedraw(11, 10, 2, true, 0f, 0f, 0f, 0f, 1.0f), "RT resize redraws immediately");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 1.2f, 0f, 0f, 0f, 1.0f), "camera jump redraws immediately");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0f, 0f, 0f, 0.30f, 1.0f), "zoom jump redraws immediately");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, true, 0f, 0f, 0f, 0f, 1.0f), "RT resize redraws immediately");
         // Legacy snap=0 redraws on any sub-pixel pan.
-        Assert(ShouldRedraw(11, 10, 2, false, 0.001f, 0f, 0f, 0f, 0f), "snap=0 redraws on sub-pixel motion");
-        Assert(!ShouldRedraw(11, 10, 2, false, 0f, 0f, 0f, 0f, 0f), "snap=0 skips still camera");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0.001f, 0f, 0f, 0f, 0f), "snap=0 redraws on sub-pixel motion");
+        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0f, 0f, 0f, 0f, 0f), "snap=0 skips still camera");
+        // Paused (Time.timeScale == 0): skips redundant redraws when camera pose is unchanged, but draws on first frame, RT resize, or camera move.
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(10, -1, 2, false, 0f, 0f, 0f, 0f, 1.0f, true), "paused first frame draws");
+        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true), "paused still camera skips even on cadence frame");
+        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(20, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true), "paused still camera skips indefinitely");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, true, 0f, 0f, 0f, 0f, 1.0f, true), "paused RT resize redraws");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0.01f, 0f, 0f, 0f, 1.0f, true), "paused camera move redraws");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0.01f, 1.0f, true), "paused ortho zoom change redraws");
+
+        // FireFXController seed-in-color.r & MPB clear math.
+        Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorRedForSeed(1.37f, 0f) - 2.37f) < 1e-5f, "seed with baseSeed=0 -> 1 + seed");
+        Assert(Math.Abs((0.4f + VitaSwitchCuts.ComputeFireColorRedForSeed(1.37f, 0.4f)) - 2.37f) < 1e-5f, "baseSeed + color.r == 1 + seed");
+        Assert(VitaSwitchCuts.ShouldClearFireYStretchMpb(1.22f, 1.22f), "settled _YStretch clears MPB");
+        Assert(VitaSwitchCuts.ShouldClearFireYStretchMpb(1.22005f, 1.22f), "within epsilon clears MPB");
+        Assert(!VitaSwitchCuts.ShouldClearFireYStretchMpb(2.5f, 1.22f), "ramping _YStretch keeps MPB");
 
         // Analytic fire quad cropping (VitaSwitchFireCropRules.cs).
         float u0, v0, u1, v1;
@@ -141,6 +144,10 @@ class VitaSwitchCutsTest(unittest.TestCase):
         src = (REPO / "recovered" / "compat" / "VitaSwitchCuts.cs").read_text(encoding="utf-8")
         self.assertIn("RUBINITE_LIGHTMASK_SNAP", src)
         self.assertIn("RUBINITE_FIRE_CROP", src)
+        self.assertIn("RUBINITE_FIRE_BATCH", src)
+        self.assertIn("FireSetFloat(", src)
+        self.assertIn("FireSetSeedStart(", src)
+        self.assertIn("bool paused = Time.timeScale <= 0f;", src)
         self.assertIn("CropFireSprites(", src)
         self.assertIn("ShouldRedrawLightMask(", src)
         self.assertIn("st.LastPos = pos;", src)

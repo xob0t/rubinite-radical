@@ -17,9 +17,11 @@
 //   9. EllipsePolygonCollider.EffectiveTolerance: prepend `if (RingTolerance()) return rebuildTolerance;` (the Switch build's)
 //  10. GameOverEffect.ApplySingleRender / KeepSingleRender / RestoreSingleRender:
 //      restore Switch single-render main-camera culling mask override
+//  11. FireFXController.SetFloat + SetFireFXSeed.Start:
+//      carry _Seed in SpriteRenderer.color.r and clear MPB when _YStretch settles to enable sprite batching
 //
 // Targets Cinemachine.dll:
-//  11. Redirect Camera.get_cullingMask() to RubCompat.VitaSwitchCuts.CinemachineCullingMask(Camera)
+//  12. Redirect Camera.get_cullingMask() to RubCompat.VitaSwitchCuts.CinemachineCullingMask(Camera)
 //      so CinemachineBrain continues tracking Layer 0/25 vcams while Main Camera's render mask is narrowed.
 
 using System;
@@ -60,6 +62,7 @@ static class VitaSwitchCuts
         sites += PatchParticleCroppedQuad(module, compatTypeRef, log, errors);
         sites += PatchRingTolerance(module, compatTypeRef, log, errors);
         sites += PatchGameOverSingleRender(module, compatTypeRef, log, errors);
+        sites += PatchFireBatching(module, compatTypeRef, log, errors);
         return sites;
     }
 
@@ -625,5 +628,94 @@ static class VitaSwitchCuts
         if (sites > 0)
             log.Add("VITASWITCH: Cinemachine Camera.get_cullingMask -> CinemachineCullingMask (" + sites + ")");
         return sites;
+    }
+
+    // Routes FireFXController.SetFloat and SetFireFXSeed.Start through VitaSwitchCuts so _Seed rides
+    // in SpriteRenderer.color.r (preserving color.a) and MPB clears when _YStretch returns to YStretchMin.
+    static int PatchFireBatching(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
+    {
+        int patched = 0;
+
+        TypeDefinition fire = module.GetType("FireFXController");
+        if (fire == null)
+        {
+            errors.Add("VitaSwitchCuts: FireFXController not found");
+        }
+        else
+        {
+            MethodDefinition setFloat = fire.Methods.FirstOrDefault(
+                m => m.Name == "SetFloat" && !m.IsStatic && m.Parameters.Count == 2 && m.HasBody &&
+                     m.Parameters[0].ParameterType.FullName == "System.Int32" &&
+                     m.Parameters[1].ParameterType.FullName == "System.Single");
+            FieldDefinition sr = fire.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
+            FieldDefinition mpb = fire.Fields.FirstOrDefault(f => f.Name == "propertyBlock");
+            FieldDefinition seedId = fire.Fields.FirstOrDefault(f => f.Name == "SeedId" && f.IsStatic);
+            FieldDefinition yStretchId = fire.Fields.FirstOrDefault(f => f.Name == "YStretchId" && f.IsStatic);
+            FieldDefinition yStretchMin = fire.Fields.FirstOrDefault(f => f.Name == "YStretchMin");
+            if (setFloat == null || sr == null || mpb == null || seedId == null || yStretchId == null || yStretchMin == null)
+            {
+                errors.Add("VitaSwitchCuts: FireFXController missing SetFloat/spriteRenderer/propertyBlock/SeedId/YStretchId/YStretchMin");
+            }
+            else if (!HasCallTo(setFloat, CompatType, "FireSetFloat"))
+            {
+                MethodReference helper = MakeCompatCall(
+                    module, compatTypeRef, "FireSetFloat", module.TypeSystem.Boolean,
+                    sr.FieldType,
+                    new ByReferenceType(mpb.FieldType),
+                    module.TypeSystem.Int32,
+                    module.TypeSystem.Int32,
+                    module.TypeSystem.Single,
+                    module.TypeSystem.Int32,
+                    module.TypeSystem.Single);
+                Instruction first = setFloat.Body.Instructions[0];
+                Prepend(setFloat,
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldfld, sr),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldflda, mpb),
+                    Instruction.Create(OpCodes.Ldsfld, seedId),
+                    Instruction.Create(OpCodes.Ldsfld, yStretchId),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldfld, yStretchMin),
+                    Instruction.Create(OpCodes.Ldarg_1),
+                    Instruction.Create(OpCodes.Ldarg_2),
+                    Instruction.Create(OpCodes.Call, helper),
+                    Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ret));
+                log.Add("VITASWITCH: FireFXController.SetFloat -> FireSetFloat");
+                patched++;
+            }
+        }
+
+        TypeDefinition seedComp = module.GetType("SetFireFXSeed");
+        if (seedComp == null)
+        {
+            errors.Add("VitaSwitchCuts: SetFireFXSeed not found");
+        }
+        else
+        {
+            MethodDefinition start = seedComp.Methods.FirstOrDefault(m => m.Name == "Start" && !m.HasParameters && m.HasBody);
+            FieldDefinition sr = seedComp.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
+            if (start == null || sr == null)
+            {
+                errors.Add("VitaSwitchCuts: SetFireFXSeed missing Start or spriteRenderer");
+            }
+            else if (!HasCallTo(start, CompatType, "FireSetSeedStart"))
+            {
+                MethodReference helper = MakeCompatCall(
+                    module, compatTypeRef, "FireSetSeedStart", module.TypeSystem.Boolean, sr.FieldType);
+                Instruction first = start.Body.Instructions[0];
+                Prepend(start,
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldfld, sr),
+                    Instruction.Create(OpCodes.Call, helper),
+                    Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ret));
+                log.Add("VITASWITCH: SetFireFXSeed.Start -> FireSetSeedStart");
+                patched++;
+            }
+        }
+
+        return patched;
     }
 }

@@ -178,8 +178,54 @@ class VitaPostFxTest(unittest.TestCase):
         self.assertIn("if (m_QuadMulMat != null) Destroy(m_QuadMulMat);", layer)
         self.assertNotIn("Destroy(m_QuadAlphaMat)", layer)
         self.assertIn("QuadVignetteBake.FillRgba(", layer)
+        self.assertIn("QuadVignetteBake.ShouldBakeQuadVignette(", layer)
+        self.assertIn("if (m_Cam != null && m_Cam.targetTexture != null) return;", layer)
+        blit_fn = layer.split("public static void BlitFullscreenTriangle(Texture src, RenderTexture dst, Material material, int pass, float viewportScale)", 1)[1].split("public sealed class PostProcessLayer", 1)[0]
+        self.assertNotIn("GL.Clear(", blit_fn, "BlitFullscreenTriangle draws opaque fullscreen triangle and must not run redundant GL.Clear")
+        edge_cg = (CG_DIR / "edge-detection-roberts.frag.cg").read_text(encoding="utf-8")
+        edge_code = "\n".join(ln.split("//", 1)[0] for ln in edge_cg.splitlines())
+        self.assertEqual(edge_code.count("tex2D("), 4, "edge-detection-roberts.frag.cg should use 4 tex2D calls (src + mask + right + up)")
         manifest_text = MANIFEST.read_text(encoding="utf-8")
         self.assertIn("program\tAllIn1SpriteShader/AllIn1SpriteShader\t0\t-\tallin1.vert.cg\tallin1.frag.cg", manifest_text)
+
+    def test_edge_and_fire_cg_compile_with_psp2cgc(self):
+        cgc = shutil.which("psp2cgc")
+        if cgc is None:
+            self.skipTest("psp2cgc not available")
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            edge_gxp = td_path / "edge.gxp"
+            r = subprocess.run(
+                [
+                    cgc, "-profile", "sce_fp_psp2",
+                    "-DHAS__ScreenParams", "-DHAS__Params", "-DHAS__EdgeColor",
+                    "-DHAS__BackgroundColor", "-DHAS__Threshold1", "-DHAS__Threshold2",
+                    "-DHAS__Intensity1", "-DHAS__Intensity2",
+                    "-o", str(edge_gxp), str(CG_DIR / "edge-detection-roberts.frag.cg"),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, f"edge-detection-roberts psp2cgc failed:\n{r.stdout}\n{r.stderr}")
+            self.assertGreater(edge_gxp.stat().st_size, 0)
+
+            fire_vs_gxp = td_path / "fire_v.gxp"
+            r2 = subprocess.run(
+                [cgc, "-profile", "sce_vp_psp2", "-o", str(fire_vs_gxp), str(CG_DIR / "fire-baked-noise.vert.cg")],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r2.returncode, 0, f"fire-baked-noise.vert.cg psp2cgc failed:\n{r2.stdout}\n{r2.stderr}")
+            fire_fs_gxp = td_path / "fire_f.gxp"
+            r3 = subprocess.run(
+                [
+                    cgc, "-profile", "sce_fp_psp2",
+                    "-DHAS__Time", "-DHAS__ProjectionParams", "-DHAS__ScreenParams",
+                    "-DHAS__NoiseScale", "-DHAS__DistortionStrength", "-DHAS__FireBottomOffset",
+                    "-DHAS__YStretch", "-DHAS__PixelateAmount", "-DHAS__CircleMaskOffset", "-DHAS__ColorAdd",
+                    "-o", str(fire_fs_gxp), str(CG_DIR / "fire-baked-noise.frag.cg"),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r3.returncode, 0, f"fire-baked-noise.frag.cg psp2cgc failed:\n{r3.stdout}\n{r3.stderr}")
 
     def test_glitch_cg_shaders_avoid_transcendental_sin_and_pow17(self):
         for fn in (

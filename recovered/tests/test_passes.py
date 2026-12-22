@@ -94,7 +94,7 @@ static class PassTestDriver
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 5) throw new Exception("Expected 5 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
-            if (vsSites != 13) throw new Exception("Expected 13 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
+            if (vsSites != 15) throw new Exception("Expected 15 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
             if (scSites < 13) throw new Exception("Expected >= 13 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
@@ -322,6 +322,16 @@ static class PassTestDriver
                 throw new Exception("VitaInput on Assembly-CSharp must be idempotent");
             if (RunPass("VitaSwitchCuts(Assembly-CSharp, again)", check, VitaSwitchCuts.Run) != 0)
                 throw new Exception("VitaSwitchCuts on Assembly-CSharp must be idempotent");
+            {
+                TypeDefinition fireFx = check.GetType("FireFXController");
+                MethodDefinition fireSetFloat = fireFx.Methods.Single(m => m.Name == "SetFloat" && m.Parameters.Count == 2);
+                if (!fireSetFloat.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FireSetFloat"))
+                    throw new Exception("FireFXController.SetFloat missing VitaSwitchCuts.FireSetFloat call");
+                TypeDefinition seedFx = check.GetType("SetFireFXSeed");
+                MethodDefinition seedStart = seedFx.Methods.Single(m => m.Name == "Start" && !m.HasParameters);
+                if (!seedStart.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FireSetSeedStart"))
+                    throw new Exception("SetFireFXSeed.Start missing VitaSwitchCuts.FireSetSeedStart call");
+            }
             {
                 TypeDefinition goe = check.GetType("GameOverEffect");
                 MethodDefinition goeApply = goe.Methods.Single(m => m.Name == "ApplySingleRender" && !m.HasParameters);

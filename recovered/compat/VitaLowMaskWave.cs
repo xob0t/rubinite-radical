@@ -22,11 +22,16 @@ namespace RubCompat
     public static partial class VitaLowCuts
     {
         const string MaskWaveProperty = "_Effect_Fade";
+        const string MaskWaveSpriteFadeProperty = "_SpriteFade";
+        const string MaskWaveColorProperty = "_Color";
 
         struct MaskWave
         {
             public Material Material;
             public float Fade;
+            public Shader OriginalShader;
+            public int OriginalQueue;
+            public bool SwappedShader;
         }
 
         static readonly List<MaskWave> s_MaskWave = new List<MaskWave>();
@@ -36,36 +41,84 @@ namespace RubCompat
         static int s_MaskWaveCamMask;
         static bool s_MaskWaveCamKnown;
         static int s_MaskWaveFadeId;
+        static int s_MaskWaveSpriteFadeId;
+        static int s_MaskWaveColorId;
+        static Shader s_MaskWaveSpriteShader;
+        static bool s_MaskWaveSpriteShaderTried;
 
         static void PrepareMaskWaveScan()
         {
             Camera main = Camera.main;
             s_MaskWaveCamKnown = main != null;
             s_MaskWaveCamMask = main != null ? main.cullingMask : 0;
-            if (s_MaskWaveFadeId == 0) s_MaskWaveFadeId = Shader.PropertyToID(MaskWaveProperty);
+            if (s_MaskWaveFadeId == 0)
+            {
+                s_MaskWaveFadeId = Shader.PropertyToID(MaskWaveProperty);
+                s_MaskWaveSpriteFadeId = Shader.PropertyToID(MaskWaveSpriteFadeProperty);
+                s_MaskWaveColorId = Shader.PropertyToID(MaskWaveColorProperty);
+            }
+            if (!s_MaskWaveSpriteShaderTried)
+            {
+                s_MaskWaveSpriteShaderTried = true;
+                s_MaskWaveSpriteShader = Shader.Find("Sprites/Default");
+            }
             s_MaskWaveMainIds.Clear();  // this scene's main camera and renderers decide
         }
 
         static void TrackMaskWave(Renderer r, Material m, string shader)
         {
-            if (m == null || shader != MaskWaveShaderName || !s_MaskWaveCamKnown) return;
+            if (m == null || !s_MaskWaveCamKnown) return;
             int mid = m.GetInstanceID();
+            bool alreadyCut = s_MaskWaveIds.Contains(mid);
+            if (!alreadyCut && shader != MaskWaveShaderName) return;
             bool mainDraws = (s_MaskWaveCamMask & (1 << r.gameObject.layer)) != 0;
             if (mainDraws)
             {
                 // A main-camera user found after the material was cut: put it back.
-                if (s_MaskWaveMainIds.Add(mid) && s_MaskWaveIds.Contains(mid)) RestoreMaskWave(mid);
+                if (s_MaskWaveMainIds.Add(mid) && alreadyCut) RestoreMaskWave(mid);
                 return;
             }
-            if (s_MaskWaveIds.Contains(mid) || !m.HasProperty(s_MaskWaveFadeId)) return;
+            if (alreadyCut || !m.HasProperty(s_MaskWaveFadeId)) return;
             float fade = m.GetFloat(s_MaskWaveFadeId);
             if (!ShouldCutMaskWave(shader, true, false, fade, s_MaskWaveMainIds.Contains(mid))) return;
+            float spriteFade = m.HasProperty(s_MaskWaveSpriteFadeId) ? m.GetFloat(s_MaskWaveSpriteFadeId) : 1f;
+            Color col = m.HasProperty(s_MaskWaveColorId) ? m.GetColor(s_MaskWaveColorId) : Color.white;
+            bool swapShader = ShouldSwapMaskWaveToSpritesDefault(
+                s_MaskWaveSpriteShader != null, spriteFade, col.r, col.g, col.b, col.a);
+            Shader origShader = m.shader;
+            int origQueue = m.renderQueue;
             s_MaskWaveIds.Add(mid);
-            s_MaskWave.Add(new MaskWave { Material = m, Fade = fade });
+            s_MaskWave.Add(new MaskWave
+            {
+                Material = m,
+                Fade = fade,
+                OriginalShader = origShader,
+                OriginalQueue = origQueue,
+                SwappedShader = swapShader,
+            });
             m.SetFloat(s_MaskWaveFadeId, 0f);
+            if (swapShader)
+            {
+                m.shader = s_MaskWaveSpriteShader;
+                m.renderQueue = origQueue;
+                s_MatShaderCache.Remove(mid);
+            }
             if (s_DumpGlow)
                 Debug.Log("RUB_LOW_MASKWAVE " + r.gameObject.scene.name + " | " + r.name + " | " + m.name +
-                          " | layer=" + r.gameObject.layer + " fade=" + fade);
+                          " | layer=" + r.gameObject.layer + " fade=" + fade +
+                          (swapShader ? " shader=Sprites/Default" : ""));
+        }
+
+        static void RestoreMaskWaveEntry(MaskWave w)
+        {
+            if (w.Material == null) return;
+            if (w.SwappedShader && w.OriginalShader != null)
+            {
+                w.Material.shader = w.OriginalShader;
+                w.Material.renderQueue = w.OriginalQueue;
+                s_MatShaderCache.Remove(w.Material.GetInstanceID());
+            }
+            w.Material.SetFloat(s_MaskWaveFadeId, w.Fade);
         }
 
         static void RestoreMaskWave(int mid)
@@ -74,7 +127,7 @@ namespace RubCompat
             {
                 MaskWave w = s_MaskWave[i];
                 if (w.Material == null || w.Material.GetInstanceID() != mid) continue;
-                w.Material.SetFloat(s_MaskWaveFadeId, w.Fade);
+                RestoreMaskWaveEntry(w);
                 s_MaskWave.RemoveAt(i);
             }
             s_MaskWaveIds.Remove(mid);
@@ -91,10 +144,7 @@ namespace RubCompat
         static void RevertMaskWave()
         {
             for (int i = 0; i < s_MaskWave.Count; i++)
-            {
-                MaskWave w = s_MaskWave[i];
-                if (w.Material != null) w.Material.SetFloat(s_MaskWaveFadeId, w.Fade);
-            }
+                RestoreMaskWaveEntry(s_MaskWave[i]);
             s_MaskWave.Clear();
             s_MaskWaveIds.Clear();
             s_MaskWaveMainIds.Clear();

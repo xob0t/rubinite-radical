@@ -52,6 +52,20 @@ namespace UnityEngine.Rendering.PostProcessing
                    Mathf.Abs(C - o.C) <= 1e-3f &&
                    Mathf.Abs(D - o.D) <= 1e-3f;
         }
+
+        public bool HasLargeDeltaFrom(QuadVignetteParams o)
+        {
+            return Kind != o.Kind ||
+                   Mathf.Abs(Color.r - o.Color.r) > 0.05f ||
+                   Mathf.Abs(Color.g - o.Color.g) > 0.05f ||
+                   Mathf.Abs(Color.b - o.Color.b) > 0.05f ||
+                   Mathf.Abs(Center.x - o.Center.x) > 0.03f ||
+                   Mathf.Abs(Center.y - o.Center.y) > 0.03f ||
+                   Mathf.Abs(A - o.A) > 0.15f ||
+                   Mathf.Abs(B - o.B) > 0.25f ||
+                   Mathf.Abs(C - o.C) > 0.15f ||
+                   Mathf.Abs(D - o.D) > 0.5f;
+        }
     }
 
     // One effect the layer draws: its settings class, its parameters in a fixed order (for blending and copies), and
@@ -434,7 +448,6 @@ namespace UnityEngine.Rendering.PostProcessing
             }
             RenderTexture previous = RenderTexture.active;
             RenderTexture.active = dst;
-            GL.Clear(true, true, Color.clear);
             if (material.SetPass(pass)) Graphics.DrawMeshNow(s_Triangle, Matrix4x4.identity);
             RenderTexture.active = previous;
             if (viewportScale != 1f) Shader.SetGlobalFloat("_RenderViewportScaleFactor", 1f);
@@ -466,8 +479,11 @@ namespace UnityEngine.Rendering.PostProcessing
         bool m_QuadMulMatTried;
         Color32[] m_QuadPixels;
         QuadVignetteParams m_QuadLast;
+        QuadVignetteParams m_QuadPending;
         float m_QuadLastAspect = -1f;
         bool m_QuadHasBaked;
+        bool m_QuadHasPending;
+        int m_QuadLastBakeFrame = -100;
         string m_LastDrawn = "";
         int m_LastDrawnMask;
         int m_EvalFrame = -1;
@@ -486,6 +502,12 @@ namespace UnityEngine.Rendering.PostProcessing
         internal void Attach()
         {
             if (!PostFxEffects.enabled || m_Render != null) return;
+            if (PostFxEffects.skipEmpty)
+            {
+                if (m_Cam == null) m_Cam = GetComponent<Camera>();
+                // Offscreen mask cameras (e.g. Hall's stray PostProcessLayer on LightMaskCamera) never need post-processing.
+                if (m_Cam != null && m_Cam.targetTexture != null) return;
+            }
             m_Render = gameObject.AddComponent<PostProcessRender>();
             m_Render.layer = this;
             if (PostFxEffects.skipEmpty) m_Render.enabled = false;
@@ -517,6 +539,8 @@ namespace UnityEngine.Rendering.PostProcessing
             m_QuadCols = null;
             m_QuadRows = null;
             m_QuadHasBaked = false;
+            m_QuadHasPending = false;
+            m_QuadLastBakeFrame = -100;
             m_QuadLastAspect = -1f;
             m_QuadMode = 0;
             m_QuadAfterEffect = null;
@@ -525,6 +549,8 @@ namespace UnityEngine.Rendering.PostProcessing
         void HideQuadVignette()
         {
             if (m_QuadSr != null && m_QuadSr.enabled) m_QuadSr.enabled = false;
+            m_QuadHasPending = false;
+            m_QuadLastBakeFrame = -100;
             m_QuadMode = 0;
             m_QuadAfterEffect = null;
         }
@@ -657,8 +683,29 @@ namespace UnityEngine.Rendering.PostProcessing
             if (m_QuadSr.sharedMaterial != targetMat) m_QuadSr.sharedMaterial = targetMat;
             float aspect = m_Cam.aspect;
             if (aspect <= 0.01f) aspect = 16f / 9f;
-            if (!m_QuadHasBaked || !qp.SameAs(m_QuadLast) || Mathf.Abs(aspect - m_QuadLastAspect) > 1e-3f)
-                BakeQuadVignette(qp, aspect);
+            bool aspectChanged = !m_QuadHasBaked || Mathf.Abs(aspect - m_QuadLastAspect) > 1e-3f;
+            bool sameAsLast = m_QuadHasBaked && qp.SameAs(m_QuadLast);
+            if (sameAsLast && !aspectChanged)
+            {
+                m_QuadHasPending = false;
+            }
+            else
+            {
+                bool largeDelta = !m_QuadHasBaked || aspectChanged || qp.HasLargeDeltaFrom(m_QuadLast);
+                bool settled = m_QuadHasPending && qp.SameAs(m_QuadPending);
+                int elapsed = Time.frameCount - m_QuadLastBakeFrame;
+                if (QuadVignetteBake.ShouldBakeQuadVignette(m_QuadHasBaked, sameAsLast, aspectChanged, largeDelta, elapsed, settled))
+                {
+                    BakeQuadVignette(qp, aspect);
+                    m_QuadLastBakeFrame = Time.frameCount;
+                    m_QuadHasPending = false;
+                }
+                else
+                {
+                    m_QuadPending = qp;
+                    m_QuadHasPending = true;
+                }
+            }
             float h = m_Cam.orthographicSize * 2.02f;
             float sx = (h * aspect) / (64f / 36f);
             Vector3 ps = transform.lossyScale;

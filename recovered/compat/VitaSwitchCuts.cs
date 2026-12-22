@@ -25,6 +25,10 @@
 //                                         to the tight conservative UV rect where flame alpha can be non-zero, preserving
 //                                         exact world positions and UVs while cutting empty transparent quad overdraw
 //                                         (Vita default 1, PC default 0)
+//   RUBINITE_FIRE_BATCH      = 1|0        Carry FireFXController / SetFireFXSeed per-instance _Seed in SpriteRenderer.color.r
+//                                         (preserving color.a) and clear MaterialPropertyBlock once _YStretch settles back to
+//                                         sharedMaterial._YStretch so Radical batches identical-material fire sprites
+//                                         (Vita default 1, PC default 0)
 //   RUBINITE_GAMEOVER_SINGLE_RENDER = 1|0 Restore Switch GameOverEffect single-render culling mask override so Main Camera
 //                                         skips layers already drawn by EffectCamera during Game Over (Vita default 1, PC default 0)
 //   RUBINITE_SWITCH_AB       = <mode>:<secs> Optional in-session A-B-B-A toggler (all, lightmask, focus, idlesleep, halfrate, maskcam)
@@ -55,6 +59,7 @@ namespace RubCompat
         static int s_CroppedQuadCount;
         static bool s_FireBaked;
         static bool s_FireCrop;
+        static bool s_FireBatch;
         static bool s_RingTolerance;
         static bool s_GameOverSingleRender;
         // Active GameOverEffect single-render override on Main Camera, read by CinemachineCullingMask
@@ -119,6 +124,7 @@ namespace RubCompat
         static int s_IdDistortionStrength;
         static int s_IdFireBottomOffset;
         static int s_IdPixelateAmount;
+        static int s_IdSeed;
 
         // Per-camera LightMaskCamera throttle state (keyed by Camera.GetInstanceID()).
         sealed class LightMaskState
@@ -185,6 +191,7 @@ namespace RubCompat
             s_CroppedQuad = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_CROPPED_QUAD", "RADICAL_GAME_CROPPED_QUAD"), s_IsVita);
             s_FireBaked = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED"), s_IsVita);
             s_FireCrop = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FIRE_CROP", "RADICAL_GAME_FIRE_CROP"), s_IsVita);
+            s_FireBatch = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FIRE_BATCH", "RADICAL_GAME_FIRE_BATCH"), s_IsVita);
             s_RingTolerance = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RING_TOLERANCE", "RADICAL_GAME_RING_TOLERANCE"), s_IsVita);
             s_GameOverSingleRender = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_GAMEOVER_SINGLE_RENDER", "RADICAL_GAME_GAMEOVER_SINGLE_RENDER"), s_IsVita);
 
@@ -218,6 +225,7 @@ namespace RubCompat
                 " cropped_quad=" + (s_CroppedQuad ? "1" : "0") +
                 " fire_baked=" + (s_FireBaked ? "1" : "0") +
                 " fire_crop=" + (s_FireCrop ? "1" : "0") +
+                " fire_batch=" + (s_FireBatch ? "1" : "0") +
                 " ring_tolerance=" + (s_RingTolerance ? "1" : "0") +
                 " gameover_single_render=" + (s_GameOverSingleRender ? "1" : "0") +
                 (string.IsNullOrEmpty(s_Ab.Mode) ? "" : " ab=" + s_Ab.Mode + ":" + s_Ab.SegSeconds.ToString("0.#", CultureInfo.InvariantCulture)));
@@ -257,6 +265,70 @@ namespace RubCompat
             s_IdDistortionStrength = Shader.PropertyToID("_DistortionStrength");
             s_IdFireBottomOffset = Shader.PropertyToID("_FireBottomOffset");
             s_IdPixelateAmount = Shader.PropertyToID("_PixelateAmount");
+            s_IdSeed = Shader.PropertyToID("_Seed");
+        }
+
+        static bool IsFireShaderMaterial(Material m)
+        {
+            if (m == null) return false;
+            Shader sh = m.shader;
+            if (sh == null) return false;
+            string n = sh.name;
+            return n == "Shader Graphs/Fire_BakedNoise" || n == "Shader Graphs/Fire";
+        }
+
+        static void ApplyFireSeedColor(SpriteRenderer sr, Material mat, float seed)
+        {
+            EnsureFirePropIds();
+            float baseSeed = mat.HasProperty(s_IdSeed) ? mat.GetFloat(s_IdSeed) : 0f;
+            Color c = sr.color;
+            c.r = ComputeFireColorRedForSeed(seed, baseSeed);
+            sr.color = c;
+        }
+
+        // Prepended to FireFXController.SetFloat(int propertyId, float value) by the VitaSwitchCuts pass.
+        // Carries _Seed in SpriteRenderer.color.r (unused for RGB output by Fire/Fire_BakedNoise; preserves color.a)
+        // and clears the MaterialPropertyBlock once _YStretch returns to sharedMaterial._YStretch so Radical's
+        // sprite batcher merges identical-material fire sprites into a few draw calls.
+        public static bool FireSetFloat(
+            SpriteRenderer sr,
+            ref MaterialPropertyBlock propertyBlock,
+            int seedId,
+            int yStretchId,
+            float yStretchMin,
+            int propertyId,
+            float value)
+        {
+            EnsureInit();
+            if (!s_FireBatch || sr == null) return false;
+            Material mat = sr.sharedMaterial;
+            if (!IsFireShaderMaterial(mat)) return false;
+            if (propertyId == seedId)
+            {
+                ApplyFireSeedColor(sr, mat, value);
+                return true;
+            }
+            if (propertyId == yStretchId && ShouldClearFireYStretchMpb(value, yStretchMin))
+            {
+                if (sr.GetComponent<MaterialPropertyAnimator>() != null) return false;
+                if (propertyBlock != null) propertyBlock.Clear();
+                sr.SetPropertyBlock(null);
+                return true;
+            }
+            return false;
+        }
+
+        // Prepended to SetFireFXSeed.Start() by the VitaSwitchCuts pass: avoids per-sprite Material cloning
+        // (sr.material.SetFloat("_Seed", ...)) while preserving the exact UnityEngine.Random.Range(0f, 2f) draw.
+        public static bool FireSetSeedStart(SpriteRenderer sr)
+        {
+            EnsureInit();
+            if (!s_FireBatch || sr == null) return false;
+            Material mat = sr.sharedMaterial;
+            if (!IsFireShaderMaterial(mat)) return false;
+            float seed = UnityEngine.Random.Range(0f, 2f);
+            ApplyFireSeedColor(sr, mat, seed);
+            return true;
         }
 
         // RUBINITE_FIRE_CROP: analytically crops full-quad SpriteRenderers using Shader Graphs/Fire(_BakedNoise)
@@ -401,19 +473,6 @@ namespace RubCompat
             return FrameClock.MainCamera();
         }
 
-        // Pure decision helper (unit-tested in recovered/tests): decides whether LightMaskCamera should
-        // render on `frame` given its last rendered pose, interval `every`, and off-cadence jump threshold `snap`.
-        public static bool ShouldRedrawLightMask(
-            int frame, int lastFrame, int every, bool targetChanged,
-            float dx, float dy, float dz, float dSize, float snap)
-        {
-            if (targetChanged || lastFrame < 0 || frame < lastFrame) return true;
-            if ((frame - lastFrame) >= every) return true;
-            if (snap <= 0f)
-                return (dx * dx + dy * dy + dz * dz) > 1e-10f || (dSize > 1e-5f || dSize < -1e-5f);
-            return (dx * dx + dy * dy + dz * dz) > (snap * snap) || (dSize > 0.25f || dSize < -0.25f);
-        }
-
         // Prepended to SwitchLightMaskCameraThrottle.LateUpdate.
         // Returns true when handled (caller returns early), false to let the game's own LateUpdate run.
         public static bool LightMaskThrottled(Camera lightCamera)
@@ -479,8 +538,9 @@ namespace RubCompat
             }
 
             int frame = FrameClock.Count;
+            bool paused = Time.timeScale <= 0f;
             bool draw = noMain || ShouldRedrawLightMask(
-                frame, st.LastFrame, s_LightMaskEvery, targetChanged, dx, dy, dz, ds, s_LightMaskSnap);
+                frame, st.LastFrame, s_LightMaskEvery, targetChanged, dx, dy, dz, ds, s_LightMaskSnap, paused);
             if (draw)
             {
                 st.LastFrame = frame;
