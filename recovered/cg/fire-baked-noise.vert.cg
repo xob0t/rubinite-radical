@@ -11,10 +11,17 @@
 // The material's constants aren't in the game's vertex shader (its reflection data has the two matrices only), so
 // they aren't under HAS_ guards: Radical reads a vertex uniform its own stage lacks from the fragment program's
 // constants (Radical docs/vita-shaders.md, "Constants only the fragment stage has").
+// _Seed is each fire's own (FireOnGround's property block sets a random one). It is the manifest's vertex_props: with
+// RADICAL_VERTEX_PROPS defined, the program reads it from TEXCOORD7.x, so Radical merges neighbouring flames into one
+// draw with each one's seed on its vertices (Radical docs/vita-shaders.md, "Properties per vertex").
 uniform float4 unity_ObjectToWorld[4];
 uniform float4 unity_MatrixVP[4];
 uniform float4 _Color;
+#ifdef RADICAL_VERTEX_PROPS
+#define _Seed radical_props.x
+#else
 uniform float _Seed;
+#endif
 uniform float _Angle;
 uniform float2 _Size;
 uniform float2 _Scale;
@@ -27,6 +34,9 @@ float3 lin_to_srgb(float3 c) {
 }
 
 void main(float3 position : POSITION, float4 texcoord0 : TEXCOORD0, float4 texcoord1 : TEXCOORD1, float4 color : COLOR,
+#ifdef RADICAL_VERTEX_PROPS
+          float4 radical_props : TEXCOORD7,
+#endif
           out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_rot : TEXCOORD1,
           out float4 o_color : COLOR0, out float4 o_srgb : TEXCOORD2) {
     float4 w = unity_ObjectToWorld[0] * position.x;
