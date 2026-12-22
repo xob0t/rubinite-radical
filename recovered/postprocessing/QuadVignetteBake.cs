@@ -18,6 +18,25 @@ namespace UnityEngine.Rendering.PostProcessing
 {
     public static class QuadVignetteBake
     {
+        public const int SmoothBakeIntervalFrames = 2;
+
+        // Pure decision rule for throttling BakeQuadVignette CDRAM texture re-uploads during smooth volume
+        // weight fades (e.g. MemorySpace_CommonVolume fading 0->1): bakes at most every 2nd frame while animating,
+        // while ALWAYS baking immediately on first bake, aspect change, large delta, or when the transition settles.
+        public static bool ShouldBakeQuadVignette(
+            bool hasBaked,
+            bool sameAsLast,
+            bool aspectChanged,
+            bool largeDelta,
+            int framesSinceLastBake,
+            bool settled)
+        {
+            if (!hasBaked || aspectChanged) return true;
+            if (sameAsLast) return false;
+            if (largeDelta || settled) return true;
+            return framesSinceLastBake < 0 || framesSinceLastBake >= SmoothBakeIntervalFrames;
+        }
+
         const float Gamma = 0.45454545f;
         const int GammaLutSteps = 256;
         // pow(1e-6, 1/2.2): the per-texel formula's floor on the falloff before its gamma.

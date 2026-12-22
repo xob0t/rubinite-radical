@@ -203,5 +203,43 @@ namespace RubCompat
                 return currentMask;
             return ComputeGameOverRestoreMask(currentMask, originMask, targetMask);
         }
+
+        // Bounded paused refresh interval: avoids redundant every-2-frame light-mask draws while
+        // paused, while ensuring unscaled-time lighting updates can never freeze indefinitely.
+        public const int PausedLightMaskEvery = 6;
+
+        // Pure decision helper (unit-tested in recovered/tests): decides whether LightMaskCamera should
+        // render on `frame` given its last rendered pose, interval `every`, off-cadence jump threshold `snap`,
+        // pause state, and whether a slice-screen animation (which updates on unscaledDeltaTime) is active.
+        public static bool ShouldRedrawLightMask(
+            int frame, int lastFrame, int every, bool targetChanged,
+            float dx, float dy, float dz, float dSize, float snap,
+            bool paused = false, bool sliceActive = false)
+        {
+            if (targetChanged || lastFrame < 0 || frame < lastFrame) return true;
+            if (paused && !sliceActive)
+            {
+                int pausedEvery = every > PausedLightMaskEvery ? every : PausedLightMaskEvery;
+                if ((frame - lastFrame) >= pausedEvery) return true;
+                return (dx * dx + dy * dy + dz * dz) > 1e-10f || (dSize > 1e-5f || dSize < -1e-5f);
+            }
+            if ((frame - lastFrame) >= every) return true;
+            if (snap <= 0f)
+                return (dx * dx + dy * dy + dz * dz) > 1e-10f || (dSize > 1e-5f || dSize < -1e-5f);
+            return (dx * dx + dy * dy + dz * dz) > (snap * snap) || (dSize > 0.25f || dSize < -0.25f);
+        }
+
+        // Shader Graphs/Fire and Fire_BakedNoise compute phase = uv1.z + _Seed + color.x and never read color.rgb
+        // for output RGB (only _Color uniform and color.a). Packing the random per-instance _Seed into color.r
+        // reproduces exact phase (1 + seed) with zero MaterialPropertyBlock, allowing Radical to batch fire sprites.
+        public static float ComputeFireColorRedForSeed(float seed, float baseSeed)
+        {
+            return (1f + seed) - baseSeed;
+        }
+
+        public static bool ShouldClearFireYStretchMpb(float value, float yStretchMin)
+        {
+            return Math.Abs(value - yStretchMin) <= 1e-4f;
+        }
     }
 }

@@ -21,6 +21,7 @@ namespace RubCompat
             StopUndrawable = 2,
             CutDecorative = 3,
             CutBurst = 4,
+            CapSingle = 5,
         }
 
         public struct PresetConfig
@@ -77,7 +78,7 @@ namespace RubCompat
         public static bool NeedsCameraMaintenance(PresetConfig cfg, string effectiveLight)
         {
             return (!string.IsNullOrEmpty(effectiveLight) && effectiveLight != "game") ||
-                   cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams;
+                   cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.MaskWave;
         }
 
         public static bool NeedsPeriodicCameraRecheck(
@@ -188,6 +189,65 @@ namespace RubCompat
             if (shader != MaskWaveShaderName) return false;
             if (!mainCameraKnown || mainDraws || usedByMainRenderer) return false;
             return fade > 0f;
+        }
+
+        // When _Effect_Fade is 0, _SpriteFade is 1, and _Color is white, 2DxFX_Extra_Shaders/Distortion outputs
+        // RGB identical to Sprites/Default (360 B GXP vs 1208 B GXP) and enables Layer 12 light_mask batching.
+        public static bool ShouldSwapMaskWaveToSpritesDefault(
+            bool hasSpritesDefaultShader, float spriteFade, float colR, float colG, float colB, float colA)
+        {
+            return hasSpritesDefaultShader &&
+                   Math.Abs(spriteFade - 1f) <= 1e-4f &&
+                   Math.Abs(colR - 1f) <= 1e-4f &&
+                   Math.Abs(colG - 1f) <= 1e-4f &&
+                   Math.Abs(colB - 1f) <= 1e-4f &&
+                   Math.Abs(colA - 1f) <= 1e-4f;
+        }
+
+        // TransitionObj/MaskCamera (Layer 27 CamMask_MemoryTransition 240x136) renders every 2nd active frame,
+        // always drawing on its first active frame and resetting cleanly whenever TransitionObj deactivates.
+        public static bool ShouldDrawTransitionMaskCamera(int frame, ref int activeSinceFrame, bool activeInHierarchy)
+        {
+            if (!activeInHierarchy)
+            {
+                activeSinceFrame = -1;
+                return true;
+            }
+            if (activeSinceFrame < 0 || frame < activeSinceFrame)
+            {
+                activeSinceFrame = frame;
+                return true;
+            }
+            return ((frame - activeSinceFrame) & 1) == 0;
+        }
+
+        // Returns true when an ancestor transform name containing "Fire" represents a real gameplay fire hazard
+        // or candle rather than an ambient particle container such as "AirDirstortion+FireParticle".
+        public static bool IsGameplayFireAncestorName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || !ContainsCI(name, "Fire")) return false;
+            if (ContainsCI(name, "AirDirstortion") || ContainsCI(name, "AirDistortion") ||
+                ContainsCI(name, "FireParticle"))
+                return false;
+            return true;
+        }
+
+        public static bool IsAmbientFireContainerPath(string parentName, string ancestorPath)
+        {
+            if (ContainsCI(ancestorPath, "BloodFire")) return false;
+            return ContainsCI(parentName, "AirDirstortion+FireParticle") ||
+                   ContainsCI(parentName, "AirDistortion+FireParticle") ||
+                   ContainsCI(ancestorPath, "AirDirstortion+FireParticle") ||
+                   ContainsCI(ancestorPath, "AirDistortion+FireParticle");
+        }
+
+        // TransitionObj/MaskCamera/DecParticle (startSize=25 on 240x136 Layer 27 mask RT): capping maxParticles
+        // 3 -> 1 preserves the full-screen stylized wipe while cutting 3x overdraw on MemoryTransitionMat.
+        public static bool IsTransitionDecParticlePath(string psName, string parentName, string ancestorPath)
+        {
+            return string.Equals(psName, "DecParticle", StringComparison.Ordinal) &&
+                   string.Equals(parentName, "MaskCamera", StringComparison.Ordinal) &&
+                   ContainsCI(ancestorPath, "TransitionObj");
         }
 
         static bool ContainsCI(string text, string part)
@@ -442,7 +502,7 @@ namespace RubCompat
 
             // 2. Purely cosmetic environment/ambient emitters (stopped cleanly; stopAction saved & cleared before Stop()).
             if (wantAmbient && !hasExcludedAncestorName && !hasExcludedActorOrCollider &&
-                !hasPoisonSmoke && !hasFireAncestor &&
+                !hasPoisonSmoke && (!hasFireAncestor || IsAmbientFireContainerPath(parentName, ancestorPath)) &&
                 IsAmbientParticlePath(psName, parentName, rootName, ancestorPath))
                 return ParticleCutKind.StopAmbient;
 
@@ -451,9 +511,15 @@ namespace RubCompat
                 IsCosmeticWakeParticlePath(psName, parentName, ancestorPath))
                 return ParticleCutKind.StopAmbient;
 
+            // 2c. Oversized memory-transition mask emitter (TransitionObj/MaskCamera/DecParticle): cap maxParticles 3 -> 1.
+            if (wantParticles && !hasExcludedAncestorName && !hasPoisonSmoke &&
+                IsTransitionDecParticlePath(psName, parentName, ancestorPath))
+                return ParticleCutKind.CapSingle;
+
             // 3. Decorative scene particles (lower max/rate/bursts, NoiseModule off).
             if (wantParticles && !hasExcludedAncestorName && !hasExcludedActorOrCollider &&
                 !hasPoisonSmoke && !hasNonNoneStopAction &&
+                (!hasFireAncestor || !IsAmbientParticleName(psName)) &&
                 IsAllowedDecorativeParticleName(psName, rootName))
                 return ParticleCutKind.CutDecorative;
 
@@ -540,9 +606,18 @@ namespace RubCompat
                    (ContainsCI(spriteName, "light_fade") || ContainsCI(spriteName, "fade_circle") || ContainsCI(spriteName, "light_mask"));
         }
 
-        public static bool ShouldRestoreOnRevert(bool trackedDisabledByUs, bool currentlyEnabled, bool activeInHierarchy)
+        public static bool ShouldRestoreOnRevert(
+            bool trackedDisabledByUs, bool currentlyEnabled, bool activeInHierarchy, bool disabledWhileInactive = false)
         {
-            return trackedDisabledByUs && !currentlyEnabled && activeInHierarchy;
+            return trackedDisabledByUs && !currentlyEnabled && (activeInHierarchy || disabledWhileInactive);
+        }
+
+        // Restoring Behaviour.enabled = true on an inactive GameObject does not run OnEnable() until
+        // the game reactivates that GameObject, so tracked behaviours we disabled (e.g. BlendModeEffect
+        // or LightFlash) are restored even if their parent was deactivated between cut and RevertLow().
+        public static bool ShouldRestoreTrackedBehaviourOnRevert(bool trackedDisabledByUs, bool currentlyEnabled)
+        {
+            return trackedDisabledByUs && !currentlyEnabled;
         }
 
         // Stopped ParticleSystems are scanned with FindObjectsInactive.Include, so an enabled

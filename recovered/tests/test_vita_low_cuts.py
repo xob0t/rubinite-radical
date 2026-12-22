@@ -472,6 +472,93 @@ static class VitaLowCutsUnitDriver
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, true, true), "do not touch renderer game turned back on");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, false, false), "do not force on renderer whose GO was deactivated");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(false, false, true), "do not restore renderer we did not disable");
+        // Inactive glow disable & revert: restores originally-enabled inactive renderers even if GO is still inactive,
+        // while never enabling originally-disabled renderers (trackedDisabledByUs == false) or re-enabled ones.
+        Assert(VitaLowCuts.ShouldRestoreOnRevert(true, false, false, true), "restore inactive glow renderer disabled by us");
+        Assert(VitaLowCuts.ShouldRestoreOnRevert(true, false, true, true), "restore inactive glow renderer that later activated");
+        Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, true, false, true), "do not touch inactive glow game re-enabled");
+        Assert(!VitaLowCuts.ShouldRestoreOnRevert(false, false, false, true), "never enable originally-disabled inactive renderer");
+        // Tracked behaviours (BlendModeEffect, LightFlash): restore even if GO was active at cut and deactivated before revert,
+        // so reactivating the parent (e.g. GhostLevel Phase_GoGoOut/light_ColorUp) does not leave LightFlash permanently off.
+        Assert(VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, false), "restore disabled LightFlash even while GO inactive");
+        Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, true), "do not touch LightFlash game already re-enabled");
+        Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(false, false), "never enable untracked LightFlash");
+
+        // 4c. AirDirstortion+FireParticle ambient LightParticle* / LigjtParticle* stop while real fire hazards stay protected.
+        Assert(!VitaLowCuts.IsGameplayFireAncestorName("AirDirstortion+FireParticle"), "AirDirstortion+FireParticle is ambient container");
+        Assert(!VitaLowCuts.IsGameplayFireAncestorName("AirDistortion+FireParticle"), "AirDistortion+FireParticle is ambient container");
+        Assert(VitaLowCuts.IsGameplayFireAncestorName("BloodFireOnGround"), "BloodFireOnGround is gameplay fire ancestor");
+        Assert(VitaLowCuts.IsGameplayFireAncestorName("FireWall"), "FireWall is gameplay fire ancestor");
+        Assert(VitaLowCuts.IsGameplayFireAncestorName("CandleFire"), "CandleFire is gameplay fire ancestor");
+        foreach (string lp in new[] { "LightParticle_LeftConner", "LigjtParticle_BackConner", "LightParticle_RightConner", "LightParticle_AllScene" })
+        {
+            string p = "Phase_Second/AirDirstortion+FireParticle/" + lp;
+            Assert(VitaLowCuts.ClassifyParticle(
+                lp, "AirDirstortion+FireParticle", "Phase_Second", p,
+                "Shader Graphs/Fire_BakedNoise", true,
+                false, false, false, false, false, false, false, false,
+                true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+                lp + " under AirDirstortion+FireParticle stops as StopAmbient");
+            Assert(VitaLowCuts.ClassifyParticle(
+                lp, "AirDirstortion+FireParticle", "Phase_Second", p,
+                "Shader Graphs/Fire_BakedNoise", true,
+                false, false, false, false, true, false, false, false,
+                true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+                lp + " under AirDirstortion+FireParticle stops even if caller passed hasFireAncestor=true");
+        }
+        Assert(VitaLowCuts.ClassifyParticle(
+            "LightParticle_", "BloodFireOnGround", "BloodFireOnGround",
+            "BloodFireOnGround/LightParticle_",
+            "Shader Graphs/Fire_BakedNoise", true,
+            false, false, false, false, true, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.None,
+            "Real gameplay hazard BloodFireOnGround/LightParticle_ stays protected");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "LightParticle_", "CandleFire", "Scene_Art",
+            "Scene_Art/CandleFire/LightParticle_",
+            "Shader Graphs/Fire_BakedNoise", true,
+            false, false, false, false, true, false, false, false,
+            true, false, false) == VitaLowCuts.ParticleCutKind.None,
+            "CandleFire/LightParticle_ stays protected from ambient stop");
+
+        // 4d. TransitionObj/MaskCamera/DecParticle caps to single particle (maxParticles 3 -> 1).
+        Assert(VitaLowCuts.ClassifyParticle(
+            "DecParticle", "MaskCamera", "[NPC]",
+            "[NPC]/MemoryEntrance_FirstRun/TriggerMemoryCutScene_DefaultOff/TransitionObj/MaskCamera/DecParticle",
+            "AllIn1SpriteShader/AllIn1SpriteShader", true,
+            false, false, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CapSingle,
+            "TransitionObj/MaskCamera/DecParticle uses CapSingle");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "DecParticle", "MaskCamera", "[NPC]",
+            "[NPC]/MemoryEntrance_FirstRun/TriggerMemoryCutScene_DefaultOff/TransitionObj/MaskCamera/DecParticle",
+            "AllIn1SpriteShader/AllIn1SpriteShader", true,
+            false, false, false, false, false, false, false, false,
+            true, false, false) == VitaLowCuts.ParticleCutKind.None,
+            "TransitionObj/MaskCamera/DecParticle stays untouched when particles cut is off");
+
+        // 6c2. mask-wave Sprites/Default swap & TransitionObj/MaskCamera 2-frame throttle.
+        Assert(VitaLowCuts.ShouldSwapMaskWaveToSpritesDefault(true, 1f, 1f, 1f, 1f, 1f),
+            "Distortion_ForAirTwist with fade=1 white color swaps to Sprites/Default");
+        Assert(!VitaLowCuts.ShouldSwapMaskWaveToSpritesDefault(false, 1f, 1f, 1f, 1f, 1f),
+            "Missing Sprites/Default shader keeps Distortion shader");
+        Assert(!VitaLowCuts.ShouldSwapMaskWaveToSpritesDefault(true, 0.5f, 1f, 1f, 1f, 1f),
+            "Non-1 _SpriteFade does not swap to Sprites/Default");
+        Assert(!VitaLowCuts.ShouldSwapMaskWaveToSpritesDefault(true, 1f, 0.5f, 1f, 1f, 1f),
+            "Non-white _Color does not swap to Sprites/Default");
+        int tmStart = -1;
+        Assert(VitaLowCuts.ShouldDrawTransitionMaskCamera(10, ref tmStart, false) && tmStart == -1,
+            "Inactive TransitionObj/MaskCamera keeps enabled=true and resets start");
+        Assert(VitaLowCuts.ShouldDrawTransitionMaskCamera(100, ref tmStart, true) && tmStart == 100,
+            "First active frame of TransitionObj/MaskCamera ALWAYS renders");
+        Assert(!VitaLowCuts.ShouldDrawTransitionMaskCamera(101, ref tmStart, true),
+            "Second active frame of TransitionObj/MaskCamera skips");
+        Assert(VitaLowCuts.ShouldDrawTransitionMaskCamera(102, ref tmStart, true),
+            "Third active frame of TransitionObj/MaskCamera renders");
+        Assert(VitaLowCuts.ShouldDrawTransitionMaskCamera(103, ref tmStart, false) && tmStart == -1,
+            "Deactivating TransitionObj/MaskCamera resets for next transition");
+        Assert(VitaLowCuts.ShouldDrawTransitionMaskCamera(205, ref tmStart, true) && tmStart == 205,
+            "Next TransitionObj activation ALWAYS renders on its first active frame");
 
         // 6a. Stopped particle renderer revert symmetry (inactive-at-scan emitters like GhostPrince_Sream/Dostortion).
         Assert(VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, false, true),
@@ -764,6 +851,17 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("PruneMeshParticles()", src)
         self.assertIn("RevertMeshParticles()", src)
         self.assertIn("ScanAllMeshParticles()", src)
+        self.assertIn("bool includeInactiveRend = s_Config.Distort || s_Config.Glow || s_Config.MaskWave;", src)
+        self.assertIn("DisableGlowExtras(", src)
+        self.assertIn("r.GetComponent<LightFlash>()", src)
+        self.assertIn("ShouldRestoreTrackedBehaviourOnRevert(", src)
+        self.assertIn("s_TransitionMaskCams", src)
+        self.assertIn("ShouldDrawTransitionMaskCamera(", src)
+        self.assertIn("ParticleCutKind.CapSingle", src)
+        mask_wave_src = (REPO / "recovered" / "compat" / "VitaLowMaskWave.cs").read_text(encoding="utf-8")
+        self.assertIn('Shader.Find("Sprites/Default")', mask_wave_src)
+        self.assertIn("ShouldSwapMaskWaveToSpritesDefault(", mask_wave_src)
+        self.assertIn("RestoreMaskWaveEntry(", mask_wave_src)
         self.assertIn('mat.IsKeywordEnabled("EFFECT_BUMP")', src)
         self.assertIn('mat.HasProperty("_DistortionBlend")', src)
         self.assertIn('mat.GetFloat("_DistortionBlend")', src)

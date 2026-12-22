@@ -197,6 +197,22 @@ static class QuadVignetteBakeDriver
             return 1;
         }
 
+        // Throttle & settle rules for QuadVignetteBake.ShouldBakeQuadVignette.
+        if (!QuadVignetteBake.ShouldBakeQuadVignette(false, false, false, false, 0, false))
+        { Console.WriteLine("FAIL first bake must run"); return 1; }
+        if (!QuadVignetteBake.ShouldBakeQuadVignette(true, true, true, false, 1, false))
+        { Console.WriteLine("FAIL aspect change must bake"); return 1; }
+        if (QuadVignetteBake.ShouldBakeQuadVignette(true, true, false, false, 10, false))
+        { Console.WriteLine("FAIL unchanged params must not bake"); return 1; }
+        if (QuadVignetteBake.ShouldBakeQuadVignette(true, false, false, false, 1, false))
+        { Console.WriteLine("FAIL smooth delta at elapsed=1 must defer"); return 1; }
+        if (!QuadVignetteBake.ShouldBakeQuadVignette(true, false, false, false, 2, false))
+        { Console.WriteLine("FAIL smooth delta at elapsed=2 must bake"); return 1; }
+        if (!QuadVignetteBake.ShouldBakeQuadVignette(true, false, false, true, 1, false))
+        { Console.WriteLine("FAIL large delta must bake immediately even at elapsed=1"); return 1; }
+        if (!QuadVignetteBake.ShouldBakeQuadVignette(true, false, false, false, 1, true))
+        { Console.WriteLine("FAIL settled transition must bake immediately even at elapsed=1"); return 1; }
+
         Console.WriteLine("QUAD_VIGNETTE_BAKE_OK cases " + cases + " texels " + texels + " off-by-one " + off + " max " + maxDiff);
         return 0;
     }
