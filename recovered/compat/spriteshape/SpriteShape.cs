@@ -9,8 +9,9 @@
 // Rubinite's shapes (109, in six of the surveyed scenes; MirrorRoom's OutsideBlackBlock that hides the rooms'
 // surroundings among them) are closed, static, and drawn in flat colours over the default profile's white fill,
 // edge and corner sprites. So the generator does what that needs: on enable, the closed spline (linear points
-// straight, others as cubic Beziers in m_SplineDetail steps) filled by ear clipping (an outline that crosses itself,
-// which ear clipping can't finish, by horizontal bands under the even-odd rule instead), the fill's UVs tiling the fill
+// straight, others as cubic Beziers in m_SplineDetail steps) filled by ear clipping (a self-crossing outline, or
+// one ear clipping can't finish, by horizontal bands under the non-zero winding rule instead, matching Unity's
+// LibTessDotNet tessellator), the fill's UVs tiling the fill
 // texture at m_FillPixelPerUnit, and one band of the edge sprite along every side, its height the sprite's times the
 // point's, centred on the spline, with the convex corners' wedges filled. It writes them into the SpriteShapeRenderer
 // through the SpriteShapeModule's API (GetChannels, GetSegments, Prepare, SetLocalAABB); Radical draws segment 0
@@ -210,6 +211,17 @@ namespace UnityEngine.U2D
         static readonly List<Vector3> s_Pos = new List<Vector3>();
         static readonly List<Vector2> s_Uv = new List<Vector2>();
         static readonly List<int> s_EdgeIdx = new List<int>();
+        static readonly List<float> s_BandYs = new List<float>();
+        static readonly List<BandCrossing> s_BandXs = new List<BandCrossing>();
+        static readonly Comparison<BandCrossing> s_CompareBandCrossing = CompareBandCrossing;
+
+        struct BandCrossing
+        {
+            public float xMid;
+            public float xLo;
+            public float xHi;
+            public int dir;
+        }
 
         // Fills the renderer; false (and nothing drawn) when there's nothing to generate.
         bool Generate(SpriteShapeRenderer renderer)
@@ -250,13 +262,18 @@ namespace UnityEngine.U2D
                     s_Pos.Add(new Vector3(p.x, p.y, 0f));
                     s_Uv.Add(new Vector2(w.x * ppu / tw, w.y * ppu / th));
                 };
-                for (int i = 0; i < s_Outline.Count; i++)
-                    addFillVertex(s_Outline[i]);
-                if (!EarClip(s_Outline, s_Fill))
+                bool simple = !HasCrossing(s_Outline);
+                if (simple)
                 {
-                    // Not a simple polygon (Garden's "Black Outside" crosses itself):
-                    // ear clipping stops part way and left the rest unfilled. Unity's tessellator fills such an
-                    // outline; bands do the same here.
+                    for (int i = 0; i < s_Outline.Count; i++)
+                        addFillVertex(s_Outline[i]);
+                    simple = EarClip(s_Outline, s_Fill);
+                }
+                if (!simple)
+                {
+                    // Not a simple polygon (e.g. Garden's "Black Outside" wraps around and overlaps itself):
+                    // ear clipping only applies to simple polygons. Unity's tessellator fills closed shapes
+                    // under the non-zero winding rule; BandFill does the same here.
                     s_Pos.Clear();
                     s_Uv.Clear();
                     s_Fill.Clear();
@@ -466,60 +483,157 @@ namespace UnityEngine.U2D
             return v.Count <= 3;
         }
 
-        // Fills any closed outline, self-crossing ones included, under the even-odd rule: cut at every vertex's and
-        // every edge crossing's height, so no two edges cross inside a band, each band is the trapezoids between
-        // the 1st and 2nd, 3rd and 4th... edges across it, left to right. Adds the corners through addVertex.
-        static void BandFill(List<Vector2> p, Action<Vector2> addVertex, List<int> tris)
+        static bool HasCrossing(List<Vector2> p)
         {
             int n = p.Count;
-            var ys = new List<float>(n * 2);
             for (int i = 0; i < n; i++)
-                ys.Add(p[i].y);
-            for (int i = 0; i < n; i++)
+            {
+                Vector2 a = p[i], b = p[(i + 1) % n];
+                float aMinX = a.x < b.x ? a.x : b.x, aMaxX = a.x > b.x ? a.x : b.x;
+                float aMinY = a.y < b.y ? a.y : b.y, aMaxY = a.y > b.y ? a.y : b.y;
                 for (int j = i + 2; j < n; j++)
                 {
                     if (i == 0 && j == n - 1)
                         continue;  // neighbours through the closing edge
+                    Vector2 c = p[j], d = p[(j + 1) % n];
+                    if ((c.x < aMinX && d.x < aMinX) || (c.x > aMaxX && d.x > aMaxX) ||
+                        (c.y < aMinY && d.y < aMinY) || (c.y > aMaxY && d.y > aMaxY))
+                        continue;
                     float y;
-                    if (Crossing(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n], out y))
-                        ys.Add(y);
+                    if (Crossing(a, b, c, d, out y))
+                        return true;
                 }
-            ys.Sort();
-            var xs = new List<KeyValuePair<float, int>>();
-            int vertex = 0;
-            for (int b = 0; b + 1 < ys.Count; b++)
+            }
+            return false;
+        }
+
+        static int CompareBandCrossing(BandCrossing l, BandCrossing r)
+        {
+            int c = l.xMid.CompareTo(r.xMid);
+            if (c != 0)
+                return c;
+            c = l.xLo.CompareTo(r.xLo);
+            if (c != 0)
+                return c;
+            c = l.xHi.CompareTo(r.xHi);
+            if (c != 0)
+                return c;
+            return l.dir.CompareTo(r.dir);
+        }
+
+        // Fills any closed outline, self-crossing ones included, under the non-zero winding rule (matching Unity's
+        // LibTessDotNet WindingRule.NonZero): cut at every vertex's and every edge crossing's height so no two edges
+        // cross inside a band, then sweep each band's crossings left-to-right accumulating signed vertical winding
+        // and emitting a trapezoid (or triangle at a shared apex) whenever winding transitions out of and back to 0.
+        // Adds the corners through addVertex.
+        static void BandFill(List<Vector2> p, Action<Vector2> addVertex, List<int> tris)
+        {
+            int n = p.Count;
+            s_BandYs.Clear();
+            for (int i = 0; i < n; i++)
+                s_BandYs.Add(p[i].y);
+            for (int i = 0; i < n; i++)
             {
-                float y0 = ys[b], y1 = ys[b + 1];
+                Vector2 a = p[i], b = p[(i + 1) % n];
+                float aMinX = a.x < b.x ? a.x : b.x, aMaxX = a.x > b.x ? a.x : b.x;
+                float aMinY = a.y < b.y ? a.y : b.y, aMaxY = a.y > b.y ? a.y : b.y;
+                for (int j = i + 2; j < n; j++)
+                {
+                    if (i == 0 && j == n - 1)
+                        continue;  // neighbours through the closing edge
+                    Vector2 c = p[j], d = p[(j + 1) % n];
+                    if ((c.x < aMinX && d.x < aMinX) || (c.x > aMaxX && d.x > aMaxX) ||
+                        (c.y < aMinY && d.y < aMinY) || (c.y > aMaxY && d.y > aMaxY))
+                        continue;
+                    float y;
+                    if (Crossing(a, b, c, d, out y))
+                        s_BandYs.Add(y);
+                }
+            }
+            s_BandYs.Sort();
+            int vertex = 0;
+            for (int b = 0; b + 1 < s_BandYs.Count; b++)
+            {
+                float y0 = s_BandYs[b], y1 = s_BandYs[b + 1];
                 if (y1 - y0 <= 1e-5f)
                     continue;
                 float ym = (y0 + y1) * 0.5f;
-                xs.Clear();
+                if (ym <= y0 || ym >= y1)
+                    continue;
+                s_BandXs.Clear();
                 for (int i = 0; i < n; i++)
                 {
                     Vector2 a = p[i], c = p[(i + 1) % n];
                     if ((a.y <= ym) == (c.y <= ym))
                         continue;  // doesn't span this band (horizontal edges never do)
-                    xs.Add(new KeyValuePair<float, int>(a.x + (ym - a.y) / (c.y - a.y) * (c.x - a.x), i));
+                    BandCrossing bc;
+                    bc.xMid = XAt(a, c, ym);
+                    bc.xLo = XAt(a, c, y0);
+                    bc.xHi = XAt(a, c, y1);
+                    bc.dir = c.y > a.y ? 1 : -1;
+                    s_BandXs.Add(bc);
                 }
-                xs.Sort((l, r) => l.Key.CompareTo(r.Key));
-                for (int k = 0; k + 1 < xs.Count; k += 2)
+                s_BandXs.Sort(s_CompareBandCrossing);
+                int winding = 0;
+                float spanLo = 0f, spanHi = 0f;
+                for (int k = 0; k < s_BandXs.Count; k++)
                 {
-                    int el = xs[k].Value, er = xs[k + 1].Value;
-                    addVertex(new Vector2(XAt(p, el, y0), y0));
-                    addVertex(new Vector2(XAt(p, er, y0), y0));
-                    addVertex(new Vector2(XAt(p, er, y1), y1));
-                    addVertex(new Vector2(XAt(p, el, y1), y1));
-                    tris.Add(vertex); tris.Add(vertex + 1); tris.Add(vertex + 2);
-                    tris.Add(vertex); tris.Add(vertex + 2); tris.Add(vertex + 3);
-                    vertex += 4;
+                    BandCrossing c = s_BandXs[k];
+                    int prev = winding;
+                    winding += c.dir;
+                    if (prev == 0 && winding != 0)
+                    {
+                        spanLo = c.xLo;
+                        spanHi = c.xHi;
+                    }
+                    else if (prev != 0 && winding == 0)
+                    {
+                        float xLo0 = spanLo, xLo1 = c.xLo;
+                        float xHi0 = spanHi, xHi1 = c.xHi;
+                        if (xLo1 < xLo0)
+                            xLo1 = xLo0;
+                        if (xHi1 < xHi0)
+                            xHi1 = xHi0;
+                        bool hasLo = xLo1 > xLo0;
+                        bool hasHi = xHi1 > xHi0;
+                        if (hasLo && hasHi)
+                        {
+                            addVertex(new Vector2(xLo0, y0));
+                            addVertex(new Vector2(xLo1, y0));
+                            addVertex(new Vector2(xHi1, y1));
+                            addVertex(new Vector2(xHi0, y1));
+                            tris.Add(vertex); tris.Add(vertex + 1); tris.Add(vertex + 2);
+                            tris.Add(vertex); tris.Add(vertex + 2); tris.Add(vertex + 3);
+                            vertex += 4;
+                        }
+                        else if (hasLo)
+                        {
+                            addVertex(new Vector2(xLo0, y0));
+                            addVertex(new Vector2(xLo1, y0));
+                            addVertex(new Vector2(xHi0, y1));
+                            tris.Add(vertex); tris.Add(vertex + 1); tris.Add(vertex + 2);
+                            vertex += 3;
+                        }
+                        else if (hasHi)
+                        {
+                            addVertex(new Vector2(xLo0, y0));
+                            addVertex(new Vector2(xHi1, y1));
+                            addVertex(new Vector2(xHi0, y1));
+                            tris.Add(vertex); tris.Add(vertex + 1); tris.Add(vertex + 2);
+                            vertex += 3;
+                        }
+                    }
                 }
             }
         }
 
-        // The x of edge i (p[i] to the next point) at height y.
-        static float XAt(List<Vector2> p, int i, float y)
+        // The x of segment ac at height y (exact at its endpoints).
+        static float XAt(Vector2 a, Vector2 c, float y)
         {
-            Vector2 a = p[i], c = p[(i + 1) % p.Count];
+            if (y == a.y)
+                return a.x;
+            if (y == c.y)
+                return c.x;
             return a.x + (y - a.y) / (c.y - a.y) * (c.x - a.x);
         }
 
