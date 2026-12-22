@@ -1082,7 +1082,7 @@ namespace RubFmod
         public static int FMOD_Studio_EventInstance_IsVirtual(IntPtr _event, out bool virtualstate)
         {
             FmodInstance instance = InstanceOf(_event);
-            virtualstate = instance != null && instance.FinalVolume <= 0.0005f;
+            virtualstate = instance != null && (instance.Standby || instance.FinalVolume <= 0.0005f);
             return instance != null ? OK : ERR_INVALID_HANDLE;
         }
 
