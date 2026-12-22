@@ -211,16 +211,33 @@ namespace UnityEngine.U2D
         static readonly List<Vector3> s_Pos = new List<Vector3>();
         static readonly List<Vector2> s_Uv = new List<Vector2>();
         static readonly List<int> s_EdgeIdx = new List<int>();
-        static readonly List<float> s_BandYs = new List<float>();
+        static readonly List<double> s_BandYs = new List<double>();
         static readonly List<BandCrossing> s_BandXs = new List<BandCrossing>();
-        static readonly Comparison<BandCrossing> s_CompareBandCrossing = CompareBandCrossing;
+        static readonly BandCrossingComparer s_BandCrossingComparer = new BandCrossingComparer();
 
         struct BandCrossing
         {
-            public float xMid;
-            public float xLo;
-            public float xHi;
+            public double xMid;
+            public double xLo;
+            public double xHi;
             public int dir;
+        }
+
+        sealed class BandCrossingComparer : IComparer<BandCrossing>
+        {
+            public int Compare(BandCrossing l, BandCrossing r)
+            {
+                int c = l.xMid.CompareTo(r.xMid);
+                if (c != 0)
+                    return c;
+                c = l.xLo.CompareTo(r.xLo);
+                if (c != 0)
+                    return c;
+                c = l.xHi.CompareTo(r.xHi);
+                if (c != 0)
+                    return c;
+                return l.dir.CompareTo(r.dir);
+            }
         }
 
         // Fills the renderer; false (and nothing drawn) when there's nothing to generate.
@@ -370,12 +387,27 @@ namespace UnityEngine.U2D
             renderer.GetSegments(0);
         }
 
-        // The package's ValidateSpline: two points at least, no two neighbours closer than 0.001 squared.
+        static bool IsFinite(Vector3 v)
+        {
+            return !float.IsNaN(v.x) && !float.IsInfinity(v.x) &&
+                   !float.IsNaN(v.y) && !float.IsInfinity(v.y) &&
+                   !float.IsNaN(v.z) && !float.IsInfinity(v.z);
+        }
+
+        // The package's ValidateSpline: two points at least, finite coordinates, no two neighbours closer than 0.001 squared.
         bool ValidSpline()
         {
             int count = m_Spline.GetPointCount();
             if (count < 2)
                 return false;
+            for (int i = 0; i < count; i++)
+            {
+                if (!IsFinite(m_Spline.GetPosition(i)))
+                    return false;
+                if (m_Spline.GetTangentMode(i) != ShapeTangentMode.Linear &&
+                    (!IsFinite(m_Spline.GetLeftTangent(i)) || !IsFinite(m_Spline.GetRightTangent(i))))
+                    return false;
+            }
             for (int i = 0; i < count - 1; i++)
             {
                 if ((m_Spline.GetPosition(i) - m_Spline.GetPosition(i + 1)).sqrMagnitude < 0.001f)
@@ -428,16 +460,19 @@ namespace UnityEngine.U2D
 
         static float SignedArea(List<Vector2> p)
         {
-            float a = 0f;
-            for (int i = 0, n = p.Count; i < n; i++)
+            int n = p.Count;
+            if (n < 3)
+                return 0f;
+            double ox = p[0].x, oy = p[0].y;
+            double a = 0.0;
+            for (int i = 0; i < n; i++)
             {
                 Vector2 u = p[i], v = p[(i + 1) % n];
-                a += u.x * v.y - v.x * u.y;
+                a += (u.x - ox) * (v.y - oy) - (v.x - ox) * (u.y - oy);
             }
-            return a * 0.5f;
+            return (float)(a * 0.5);
         }
 
-        // Triangles of a simple counter-clockwise polygon by ear clipping, as indices into it.
         // Ear clipping of a simple counter-clockwise polygon; false when it can't finish (the polygon isn't simple).
         static bool EarClip(List<Vector2> p, List<int> tris)
         {
@@ -476,6 +511,8 @@ namespace UnityEngine.U2D
             }
             if (v.Count == 3)
             {
+                if (Cross(p[v[0]], p[v[1]], p[v[2]]) <= 1e-12f)
+                    return false;
                 tris.Add(v[0]);
                 tris.Add(v[1]);
                 tris.Add(v[2]);
@@ -483,14 +520,72 @@ namespace UnityEngine.U2D
             return v.Count <= 3;
         }
 
+        static double Orient(Vector2 a, Vector2 b, Vector2 c)
+        {
+            return ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)b.y - a.y) * ((double)c.x - a.x);
+        }
+
+        static bool NearZeroOrient(double orient, Vector2 a, Vector2 b, Vector2 c)
+        {
+            double scale = (Math.Abs((double)b.x - a.x) + Math.Abs((double)b.y - a.y)) *
+                           (Math.Abs((double)c.x - a.x) + Math.Abs((double)c.y - a.y));
+            return Math.Abs(orient) <= 1e-12 * scale;
+        }
+
+        static bool OnSegmentBox(Vector2 a, Vector2 b, Vector2 p)
+        {
+            double minX = a.x < b.x ? a.x : b.x, maxX = a.x > b.x ? a.x : b.x;
+            double minY = a.y < b.y ? a.y : b.y, maxY = a.y > b.y ? a.y : b.y;
+            return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+        }
+
+        // Whether closed segments ab and cd intersect in any way: proper crossing, T-junction / endpoint touch,
+        // shared vertex, or collinear overlap.
+        static bool SegmentsIntersect(Vector2 a, Vector2 b, Vector2 c, Vector2 d)
+        {
+            double d1 = Orient(a, b, c);
+            double d2 = Orient(a, b, d);
+            double d3 = Orient(c, d, a);
+            double d4 = Orient(c, d, b);
+            bool z1 = NearZeroOrient(d1, a, b, c);
+            bool z2 = NearZeroOrient(d2, a, b, d);
+            bool z3 = NearZeroOrient(d3, c, d, a);
+            bool z4 = NearZeroOrient(d4, c, d, b);
+            if (!z1 && !z2 && !z3 && !z4 &&
+                ((d1 > 0.0) != (d2 > 0.0)) && ((d3 > 0.0) != (d4 > 0.0)))
+                return true;
+            if (z1 && OnSegmentBox(a, b, c))
+                return true;
+            if (z2 && OnSegmentBox(a, b, d))
+                return true;
+            if (z3 && OnSegmentBox(c, d, a))
+                return true;
+            if (z4 && OnSegmentBox(c, d, b))
+                return true;
+            return false;
+        }
+
+        // True when the closed outline is not strictly simple: any non-adjacent edges cross, touch at a vertex/T-junction,
+        // or overlap collinearly, or any adjacent edges fold back 180 degrees onto each other.
         static bool HasCrossing(List<Vector2> p)
         {
             int n = p.Count;
             for (int i = 0; i < n; i++)
             {
+                Vector2 prev = p[(i + n - 1) % n], cur = p[i], next = p[(i + 1) % n];
+                if (NearZeroOrient(Orient(prev, cur, next), prev, cur, next))
+                {
+                    double dot = ((double)prev.x - cur.x) * ((double)next.x - cur.x) +
+                                 ((double)prev.y - cur.y) * ((double)next.y - cur.y);
+                    if (dot > 0.0)
+                        return true;  // 180-degree fold-back (spike / retraced edge)
+                }
+            }
+            for (int i = 0; i < n; i++)
+            {
                 Vector2 a = p[i], b = p[(i + 1) % n];
-                float aMinX = a.x < b.x ? a.x : b.x, aMaxX = a.x > b.x ? a.x : b.x;
-                float aMinY = a.y < b.y ? a.y : b.y, aMaxY = a.y > b.y ? a.y : b.y;
+                double aMinX = a.x < b.x ? a.x : b.x, aMaxX = a.x > b.x ? a.x : b.x;
+                double aMinY = a.y < b.y ? a.y : b.y, aMaxY = a.y > b.y ? a.y : b.y;
                 for (int j = i + 2; j < n; j++)
                 {
                     if (i == 0 && j == n - 1)
@@ -499,44 +594,42 @@ namespace UnityEngine.U2D
                     if ((c.x < aMinX && d.x < aMinX) || (c.x > aMaxX && d.x > aMaxX) ||
                         (c.y < aMinY && d.y < aMinY) || (c.y > aMaxY && d.y > aMaxY))
                         continue;
-                    float y;
-                    if (Crossing(a, b, c, d, out y))
+                    if (SegmentsIntersect(a, b, c, d))
                         return true;
                 }
             }
             return false;
         }
 
-        static int CompareBandCrossing(BandCrossing l, BandCrossing r)
+        static void EmitTri(Vector2 v0, Vector2 v1, Vector2 v2, Action<Vector2> addVertex, List<int> tris, ref int vertex)
         {
-            int c = l.xMid.CompareTo(r.xMid);
-            if (c != 0)
-                return c;
-            c = l.xLo.CompareTo(r.xLo);
-            if (c != 0)
-                return c;
-            c = l.xHi.CompareTo(r.xHi);
-            if (c != 0)
-                return c;
-            return l.dir.CompareTo(r.dir);
+            if (Cross(v0, v1, v2) <= 0f)
+                return;
+            addVertex(v0);
+            addVertex(v1);
+            addVertex(v2);
+            tris.Add(vertex);
+            tris.Add(vertex + 1);
+            tris.Add(vertex + 2);
+            vertex += 3;
         }
 
         // Fills any closed outline, self-crossing ones included, under the non-zero winding rule (matching Unity's
-        // LibTessDotNet WindingRule.NonZero): cut at every vertex's and every edge crossing's height so no two edges
-        // cross inside a band, then sweep each band's crossings left-to-right accumulating signed vertical winding
-        // and emitting a trapezoid (or triangle at a shared apex) whenever winding transitions out of and back to 0.
-        // Adds the corners through addVertex.
+        // LibTessDotNet WindingRule.NonZero): cut at every vertex's and every edge crossing's height in double so
+        // no two edges cross inside a band, then sweep each band's crossings left-to-right accumulating signed
+        // vertical winding and emitting a CCW trapezoid (or triangle at a shared apex) whenever winding transitions
+        // out of and back to 0. Adds the corners through addVertex.
         static void BandFill(List<Vector2> p, Action<Vector2> addVertex, List<int> tris)
         {
             int n = p.Count;
             s_BandYs.Clear();
             for (int i = 0; i < n; i++)
-                s_BandYs.Add(p[i].y);
+                s_BandYs.Add((double)p[i].y);
             for (int i = 0; i < n; i++)
             {
                 Vector2 a = p[i], b = p[(i + 1) % n];
-                float aMinX = a.x < b.x ? a.x : b.x, aMaxX = a.x > b.x ? a.x : b.x;
-                float aMinY = a.y < b.y ? a.y : b.y, aMaxY = a.y > b.y ? a.y : b.y;
+                double aMinX = a.x < b.x ? a.x : b.x, aMaxX = a.x > b.x ? a.x : b.x;
+                double aMinY = a.y < b.y ? a.y : b.y, aMaxY = a.y > b.y ? a.y : b.y;
                 for (int j = i + 2; j < n; j++)
                 {
                     if (i == 0 && j == n - 1)
@@ -545,26 +638,41 @@ namespace UnityEngine.U2D
                     if ((c.x < aMinX && d.x < aMinX) || (c.x > aMaxX && d.x > aMaxX) ||
                         (c.y < aMinY && d.y < aMinY) || (c.y > aMaxY && d.y > aMaxY))
                         continue;
-                    float y;
+                    double y;
                     if (Crossing(a, b, c, d, out y))
                         s_BandYs.Add(y);
                 }
             }
             s_BandYs.Sort();
-            int vertex = 0;
-            for (int b = 0; b + 1 < s_BandYs.Count; b++)
+            int uniqueYs = 0;
+            for (int i = 0; i < s_BandYs.Count; i++)
             {
-                float y0 = s_BandYs[b], y1 = s_BandYs[b + 1];
-                if (y1 - y0 <= 1e-5f)
+                double y = s_BandYs[i];
+                if (uniqueYs == 0)
+                {
+                    s_BandYs[uniqueYs++] = y;
                     continue;
-                float ym = (y0 + y1) * 0.5f;
+                }
+                double prev = s_BandYs[uniqueYs - 1];
+                double yEps = 1e-12 * Math.Max(1.0, Math.Max(Math.Abs(prev), Math.Abs(y)));
+                if (y - prev > yEps)
+                    s_BandYs[uniqueYs++] = y;
+            }
+            int vertex = 0;
+            for (int b = 0; b + 1 < uniqueYs && vertex <= 65535; b++)
+            {
+                double y0 = s_BandYs[b], y1 = s_BandYs[b + 1];
+                double ym = y0 + (y1 - y0) * 0.5;
                 if (ym <= y0 || ym >= y1)
+                    continue;
+                float fy0 = (float)y0, fy1 = (float)y1;
+                if (fy1 <= fy0)
                     continue;
                 s_BandXs.Clear();
                 for (int i = 0; i < n; i++)
                 {
                     Vector2 a = p[i], c = p[(i + 1) % n];
-                    if ((a.y <= ym) == (c.y <= ym))
+                    if (((double)a.y <= ym) == ((double)c.y <= ym))
                         continue;  // doesn't span this band (horizontal edges never do)
                     BandCrossing bc;
                     bc.xMid = XAt(a, c, ym);
@@ -573,9 +681,9 @@ namespace UnityEngine.U2D
                     bc.dir = c.y > a.y ? 1 : -1;
                     s_BandXs.Add(bc);
                 }
-                s_BandXs.Sort(s_CompareBandCrossing);
+                s_BandXs.Sort(s_BandCrossingComparer);
                 int winding = 0;
-                float spanLo = 0f, spanHi = 0f;
+                double spanLo = 0.0, spanHi = 0.0;
                 for (int k = 0; k < s_BandXs.Count; k++)
                 {
                     BandCrossing c = s_BandXs[k];
@@ -588,67 +696,83 @@ namespace UnityEngine.U2D
                     }
                     else if (prev != 0 && winding == 0)
                     {
-                        float xLo0 = spanLo, xLo1 = c.xLo;
-                        float xHi0 = spanHi, xHi1 = c.xHi;
-                        if (xLo1 < xLo0)
+                        double xLo0 = spanLo, xLo1 = c.xLo;
+                        double xHi0 = spanHi, xHi1 = c.xHi;
+                        double epsLo = 1e-12 * Math.Max(1.0, Math.Max(Math.Abs(xLo0), Math.Abs(xLo1)));
+                        double epsHi = 1e-12 * Math.Max(1.0, Math.Max(Math.Abs(xHi0), Math.Abs(xHi1)));
+                        if (xLo1 - xLo0 <= epsLo)
                             xLo1 = xLo0;
-                        if (xHi1 < xHi0)
+                        if (xHi1 - xHi0 <= epsHi)
                             xHi1 = xHi0;
-                        bool hasLo = xLo1 > xLo0;
-                        bool hasHi = xHi1 > xHi0;
-                        if (hasLo && hasHi)
+                        float fxLo0 = (float)xLo0, fxLo1 = (float)xLo1;
+                        float fxHi0 = (float)xHi0, fxHi1 = (float)xHi1;
+                        if (fxLo1 < fxLo0)
+                            fxLo1 = fxLo0;
+                        if (fxHi1 < fxHi0)
+                            fxHi1 = fxHi0;
+                        Vector2 bl = new Vector2(fxLo0, fy0);
+                        Vector2 br = new Vector2(fxLo1, fy0);
+                        Vector2 tr = new Vector2(fxHi1, fy1);
+                        Vector2 tl = new Vector2(fxHi0, fy1);
+                        bool tri1 = fxLo1 > fxLo0 && Cross(bl, br, tr) > 0f;
+                        bool tri2 = fxHi1 > fxHi0 && Cross(bl, tr, tl) > 0f;
+                        if (tri1 && tri2)
                         {
-                            addVertex(new Vector2(xLo0, y0));
-                            addVertex(new Vector2(xLo1, y0));
-                            addVertex(new Vector2(xHi1, y1));
-                            addVertex(new Vector2(xHi0, y1));
+                            addVertex(bl);
+                            addVertex(br);
+                            addVertex(tr);
+                            addVertex(tl);
                             tris.Add(vertex); tris.Add(vertex + 1); tris.Add(vertex + 2);
                             tris.Add(vertex); tris.Add(vertex + 2); tris.Add(vertex + 3);
                             vertex += 4;
                         }
-                        else if (hasLo)
+                        else if (tri1)
                         {
-                            addVertex(new Vector2(xLo0, y0));
-                            addVertex(new Vector2(xLo1, y0));
-                            addVertex(new Vector2(xHi0, y1));
-                            tris.Add(vertex); tris.Add(vertex + 1); tris.Add(vertex + 2);
-                            vertex += 3;
+                            EmitTri(bl, br, tr, addVertex, tris, ref vertex);
                         }
-                        else if (hasHi)
+                        else if (tri2)
                         {
-                            addVertex(new Vector2(xLo0, y0));
-                            addVertex(new Vector2(xHi1, y1));
-                            addVertex(new Vector2(xHi0, y1));
-                            tris.Add(vertex); tris.Add(vertex + 1); tris.Add(vertex + 2);
-                            vertex += 3;
+                            EmitTri(bl, tr, tl, addVertex, tris, ref vertex);
                         }
                     }
                 }
             }
         }
 
-        // The x of segment ac at height y (exact at its endpoints).
-        static float XAt(Vector2 a, Vector2 c, float y)
+        // The x of segment ac at height y, canonicalized bottom-to-top in double so opposite-directed
+        // coincident edges (a->c vs c->a) evaluate bit-identically.
+        static double XAt(Vector2 a, Vector2 c, double y)
         {
-            if (y == a.y)
-                return a.x;
-            if (y == c.y)
-                return c.x;
-            return a.x + (y - a.y) / (c.y - a.y) * (c.x - a.x);
+            if (a.y > c.y)
+            {
+                Vector2 tmp = a;
+                a = c;
+                c = tmp;
+            }
+            if (y <= (double)a.y)
+                return (double)a.x;
+            if (y >= (double)c.y)
+                return (double)c.x;
+            double dy = (double)c.y - (double)a.y;
+            return (double)a.x + ((y - (double)a.y) / dy) * ((double)c.x - (double)a.x);
         }
 
-        // Whether segments ab and cd cross at one point strictly inside both, and that point's height.
-        static bool Crossing(Vector2 a, Vector2 b, Vector2 c, Vector2 d, out float y)
+        // Whether segments ab and cd cross at one point strictly inside both, and that point's height in double.
+        static bool Crossing(Vector2 a, Vector2 b, Vector2 c, Vector2 d, out double y)
         {
-            y = 0f;
-            float den = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
-            if (Mathf.Abs(den) < 1e-12f)
+            y = 0.0;
+            double abx = (double)b.x - a.x, aby = (double)b.y - a.y;
+            double cdx = (double)d.x - c.x, cdy = (double)d.y - c.y;
+            double den = abx * cdy - aby * cdx;
+            double scale = (Math.Abs(abx) + Math.Abs(aby)) * (Math.Abs(cdx) + Math.Abs(cdy));
+            if (Math.Abs(den) <= 1e-12 * scale)
                 return false;
-            float t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / den;
-            float u = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / den;
-            if (t <= 0f || t >= 1f || u <= 0f || u >= 1f)
+            double acx = (double)c.x - a.x, acy = (double)c.y - a.y;
+            double t = (acx * cdy - acy * cdx) / den;
+            double u = (acx * aby - acy * abx) / den;
+            if (t <= 0.0 || t >= 1.0 || u <= 0.0 || u >= 1.0)
                 return false;
-            y = a.y + t * (b.y - a.y);
+            y = (double)a.y + t * aby;
             return true;
         }
 
