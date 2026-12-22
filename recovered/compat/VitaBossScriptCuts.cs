@@ -23,7 +23,7 @@ using UnityEngine.UI;
 
 namespace RubCompat
 {
-    public static class VitaBossScriptCuts
+    public static partial class VitaBossScriptCuts
     {
         // Public static flags checked directly in Cecil-injected IL BEFORE evaluating helper arguments,
         // keeping PC default builds (all false) completely untouched with zero overhead.
@@ -477,15 +477,6 @@ namespace RubCompat
                 return true;
             }
             return false;
-        }
-
-        // Exact switch cases handled by FocusItem.HandleTransitionAnimationComplete() (IL_0058..IL_0213):
-        // states 4, 5, 7, 8, 11, 13. All other FocusItemIconAnimationType values return immediately without
-        // effect, so checking this before isTimeOverCurrentAnimationLength avoids 4 Animator icalls/frame/FocusItem.
-        public static bool IsFocusIconTransitionState(int animState)
-        {
-            return animState == 4 || animState == 5 || animState == 7 ||
-                   animState == 8 || animState == 11 || animState == 13;
         }
 
         // ------------------------------------------------------------ 3. TreeRootLine

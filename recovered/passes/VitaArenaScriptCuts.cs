@@ -1168,18 +1168,30 @@ static class VitaArenaScriptCuts
         ModuleDefinition module,
         TypeReference compat,
         MethodDefinition method,
+        int expectedCount,
         MethodReference fnFloat,
         MethodReference fnTex,
         MethodReference fnVec,
-        MethodReference fnMat)
+        MethodReference fnMat,
+        List<string> errors)
     {
         if (method == null || !method.HasBody) return 0;
         int replaced = 0;
+        int already = 0;
         foreach (Instruction ins in method.Body.Instructions)
         {
             if (ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Call) continue;
             var mr = ins.Operand as MethodReference;
-            if (mr == null || mr.DeclaringType == null || mr.DeclaringType.FullName != "UnityEngine.Material") continue;
+            if (mr == null || mr.DeclaringType == null) continue;
+            if (ins.OpCode == OpCodes.Call &&
+                mr.DeclaringType.FullName == CompatType &&
+                (mr.Name == "SetMaterialFloatCached" || mr.Name == "SetMaterialTextureCached" ||
+                 mr.Name == "SetMaterialVectorCached" || mr.Name == "SetMaterialMatrixCached"))
+            {
+                already++;
+                continue;
+            }
+            if (mr.DeclaringType.FullName != "UnityEngine.Material") continue;
             if (mr.Parameters.Count != 2 || mr.Parameters[0].ParameterType.FullName != "System.String") continue;
             string p1 = mr.Parameters[1].ParameterType.FullName;
             MethodReference target = null;
@@ -1191,6 +1203,11 @@ static class VitaArenaScriptCuts
             ins.OpCode = OpCodes.Call;
             ins.Operand = target;
             replaced++;
+        }
+        if (replaced + already != expectedCount)
+        {
+            errors.Add("VitaArenaScriptCuts: " + method.DeclaringType.Name + "." + method.Name +
+                       " expected " + expectedCount + " Material string setters, got " + (replaced + already));
         }
         return replaced;
     }
@@ -1225,8 +1242,8 @@ static class VitaArenaScriptCuts
                 errors.Add("VitaArenaScriptCuts: AmplifyColorBase missing OnRenderImage/UpdateVolumes");
             else
             {
-                sites += RewriteMaterialStringSetters(module, compat, onRender, fnFloat, fnTex, fnVec, fnMat);
-                sites += RewriteMaterialStringSetters(module, compat, updVols, fnFloat, fnTex, fnVec, fnMat);
+                sites += RewriteMaterialStringSetters(module, compat, onRender, 23, fnFloat, fnTex, fnVec, fnMat, errors);
+                sites += RewriteMaterialStringSetters(module, compat, updVols, 4, fnFloat, fnTex, fnVec, fnMat, errors);
             }
         }
 
@@ -1241,7 +1258,7 @@ static class VitaArenaScriptCuts
             if (apply == null)
                 errors.Add("VitaArenaScriptCuts: UIMaterialModifier.ApplyMaterialProperties not found");
             else
-                sites += RewriteMaterialStringSetters(module, compat, apply, fnFloat, fnTex, fnVec, fnMat);
+                sites += RewriteMaterialStringSetters(module, compat, apply, 9, fnFloat, fnTex, fnVec, fnMat, errors);
         }
 
         if (sites > 0) log.Add("VITAARENASCRIPT: firstpass PropertyToID cache (" + sites + ")");
@@ -1265,23 +1282,31 @@ static class VitaArenaScriptCuts
         MethodReference fnMat = mat4Type != null ? MakeCompat(compat, "SetMaterialMatrixCached", module.TypeSystem.Void, matType, module.TypeSystem.String, mat4Type) : null;
 
         int sites = 0;
-        string[][] targets =
+        string[] targetTypes =
         {
-            new[] { "SetDissolveFX", "Update" },
-            new[] { "SetSpriteDetailToMaterial", "LateUpdate" },
-            new[] { "SetMaterialEmissionAlphaByTarget_forEmissionMat", "LateUpdate" },
-            new[] { "ShineMaterialAnimation", "Update" },
+            "SetDissolveFX",
+            "SetSpriteDetailToMaterial",
+            "SetMaterialEmissionAlphaByTarget_forEmissionMat",
+            "ShineMaterialAnimation",
         };
-        for (int i = 0; i < targets.Length; i++)
+        string[] targetMethods =
         {
-            TypeDefinition t = module.GetType(targets[i][0]);
-            MethodDefinition m = t == null ? null : t.Methods.FirstOrDefault(x => x.Name == targets[i][1] && !x.HasParameters && x.HasBody);
+            "Update",
+            "LateUpdate",
+            "LateUpdate",
+            "Update",
+        };
+        int[] expectedCounts = { 2, 3, 2, 1 };
+        for (int i = 0; i < targetTypes.Length; i++)
+        {
+            TypeDefinition t = module.GetType(targetTypes[i]);
+            MethodDefinition m = t == null ? null : t.Methods.FirstOrDefault(x => x.Name == targetMethods[i] && !x.HasParameters && x.HasBody);
             if (m == null)
             {
-                errors.Add("VitaArenaScriptCuts: " + targets[i][0] + "." + targets[i][1] + " not found");
+                errors.Add("VitaArenaScriptCuts: " + targetTypes[i] + "." + targetMethods[i] + " not found");
                 continue;
             }
-            sites += RewriteMaterialStringSetters(module, compat, m, fnFloat, fnTex, fnVec, fnMat);
+            sites += RewriteMaterialStringSetters(module, compat, m, expectedCounts[i], fnFloat, fnTex, fnVec, fnMat, errors);
         }
 
         if (sites > 0) log.Add("VITAARENASCRIPT: main PropertyToID cache (" + sites + ")");

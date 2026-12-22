@@ -27,7 +27,7 @@ using UnityEngine.UI;
 
 namespace RubCompat
 {
-    public static class VitaArenaScriptCuts
+    public static partial class VitaArenaScriptCuts
     {
         // Public static flags checked directly in Cecil-injected IL BEFORE evaluating helper arguments,
         // keeping PC default builds (all false) completely untouched with zero overhead.
@@ -41,7 +41,6 @@ namespace RubCompat
         public static bool s_CanvasIdle;
         public static bool s_Cinemachine;
         public static bool s_SleepTick;
-        public static bool s_PropIdCache;
 
         static bool s_Installed;
         static bool s_IsVita;
@@ -68,8 +67,6 @@ namespace RubCompat
         static int s_PropSpeed;
         static int s_PropEValue;
         static int s_PropLight;
-
-        static readonly Dictionary<string, int> s_PropIdMap = new Dictionary<string, int>(64, StringComparer.Ordinal);
 
         public static void Install()
         {
@@ -1879,46 +1876,6 @@ namespace RubCompat
             s_CmPhys = val;
             if (ReferenceEquals(brain, s_LastCmBrain) && ReferenceEquals(cam, s_LastCmCam))
                 s_CmLensValid = true;
-        }
-
-        // ============================================================
-        // 10. Shader.PropertyToID caching for hot Material string setters
-        // ============================================================
-
-        public static int GetCachedPropertyId(string name)
-        {
-            if (name == null) return Shader.PropertyToID(null);
-            int id;
-            if (!s_PropIdMap.TryGetValue(name, out id))
-            {
-                id = Shader.PropertyToID(name);
-                s_PropIdMap[name] = id;
-            }
-            return id;
-        }
-
-        public static void SetMaterialFloatCached(Material mat, string name, float value)
-        {
-            if (!s_PropIdCache) { mat.SetFloat(name, value); return; }
-            mat.SetFloat(GetCachedPropertyId(name), value);
-        }
-
-        public static void SetMaterialTextureCached(Material mat, string name, Texture value)
-        {
-            if (!s_PropIdCache) { mat.SetTexture(name, value); return; }
-            mat.SetTexture(GetCachedPropertyId(name), value);
-        }
-
-        public static void SetMaterialVectorCached(Material mat, string name, Vector4 value)
-        {
-            if (!s_PropIdCache) { mat.SetVector(name, value); return; }
-            mat.SetVector(GetCachedPropertyId(name), value);
-        }
-
-        public static void SetMaterialMatrixCached(Material mat, string name, Matrix4x4 value)
-        {
-            if (!s_PropIdCache) { mat.SetMatrix(name, value); return; }
-            mat.SetMatrix(GetCachedPropertyId(name), value);
         }
     }
 }

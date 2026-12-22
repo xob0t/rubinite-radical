@@ -675,6 +675,12 @@ static class VitaSwitchCuts
             {
                 FieldDefinition cacheField = PassHelpers.EnsureNonSerializedField(fire, "_rubFireBatchCache", module.TypeSystem.Object, false);
                 FieldReference flagBatch = PassHelpers.MakeCompatBool(module, compatTypeRef, "s_FireBatch");
+                TypeReference compType = PassHelpers.FindTypeRef(module, "UnityEngine", "Component");
+                if (compType == null)
+                {
+                    errors.Add("VitaSwitchCuts: UnityEngine.Component type ref not found");
+                    return patched;
+                }
 
                 if (!HasCallTo(onEnable, CompatType, "FireOnEnable"))
                 {
@@ -727,6 +733,8 @@ static class VitaSwitchCuts
                     MethodReference helper = MakeCompatCall(
                         module, compatTypeRef, "FireSetFloat", module.TypeSystem.Boolean,
                         sr.FieldType,
+                        compType,
+                        module.TypeSystem.Boolean,
                         new ByReferenceType(mpb.FieldType),
                         module.TypeSystem.Int32,
                         module.TypeSystem.Int32,
@@ -738,6 +746,9 @@ static class VitaSwitchCuts
                     Prepend(setFloat,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, sr),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, withoutAnim),
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldflda, mpb),
                         Instruction.Create(OpCodes.Ldsfld, seedId),
@@ -763,6 +774,8 @@ static class VitaSwitchCuts
                     MethodReference helper = MakeCompatCall(
                         module, compatTypeRef, "FireGetFloat", module.TypeSystem.Boolean,
                         sr.FieldType,
+                        compType,
+                        module.TypeSystem.Boolean,
                         module.TypeSystem.Int32,
                         module.TypeSystem.Int32,
                         module.TypeSystem.Int32,
@@ -774,6 +787,9 @@ static class VitaSwitchCuts
                         Instruction.Create(OpCodes.Brfalse, first),
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, sr),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, withoutAnim),
                         Instruction.Create(OpCodes.Ldsfld, seedId),
                         Instruction.Create(OpCodes.Ldsfld, yStretchId),
                         Instruction.Create(OpCodes.Ldarg_1),
@@ -794,6 +810,7 @@ static class VitaSwitchCuts
                     MethodReference helper = MakeCompatCall(
                         module, compatTypeRef, "FireLateUpdate", module.TypeSystem.Void,
                         sr.FieldType,
+                        compType,
                         anim.FieldType,
                         module.TypeSystem.Boolean,
                         module.TypeSystem.Int32,
@@ -804,6 +821,7 @@ static class VitaSwitchCuts
                         Instruction.Create(OpCodes.Brfalse, first),
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, sr),
+                        Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, anim),
                         Instruction.Create(OpCodes.Ldarg_0),

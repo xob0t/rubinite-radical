@@ -198,7 +198,7 @@ static class PassTestDriver
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
             if (vbSites != 32) throw new Exception("Expected 32 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
             int vaSites = RunPass("VitaArenaScriptCuts(Assembly-CSharp)", mod, VitaArenaScriptCuts.Run);
-            if (vaSites < 38) throw new Exception("Expected >= 38 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
+            if (vaSites != 39) throw new Exception("Expected 39 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
             // Verify EyeMoveController.Update still runs VitaLowCuts.ParkCosmetic BEFORE VitaBossScriptCuts.s_EyeMove,
             // and ParkCosmetic's brfalse jumps to s_EyeMove (not over it).
             {
@@ -616,7 +616,7 @@ static class PassTestDriver
             int vscFpSites = RunPass("VitaStaticCosmetics(firstpass)", mod, VitaStaticCosmetics.Run);
             if (vscFpSites != 1) throw new Exception("Expected 1 VitaStaticCosmetics site on firstpass, got " + vscFpSites);
             int vaFpSites = RunPass("VitaArenaScriptCuts(firstpass)", mod, VitaArenaScriptCuts.Run);
-            if (vaFpSites < 30) throw new Exception("Expected >= 30 VitaArenaScriptCuts sites on firstpass, got " + vaFpSites);
+            if (vaFpSites != 39) throw new Exception("Expected 39 VitaArenaScriptCuts sites on firstpass, got " + vaFpSites);
             int vcbFpSites = RunPass("VitaChainBones(firstpass)", mod, VitaChainBones.Run);
             if (vcbFpSites != 1) throw new Exception("Expected 1 VitaChainBones site on firstpass, got " + vcbFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");

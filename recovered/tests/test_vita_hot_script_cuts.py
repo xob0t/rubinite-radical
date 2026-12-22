@@ -334,6 +334,135 @@ static class MirrorRulesDriver
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("VITA_MIRROR_RULES_UNIT_OK", r2.stdout)
 
+    def test_sort_order_setter_particle_reacquires_destroyed_psr(self):
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        driver = r"""
+using System;
+using UnityEngine;
+using RubCompat;
+
+namespace UnityEngine
+{
+    public struct Vector3 { public float x, y, z; }
+
+    public class Object
+    {
+        public bool Destroyed;
+        public static implicit operator bool(Object o) { return !ReferenceEquals(o, null) && !o.Destroyed; }
+    }
+
+    public class Transform : Object
+    {
+        public Vector3 position;
+    }
+
+    public class ParticleSystemRenderer : Object
+    {
+        int m_Order;
+        public int OrderWrites;
+        public int sortingOrder
+        {
+            get { return m_Order; }
+            set { m_Order = value; OrderWrites++; }
+        }
+    }
+
+    public class ParticleSystem : Object
+    {
+        public ParticleSystemRenderer ActivePsr;
+        public int GetComponentCalls;
+        public T GetComponent<T>() where T : class
+        {
+            GetComponentCalls++;
+            return ActivePsr as T;
+        }
+    }
+}
+
+public class SortOrderSetterParticle
+{
+    public Transform transform = new Transform();
+    public int offset;
+    public ParticleSystem ActivePs;
+    public int GetComponentCalls;
+    public T GetComponent<T>() where T : class
+    {
+        GetComponentCalls++;
+        return ActivePs as T;
+    }
+}
+
+static class SortParticleDriver
+{
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    public static int Main()
+    {
+        var psr1 = new ParticleSystemRenderer();
+        var ps = new ParticleSystem { ActivePsr = psr1 };
+        var setter = new SortOrderSetterParticle { ActivePs = ps, offset = 5 };
+        setter.transform.position = new Vector3 { y = 2.0f };
+
+        ParticleSystemRenderer fieldPsr = null;
+        object cache = null;
+
+        // 1. Initial call acquires psr1 and sets sortingOrder = (int)(2.0 * -100) + 5 = -195.
+        VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setter, ref fieldPsr, ref cache);
+        Assert(ReferenceEquals(fieldPsr, psr1), "acquired psr1");
+        Assert(psr1.sortingOrder == -195 && psr1.OrderWrites == 1, "initial sortingOrder set once");
+        Assert(setter.GetComponentCalls == 1 && ps.GetComponentCalls == 1, "1 GetComponent pair on init");
+
+        // 2. Repeated call at same position does 0 GetComponent calls and 0 redundant sortingOrder writes.
+        VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setter, ref fieldPsr, ref cache);
+        Assert(setter.GetComponentCalls == 1 && ps.GetComponentCalls == 1, "0 GetComponent on steady live psr");
+        Assert(psr1.OrderWrites == 1, "0 redundant sortingOrder writes");
+
+        // 3. P2 regression: destroy psr1 and replace it on the ParticleSystem with psr2.
+        psr1.Destroyed = true;
+        var psr2 = new ParticleSystemRenderer();
+        ps.ActivePsr = psr2;
+        setter.transform.position = new Vector3 { y = 3.5f };
+
+        VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setter, ref fieldPsr, ref cache);
+        Assert(ReferenceEquals(fieldPsr, psr2), "reacquired replacement psr2 after psr1 destruction");
+        Assert(psr2.sortingOrder == -345 && psr2.OrderWrites == 1, "updated replacement psr2 sortingOrder");
+        Assert(setter.GetComponentCalls == 2 && ps.GetComponentCalls == 2, "reacquired via GetComponent once");
+
+        // 4. Steady call with live psr2 skips GetComponent again.
+        VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setter, ref fieldPsr, ref cache);
+        Assert(setter.GetComponentCalls == 2 && ps.GetComponentCalls == 2, "0 GetComponent on steady live psr2");
+        Assert(psr2.OrderWrites == 1, "0 redundant writes on steady psr2");
+
+        // 5. Destroy psr2 with NO replacement -> returns cleanly without throwing.
+        psr2.Destroyed = true;
+        ps.ActivePsr = null;
+        VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setter, ref fieldPsr, ref cache);
+        Assert(!fieldPsr, "null/destroyed psr handled safely");
+
+        Console.WriteLine("SORT_PARTICLE_PROD_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "sp.cs"
+            exe = Path(td) / "sp.exe"
+            cs.write_text(driver, encoding="utf-8")
+            prod_cs = REPO / "recovered" / "compat" / "VitaHotSortParticle.cs"
+            r = subprocess.run(
+                [str(csc), "/nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"/out:{exe}", str(prod_cs), str(cs)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("SORT_PARTICLE_PROD_OK", r2.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

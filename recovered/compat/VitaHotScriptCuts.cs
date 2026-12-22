@@ -24,7 +24,7 @@ using UnityEngine.SceneManagement;
 
 namespace RubCompat
 {
-    public static class VitaHotScriptCuts
+    public static partial class VitaHotScriptCuts
     {
         // Public static flags checked directly in Cecil-injected IL BEFORE evaluating helper arguments,
         // keeping PC default builds (all false) completely untouched with zero overhead.
@@ -512,39 +512,6 @@ namespace RubCompat
                 sr.sortingOrder = num;
                 lastSortingOrder = num;
             }
-        }
-
-        sealed class SortParticleCache
-        {
-            public Transform SelfTransform;
-            public bool HasPsr;
-        }
-
-        public static void HandleSortOrderSetterParticleSet(
-            SortOrderSetterParticle self,
-            ref ParticleSystemRenderer psr,
-            ref object cacheObj)
-        {
-            var c = cacheObj as SortParticleCache;
-            if (c == null)
-            {
-                c = new SortParticleCache();
-                c.SelfTransform = self.transform;
-                cacheObj = c;
-            }
-            if (!c.HasPsr)
-            {
-                if (!psr)
-                {
-                    ParticleSystem ps = self.GetComponent<ParticleSystem>();
-                    if ((bool)ps) psr = ps.GetComponent<ParticleSystemRenderer>();
-                }
-                c.HasPsr = (bool)psr;
-                if (!c.HasPsr) return;
-            }
-            int order = (int)(c.SelfTransform.position.y * -100f) + self.offset;
-            if (psr.sortingOrder != order)
-                psr.sortingOrder = order;
         }
 
         // ------------------------------------------------------------ 3. InControl
