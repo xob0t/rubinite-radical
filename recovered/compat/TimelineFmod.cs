@@ -635,12 +635,17 @@ namespace RubCompat
                     }
                     continue;
                 }
-                var actTrack = t as ActivationTrack;
-                if (actTrack != null)
+                if (t is ActivationTrack || t is AnimationTrack)
                 {
-                    GameObject bound = director.GetGenericBinding(actTrack) as GameObject;
-                    if (bound == null) continue;
-                    StudioEventEmitter[] emitters = bound.GetComponentsInChildren<StudioEventEmitter>(true);
+                    UnityEngine.Object bound = director.GetGenericBinding(t);
+                    GameObject go = bound as GameObject;
+                    if (go == null)
+                    {
+                        Component comp = bound as Component;
+                        if (comp != null) go = comp.gameObject;
+                    }
+                    if (go == null) continue;
+                    StudioEventEmitter[] emitters = go.GetComponentsInChildren<StudioEventEmitter>(true);
                     if (emitters == null) continue;
                     for (int e = 0; e < emitters.Length; e++)
                     {

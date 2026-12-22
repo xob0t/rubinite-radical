@@ -87,7 +87,9 @@ namespace UnityEngine
     public class GameObject : Object
     {
         public Scene scene;
+        public bool activeSelf = true;
         public readonly List<object> Components = new List<object>();
+        public readonly List<GameObject> Children = new List<GameObject>();
 
         public T GetComponent<T>() where T : class
         {
@@ -99,11 +101,22 @@ namespace UnityEngine
         public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class
         {
             var found = new List<T>();
-            for (int i = 0; i < Components.Count; i++)
-                if (Components[i] is T) found.Add((T)Components[i]);
+            CollectComponentsInChildren(this, includeInactive, found);
             return found.ToArray();
         }
+
+        static void CollectComponentsInChildren<T>(GameObject go, bool includeInactive, List<T> found) where T : class
+        {
+            if (go == null) return;
+            if (!includeInactive && !go.activeSelf) return;
+            for (int i = 0; i < go.Components.Count; i++)
+                if (go.Components[i] is T) found.Add((T)go.Components[i]);
+            for (int i = 0; i < go.Children.Count; i++)
+                CollectComponentsInChildren(go.Children[i], includeInactive, found);
+        }
     }
+
+    public class Animator : Component { }
 
     public class Rigidbody2D { }
 
@@ -260,6 +273,7 @@ namespace UnityEngine.Timeline
     }
 
     public class ActivationTrack : TrackAsset { }
+    public class AnimationTrack : TrackAsset { }
 
     public class TimelineAsset : UnityEngine.Object
     {
@@ -1072,6 +1086,122 @@ namespace RubCompat
                 "dynamically instantiated prefab director must play on frame 2 without waiting 60 frames!");
         }
 
+        static void TestAnimationTrackPreloadsInactiveChildEmittersAndRespectsMuteAndBudget()
+        {
+            ResetWorld();
+            TimelineFmod.Install();
+
+            // 1. AnimationTrack bound to an Animator whose inactive child holds a StudioEventEmitter
+            //    (matches Sound_Guardian_CutScenes in ExecutionCutScene2 & 43+ Rubinite directors).
+            var animTrackAnimator = new AnimationTrack();
+            var soundRoot = new GameObject { scene = new Scene { handle = 25 } };
+            var animator = new Animator { gameObject = soundRoot };
+            soundRoot.Components.Add(animator);
+            var inactiveChild = new GameObject { scene = new Scene { handle = 25 }, activeSelf = false };
+            inactiveChild.Components.Add(new StudioEventEmitter
+            {
+                gameObject = inactiveChild,
+                EventReference = new EventReference { Path = "event:/Execution_Cut" },
+            });
+            soundRoot.Children.Add(inactiveChild);
+
+            // 2. AnimationTrack bound directly to a GameObject with an inactive child StudioEventEmitter.
+            var animTrackGo = new AnimationTrack();
+            var directGo = new GameObject { scene = new Scene { handle = 25 } };
+            var inactiveChild2 = new GameObject { scene = new Scene { handle = 25 }, activeSelf = false };
+            inactiveChild2.Components.Add(new StudioEventEmitter
+            {
+                gameObject = inactiveChild2,
+                EventReference = new EventReference { Path = "event:/Execution_FallDown" },
+            });
+            directGo.Children.Add(inactiveChild2);
+
+            // 3. Muted AnimationTrack (and track under a muted parent) MUST be skipped.
+            var mutedTrack = new AnimationTrack { muted = true };
+            var mutedGo = new GameObject { scene = new Scene { handle = 25 } };
+            mutedGo.Components.Add(new StudioEventEmitter
+            {
+                gameObject = mutedGo,
+                EventReference = new EventReference { Path = "event:/MutedTrackSfx" },
+            });
+            var mutedParent = new TrackAsset { muted = true };
+            var mutedChildTrack = new AnimationTrack { parent = mutedParent };
+            var mutedChildGo = new GameObject { scene = new Scene { handle = 25 } };
+            mutedChildGo.Components.Add(new StudioEventEmitter
+            {
+                gameObject = mutedChildGo,
+                EventReference = new EventReference { Path = "event:/MutedParentTrackSfx" },
+            });
+
+            var timeline = new TimelineAsset();
+            timeline.Tracks.Add(animTrackAnimator);
+            timeline.Tracks.Add(animTrackGo);
+            timeline.Tracks.Add(mutedTrack);
+            timeline.Tracks.Add(mutedChildTrack);
+
+            var dirGo = new GameObject { scene = new Scene { handle = 25 } };
+            var dir = new PlayableDirector
+            {
+                gameObject = dirGo,
+                playableAsset = timeline,
+                isActiveAndEnabled = false,
+                playOnAwake = false,
+                state = PlayState.Paused,
+                graphValid = false,
+            };
+            dir.Bindings[animTrackAnimator] = animator;
+            dir.Bindings[animTrackGo] = directGo;
+            dir.Bindings[mutedTrack] = mutedGo;
+            dir.Bindings[mutedChildTrack] = mutedChildGo;
+            dirGo.Components.Add(dir);
+            UnityEngine.Object.AllDirectors.Add(dir);
+
+            // Scene load preloads inactive directors with respectBudget = true.
+            SceneManager.FireLoaded(25);
+            Assert(RubFmod.FmodNative.PreloadedEvents.Count == 2,
+                "scene load must preload both unmuted AnimationTrack emitters and skip muted tracks, got " +
+                RubFmod.FmodNative.PreloadedEvents.Count);
+            Assert(RubFmod.FmodNative.PreloadedEvents[0] == "event:/Execution_Cut" &&
+                RubFmod.FmodNative.PreloadedScenes[0] == 25 &&
+                RubFmod.FmodNative.PreloadBudgets[0] == true,
+                "Animator-bound AnimationTrack preloaded at scene load with respectBudget=true");
+            Assert(RubFmod.FmodNative.PreloadedEvents[1] == "event:/Execution_FallDown" &&
+                RubFmod.FmodNative.PreloadedScenes[1] == 25 &&
+                RubFmod.FmodNative.PreloadBudgets[1] == true,
+                "GameObject-bound AnimationTrack preloaded at scene load with respectBudget=true");
+            Assert(!RubFmod.FmodNative.PreloadedEvents.Contains("event:/MutedTrackSfx") &&
+                !RubFmod.FmodNative.PreloadedEvents.Contains("event:/MutedParentTrackSfx"),
+                "muted AnimationTracks must not be preloaded");
+
+            // Second scene-load rescan while still inactive must NOT repeat budgeted preload (PreloadedInactive guard).
+            Time.frameCount += 100;
+            TimelineFmod.Update();
+            Assert(RubFmod.FmodNative.PreloadedEvents.Count == 2,
+                "PreloadedInactive guard prevents duplicate budgeted preloads");
+
+            // Cutscene start (PrepareCutScene / PlayDirector) runs with respectBudget = false so any clips skipped
+            // by Vita's inactive scene budget preload immediately before playback!
+            RubFmod.FmodNative.PreloadedEvents.Clear();
+            RubFmod.FmodNative.PreloadedScenes.Clear();
+            RubFmod.FmodNative.PreloadBudgets.Clear();
+            TimelineFmod.PrepareCutScene(dir);
+            Assert(RubFmod.FmodNative.PreloadedEvents.Count == 2,
+                "PrepareCutScene must preload both AnimationTrack emitters with respectBudget=false, got " +
+                RubFmod.FmodNative.PreloadedEvents.Count);
+            Assert(RubFmod.FmodNative.PreloadedEvents[0] == "event:/Execution_Cut" &&
+                RubFmod.FmodNative.PreloadBudgets[0] == false,
+                "Animator-bound AnimationTrack preloaded at cutscene start with respectBudget=false");
+            Assert(RubFmod.FmodNative.PreloadedEvents[1] == "event:/Execution_FallDown" &&
+                RubFmod.FmodNative.PreloadBudgets[1] == false,
+                "GameObject-bound AnimationTrack preloaded at cutscene start with respectBudget=false");
+
+            // Subsequent PlayDirector after PrepareCutScene hits st.Preloaded guard (no redundant work).
+            RubFmod.FmodNative.PreloadedEvents.Clear();
+            TimelineFmod.PlayDirector(dir);
+            Assert(RubFmod.FmodNative.PreloadedEvents.Count == 0,
+                "st.Preloaded guard prevents redundant unbudgeted preload on PlayDirector");
+        }
+
         static int Main()
         {
             try
@@ -1087,6 +1217,7 @@ namespace RubCompat
                 TestLoopWrapTriggersCrossedTailAndHeadClips();
                 TestEntryDuringNonUnitSpeedPreventsFalseResyncOnResume();
                 TestImmediateRegistrationAndPreloadOfDynamicPrefab();
+                TestAnimationTrackPreloadsInactiveChildEmittersAndRespectsMuteAndBudget();
                 Console.WriteLine("TIMELINE_FMOD_PAUSE_OK");
                 return 0;
             }
