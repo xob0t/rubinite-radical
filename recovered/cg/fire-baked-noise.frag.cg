@@ -81,7 +81,7 @@ half4 main(float4 wpos : WPOS, float4 uvp : TEXCOORD0, float4 rot : TEXCOORD1, h
     float n = tex2D(_NoiseTex, uv * _NoiseScale + float2(tx, ty)).r;
     float dist = (n - 0.8) * _DistortionStrength * pow(max(uv.y, 0.0001), _FireBottomOffset);
 
-    float2 p = float2(uv.x, uv.y * _YStretch + dist);
+    float2 p = float2(uv.x, uv.y * (_YStretch * srgb.w) + dist);
     half g = saturate(half(1.0 - p.y));
     half g2 = g * g;
     half band = floor((g2 + half(_ColorAdd)) * half(4.5)) * half(0.333333);

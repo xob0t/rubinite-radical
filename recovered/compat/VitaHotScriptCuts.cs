@@ -24,7 +24,7 @@ using UnityEngine.SceneManagement;
 
 namespace RubCompat
 {
-    public static class VitaHotScriptCuts
+    public static partial class VitaHotScriptCuts
     {
         // Public static flags checked directly in Cecil-injected IL BEFORE evaluating helper arguments,
         // keeping PC default builds (all false) completely untouched with zero overhead.

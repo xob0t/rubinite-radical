@@ -23,7 +23,7 @@ using UnityEngine.UI;
 
 namespace RubCompat
 {
-    public static class VitaBossScriptCuts
+    public static partial class VitaBossScriptCuts
     {
         // Public static flags checked directly in Cecil-injected IL BEFORE evaluating helper arguments,
         // keeping PC default builds (all false) completely untouched with zero overhead.

@@ -47,15 +47,36 @@ static class Harness
         Assert(!VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, true), "paused active slice keeps normal odd-frame skip");
         Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, true), "paused active slice keeps normal every=2 cadence");
 
-        // FireFXController seed-in-color.r & MPB clear math.
+        // FireFXController seed-in-color.r, _YStretch-in-color.g & MPB clear math.
         Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorRedForSeed(1.37f, 0f) - 2.37f) < 1e-5f, "seed with baseSeed=0 -> 1 + seed");
         Assert(Math.Abs((0.4f + VitaSwitchCuts.ComputeFireColorRedForSeed(1.37f, 0.4f)) - 2.37f) < 1e-5f, "baseSeed + color.r == 1 + seed");
+        Assert(VitaSwitchCuts.CanPackFireYStretchInColor(1.22f), "positive baseYStretch can pack");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(0f), "zero baseYStretch rejected");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(1e-5f), "tiny baseYStretch <= 1e-4 rejected");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(-1f), "negative baseYStretch rejected");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(float.NaN), "NaN baseYStretch rejected");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(float.PositiveInfinity), "Inf baseYStretch rejected");
+        Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorGreenForYStretch(1.22f, 1.22f) - 1.0f) < 1e-5f, "steady _YStretch -> color.g = 1.0");
+        Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorGreenForYStretch(3.0f, 1.22f) - (3.0f / 1.22f)) < 1e-5f, "ramping _YStretch -> value / baseYStretch");
+        Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorGreenForYStretch(2.5f, 0f) - 1.0f) < 1e-5f, "degenerate baseYStretch -> safe fallback 1.0");
+        // Default unhooked white sprite (color.g == 1.0) reproduces exact _YStretch = baseYStretch.
+        Assert(Math.Abs(VitaSwitchCuts.DecodeFireYStretchFromColorGreen(1.0f, 1.22f) - 1.22f) < 1e-5f, "default white color.g=1.0 -> exact baseYStretch");
+        // Round-trip encode/decode across FireFXController's [1.22 .. 3.0] animation range.
+        float enc = VitaSwitchCuts.ComputeFireColorGreenForYStretch(2.45f, 1.22f);
+        Assert(Math.Abs(VitaSwitchCuts.DecodeFireYStretchFromColorGreen(enc, 1.22f) - 2.45f) < 1e-5f, "round-trip _YStretch via color.g");
         Assert(VitaSwitchCuts.ShouldClearFireYStretchMpb(1.22f, 1.22f), "settled _YStretch clears MPB");
         Assert(VitaSwitchCuts.ShouldClearFireYStretchMpb(1.22005f, 1.22f), "within epsilon clears MPB");
         Assert(!VitaSwitchCuts.ShouldClearFireYStretchMpb(2.5f, 1.22f), "ramping _YStretch keeps MPB");
 
         // Analytic fire quad cropping (VitaSwitchFireCropRules.cs).
         float u0, v0, u1, v1;
+        // GhostLevel Phase 2 FireOnGround prefab: _Size=(0.55,0.80), _Offset=(0,0.39), _CircleMaskOffset=(0,-0.90), _YStretch=1.22..3.0.
+        Assert(VitaSwitchCuts.ComputeFireCropUvRect(
+            0.55f, 0.80f, 1.0f, 1.0f, 0f, 0.39f, 0f, -0.90f, 0f,
+            1.22f, 3.0f, 1.0f, 1.30f, 100f, out u0, out v0, out u1, out v1), "FireOnGround crops");
+        float areaGround = (u1 - u0) * (v1 - v0);
+        Assert(areaGround < 0.65f && areaGround > 0.55f, "FireOnGround area ~0.62, got " + areaGround);
+        Assert(u0 < 0.21f && u1 > 0.80f, "FireOnGround u-bounds conservative");
         // Memory3_MazeFire: flame confined to ~13% of quad -> crops under 20% area.
         Assert(VitaSwitchCuts.ComputeFireCropUvRect(
             0.19f, 0.26f, 1.27f, 1.03f, 0f, -0.15f, 0f, -0.70f, 0f,
@@ -146,11 +167,29 @@ static class Harness
 class VitaSwitchCutsTest(unittest.TestCase):
     def test_source_and_rules(self):
         src = (REPO / "recovered" / "compat" / "VitaSwitchCuts.cs").read_text(encoding="utf-8")
+        batch_src = (REPO / "recovered" / "compat" / "VitaSwitchFireBatch.cs").read_text(encoding="utf-8")
         self.assertIn("RUBINITE_LIGHTMASK_SNAP", src)
         self.assertIn("RUBINITE_FIRE_CROP", src)
         self.assertIn("RUBINITE_FIRE_BATCH", src)
-        self.assertIn("FireSetFloat(", src)
+        self.assertIn("FireOnEnable(", src)
         self.assertIn("FireSetSeedStart(", src)
+        self.assertIn("TryCropFireSprite(", src)
+        self.assertIn("FireSetFloat(", batch_src)
+        self.assertIn("FireGetFloat(", batch_src)
+        self.assertIn("FireShouldSkipUpdate(", batch_src)
+        self.assertIn("FireLateUpdate(", batch_src)
+        self.assertIn("GetComponent<MaterialPropertyAnimator>()", batch_src)
+        self.assertIn("GetComponent<SpriteFlasher>()", batch_src)
+        self.assertIn("GetComponent<PlayableDirector>()", batch_src)
+        self.assertIn("HasExternalFireAnimationConflict(", batch_src)
+        fbn_v = (REPO / "recovered" / "cg" / "fire-baked-noise.vert.cg").read_text(encoding="utf-8")
+        fbn_f = (REPO / "recovered" / "cg" / "fire-baked-noise.frag.cg").read_text(encoding="utf-8")
+        fire_v = (REPO / "recovered" / "cg" / "fire.vert.cg").read_text(encoding="utf-8")
+        fire_f = (REPO / "recovered" / "cg" / "fire.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("o_srgb = float4(lin_to_srgb(_Color.rgb), color.y);", fbn_v)
+        self.assertIn("_YStretch * srgb.w", fbn_f)
+        self.assertIn("o_uv1 = float4(texcoord1.xyz, color.y);", fire_v)
+        self.assertIn("_YStretch * uv1.w", fire_f)
         self.assertIn("bool paused = Time.timeScale <= 0f;", src)
         self.assertIn("bool sliceActive = SliceScreenCore.IsSliceActive;", src)
         self.assertIn("cullingMask != st.LastCullingMask", src)
@@ -183,6 +222,464 @@ class VitaSwitchCutsTest(unittest.TestCase):
             r2 = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("VITA_SWITCH_CUTS_UNIT_OK", r2.stdout)
+
+    def test_production_fire_batch_timeline_and_animator_conflicts(self):
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        driver = r"""
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Playables;
+using RubCompat;
+
+public class MaterialPropertyAnimator : Component { }
+public class SpriteFlasher : Component { }
+
+namespace RubCompat
+{
+    public static class FrameClock { public static int Count; }
+}
+
+namespace UnityEngine
+{
+    public struct Color
+    {
+        public float r, g, b, a;
+        public Color(float r, float g, float b, float a) { this.r = r; this.g = g; this.b = b; this.a = a; }
+    }
+
+    public static class Time
+    {
+        public static float time;
+        public static float deltaTime = 0.02f;
+    }
+
+    public class Shader
+    {
+        public string name;
+        static readonly Dictionary<string, int> s_Ids = new Dictionary<string, int>(StringComparer.Ordinal);
+        public static int PropertyToID(string name)
+        {
+            int id;
+            if (!s_Ids.TryGetValue(name, out id)) { id = 100 + s_Ids.Count; s_Ids[name] = id; }
+            return id;
+        }
+    }
+
+    public class Material
+    {
+        public Shader shader;
+        readonly Dictionary<int, float> m_Floats = new Dictionary<int, float>();
+        public void SetFloat(int id, float v) { m_Floats[id] = v; }
+        public bool HasProperty(int id) { return m_Floats.ContainsKey(id); }
+        public float GetFloat(int id) { float v; return m_Floats.TryGetValue(id, out v) ? v : 0f; }
+    }
+
+    public class MaterialPropertyBlock
+    {
+        public readonly Dictionary<int, float> Floats = new Dictionary<int, float>();
+        public void SetFloat(int id, float v) { Floats[id] = v; }
+        public float GetFloat(int id) { float v; return Floats.TryGetValue(id, out v) ? v : 0f; }
+        public bool HasFloat(int id) { return Floats.ContainsKey(id); }
+        public void Clear() { Floats.Clear(); }
+        public void CopyFrom(MaterialPropertyBlock other)
+        {
+            Floats.Clear();
+            if (other == null) return;
+            foreach (var kv in other.Floats) Floats[kv.Key] = kv.Value;
+        }
+    }
+
+    public class GameObject
+    {
+        public bool activeInHierarchy = true;
+        public readonly Transform transform;
+        readonly List<Component> m_Comps = new List<Component>();
+        public GameObject()
+        {
+            transform = new Transform();
+            transform.gameObject = this;
+            m_Comps.Add(transform);
+        }
+        public T AddComponent<T>() where T : Component, new()
+        {
+            var c = new T();
+            c.gameObject = this;
+            c.transform = transform;
+            m_Comps.Add(c);
+            return c;
+        }
+        public T GetComponent<T>() where T : class
+        {
+            for (int i = 0; i < m_Comps.Count; i++)
+            {
+                var t = m_Comps[i] as T;
+                if (t != null) return t;
+            }
+            return null;
+        }
+    }
+
+    public class Component
+    {
+        public GameObject gameObject;
+        public Transform transform;
+        public T GetComponent<T>() where T : class { return gameObject.GetComponent<T>(); }
+    }
+
+    public class Transform : Component
+    {
+        public Transform parent;
+    }
+
+    public enum AnimatorUpdateMode { Normal = 0, UnscaledTime = 2 }
+
+    public class Animator : Component
+    {
+        public bool isActiveAndEnabled = true;
+        public AnimatorUpdateMode updateMode = AnimatorUpdateMode.Normal;
+    }
+
+    public class SpriteRenderer : Component
+    {
+        public Material sharedMaterial;
+        public Color color = new Color(1f, 1f, 1f, 1f);
+        MaterialPropertyBlock m_Mpb;
+        public int ClearCalls;
+        public bool HasPropertyBlock() { return m_Mpb != null && m_Mpb.Floats.Count > 0; }
+        public void GetPropertyBlock(MaterialPropertyBlock dst) { dst.CopyFrom(m_Mpb); }
+        public void SetPropertyBlock(MaterialPropertyBlock src)
+        {
+            if (src == null || src.Floats.Count == 0) { m_Mpb = null; ClearCalls++; return; }
+            if (m_Mpb == null) m_Mpb = new MaterialPropertyBlock();
+            m_Mpb.CopyFrom(src);
+        }
+    }
+}
+
+namespace UnityEngine.Playables
+{
+    public class PlayableDirector : UnityEngine.Component { }
+}
+
+static class FireBatchDriver
+{
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    static Material MakeFireMat(float baseSeed, float baseYStretch)
+    {
+        var mat = new Material { shader = new Shader { name = "Shader Graphs/Fire_BakedNoise" } };
+        mat.SetFloat(Shader.PropertyToID("_Seed"), baseSeed);
+        mat.SetFloat(Shader.PropertyToID("_YStretch"), baseYStretch);
+        return mat;
+    }
+
+    public static int Main()
+    {
+        VitaSwitchCuts.s_FireBatch = true;
+        int seedId = Shader.PropertyToID("_Seed");
+        int yId = Shader.PropertyToID("_YStretch");
+        int sizeId = Shader.PropertyToID("_Size");
+        int distId = Shader.PropertyToID("_DistortionStrength");
+
+        // 1. P1 regression: level31 Timeline-driven fire (withoutAnimator=true, ancestor Animator writes
+        //    _YStretch + _Size + _DistortionStrength into MPB alongside FireFXController coroutine).
+        {
+            var root = new GameObject();
+            root.AddComponent<Animator>(); // ancestor Animator driving Recorded (3)
+            var fireGo = new GameObject();
+            fireGo.transform.parent = root.transform;
+            var ctrl = fireGo.AddComponent<Component>();
+            var sr = fireGo.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.66f, 1.22f);
+
+            // Timeline writes _YStretch, _Size, _DistortionStrength into MPB.
+            var tlMpb = new MaterialPropertyBlock();
+            tlMpb.SetFloat(yId, 1.13f);
+            tlMpb.SetFloat(sizeId, 0.75f);
+            tlMpb.SetFloat(distId, 0.42f);
+            sr.SetPropertyBlock(tlMpb);
+
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            bool handled = VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 2.45f, ref cache);
+            Assert(!handled, "level31 ancestor-Animator fire must NOT pack _YStretch into color.g");
+            Assert(Math.Abs(sr.color.g - 1.0f) < 1e-6f, "level31 color.g must remain 1.0 (no double _YStretch)");
+            Assert(sr.HasPropertyBlock() && sr.ClearCalls == 0, "level31 MPB must NOT be cleared");
+            var check = new MaterialPropertyBlock();
+            sr.GetPropertyBlock(check);
+            Assert(Math.Abs(check.GetFloat(yId) - 1.13f) < 1e-6f, "Timeline _YStretch preserved in MPB");
+            Assert(Math.Abs(check.GetFloat(sizeId) - 0.75f) < 1e-6f, "Timeline _Size preserved in MPB");
+            Assert(Math.Abs(check.GetFloat(distId) - 0.42f) < 1e-6f, "Timeline _DistortionStrength preserved in MPB");
+            // Effective shader _YStretch = mpb._YStretch * color.g == 1.13 (NOT 2.269!).
+            Assert(Math.Abs(check.GetFloat(yId) * sr.color.g - 1.13f) < 1e-6f, "effective _YStretch not doubled");
+
+            float got;
+            Assert(!VitaSwitchCuts.FireGetFloat(sr, ctrl, true, seedId, yId, yId, ref cache, out got),
+                "level31 FireGetFloat falls back to MPB");
+            VitaSwitchCuts.FireLateUpdate(sr, ctrl, null, true, yId, ref cache);
+            Assert(sr.HasPropertyBlock() && Math.Abs(sr.color.g - 1.0f) < 1e-6f,
+                "level31 FireLateUpdate leaves MPB and color.g untouched");
+        }
+
+        // 2. P1 regression: ancestor PlayableDirector also excludes packing even when withoutAnimator=false.
+        {
+            var dirRoot = new GameObject();
+            dirRoot.AddComponent<PlayableDirector>();
+            var fireGo = new GameObject();
+            fireGo.transform.parent = dirRoot.transform;
+            var ownAnim = fireGo.AddComponent<Animator>();
+            var sr = fireGo.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.66f, 1.22f);
+            var tlMpb = new MaterialPropertyBlock();
+            tlMpb.SetFloat(yId, 1.5f);
+            tlMpb.SetFloat(sizeId, 0.9f);
+            sr.SetPropertyBlock(tlMpb);
+
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            Assert(!VitaSwitchCuts.FireSetFloat(sr, ownAnim, false, ref ctrlMpb, seedId, yId, 1.22f, yId, 2.0f, ref cache),
+                "PlayableDirector ancestor excludes FireSetFloat");
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(sr.HasPropertyBlock() && Math.Abs(sr.color.g - 1.0f) < 1e-6f,
+                "PlayableDirector ancestor preserves MPB and color.g=1.0 in LateUpdate");
+        }
+
+        // 3. P1 regression: withoutAnimator=false with an extra ancestor Animator distinct from own Animator.
+        {
+            var outer = new GameObject();
+            outer.AddComponent<Animator>();
+            var fireGo = new GameObject();
+            fireGo.transform.parent = outer.transform;
+            var ownAnim = fireGo.AddComponent<Animator>();
+            var sr = fireGo.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.66f, 1.22f);
+            var mpb = new MaterialPropertyBlock();
+            mpb.SetFloat(yId, 1.8f);
+            sr.SetPropertyBlock(mpb);
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            Assert(!VitaSwitchCuts.FireSetFloat(sr, ownAnim, false, ref ctrlMpb, seedId, yId, 1.22f, yId, 2.5f, ref cache),
+                "distinct ancestor Animator excludes FireSetFloat");
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(sr.HasPropertyBlock() && Math.Abs(sr.color.g - 1.0f) < 1e-6f,
+                "distinct ancestor Animator preserves MPB in LateUpdate");
+        }
+
+        // 4. Eligible GhostLevel FireOnGround: parent has FireFXController + own Animator, child has Fire SR,
+        //    no ancestor Animator/PlayableDirector -> packs _YStretch in color.g and clears MPB!
+        {
+            var pool = new GameObject();
+            var fireOnGround = new GameObject();
+            fireOnGround.transform.parent = pool.transform;
+            var ownAnim = fireOnGround.AddComponent<Animator>();
+            var fireChild = new GameObject();
+            fireChild.transform.parent = fireOnGround.transform;
+            var sr = fireChild.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.66f, 1.22f);
+
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            // OnEnable sets YStretchMax=3.0 before this.animator field is populated (controller still has Animator component).
+            Assert(VitaSwitchCuts.FireSetFloat(sr, ownAnim, false, ref ctrlMpb, seedId, yId, 1.22f, yId, 3.0f, ref cache),
+                "FireOnGround FireSetFloat packs _YStretch");
+            Assert(Math.Abs(sr.color.g - (3.0f / 1.22f)) < 1e-5f, "FireOnGround color.g == 3.0/1.22");
+            Assert(!sr.HasPropertyBlock(), "FireOnGround has no MPB after FireSetFloat");
+
+            // Animator curve writes _YStretch=2.44 into MPB -> FireLateUpdate drains into color.g and clears MPB.
+            var animMpb = new MaterialPropertyBlock();
+            animMpb.SetFloat(yId, 2.44f);
+            sr.SetPropertyBlock(animMpb);
+            FrameClock.Count = 10;
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(!sr.HasPropertyBlock(), "FireLateUpdate cleared Animator MPB");
+            Assert(Math.Abs(sr.color.g - 2.0f) < 1e-5f, "FireLateUpdate packed 2.44/1.22 == 2.0");
+
+            // Next frame Animator returns to sharedMaterial._YStretch (writes no MPB) -> LateUpdate resets color.g=1.0.
+            FrameClock.Count = 11;
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(Math.Abs(sr.color.g - 1.0f) < 1e-5f, "FireLateUpdate reset settled color.g to 1.0");
+        }
+
+        // 5. Eligible coroutine fire (withoutAnimator=true, NO ancestor Animator/PlayableDirector):
+        //    FireSetFloat + FireGetFloat round-trip through color.g with 0 MPB.
+        {
+            var go = new GameObject();
+            var ctrl = go.AddComponent<Component>();
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.4f, 1.22f);
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            Assert(VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 2.45f, ref cache),
+                "unconflicted coroutine fire packs _YStretch");
+            float decoded;
+            Assert(VitaSwitchCuts.FireGetFloat(sr, ctrl, true, seedId, yId, yId, ref cache, out decoded),
+                "FireGetFloat decodes packed _YStretch");
+            Assert(Math.Abs(decoded - 2.45f) < 1e-5f, "decoded _YStretch matches 2.45");
+        }
+
+        // 6. MaterialPropertyAnimator / SpriteFlasher on SR excluded.
+        {
+            var go = new GameObject();
+            var ctrl = go.AddComponent<Component>();
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.4f, 1.22f);
+            go.AddComponent<MaterialPropertyAnimator>();
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            Assert(!VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 2.0f, ref cache),
+                "MaterialPropertyAnimator excludes packing");
+            Assert(Math.Abs(sr.color.g - 1.0f) < 1e-6f, "MPA color.g stays 1.0");
+        }
+
+        Console.WriteLine("FIRE_BATCH_PRODUCTION_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "fb.cs"
+            exe = Path(td) / "fb.exe"
+            cs.write_text(driver, encoding="utf-8")
+            rules_cs = REPO / "recovered" / "compat" / "VitaSwitchFireCropRules.cs"
+            batch_cs = REPO / "recovered" / "compat" / "VitaSwitchFireBatch.cs"
+            r = subprocess.run(
+                [str(csc), "-nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"-out:{exe}",
+                 str(rules_cs), str(batch_cs), str(cs)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("FIRE_BATCH_PRODUCTION_OK", r2.stdout)
+
+    def test_production_prop_id_cache_and_focus_transition_states(self):
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        driver = r"""
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using RubCompat;
+
+namespace UnityEngine
+{
+    public class Texture { }
+    public struct Vector4 { public float x, y, z, w; }
+    public struct Matrix4x4 { public float m00; }
+
+    public static class Shader
+    {
+        public static int PropertyToIdCalls;
+        static readonly Dictionary<string, int> s_Ids = new Dictionary<string, int>(StringComparer.Ordinal);
+        public static int PropertyToID(string name)
+        {
+            PropertyToIdCalls++;
+            if (name == null) return 0;
+            int id;
+            if (!s_Ids.TryGetValue(name, out id)) { id = 100 + s_Ids.Count; s_Ids[name] = id; }
+            return id;
+        }
+    }
+
+    public class Material
+    {
+        public int StringCalls;
+        public int IntCalls;
+        public int LastId;
+        public float LastFloat;
+        public Texture LastTex;
+        public Vector4 LastVec;
+        public Matrix4x4 LastMat;
+
+        public void SetFloat(string n, float v) { StringCalls++; LastId = Shader.PropertyToID(n); LastFloat = v; }
+        public void SetFloat(int id, float v) { IntCalls++; LastId = id; LastFloat = v; }
+        public void SetTexture(string n, Texture v) { StringCalls++; LastId = Shader.PropertyToID(n); LastTex = v; }
+        public void SetTexture(int id, Texture v) { IntCalls++; LastId = id; LastTex = v; }
+        public void SetVector(string n, Vector4 v) { StringCalls++; LastId = Shader.PropertyToID(n); LastVec = v; }
+        public void SetVector(int id, Vector4 v) { IntCalls++; LastId = id; LastVec = v; }
+        public void SetMatrix(string n, Matrix4x4 v) { StringCalls++; LastId = Shader.PropertyToID(n); LastMat = v; }
+        public void SetMatrix(int id, Matrix4x4 v) { IntCalls++; LastId = id; LastMat = v; }
+    }
+}
+
+static class ProdPropAndFocusDriver
+{
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    public static int Main()
+    {
+        var mat = new Material();
+        var tex = new Texture();
+        var vec = new Vector4 { x = 1f, y = 2f, z = 3f, w = 4f };
+        var mtx = new Matrix4x4 { m00 = 5f };
+
+        // 1. Production VitaArenaScriptCuts.s_PropIdCache = true: caches PropertyToID across all 4 setters.
+        VitaArenaScriptCuts.s_PropIdCache = true;
+        Shader.PropertyToIdCalls = 0;
+        VitaArenaScriptCuts.SetMaterialFloatCached(mat, "_LerpAmount", 0.5f);
+        VitaArenaScriptCuts.SetMaterialTextureCached(mat, "_RgbTex", tex);
+        VitaArenaScriptCuts.SetMaterialVectorCached(mat, "_MaskRect", vec);
+        VitaArenaScriptCuts.SetMaterialMatrixCached(mat, "_WorldToMask", mtx);
+        Assert(Shader.PropertyToIdCalls == 4, "4 cold misses call Shader.PropertyToID 4 times");
+        Assert(mat.IntCalls == 4 && mat.StringCalls == 0, "cached path uses int overloads");
+
+        int expectedLerpId = VitaArenaScriptCuts.GetCachedPropertyId("_LerpAmount");
+        for (int i = 0; i < 500; i++)
+        {
+            VitaArenaScriptCuts.SetMaterialFloatCached(mat, "_LerpAmount", i);
+            VitaArenaScriptCuts.SetMaterialTextureCached(mat, "_RgbTex", tex);
+            VitaArenaScriptCuts.SetMaterialVectorCached(mat, "_MaskRect", vec);
+            VitaArenaScriptCuts.SetMaterialMatrixCached(mat, "_WorldToMask", mtx);
+        }
+        Assert(Shader.PropertyToIdCalls == 4, "2000 repeated setter calls cause 0 extra PropertyToID calls");
+        Assert(mat.IntCalls == 2004 && mat.StringCalls == 0, "all repeated calls used int overloads");
+        VitaArenaScriptCuts.SetMaterialFloatCached(mat, "_LerpAmount", 0.75f);
+        Assert(mat.LastId == expectedLerpId && Math.Abs(mat.LastFloat - 0.75f) < 1e-6f, "float value and id forwarded");
+
+        // 2. Production s_PropIdCache = false: PC default passes through to string overloads.
+        VitaArenaScriptCuts.s_PropIdCache = false;
+        VitaArenaScriptCuts.SetMaterialFloatCached(mat, "_LerpAmount", 0.25f);
+        Assert(mat.StringCalls == 1 && Math.Abs(mat.LastFloat - 0.25f) < 1e-6f, "flag off uses string overload");
+
+        // 3. Production VitaBossScriptCuts.IsFocusIconTransitionState: exact {4, 5, 7, 8, 11, 13}.
+        int[] trans = { 4, 5, 7, 8, 11, 13 };
+        for (int s = -2; s < 24; s++)
+        {
+            bool expected = Array.IndexOf(trans, s) >= 0;
+            Assert(VitaBossScriptCuts.IsFocusIconTransitionState(s) == expected,
+                "production IsFocusIconTransitionState(" + s + ") != " + expected);
+        }
+
+        Console.WriteLine("PROD_PROP_AND_FOCUS_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "pf.cs"
+            exe = Path(td) / "pf.exe"
+            cs.write_text(driver, encoding="utf-8")
+            prop_cs = REPO / "recovered" / "compat" / "VitaArenaPropIdCache.cs"
+            focus_cs = REPO / "recovered" / "compat" / "VitaBossFocusRules.cs"
+            r = subprocess.run(
+                [str(csc), "-nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"-out:{exe}",
+                 str(prop_cs), str(focus_cs), str(cs)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("PROD_PROP_AND_FOCUS_OK", r2.stdout)
 
 
 if __name__ == "__main__":

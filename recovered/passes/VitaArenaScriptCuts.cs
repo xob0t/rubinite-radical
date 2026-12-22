@@ -54,11 +54,13 @@ static class VitaArenaScriptCuts
             sites += PatchPlayerHud(module, compat, log, errors);
             sites += PatchInteract(module, compat, log, errors);
             sites += PatchCanvasIdle(module, compat, log, errors);
+            sites += PatchMainPropIdCache(module, compat, log, errors);
         }
         if (isFirstpass)
         {
             sites += PatchBezierCurve(module, compat, log, errors);
             sites += PatchLiquidFx(module, compat, log, errors);
+            sites += PatchFirstpassPropIdCache(module, compat, log, errors);
         }
         if (isCinemachine)
         {
@@ -1159,6 +1161,155 @@ static class VitaArenaScriptCuts
         }
 
         if (sites > 0) log.Add("VITAARENASCRIPT: _2dxFX_Liquid (" + sites + ")");
+        return sites;
+    }
+
+    static int RewriteMaterialStringSetters(
+        ModuleDefinition module,
+        TypeReference compat,
+        MethodDefinition method,
+        int expectedCount,
+        MethodReference fnFloat,
+        MethodReference fnTex,
+        MethodReference fnVec,
+        MethodReference fnMat,
+        List<string> errors)
+    {
+        if (method == null || !method.HasBody) return 0;
+        int replaced = 0;
+        int already = 0;
+        foreach (Instruction ins in method.Body.Instructions)
+        {
+            if (ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Call) continue;
+            var mr = ins.Operand as MethodReference;
+            if (mr == null || mr.DeclaringType == null) continue;
+            if (ins.OpCode == OpCodes.Call &&
+                mr.DeclaringType.FullName == CompatType &&
+                (mr.Name == "SetMaterialFloatCached" || mr.Name == "SetMaterialTextureCached" ||
+                 mr.Name == "SetMaterialVectorCached" || mr.Name == "SetMaterialMatrixCached"))
+            {
+                already++;
+                continue;
+            }
+            if (mr.DeclaringType.FullName != "UnityEngine.Material") continue;
+            if (mr.Parameters.Count != 2 || mr.Parameters[0].ParameterType.FullName != "System.String") continue;
+            string p1 = mr.Parameters[1].ParameterType.FullName;
+            MethodReference target = null;
+            if (mr.Name == "SetFloat" && p1 == "System.Single") target = fnFloat;
+            else if (mr.Name == "SetTexture" && p1 == "UnityEngine.Texture") target = fnTex;
+            else if (mr.Name == "SetVector" && p1 == "UnityEngine.Vector4") target = fnVec;
+            else if (mr.Name == "SetMatrix" && p1 == "UnityEngine.Matrix4x4") target = fnMat;
+            if (target == null) continue;
+            ins.OpCode = OpCodes.Call;
+            ins.Operand = target;
+            replaced++;
+        }
+        if (replaced + already != expectedCount)
+        {
+            errors.Add("VitaArenaScriptCuts: " + method.DeclaringType.Name + "." + method.Name +
+                       " expected " + expectedCount + " Material string setters, got " + (replaced + already));
+        }
+        return replaced;
+    }
+
+    static int PatchFirstpassPropIdCache(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        TypeReference matType = FindTypeRef(module, "UnityEngine", "Material");
+        TypeReference texType = FindTypeRef(module, "UnityEngine", "Texture");
+        TypeReference vec4Type = FindTypeRef(module, "UnityEngine", "Vector4");
+        TypeReference mat4Type = FindTypeRef(module, "UnityEngine", "Matrix4x4");
+        if (matType == null || texType == null || vec4Type == null || mat4Type == null)
+        {
+            errors.Add("VitaArenaScriptCuts: Material/Texture/Vector4/Matrix4x4 type refs missing in firstpass");
+            return 0;
+        }
+        MethodReference fnFloat = MakeCompat(compat, "SetMaterialFloatCached", module.TypeSystem.Void, matType, module.TypeSystem.String, module.TypeSystem.Single);
+        MethodReference fnTex = MakeCompat(compat, "SetMaterialTextureCached", module.TypeSystem.Void, matType, module.TypeSystem.String, texType);
+        MethodReference fnVec = MakeCompat(compat, "SetMaterialVectorCached", module.TypeSystem.Void, matType, module.TypeSystem.String, vec4Type);
+        MethodReference fnMat = MakeCompat(compat, "SetMaterialMatrixCached", module.TypeSystem.Void, matType, module.TypeSystem.String, mat4Type);
+
+        int sites = 0;
+        TypeDefinition ac = module.GetType("AmplifyColorBase");
+        if (ac == null)
+        {
+            errors.Add("VitaArenaScriptCuts: AmplifyColorBase not found");
+        }
+        else
+        {
+            MethodDefinition onRender = ac.Methods.FirstOrDefault(m => m.Name == "OnRenderImage" && m.HasBody);
+            MethodDefinition updVols = ac.Methods.FirstOrDefault(m => m.Name == "UpdateVolumes" && m.HasBody);
+            if (onRender == null || updVols == null)
+                errors.Add("VitaArenaScriptCuts: AmplifyColorBase missing OnRenderImage/UpdateVolumes");
+            else
+            {
+                sites += RewriteMaterialStringSetters(module, compat, onRender, 23, fnFloat, fnTex, fnVec, fnMat, errors);
+                sites += RewriteMaterialStringSetters(module, compat, updVols, 4, fnFloat, fnTex, fnVec, fnMat, errors);
+            }
+        }
+
+        TypeDefinition uim = module.GetType("UIMaterialModifier");
+        if (uim == null)
+        {
+            errors.Add("VitaArenaScriptCuts: UIMaterialModifier not found");
+        }
+        else
+        {
+            MethodDefinition apply = uim.Methods.FirstOrDefault(m => m.Name == "ApplyMaterialProperties" && m.HasBody);
+            if (apply == null)
+                errors.Add("VitaArenaScriptCuts: UIMaterialModifier.ApplyMaterialProperties not found");
+            else
+                sites += RewriteMaterialStringSetters(module, compat, apply, 9, fnFloat, fnTex, fnVec, fnMat, errors);
+        }
+
+        if (sites > 0) log.Add("VITAARENASCRIPT: firstpass PropertyToID cache (" + sites + ")");
+        return sites;
+    }
+
+    static int PatchMainPropIdCache(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        TypeReference matType = FindTypeRef(module, "UnityEngine", "Material");
+        TypeReference texType = FindTypeRef(module, "UnityEngine", "Texture");
+        TypeReference vec4Type = FindTypeRef(module, "UnityEngine", "Vector4");
+        TypeReference mat4Type = FindTypeRef(module, "UnityEngine", "Matrix4x4");
+        if (matType == null || vec4Type == null)
+        {
+            errors.Add("VitaArenaScriptCuts: Material/Vector4 type refs missing in Assembly-CSharp");
+            return 0;
+        }
+        MethodReference fnFloat = MakeCompat(compat, "SetMaterialFloatCached", module.TypeSystem.Void, matType, module.TypeSystem.String, module.TypeSystem.Single);
+        MethodReference fnTex = texType != null ? MakeCompat(compat, "SetMaterialTextureCached", module.TypeSystem.Void, matType, module.TypeSystem.String, texType) : null;
+        MethodReference fnVec = MakeCompat(compat, "SetMaterialVectorCached", module.TypeSystem.Void, matType, module.TypeSystem.String, vec4Type);
+        MethodReference fnMat = mat4Type != null ? MakeCompat(compat, "SetMaterialMatrixCached", module.TypeSystem.Void, matType, module.TypeSystem.String, mat4Type) : null;
+
+        int sites = 0;
+        string[] targetTypes =
+        {
+            "SetDissolveFX",
+            "SetSpriteDetailToMaterial",
+            "SetMaterialEmissionAlphaByTarget_forEmissionMat",
+            "ShineMaterialAnimation",
+        };
+        string[] targetMethods =
+        {
+            "Update",
+            "LateUpdate",
+            "LateUpdate",
+            "Update",
+        };
+        int[] expectedCounts = { 2, 3, 2, 1 };
+        for (int i = 0; i < targetTypes.Length; i++)
+        {
+            TypeDefinition t = module.GetType(targetTypes[i]);
+            MethodDefinition m = t == null ? null : t.Methods.FirstOrDefault(x => x.Name == targetMethods[i] && !x.HasParameters && x.HasBody);
+            if (m == null)
+            {
+                errors.Add("VitaArenaScriptCuts: " + targetTypes[i] + "." + targetMethods[i] + " not found");
+                continue;
+            }
+            sites += RewriteMaterialStringSetters(module, compat, m, expectedCounts[i], fnFloat, fnTex, fnVec, fnMat, errors);
+        }
+
+        if (sites > 0) log.Add("VITAARENASCRIPT: main PropertyToID cache (" + sites + ")");
         return sites;
     }
 

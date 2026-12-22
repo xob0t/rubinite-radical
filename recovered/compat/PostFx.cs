@@ -142,6 +142,35 @@ namespace RubCompat
     sealed class EdgeDetectionRobertsEffect : PostFxEffect
     {
         Material m_Material;
+        static bool s_IdsInit;
+        static int s_IdParams;
+        static int s_IdEdgeColor;
+        static int s_IdBackgroundColor;
+        static int s_IdMaskTex;
+        static int s_IdThreshold1;
+        static int s_IdThreshold2;
+        static int s_IdIntensity1;
+        static int s_IdIntensity2;
+        static int s_IdFocusEdgeSkip;
+        static int s_IdFocusAimShare;
+        static int s_IdFocusSkipAimLut;
+
+        static void EnsureIds()
+        {
+            if (s_IdsInit) return;
+            s_IdsInit = true;
+            s_IdParams = Shader.PropertyToID("_Params");
+            s_IdEdgeColor = Shader.PropertyToID("_EdgeColor");
+            s_IdBackgroundColor = Shader.PropertyToID("_BackgroundColor");
+            s_IdMaskTex = Shader.PropertyToID("_MaskTex");
+            s_IdThreshold1 = Shader.PropertyToID("_Threshold1");
+            s_IdThreshold2 = Shader.PropertyToID("_Threshold2");
+            s_IdIntensity1 = Shader.PropertyToID("_Intensity1");
+            s_IdIntensity2 = Shader.PropertyToID("_Intensity2");
+            s_IdFocusEdgeSkip = Shader.PropertyToID("_FocusEdgeSkipOutsideMask");
+            s_IdFocusAimShare = Shader.PropertyToID("_FocusAimShareMask");
+            s_IdFocusSkipAimLut = Shader.PropertyToID("_FocusSkipAimLutOutsideMask");
+        }
 
         public EdgeDetectionRobertsEffect()
         {
@@ -202,18 +231,19 @@ namespace RubCompat
                 if (shader == null) return;
                 m_Material = new Material(shader);
             }
+            EnsureIds();
             EdgeDetectionRoberts e = (EdgeDetectionRoberts)blended;
-            m_Material.SetVector("_Params", new Vector4(e.edgeWidth.value, e.backgroundFade.value, 0f, 0f));
-            m_Material.SetColor("_EdgeColor", e.edgeColor.value);
-            m_Material.SetColor("_BackgroundColor", e.backgroundColor.value);
-            m_Material.SetTexture("_MaskTex", e.maskTexture.value != null ? e.maskTexture.value : Texture2D.whiteTexture);
-            m_Material.SetFloat("_Threshold1", e.threshold1.value);
-            m_Material.SetFloat("_Threshold2", e.threshold2.value);
-            m_Material.SetFloat("_Intensity1", e.intensity1.value);
-            m_Material.SetFloat("_Intensity2", e.intensity2.value);
-            m_Material.SetFloat("_FocusEdgeSkipOutsideMask", 0f);
-            m_Material.SetFloat("_FocusAimShareMask", 0f);
-            m_Material.SetFloat("_FocusSkipAimLutOutsideMask", 0f);
+            m_Material.SetVector(s_IdParams, new Vector4(e.edgeWidth.value, e.backgroundFade.value, 0f, 0f));
+            m_Material.SetColor(s_IdEdgeColor, e.edgeColor.value);
+            m_Material.SetColor(s_IdBackgroundColor, e.backgroundColor.value);
+            m_Material.SetTexture(s_IdMaskTex, e.maskTexture.value != null ? e.maskTexture.value : Texture2D.whiteTexture);
+            m_Material.SetFloat(s_IdThreshold1, e.threshold1.value);
+            m_Material.SetFloat(s_IdThreshold2, e.threshold2.value);
+            m_Material.SetFloat(s_IdIntensity1, e.intensity1.value);
+            m_Material.SetFloat(s_IdIntensity2, e.intensity2.value);
+            m_Material.SetFloat(s_IdFocusEdgeSkip, 0f);
+            m_Material.SetFloat(s_IdFocusAimShare, 0f);
+            m_Material.SetFloat(s_IdFocusSkipAimLut, 0f);
             int pass = PostFx.SelectEdgeDetectionRobertsPass(e.edgeWidth.value, PostFxEffects.vitaDirectFlip);
             PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, pass, ViewportScale(dst));
         }

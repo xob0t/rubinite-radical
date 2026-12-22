@@ -270,6 +270,122 @@ namespace UnityEngine.Rendering.PostProcessing
             return null;
         }
 
+        // Lazy Shader.PropertyToID cache for per-frame PPv2 uniform binds (avoids repeated string-to-ID icalls).
+        internal static class Ids
+        {
+            static bool s_Init;
+            internal static int To;
+            internal static int Interp;
+            internal static int TargetColor;
+            internal static int AutoExposureTex;
+            internal static int UVTransform;
+            internal static int DitheringTex;
+            internal static int DitheringCoords;
+            internal static int MainTex;
+            internal static int MainTexTexelSize;
+            internal static int RenderViewportScaleFactor;
+            internal static int SampleScale;
+            internal static int Threshold;
+            internal static int Params;
+            internal static int BloomTex;
+            internal static int BloomDirtTileOffset;
+            internal static int BloomSettings;
+            internal static int BloomColor;
+            internal static int BloomDirtTex;
+            internal static int Lut2DParams;
+            internal static int Lut2D;
+            internal static int PostExposure;
+            internal static int ColorBalance;
+            internal static int ColorFilter;
+            internal static int HueSatCon;
+            internal static int ChannelMixerRed;
+            internal static int ChannelMixerGreen;
+            internal static int ChannelMixerBlue;
+            internal static int Lift;
+            internal static int InvGamma;
+            internal static int Gain;
+            internal static int Curves;
+            internal static int CustomToneCurve;
+            internal static int ToeSegmentA;
+            internal static int ToeSegmentB;
+            internal static int MidSegmentA;
+            internal static int MidSegmentB;
+            internal static int ShoSegmentA;
+            internal static int ShoSegmentB;
+            internal static int Brightness;
+            internal static int Phase;
+            internal static int NoiseParameters;
+            internal static int GrainTex;
+            internal static int GrainParams1;
+            internal static int GrainParams2;
+            internal static int DistortionCenterScale;
+            internal static int DistortionAmount;
+            internal static int VignetteColor;
+            internal static int VignetteMode;
+            internal static int VignetteCenter;
+            internal static int VignetteSettings;
+            internal static int VignetteMask;
+            internal static int VignetteOpacity;
+
+            internal static void Ensure()
+            {
+                if (s_Init) return;
+                s_Init = true;
+                To = Shader.PropertyToID("_To");
+                Interp = Shader.PropertyToID("_Interp");
+                TargetColor = Shader.PropertyToID("_TargetColor");
+                AutoExposureTex = Shader.PropertyToID("_AutoExposureTex");
+                UVTransform = Shader.PropertyToID("_UVTransform");
+                DitheringTex = Shader.PropertyToID("_DitheringTex");
+                DitheringCoords = Shader.PropertyToID("_Dithering_Coords");
+                MainTex = Shader.PropertyToID("_MainTex");
+                MainTexTexelSize = Shader.PropertyToID("_MainTex_TexelSize");
+                RenderViewportScaleFactor = Shader.PropertyToID("_RenderViewportScaleFactor");
+                SampleScale = Shader.PropertyToID("_SampleScale");
+                Threshold = Shader.PropertyToID("_Threshold");
+                Params = Shader.PropertyToID("_Params");
+                BloomTex = Shader.PropertyToID("_BloomTex");
+                BloomDirtTileOffset = Shader.PropertyToID("_Bloom_DirtTileOffset");
+                BloomSettings = Shader.PropertyToID("_Bloom_Settings");
+                BloomColor = Shader.PropertyToID("_Bloom_Color");
+                BloomDirtTex = Shader.PropertyToID("_Bloom_DirtTex");
+                Lut2DParams = Shader.PropertyToID("_Lut2D_Params");
+                Lut2D = Shader.PropertyToID("_Lut2D");
+                PostExposure = Shader.PropertyToID("_PostExposure");
+                ColorBalance = Shader.PropertyToID("_ColorBalance");
+                ColorFilter = Shader.PropertyToID("_ColorFilter");
+                HueSatCon = Shader.PropertyToID("_HueSatCon");
+                ChannelMixerRed = Shader.PropertyToID("_ChannelMixerRed");
+                ChannelMixerGreen = Shader.PropertyToID("_ChannelMixerGreen");
+                ChannelMixerBlue = Shader.PropertyToID("_ChannelMixerBlue");
+                Lift = Shader.PropertyToID("_Lift");
+                InvGamma = Shader.PropertyToID("_InvGamma");
+                Gain = Shader.PropertyToID("_Gain");
+                Curves = Shader.PropertyToID("_Curves");
+                CustomToneCurve = Shader.PropertyToID("_CustomToneCurve");
+                ToeSegmentA = Shader.PropertyToID("_ToeSegmentA");
+                ToeSegmentB = Shader.PropertyToID("_ToeSegmentB");
+                MidSegmentA = Shader.PropertyToID("_MidSegmentA");
+                MidSegmentB = Shader.PropertyToID("_MidSegmentB");
+                ShoSegmentA = Shader.PropertyToID("_ShoSegmentA");
+                ShoSegmentB = Shader.PropertyToID("_ShoSegmentB");
+                Brightness = Shader.PropertyToID("_Brightness");
+                Phase = Shader.PropertyToID("_Phase");
+                NoiseParameters = Shader.PropertyToID("_NoiseParameters");
+                GrainTex = Shader.PropertyToID("_GrainTex");
+                GrainParams1 = Shader.PropertyToID("_Grain_Params1");
+                GrainParams2 = Shader.PropertyToID("_Grain_Params2");
+                DistortionCenterScale = Shader.PropertyToID("_Distortion_CenterScale");
+                DistortionAmount = Shader.PropertyToID("_Distortion_Amount");
+                VignetteColor = Shader.PropertyToID("_Vignette_Color");
+                VignetteMode = Shader.PropertyToID("_Vignette_Mode");
+                VignetteCenter = Shader.PropertyToID("_Vignette_Center");
+                VignetteSettings = Shader.PropertyToID("_Vignette_Settings");
+                VignetteMask = Shader.PropertyToID("_Vignette_Mask");
+                VignetteOpacity = Shader.PropertyToID("_Vignette_Opacity");
+            }
+        }
+
         // --- Texture blends (PPv2's TextureLerper): temporaries released when the frame's effects are drawn ---------
 
         static readonly List<RenderTexture> s_LerpTemps = new List<RenderTexture>();
@@ -291,8 +407,9 @@ namespace UnityEngine.Rendering.PostProcessing
             if (!LerpMaterial()) return t < 0.5f ? from : to;
             RenderTexture rt = RenderTexture.GetTemporary(to.width, to.height, 0);
             s_LerpTemps.Add(rt);
-            s_Lerp.SetTexture("_To", to);
-            s_Lerp.SetFloat("_Interp", t);
+            Ids.Ensure();
+            s_Lerp.SetTexture(Ids.To, to);
+            s_Lerp.SetFloat(Ids.Interp, t);
             BlitFullscreenTriangle(from, rt, s_Lerp, 0);
             return rt;
         }
@@ -303,8 +420,9 @@ namespace UnityEngine.Rendering.PostProcessing
             if (!LerpMaterial()) return from;
             RenderTexture rt = RenderTexture.GetTemporary(from.width, from.height, 0);
             s_LerpTemps.Add(rt);
-            s_Lerp.SetVector("_TargetColor", new Vector4(to.r, to.g, to.b, to.a));
-            s_Lerp.SetFloat("_Interp", t);
+            Ids.Ensure();
+            s_Lerp.SetVector(Ids.TargetColor, new Vector4(to.r, to.g, to.b, to.a));
+            s_Lerp.SetFloat(Ids.Interp, t);
             BlitFullscreenTriangle(from, rt, s_Lerp, 1);
             return rt;
         }
@@ -355,10 +473,11 @@ namespace UnityEngine.Rendering.PostProcessing
                 if (shader == null) return null;
                 s_Uber = new Material(shader);
             }
+            Ids.Ensure();
             for (int i = 0; i < s_UberKeywords.Length; i++) s_Uber.DisableKeyword(s_UberKeywords[i]);
-            s_Uber.SetTexture("_AutoExposureTex", White);
+            s_Uber.SetTexture(Ids.AutoExposureTex, White);
             // VertUVTransform's scale and offset: PPv2's default flip for an intermediate target (ApplyDefaultFlip).
-            s_Uber.SetVector("_UVTransform", SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
+            s_Uber.SetVector(Ids.UVTransform, SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
             return s_Uber;
         }
 
@@ -399,9 +518,10 @@ namespace UnityEngine.Rendering.PostProcessing
             Texture2D noise = Noise();
             float x = (float)s_DitherRandom.NextDouble();
             float y = (float)s_DitherRandom.NextDouble();
+            Ids.Ensure();
             m.EnableKeyword("FINALPASS");
-            m.SetTexture("_DitheringTex", noise);
-            m.SetVector("_Dithering_Coords", new Vector4((float)width / noise.width, (float)height / noise.height, x, y));
+            m.SetTexture(Ids.DitheringTex, noise);
+            m.SetVector(Ids.DitheringCoords, new Vector4((float)width / noise.width, (float)height / noise.height, x, y));
         }
 
         static Material s_FinalPass;
@@ -415,7 +535,8 @@ namespace UnityEngine.Rendering.PostProcessing
                 if (shader == null) return null;
                 s_FinalPass = new Material(shader);
             }
-            s_FinalPass.SetVector("_UVTransform", SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
+            Ids.Ensure();
+            s_FinalPass.SetVector(Ids.UVTransform, SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
             return s_FinalPass;
         }
 
@@ -437,20 +558,21 @@ namespace UnityEngine.Rendering.PostProcessing
             }
             // PPv2 binds the source as the global _MainTex (its hidden shaders declare no properties) and sets the
             // viewport scale its vertex shaders multiply the UVs by.
-            material.SetTexture("_MainTex", src);
-            Shader.SetGlobalTexture("_MainTex", src);
-            Shader.SetGlobalFloat("_RenderViewportScaleFactor", viewportScale);
+            Ids.Ensure();
+            material.SetTexture(Ids.MainTex, src);
+            Shader.SetGlobalTexture(Ids.MainTex, src);
+            Shader.SetGlobalFloat(Ids.RenderViewportScaleFactor, viewportScale);
             if (src != null)
             {
                 Vector4 texel = new Vector4(1f / src.width, 1f / src.height, src.width, src.height);
-                material.SetVector("_MainTex_TexelSize", texel);
-                Shader.SetGlobalVector("_MainTex_TexelSize", texel);
+                material.SetVector(Ids.MainTexTexelSize, texel);
+                Shader.SetGlobalVector(Ids.MainTexTexelSize, texel);
             }
             RenderTexture previous = RenderTexture.active;
             RenderTexture.active = dst;
             if (material.SetPass(pass)) Graphics.DrawMeshNow(s_Triangle, Matrix4x4.identity);
             RenderTexture.active = previous;
-            if (viewportScale != 1f) Shader.SetGlobalFloat("_RenderViewportScaleFactor", 1f);
+            if (viewportScale != 1f) Shader.SetGlobalFloat(Ids.RenderViewportScaleFactor, 1f);
         }
     }
 
@@ -837,7 +959,11 @@ namespace UnityEngine.Rendering.PostProcessing
                             // When writing directly to the backbuffer (dst == null), Radical's RenderTexture source
                             // has v=0 at the bottom while the backbuffer has clip y=+1 at the top, so disable the RT
                             // Y-flip (_UVTransform = (1, 1, 0, 0)).
-                            if (dst == null) uber.SetVector("_UVTransform", new Vector4(1f, 1f, 0f, 0f));
+                            if (dst == null)
+                            {
+                                PostFxEffects.Ids.Ensure();
+                                uber.SetVector(PostFxEffects.Ids.UVTransform, new Vector4(1f, 1f, 0f, 0f));
+                            }
                             PostFxEffects.BlitFullscreenTriangle(src, dst, uber, 0);
                             current = dst;
                         }
@@ -1168,20 +1294,21 @@ namespace UnityEngine.Rendering.PostProcessing
         internal override void SetupUber(PostProcessEffectSettings blended, Material uber, RenderTexture src)
         {
             Vignette v = (Vignette)blended;
+            PostFxEffects.Ids.Ensure();
             uber.EnableKeyword("VIGNETTE");
-            uber.SetColor("_Vignette_Color", v.color.value);
+            uber.SetColor(PostFxEffects.Ids.VignetteColor, v.color.value);
             if (v.mode.value == VignetteMode.Classic)
             {
-                uber.SetFloat("_Vignette_Mode", 0f);
-                uber.SetVector("_Vignette_Center", v.center.value);
+                uber.SetFloat(PostFxEffects.Ids.VignetteMode, 0f);
+                uber.SetVector(PostFxEffects.Ids.VignetteCenter, v.center.value);
                 float roundness = (1f - v.roundness.value) * 6f + v.roundness.value;
-                uber.SetVector("_Vignette_Settings", new Vector4(v.intensity.value * 3f, v.smoothness.value * 5f, roundness, v.rounded.value ? 1f : 0f));
+                uber.SetVector(PostFxEffects.Ids.VignetteSettings, new Vector4(v.intensity.value * 3f, v.smoothness.value * 5f, roundness, v.rounded.value ? 1f : 0f));
             }
             else
             {
-                uber.SetFloat("_Vignette_Mode", 1f);
-                uber.SetTexture("_Vignette_Mask", v.mask.value);
-                uber.SetFloat("_Vignette_Opacity", Mathf.Clamp01(v.opacity.value));
+                uber.SetFloat(PostFxEffects.Ids.VignetteMode, 1f);
+                uber.SetTexture(PostFxEffects.Ids.VignetteMask, v.mask.value);
+                uber.SetFloat(PostFxEffects.Ids.VignetteOpacity, Mathf.Clamp01(v.opacity.value));
             }
         }
     }

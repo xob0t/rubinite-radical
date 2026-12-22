@@ -1,4 +1,5 @@
-// Shader Graphs/Fire vertex program (matches the game's DXBC): passes TEXCOORD0, TEXCOORD1, and COLOR.
+// Shader Graphs/Fire vertex program (matches the game's DXBC): passes TEXCOORD0, TEXCOORD1 (with per-instance
+// _YStretch multiplier from color.g packed in w at full float precision; default white color.g = 1.0), and COLOR.
 uniform float4 unity_ObjectToWorld[4];
 uniform float4 unity_MatrixVP[4];
 void main(float3 position : POSITION, float4 texcoord0 : TEXCOORD0, float4 texcoord1 : TEXCOORD1, float4 color : COLOR,
@@ -14,6 +15,6 @@ void main(float3 position : POSITION, float4 texcoord0 : TEXCOORD0, float4 texco
     c = unity_MatrixVP[3] * w.w + c;
     o_position = c;
     o_uv0 = texcoord0;
-    o_uv1 = texcoord1;
+    o_uv1 = float4(texcoord1.xyz, color.y);
     o_color = color;
 }

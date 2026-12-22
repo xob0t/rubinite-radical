@@ -80,14 +80,15 @@ namespace UnityEngine.Rendering.PostProcessing
             int sample = frame % k_Samples;
             // PPv2 takes the phase from realtimeSinceStartup (mod 10 s); the frame count at 60 a second keeps its pace
             // and stays the same from run to run.
-            m_Baker.SetFloat("_Phase", (frame % 600) / 60f);
-            m_Baker.SetVector("_NoiseParameters", new Vector4(12.9898f, 78.233f, 43758.547f, 0f));
+            PostFxEffects.Ids.Ensure();
+            m_Baker.SetFloat(PostFxEffects.Ids.Phase, (frame % 600) / 60f);
+            m_Baker.SetVector(PostFxEffects.Ids.NoiseParameters, new Vector4(12.9898f, 78.233f, 43758.547f, 0f));
             PostFxEffects.BlitFullscreenTriangle(null, m_Lookup, m_Baker, g.colored.value ? 1 : 0);
 
             uber.EnableKeyword("GRAIN");
-            uber.SetTexture("_GrainTex", m_Lookup);
-            uber.SetVector("_Grain_Params1", new Vector4(g.lumContrib.value, g.intensity.value * 20f, 0f, 0f));
-            uber.SetVector("_Grain_Params2", new Vector4((float)src.width / k_Size / g.size.value, (float)src.height / k_Size / g.size.value,
+            uber.SetTexture(PostFxEffects.Ids.GrainTex, m_Lookup);
+            uber.SetVector(PostFxEffects.Ids.GrainParams1, new Vector4(g.lumContrib.value, g.intensity.value * 20f, 0f, 0f));
+            uber.SetVector(PostFxEffects.Ids.GrainParams2, new Vector4((float)src.width / k_Size / g.size.value, (float)src.height / k_Size / g.size.value,
                                                          Halton(sample, 2), Halton(sample, 3)));
         }
     }
@@ -126,10 +127,11 @@ namespace UnityEngine.Rendering.PostProcessing
             float amount = 1.6f * Mathf.Max(Mathf.Abs(d.intensity.value), 1f);
             float theta = Mathf.Deg2Rad * Mathf.Min(160f, amount);
             float sigma = 2f * Mathf.Tan(theta * 0.5f);
+            PostFxEffects.Ids.Ensure();
             uber.EnableKeyword("DISTORT");
-            uber.SetVector("_Distortion_CenterScale", new Vector4(d.centerX.value, d.centerY.value, Mathf.Max(d.intensityX.value, 1e-4f),
+            uber.SetVector(PostFxEffects.Ids.DistortionCenterScale, new Vector4(d.centerX.value, d.centerY.value, Mathf.Max(d.intensityX.value, 1e-4f),
                                                                   Mathf.Max(d.intensityY.value, 1e-4f)));
-            uber.SetVector("_Distortion_Amount", new Vector4(d.intensity.value >= 0f ? theta : 1f / theta, sigma, 1f / d.scale.value,
+            uber.SetVector(PostFxEffects.Ids.DistortionAmount, new Vector4(d.intensity.value >= 0f ? theta : 1f / theta, sigma, 1f / d.scale.value,
                                                              d.intensity.value));
         }
     }

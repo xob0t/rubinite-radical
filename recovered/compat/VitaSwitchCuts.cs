@@ -26,9 +26,10 @@
 //                                         exact world positions and UVs while cutting empty transparent quad overdraw
 //                                         (Vita default 1, PC default 0)
 //   RUBINITE_FIRE_BATCH      = 1|0        Carry FireFXController / SetFireFXSeed per-instance _Seed in SpriteRenderer.color.r
-//                                         (preserving color.a) and clear MaterialPropertyBlock once _YStretch settles back to
-//                                         sharedMaterial._YStretch so Radical batches identical-material fire sprites
-//                                         (Vita default 1, PC default 0)
+//                                         and _YStretch scale (value / sharedMaterial._YStretch) in color.g (preserving
+//                                         color.a; draining Animator-driven Fire:material._YStretch MPB overrides in
+//                                         LateUpdate) so Radical batches identical-material fire sprites even while
+//                                         _YStretch animates (Vita default 1, PC default 0)
 //   RUBINITE_GAMEOVER_SINGLE_RENDER = 1|0 Restore Switch GameOverEffect single-render culling mask override so Main Camera
 //                                         skips layers already drawn by EffectCamera during Game Over (Vita default 1, PC default 0)
 //   RUBINITE_SWITCH_AB       = <mode>:<secs> Optional in-session A-B-B-A toggler (all, lightmask, focus, idlesleep, halfrate, maskcam)
@@ -58,8 +59,7 @@ namespace RubCompat
         static bool s_CroppedQuad;
         static int s_CroppedQuadCount;
         static bool s_FireBaked;
-        static bool s_FireCrop;
-        static bool s_FireBatch;
+        public static bool s_FireCrop;
         static bool s_RingTolerance;
         static bool s_GameOverSingleRender;
         // Active GameOverEffect single-render override on Main Camera, read by CinemachineCullingMask
@@ -120,11 +120,14 @@ namespace RubCompat
         static int s_IdOffset;
         static int s_IdCircleMaskOffset;
         static int s_IdAngle;
-        static int s_IdYStretch;
         static int s_IdDistortionStrength;
         static int s_IdFireBottomOffset;
         static int s_IdPixelateAmount;
-        static int s_IdSeed;
+
+        static partial void EnsureFireBatchInit()
+        {
+            EnsureInit();
+        }
 
         // Per-camera LightMaskCamera throttle state (keyed by Camera.GetInstanceID()).
         sealed class LightMaskState
@@ -243,6 +246,7 @@ namespace RubCompat
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             FrameClock.ClearMainCamera();
+            s_FireTimeFrame = -1;
             s_LightMaskStates.Clear();
             s_MaskCamKinds.Clear();
             s_MaskLoggedId = -1;
@@ -258,6 +262,7 @@ namespace RubCompat
 
         static void EnsureFirePropIds()
         {
+            EnsureFireBatchPropIds();
             if (s_FirePropIdsReady) return;
             s_FirePropIdsReady = true;
             s_IdSize = Shader.PropertyToID("_Size");
@@ -265,61 +270,23 @@ namespace RubCompat
             s_IdOffset = Shader.PropertyToID("_Offset");
             s_IdCircleMaskOffset = Shader.PropertyToID("_CircleMaskOffset");
             s_IdAngle = Shader.PropertyToID("_Angle");
-            s_IdYStretch = Shader.PropertyToID("_YStretch");
             s_IdDistortionStrength = Shader.PropertyToID("_DistortionStrength");
             s_IdFireBottomOffset = Shader.PropertyToID("_FireBottomOffset");
             s_IdPixelateAmount = Shader.PropertyToID("_PixelateAmount");
-            s_IdSeed = Shader.PropertyToID("_Seed");
         }
 
-        static bool IsFireShaderMaterial(Material m)
-        {
-            if (m == null) return false;
-            Shader sh = m.shader;
-            if (sh == null) return false;
-            string n = sh.name;
-            return n == "Shader Graphs/Fire_BakedNoise" || n == "Shader Graphs/Fire";
-        }
-
-        static void ApplyFireSeedColor(SpriteRenderer sr, Material mat, float seed)
-        {
-            EnsureFirePropIds();
-            float baseSeed = mat.HasProperty(s_IdSeed) ? mat.GetFloat(s_IdSeed) : 0f;
-            Color c = sr.color;
-            c.r = ComputeFireColorRedForSeed(seed, baseSeed);
-            sr.color = c;
-        }
-
-        // Prepended to FireFXController.SetFloat(int propertyId, float value) by the VitaSwitchCuts pass.
-        // Carries _Seed in SpriteRenderer.color.r (unused for RGB output by Fire/Fire_BakedNoise; preserves color.a)
-        // and clears the MaterialPropertyBlock once _YStretch returns to sharedMaterial._YStretch so Radical's
-        // sprite batcher merges identical-material fire sprites into a few draw calls.
-        public static bool FireSetFloat(
-            SpriteRenderer sr,
-            ref MaterialPropertyBlock propertyBlock,
-            int seedId,
-            int yStretchId,
-            float yStretchMin,
-            int propertyId,
-            float value)
+        // Prepended to FireFXController.OnEnable() by the VitaSwitchCuts pass.
+        // Resets per-cycle FireBatchState and lazily crops pooled/dynamically spawned fire sprites (such as
+        // GhostLevel Phase 2's pooled FireOnGround prefabs, which are instantiated after OnSceneLoaded).
+        public static void FireOnEnable(SpriteRenderer sr, ref object cacheObj)
         {
             EnsureInit();
-            if (!s_FireBatch || sr == null) return false;
-            Material mat = sr.sharedMaterial;
-            if (!IsFireShaderMaterial(mat)) return false;
-            if (propertyId == seedId)
+            ResetFireBatchState(ref cacheObj);
+            if (s_FireCrop && sr != null)
             {
-                ApplyFireSeedColor(sr, mat, value);
-                return true;
+                EnsureFirePropIds();
+                TryCropFireSprite(sr);
             }
-            if (propertyId == yStretchId && ShouldClearFireYStretchMpb(value, yStretchMin))
-            {
-                if (sr.GetComponent<MaterialPropertyAnimator>() != null) return false;
-                if (propertyBlock != null) propertyBlock.Clear();
-                sr.SetPropertyBlock(null);
-                return true;
-            }
-            return false;
         }
 
         // Prepended to SetFireFXSeed.Start() by the VitaSwitchCuts pass: avoids per-sprite Material cloning
@@ -327,12 +294,94 @@ namespace RubCompat
         public static bool FireSetSeedStart(SpriteRenderer sr)
         {
             EnsureInit();
+            if (s_FireCrop && sr != null)
+            {
+                EnsureFirePropIds();
+                TryCropFireSprite(sr);
+            }
             if (!s_FireBatch || sr == null) return false;
             Material mat = sr.sharedMaterial;
             if (!IsFireShaderMaterial(mat)) return false;
+            EnsureFirePropIds();
+            float baseSeed = mat.HasProperty(s_IdSeed) ? mat.GetFloat(s_IdSeed) : 0f;
             float seed = UnityEngine.Random.Range(0f, 2f);
-            ApplyFireSeedColor(sr, mat, seed);
+            ApplyFireSeedColor(sr, baseSeed, seed);
             return true;
+        }
+
+        static bool TryCropFireSprite(SpriteRenderer sr)
+        {
+            if (sr == null || sr.drawMode != SpriteDrawMode.Simple || sr.flipX || sr.flipY) return false;
+            Material m = sr.sharedMaterial;
+            if (m == null) return false;
+            Shader sh = m.shader;
+            if (sh == null) return false;
+            string shName = sh.name;
+            if (shName != "Shader Graphs/Fire_BakedNoise" && shName != "Shader Graphs/Fire") return false;
+            Sprite sp = sr.sprite;
+            if (sp == null) return false;
+            Texture2D tex = sp.texture;
+            if (tex == null) return false;
+            int texW = tex.width;
+            int texH = tex.height;
+            if (texW <= 0 || texH <= 0) return false;
+            Rect r = sp.rect;
+            if (Mathf.Abs(r.x) > 0.5f || Mathf.Abs(r.y) > 0.5f ||
+                Mathf.Abs(r.width - texW) > 0.5f || Mathf.Abs(r.height - texH) > 0.5f)
+                return false;
+
+            float origPivotNormX = r.width > 0f ? sp.pivot.x / r.width : 0.5f;
+            float origPivotNormY = r.height > 0f ? sp.pivot.y / r.height : 0.5f;
+            float ppu = sp.pixelsPerUnit > 0f ? sp.pixelsPerUnit : 100f;
+            var key = new FireCropKey
+            {
+                TexId = tex.GetInstanceID(),
+                MatId = m.GetInstanceID(),
+                PpuKey = Mathf.RoundToInt(ppu * 1000f),
+                PivotXKey = Mathf.RoundToInt(origPivotNormX * 10000f),
+                PivotYKey = Mathf.RoundToInt(origPivotNormY * 10000f),
+            };
+
+            FireCropEntry entry;
+            if (!s_FireCropCache.TryGetValue(key, out entry) || (entry.HasCrop && entry.Sprite == null))
+            {
+                Vector4 sz = m.HasProperty(s_IdSize) ? m.GetVector(s_IdSize) : new Vector4(1f, 1f, 0f, 0f);
+                Vector4 sc = m.HasProperty(s_IdScale) ? m.GetVector(s_IdScale) : new Vector4(1f, 1f, 0f, 0f);
+                Vector4 off = m.HasProperty(s_IdOffset) ? m.GetVector(s_IdOffset) : Vector4.zero;
+                Vector4 coff = m.HasProperty(s_IdCircleMaskOffset) ? m.GetVector(s_IdCircleMaskOffset) : Vector4.zero;
+                float ang = m.HasProperty(s_IdAngle) ? m.GetFloat(s_IdAngle) : 0f;
+                float ystr = m.HasProperty(s_IdYStretch) ? m.GetFloat(s_IdYStretch) : 1f;
+                float dist = m.HasProperty(s_IdDistortionStrength) ? m.GetFloat(s_IdDistortionStrength) : 1f;
+                float boff = m.HasProperty(s_IdFireBottomOffset) ? m.GetFloat(s_IdFireBottomOffset) : 1.3f;
+                float pix = m.HasProperty(s_IdPixelateAmount) ? m.GetFloat(s_IdPixelateAmount) : 32f;
+
+                float u0, v0, u1, v1;
+                float rx, ry, rw, rh, px, py;
+                if (ComputeFireCropUvRect(
+                        sz.x, sz.y, sc.x, sc.y, off.x, off.y, coff.x, coff.y, ang,
+                        ystr, Mathf.Max(ystr, FireFXControllerYStretchMax), dist, boff, pix,
+                        out u0, out v0, out u1, out v1) &&
+                    ComputeCroppedSpriteRectAndPivot(
+                        texW, texH, origPivotNormX, origPivotNormY, u0, v0, u1, v1,
+                        out rx, out ry, out rw, out rh, out px, out py))
+                {
+                    Sprite cs = Sprite.Create(tex, new Rect(rx, ry, rw, rh), new Vector2(px, py), ppu);
+                    cs.name = sp.name + "_FireCrop";
+                    entry = new FireCropEntry { Material = m, Texture = tex, Sprite = cs, HasCrop = true };
+                }
+                else
+                {
+                    entry = new FireCropEntry { Material = m, Texture = tex, Sprite = null, HasCrop = false };
+                }
+                s_FireCropCache[key] = entry;
+            }
+
+            if (entry.HasCrop && entry.Sprite != null)
+            {
+                sr.sprite = entry.Sprite;
+                return true;
+            }
+            return false;
         }
 
         // RUBINITE_FIRE_CROP: analytically crops full-quad SpriteRenderers using Shader Graphs/Fire(_BakedNoise)
@@ -361,77 +410,8 @@ namespace RubCompat
             int cropped = 0;
             for (int i = 0; i < renderers.Length; i++)
             {
-                SpriteRenderer sr = renderers[i];
-                if (sr == null || sr.drawMode != SpriteDrawMode.Simple || sr.flipX || sr.flipY) continue;
-                Material m = sr.sharedMaterial;
-                if (m == null) continue;
-                Shader sh = m.shader;
-                if (sh == null) continue;
-                string shName = sh.name;
-                if (shName != "Shader Graphs/Fire_BakedNoise" && shName != "Shader Graphs/Fire") continue;
-                Sprite sp = sr.sprite;
-                if (sp == null) continue;
-                Texture2D tex = sp.texture;
-                if (tex == null) continue;
-                int texW = tex.width;
-                int texH = tex.height;
-                if (texW <= 0 || texH <= 0) continue;
-                Rect r = sp.rect;
-                if (Mathf.Abs(r.x) > 0.5f || Mathf.Abs(r.y) > 0.5f ||
-                    Mathf.Abs(r.width - texW) > 0.5f || Mathf.Abs(r.height - texH) > 0.5f)
-                    continue;
-
-                float origPivotNormX = r.width > 0f ? sp.pivot.x / r.width : 0.5f;
-                float origPivotNormY = r.height > 0f ? sp.pivot.y / r.height : 0.5f;
-                float ppu = sp.pixelsPerUnit > 0f ? sp.pixelsPerUnit : 100f;
-                var key = new FireCropKey
-                {
-                    TexId = tex.GetInstanceID(),
-                    MatId = m.GetInstanceID(),
-                    PpuKey = Mathf.RoundToInt(ppu * 1000f),
-                    PivotXKey = Mathf.RoundToInt(origPivotNormX * 10000f),
-                    PivotYKey = Mathf.RoundToInt(origPivotNormY * 10000f),
-                };
-
-                FireCropEntry entry;
-                if (!s_FireCropCache.TryGetValue(key, out entry) || (entry.HasCrop && entry.Sprite == null))
-                {
-                    Vector4 sz = m.HasProperty(s_IdSize) ? m.GetVector(s_IdSize) : new Vector4(1f, 1f, 0f, 0f);
-                    Vector4 sc = m.HasProperty(s_IdScale) ? m.GetVector(s_IdScale) : new Vector4(1f, 1f, 0f, 0f);
-                    Vector4 off = m.HasProperty(s_IdOffset) ? m.GetVector(s_IdOffset) : Vector4.zero;
-                    Vector4 coff = m.HasProperty(s_IdCircleMaskOffset) ? m.GetVector(s_IdCircleMaskOffset) : Vector4.zero;
-                    float ang = m.HasProperty(s_IdAngle) ? m.GetFloat(s_IdAngle) : 0f;
-                    float ystr = m.HasProperty(s_IdYStretch) ? m.GetFloat(s_IdYStretch) : 1f;
-                    float dist = m.HasProperty(s_IdDistortionStrength) ? m.GetFloat(s_IdDistortionStrength) : 1f;
-                    float boff = m.HasProperty(s_IdFireBottomOffset) ? m.GetFloat(s_IdFireBottomOffset) : 1.3f;
-                    float pix = m.HasProperty(s_IdPixelateAmount) ? m.GetFloat(s_IdPixelateAmount) : 32f;
-
-                    float u0, v0, u1, v1;
-                    float rx, ry, rw, rh, px, py;
-                    if (ComputeFireCropUvRect(
-                            sz.x, sz.y, sc.x, sc.y, off.x, off.y, coff.x, coff.y, ang,
-                            ystr, Mathf.Max(ystr, FireFXControllerYStretchMax), dist, boff, pix,
-                            out u0, out v0, out u1, out v1) &&
-                        ComputeCroppedSpriteRectAndPivot(
-                            texW, texH, origPivotNormX, origPivotNormY, u0, v0, u1, v1,
-                            out rx, out ry, out rw, out rh, out px, out py))
-                    {
-                        Sprite cs = Sprite.Create(tex, new Rect(rx, ry, rw, rh), new Vector2(px, py), ppu);
-                        cs.name = sp.name + "_FireCrop";
-                        entry = new FireCropEntry { Material = m, Texture = tex, Sprite = cs, HasCrop = true };
-                    }
-                    else
-                    {
-                        entry = new FireCropEntry { Material = m, Texture = tex, Sprite = null, HasCrop = false };
-                    }
-                    s_FireCropCache[key] = entry;
-                }
-
-                if (entry.HasCrop && entry.Sprite != null)
-                {
-                    sr.sprite = entry.Sprite;
+                if (TryCropFireSprite(renderers[i]))
                     cropped++;
-                }
             }
             if (cropped > 0)
                 Debug.Log("RubCompat.VitaSwitchCuts: " + sceneName + ": cropped " + cropped + " fire sprites");

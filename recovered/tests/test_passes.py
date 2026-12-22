@@ -94,7 +94,7 @@ static class PassTestDriver
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 5) throw new Exception("Expected 5 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
-            if (vsSites != 15) throw new Exception("Expected 15 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
+            if (vsSites != 19) throw new Exception("Expected 19 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
             if (scSites < 13) throw new Exception("Expected >= 13 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
@@ -135,7 +135,7 @@ static class PassTestDriver
                 checkGuarded(be.Methods.Single(m => m.Name == "Broken" && m.Parameters.Count == 1), "s_BrokenOn", "OnBrokenCommitted");
             }
             int vhSites = RunPass("VitaHotScriptCuts(Assembly-CSharp)", mod, VitaHotScriptCuts.Run);
-            if (vhSites != 34) throw new Exception("Expected 34 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
+            if (vhSites != 35) throw new Exception("Expected 35 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
             // Verify PC zero-overhead guard on every Mirror patch (ldsfld s_Mirror + brfalse before args),
             // and verify Mirror.LateUpdate sets initCameraRender = true BEFORE calling RenderCameraToSprite
             // so a capture exception cannot trigger an infinite per-frame retry loop.
@@ -196,9 +196,9 @@ static class PassTestDriver
                     throw new Exception("SortOrderSetter.OnEnable must start with ldsfld s_SortOrder + brfalse fast-path guard");
             }
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
-            if (vbSites != 31) throw new Exception("Expected 31 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
+            if (vbSites != 32) throw new Exception("Expected 32 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
             int vaSites = RunPass("VitaArenaScriptCuts(Assembly-CSharp)", mod, VitaArenaScriptCuts.Run);
-            if (vaSites != 31) throw new Exception("Expected 31 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
+            if (vaSites != 39) throw new Exception("Expected 39 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
             // Verify EyeMoveController.Update still runs VitaLowCuts.ParkCosmetic BEFORE VitaBossScriptCuts.s_EyeMove,
             // and ParkCosmetic's brfalse jumps to s_EyeMove (not over it).
             {
@@ -324,13 +324,33 @@ static class PassTestDriver
                 throw new Exception("VitaSwitchCuts on Assembly-CSharp must be idempotent");
             {
                 TypeDefinition fireFx = check.GetType("FireFXController");
+                MethodDefinition fireOnEnable = fireFx.Methods.Single(m => m.Name == "OnEnable" && !m.HasParameters);
+                if (!fireOnEnable.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FireOnEnable"))
+                    throw new Exception("FireFXController.OnEnable missing VitaSwitchCuts.FireOnEnable call");
+                MethodDefinition fireUpdate = fireFx.Methods.Single(m => m.Name == "Update" && !m.HasParameters);
+                if (!fireUpdate.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FireShouldSkipUpdate"))
+                    throw new Exception("FireFXController.Update missing VitaSwitchCuts.FireShouldSkipUpdate call");
                 MethodDefinition fireSetFloat = fireFx.Methods.Single(m => m.Name == "SetFloat" && m.Parameters.Count == 2);
                 if (!fireSetFloat.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FireSetFloat"))
                     throw new Exception("FireFXController.SetFloat missing VitaSwitchCuts.FireSetFloat call");
+                MethodDefinition fireGetFloat = fireFx.Methods.Single(m => m.Name == "GetFloat" && m.Parameters.Count == 1);
+                if (!fireGetFloat.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FireGetFloat"))
+                    throw new Exception("FireFXController.GetFloat missing VitaSwitchCuts.FireGetFloat call");
+                MethodDefinition fireLate = fireFx.Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
+                if (!fireLate.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FireLateUpdate"))
+                    throw new Exception("FireFXController.LateUpdate missing VitaSwitchCuts.FireLateUpdate call");
                 TypeDefinition seedFx = check.GetType("SetFireFXSeed");
                 MethodDefinition seedStart = seedFx.Methods.Single(m => m.Name == "Start" && !m.HasParameters);
                 if (!seedStart.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "FireSetSeedStart"))
                     throw new Exception("SetFireFXSeed.Start missing VitaSwitchCuts.FireSetSeedStart call");
+                TypeDefinition focusItem = check.GetType("FocusItem");
+                MethodDefinition focusTrans = focusItem.Methods.Single(m => m.Name == "HandleTransitionAnimationComplete" && !m.HasParameters);
+                if (!focusTrans.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "IsFocusIconTransitionState"))
+                    throw new Exception("FocusItem.HandleTransitionAnimationComplete missing IsFocusIconTransitionState guard");
+                TypeDefinition sortPart = check.GetType("SortOrderSetterParticle");
+                MethodDefinition sortPartSet = sortPart.Methods.Single(m => m.Name == "Set" && !m.HasParameters);
+                if (!sortPartSet.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "HandleSortOrderSetterParticleSet"))
+                    throw new Exception("SortOrderSetterParticle.Set missing HandleSortOrderSetterParticleSet call");
             }
             {
                 TypeDefinition goe = check.GetType("GameOverEffect");
@@ -596,7 +616,7 @@ static class PassTestDriver
             int vscFpSites = RunPass("VitaStaticCosmetics(firstpass)", mod, VitaStaticCosmetics.Run);
             if (vscFpSites != 1) throw new Exception("Expected 1 VitaStaticCosmetics site on firstpass, got " + vscFpSites);
             int vaFpSites = RunPass("VitaArenaScriptCuts(firstpass)", mod, VitaArenaScriptCuts.Run);
-            if (vaFpSites != 3) throw new Exception("Expected 3 VitaArenaScriptCuts sites on firstpass, got " + vaFpSites);
+            if (vaFpSites != 39) throw new Exception("Expected 39 VitaArenaScriptCuts sites on firstpass, got " + vaFpSites);
             int vcbFpSites = RunPass("VitaChainBones(firstpass)", mod, VitaChainBones.Run);
             if (vcbFpSites != 1) throw new Exception("Expected 1 VitaChainBones site on firstpass, got " + vcbFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");

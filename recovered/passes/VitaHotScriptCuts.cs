@@ -251,6 +251,38 @@ static class VitaHotScriptCuts
         }
 
         if (sites > 0) log.Add("VITAHOTSCRIPT: SortOrderSetter cuts (" + sites + ")");
+
+        TypeDefinition tp = module.GetType("SortOrderSetterParticle");
+        if (tp == null)
+        {
+            errors.Add("VitaHotScriptCuts: SortOrderSetterParticle not found");
+        }
+        else
+        {
+            MethodDefinition setM = tp.Methods.FirstOrDefault(m => m.Name == "Set" && !m.HasParameters && m.HasBody);
+            FieldDefinition fPsr = tp.Fields.FirstOrDefault(f => f.Name == "renderer");
+            if (setM == null || fPsr == null)
+            {
+                errors.Add("VitaHotScriptCuts: SortOrderSetterParticle missing Set or renderer");
+            }
+            else if (!HasCallTo(setM, "HandleSortOrderSetterParticleSet"))
+            {
+                FieldDefinition pCache = EnsureNonSerializedField(tp, "_rubSortParticleCache", module.TypeSystem.Object);
+                MethodReference fn = MakeCompat(compat, "HandleSortOrderSetterParticleSet", module.TypeSystem.Void,
+                    tp, new ByReferenceType(fPsr.FieldType), new ByReferenceType(module.TypeSystem.Object));
+                Instruction first = setM.Body.Instructions[0];
+                Prepend(setM,
+                    Instruction.Create(OpCodes.Ldsfld, flag),
+                    Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPsr),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, pCache),
+                    Instruction.Create(OpCodes.Call, fn),
+                    Instruction.Create(OpCodes.Ret));
+                log.Add("VITAHOTSCRIPT: SortOrderSetterParticle.Set -> HandleSortOrderSetterParticleSet");
+                sites++;
+            }
+        }
         return sites;
     }
 

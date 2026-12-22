@@ -423,7 +423,9 @@ namespace UnityEngine
     public class RenderTexture : Texture { }
     public class Shader : Object
     {
+        public static int PropertyToIdCalls;
         public static Shader Find(string name) { return new Shader { name = name }; }
+        public static int PropertyToID(string name) { PropertyToIdCalls++; return name == null ? 0 : name.GetHashCode(); }
     }
     public struct Color
     {
@@ -452,9 +454,13 @@ namespace UnityEngine
         public static Texture LastTexture;
         public Material(Shader s) { }
         public void SetFloat(string k, float v) { }
+        public void SetFloat(int id, float v) { }
         public void SetVector(string k, Vector4 v) { }
+        public void SetVector(int id, Vector4 v) { }
         public void SetColor(string k, Color c) { }
+        public void SetColor(int id, Color c) { }
         public void SetTexture(string k, Texture t) { LastTexture = t; }
+        public void SetTexture(int id, Texture t) { LastTexture = t; }
         public void EnableKeyword(string k) { }
         public void DisableKeyword(string k) { }
     }
@@ -648,6 +654,15 @@ namespace RubCompat
             PostFxEffects.skipEmpty = true;
             PostFx.SkipGrainOnlyAnalogNoise = true;
             Assert(!an.IsActive(ans), "AnalogNoise grain-only skipped on Vita default");
+
+            // 2b. Verify PostFxX caches Shader.PropertyToID once across repeated Render() calls.
+            Shader.PropertyToIdCalls = 0;
+            rv.Render(rvs, null, null);
+            int afterFirst = Shader.PropertyToIdCalls;
+            Assert(afterFirst > 0, "first Render resolves cached PropertyToIDs");
+            rv.Render(rvs, null, null);
+            rv.Render(rvs, null, null);
+            Assert(Shader.PropertyToIdCalls == afterFirst, "subsequent Render() calls do zero Shader.PropertyToID calls");
             PostFx.SkipGrainOnlyAnalogNoise = false;
             Assert(an.IsActive(ans), "AnalogNoise grain-only active on Vita when forced via ONLY/TEST");
             PostFx.SkipGrainOnlyAnalogNoise = true;
