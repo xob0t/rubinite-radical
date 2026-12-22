@@ -127,7 +127,7 @@ half4 main(float4 wpos : WPOS, float4 uv0 : TEXCOORD0, float4 uv1 : TEXCOORD1, h
     float n = vnoise(np8) * 0.57 + vnoise(np8 * 2.0) * 0.305;
     float dist = (n - 0.8) * _DistortionStrength * pow(max(uv.y, 0.0001), _FireBottomOffset);
 
-    float2 p = float2(uv.x, uv.y * _YStretch + dist);
+    float2 p = float2(uv.x, uv.y * (_YStretch * uv1.w) + dist);
     half g = saturate(half(1.0 - p.y));
     half band = floor((g * g + _ColorAdd) * half(4.5)) * half(0.333333);
 

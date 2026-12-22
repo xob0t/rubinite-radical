@@ -98,10 +98,11 @@ namespace RubCompat
         // vignetteIndensity == 0 with an off-center vignetteCenter and positive vignetteSharpness.
         protected override int Setup(RapidVignetteV2 s, Material m, RenderTexture src)
         {
-            m.SetFloat("_VignetteIndensity", s.vignetteIndensity.value);
-            m.SetFloat("_VignetteSharpness", s.vignetteSharpness.value);
-            m.SetVector("_VignetteCenter", s.vignetteCenter.value);
-            if (s.vignetteType.value == VignetteType.ColorMode) m.SetColor("_VignetteColor", s.vignetteColor.value);
+            PostFxXIds.Ensure();
+            m.SetFloat(PostFxXIds.VignetteIndensity, s.vignetteIndensity.value);
+            m.SetFloat(PostFxXIds.VignetteSharpness, s.vignetteSharpness.value);
+            m.SetVector(PostFxXIds.VignetteCenter, s.vignetteCenter.value);
+            if (s.vignetteType.value == VignetteType.ColorMode) m.SetColor(PostFxXIds.VignetteColor, s.vignetteColor.value);
             return (int)s.vignetteType.value;
         }
 
@@ -134,10 +135,11 @@ namespace RubCompat
 
         protected override int Setup(ColorReplace s, Material m, RenderTexture src)
         {
-            m.SetColor("_FromColor", s.FromColor.value);
-            m.SetColor("_ToColor", s.ToColor.value);
-            m.SetFloat("_Range", s.Range.value);
-            m.SetFloat("_Fuzziness", s.Fuzziness.value);
+            PostFxXIds.Ensure();
+            m.SetColor(PostFxXIds.FromColor, s.FromColor.value);
+            m.SetColor(PostFxXIds.ToColor, s.ToColor.value);
+            m.SetFloat(PostFxXIds.Range, s.Range.value);
+            m.SetFloat(PostFxXIds.Fuzziness, s.Fuzziness.value);
             return 0;
         }
     }
@@ -166,9 +168,10 @@ namespace RubCompat
 
         protected override int Setup(GlitchAnalogNoise s, Material m, RenderTexture src)
         {
+            PostFxXIds.Ensure();
             m_Time += Time.deltaTime;
             if (m_Time > 100f) m_Time = 0f;
-            m.SetVector("_Params", new Vector4(s.NoiseSpeed.value, s.NoiseFading.value, s.LuminanceJitterThreshold.value, m_Time));
+            m.SetVector(PostFxXIds.Params, new Vector4(s.NoiseSpeed.value, s.NoiseFading.value, s.LuminanceJitterThreshold.value, m_Time));
             return 0;
         }
     }
@@ -261,14 +264,15 @@ namespace RubCompat
 
         protected override int Setup(GlitchDigitalStripe s, Material m, RenderTexture src)
         {
+            PostFxXIds.Ensure();
             UpdateNoise(s.frequncy.value, s.noiseTextureWidth.value, s.noiseTextureHeight.value, s.stripeLength.value);
-            m.SetFloat("_Indensity", s.intensity.value);
-            if (m_Noise != null) m.SetTexture("_NoiseTex", m_Noise);
+            m.SetFloat(PostFxXIds.Indensity, s.intensity.value);
+            if (m_Noise != null) m.SetTexture(PostFxXIds.NoiseTex, m_Noise);
             Keyword(m, "NEED_TRASH_FRAME", s.needStripColorAdjust.value);
             if (s.needStripColorAdjust.value)
             {
-                m.SetColor("_StripColorAdjustColor", s.StripColorAdjustColor.value);
-                m.SetFloat("_StripColorAdjustIndensity", s.StripColorAdjustIndensity.value);
+                m.SetColor(PostFxXIds.StripColorAdjustColor, s.StripColorAdjustColor.value);
+                m.SetFloat(PostFxXIds.StripColorAdjustIndensity, s.StripColorAdjustIndensity.value);
             }
             return 0;
         }
@@ -290,11 +294,12 @@ namespace RubCompat
 
         protected override int Setup(GlitchImageBlock s, Material m, RenderTexture src)
         {
+            PostFxXIds.Ensure();
             m_Time += Time.deltaTime;
             if (m_Time > 100f) m_Time = 0f;
-            m.SetVector("_Params", new Vector4(m_Time * s.Speed.value, s.Amount.value, s.Fade.value, 0f));
-            m.SetVector("_Params2", new Vector4(s.BlockLayer1_U.value, s.BlockLayer1_V.value, s.BlockLayer2_U.value, s.BlockLayer2_V.value));
-            m.SetVector("_Params3", new Vector4(s.RGBSplitIndensity.value, s.BlockLayer1_Indensity.value, s.BlockLayer2_Indensity.value, 0f));
+            m.SetVector(PostFxXIds.Params, new Vector4(m_Time * s.Speed.value, s.Amount.value, s.Fade.value, 0f));
+            m.SetVector(PostFxXIds.Params2, new Vector4(s.BlockLayer1_U.value, s.BlockLayer1_V.value, s.BlockLayer2_U.value, s.BlockLayer2_V.value));
+            m.SetVector(PostFxXIds.Params3, new Vector4(s.RGBSplitIndensity.value, s.BlockLayer1_Indensity.value, s.BlockLayer2_Indensity.value, 0f));
             return s.BlockVisualizeDebug.value ? 1 : 0;
         }
     }
@@ -316,7 +321,8 @@ namespace RubCompat
 
         protected override int Setup(GlitchImageBlockV4 s, Material m, RenderTexture src)
         {
-            m.SetVector("_Params", new Vector4(s.Speed.value, s.BlockSize.value, s.MaxRGBSplitX.value, s.MaxRGBSplitY.value));
+            PostFxXIds.Ensure();
+            m.SetVector(PostFxXIds.Params, new Vector4(s.Speed.value, s.BlockSize.value, s.MaxRGBSplitX.value, s.MaxRGBSplitY.value));
             return 0;
         }
     }
@@ -339,7 +345,8 @@ namespace RubCompat
             Keyword(m, "USING_FREQUENCY_INFINITE", s.intervalType.value == IntervalType.Infinite);
             float amount = 0.005f + Mathf.Pow(s.JitterIndensity.value, 3f) * 0.1f;
             float threshold = Mathf.Clamp01(1f - s.JitterIndensity.value * 1.2f);
-            m.SetVector("_Params", new Vector4(amount, threshold, frequency, 0f));
+            PostFxXIds.Ensure();
+            m.SetVector(PostFxXIds.Params, new Vector4(amount, threshold, frequency, 0f));
             return (int)s.JitterDirection.value;
         }
     }
@@ -362,8 +369,50 @@ namespace RubCompat
             if (s.intervalType.value == IntervalType.Random) frequency = UnityEngine.Random.Range(0f, s.frequency.value);
             Keyword(m, "USING_FREQUENCY_INFINITE", s.intervalType.value == IntervalType.Infinite);
             Keyword(m, "JITTER_DIRECTION_HORIZONTAL", s.jitterDirection.value == Direction.Horizontal);
-            m.SetVector("_Params", new Vector4(s.splittingNumber.value, s.amount.value, s.speed.value * 100f, frequency));
+            PostFxXIds.Ensure();
+            m.SetVector(PostFxXIds.Params, new Vector4(s.splittingNumber.value, s.amount.value, s.speed.value * 100f, frequency));
             return s.splittingDirection.value != Direction.Horizontal ? 1 : 0;
+        }
+    }
+
+    static class PostFxXIds
+    {
+        static bool s_Init;
+        internal static int VignetteIndensity;
+        internal static int VignetteSharpness;
+        internal static int VignetteCenter;
+        internal static int VignetteColor;
+        internal static int FromColor;
+        internal static int ToColor;
+        internal static int Range;
+        internal static int Fuzziness;
+        internal static int Params;
+        internal static int Params2;
+        internal static int Params3;
+        internal static int Indensity;
+        internal static int NoiseTex;
+        internal static int StripColorAdjustColor;
+        internal static int StripColorAdjustIndensity;
+
+        internal static void Ensure()
+        {
+            if (s_Init) return;
+            s_Init = true;
+            VignetteIndensity = Shader.PropertyToID("_VignetteIndensity");
+            VignetteSharpness = Shader.PropertyToID("_VignetteSharpness");
+            VignetteCenter = Shader.PropertyToID("_VignetteCenter");
+            VignetteColor = Shader.PropertyToID("_VignetteColor");
+            FromColor = Shader.PropertyToID("_FromColor");
+            ToColor = Shader.PropertyToID("_ToColor");
+            Range = Shader.PropertyToID("_Range");
+            Fuzziness = Shader.PropertyToID("_Fuzziness");
+            Params = Shader.PropertyToID("_Params");
+            Params2 = Shader.PropertyToID("_Params2");
+            Params3 = Shader.PropertyToID("_Params3");
+            Indensity = Shader.PropertyToID("_Indensity");
+            NoiseTex = Shader.PropertyToID("_NoiseTex");
+            StripColorAdjustColor = Shader.PropertyToID("_StripColorAdjustColor");
+            StripColorAdjustIndensity = Shader.PropertyToID("_StripColorAdjustIndensity");
         }
     }
 

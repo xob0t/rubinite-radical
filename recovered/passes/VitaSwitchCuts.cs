@@ -630,8 +630,10 @@ static class VitaSwitchCuts
         return sites;
     }
 
-    // Routes FireFXController.SetFloat and SetFireFXSeed.Start through VitaSwitchCuts so _Seed rides
-    // in SpriteRenderer.color.r (preserving color.a) and MPB clears when _YStretch returns to YStretchMin.
+    // Routes FireFXController (OnEnable, Update, SetFloat, GetFloat, LateUpdate) and SetFireFXSeed.Start
+    // through VitaSwitchCuts so _Seed rides in SpriteRenderer.color.r, _YStretch rides in SpriteRenderer.color.g
+    // (including Animator-driven FireOnGround material curves drained in LateUpdate), pooled fire sprites are
+    // analytically cropped lazily, and settled FireFXController.Update avoids redundant SetEnd() calls.
     static int PatchFireBatching(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
     {
         int patched = 0;
@@ -643,47 +645,176 @@ static class VitaSwitchCuts
         }
         else
         {
+            MethodDefinition onEnable = fire.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.IsStatic && !m.HasParameters && m.HasBody);
+            MethodDefinition update = fire.Methods.FirstOrDefault(m => m.Name == "Update" && !m.IsStatic && !m.HasParameters && m.HasBody);
             MethodDefinition setFloat = fire.Methods.FirstOrDefault(
                 m => m.Name == "SetFloat" && !m.IsStatic && m.Parameters.Count == 2 && m.HasBody &&
                      m.Parameters[0].ParameterType.FullName == "System.Int32" &&
                      m.Parameters[1].ParameterType.FullName == "System.Single");
+            MethodDefinition getFloat = fire.Methods.FirstOrDefault(
+                m => m.Name == "GetFloat" && !m.IsStatic && m.Parameters.Count == 1 && m.HasBody &&
+                     m.Parameters[0].ParameterType.FullName == "System.Int32" &&
+                     m.ReturnType.FullName == "System.Single");
             FieldDefinition sr = fire.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
+            FieldDefinition anim = fire.Fields.FirstOrDefault(f => f.Name == "animator");
+            FieldDefinition withoutAnim = fire.Fields.FirstOrDefault(f => f.Name == "withoutAniamtor");
+            FieldDefinition startTime = fire.Fields.FirstOrDefault(f => f.Name == "startTime");
+            FieldDefinition endTime = fire.Fields.FirstOrDefault(f => f.Name == "endTime");
+            FieldDefinition isNoEndTime = fire.Fields.FirstOrDefault(f => f.Name == "isNoEndTime");
             FieldDefinition mpb = fire.Fields.FirstOrDefault(f => f.Name == "propertyBlock");
             FieldDefinition seedId = fire.Fields.FirstOrDefault(f => f.Name == "SeedId" && f.IsStatic);
             FieldDefinition yStretchId = fire.Fields.FirstOrDefault(f => f.Name == "YStretchId" && f.IsStatic);
             FieldDefinition yStretchMin = fire.Fields.FirstOrDefault(f => f.Name == "YStretchMin");
-            if (setFloat == null || sr == null || mpb == null || seedId == null || yStretchId == null || yStretchMin == null)
+            if (onEnable == null || update == null || setFloat == null || getFloat == null ||
+                sr == null || anim == null || withoutAnim == null || startTime == null || endTime == null ||
+                isNoEndTime == null || mpb == null || seedId == null || yStretchId == null || yStretchMin == null)
             {
-                errors.Add("VitaSwitchCuts: FireFXController missing SetFloat/spriteRenderer/propertyBlock/SeedId/YStretchId/YStretchMin");
+                errors.Add("VitaSwitchCuts: FireFXController missing expected methods or fields");
             }
-            else if (!HasCallTo(setFloat, CompatType, "FireSetFloat"))
+            else
             {
-                MethodReference helper = MakeCompatCall(
-                    module, compatTypeRef, "FireSetFloat", module.TypeSystem.Boolean,
-                    sr.FieldType,
-                    new ByReferenceType(mpb.FieldType),
-                    module.TypeSystem.Int32,
-                    module.TypeSystem.Int32,
-                    module.TypeSystem.Single,
-                    module.TypeSystem.Int32,
-                    module.TypeSystem.Single);
-                Instruction first = setFloat.Body.Instructions[0];
-                Prepend(setFloat,
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldfld, sr),
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldflda, mpb),
-                    Instruction.Create(OpCodes.Ldsfld, seedId),
-                    Instruction.Create(OpCodes.Ldsfld, yStretchId),
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Ldfld, yStretchMin),
-                    Instruction.Create(OpCodes.Ldarg_1),
-                    Instruction.Create(OpCodes.Ldarg_2),
-                    Instruction.Create(OpCodes.Call, helper),
-                    Instruction.Create(OpCodes.Brfalse, first),
-                    Instruction.Create(OpCodes.Ret));
-                log.Add("VITASWITCH: FireFXController.SetFloat -> FireSetFloat");
-                patched++;
+                FieldDefinition cacheField = PassHelpers.EnsureNonSerializedField(fire, "_rubFireBatchCache", module.TypeSystem.Object, false);
+                FieldReference flagBatch = PassHelpers.MakeCompatBool(module, compatTypeRef, "s_FireBatch");
+
+                if (!HasCallTo(onEnable, CompatType, "FireOnEnable"))
+                {
+                    MethodReference helper = MakeCompatCall(
+                        module, compatTypeRef, "FireOnEnable", module.TypeSystem.Void,
+                        sr.FieldType,
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Prepend(onEnable,
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, sr),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, helper));
+                    log.Add("VITASWITCH: FireFXController.OnEnable -> FireOnEnable");
+                    patched++;
+                }
+
+                if (!HasCallTo(update, CompatType, "FireShouldSkipUpdate"))
+                {
+                    MethodReference helper = MakeCompatCall(
+                        module, compatTypeRef, "FireShouldSkipUpdate", module.TypeSystem.Boolean,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Boolean,
+                        module.TypeSystem.Boolean,
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = update.Body.Instructions[0];
+                    Prepend(update,
+                        Instruction.Create(OpCodes.Ldsfld, flagBatch),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, startTime),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, endTime),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, isNoEndTime),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, withoutAnim),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, helper),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ret));
+                    log.Add("VITASWITCH: FireFXController.Update -> FireShouldSkipUpdate");
+                    patched++;
+                }
+
+                if (!HasCallTo(setFloat, CompatType, "FireSetFloat"))
+                {
+                    MethodReference helper = MakeCompatCall(
+                        module, compatTypeRef, "FireSetFloat", module.TypeSystem.Boolean,
+                        sr.FieldType,
+                        new ByReferenceType(mpb.FieldType),
+                        module.TypeSystem.Int32,
+                        module.TypeSystem.Int32,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Int32,
+                        module.TypeSystem.Single,
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = setFloat.Body.Instructions[0];
+                    Prepend(setFloat,
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, sr),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldflda, mpb),
+                        Instruction.Create(OpCodes.Ldsfld, seedId),
+                        Instruction.Create(OpCodes.Ldsfld, yStretchId),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, yStretchMin),
+                        Instruction.Create(OpCodes.Ldarg_1),
+                        Instruction.Create(OpCodes.Ldarg_2),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, helper),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ret));
+                    log.Add("VITASWITCH: FireFXController.SetFloat -> FireSetFloat");
+                    patched++;
+                }
+
+                if (!HasCallTo(getFloat, CompatType, "FireGetFloat"))
+                {
+                    getFloat.Body.InitLocals = true;
+                    var outVal = new VariableDefinition(module.TypeSystem.Single);
+                    getFloat.Body.Variables.Add(outVal);
+                    MethodReference helper = MakeCompatCall(
+                        module, compatTypeRef, "FireGetFloat", module.TypeSystem.Boolean,
+                        sr.FieldType,
+                        module.TypeSystem.Int32,
+                        module.TypeSystem.Int32,
+                        module.TypeSystem.Int32,
+                        new ByReferenceType(module.TypeSystem.Object),
+                        new ByReferenceType(module.TypeSystem.Single));
+                    Instruction first = getFloat.Body.Instructions[0];
+                    Prepend(getFloat,
+                        Instruction.Create(OpCodes.Ldsfld, flagBatch),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, sr),
+                        Instruction.Create(OpCodes.Ldsfld, seedId),
+                        Instruction.Create(OpCodes.Ldsfld, yStretchId),
+                        Instruction.Create(OpCodes.Ldarg_1),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Ldloca, outVal),
+                        Instruction.Create(OpCodes.Call, helper),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldloc, outVal),
+                        Instruction.Create(OpCodes.Ret));
+                    log.Add("VITASWITCH: FireFXController.GetFloat -> FireGetFloat");
+                    patched++;
+                }
+
+                MethodDefinition lateUpdate = PassHelpers.EnsureLifecycleMethod(module, fire, "LateUpdate");
+                if (!HasCallTo(lateUpdate, CompatType, "FireLateUpdate"))
+                {
+                    MethodReference helper = MakeCompatCall(
+                        module, compatTypeRef, "FireLateUpdate", module.TypeSystem.Void,
+                        sr.FieldType,
+                        anim.FieldType,
+                        module.TypeSystem.Boolean,
+                        module.TypeSystem.Int32,
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = lateUpdate.Body.Instructions[0];
+                    Prepend(lateUpdate,
+                        Instruction.Create(OpCodes.Ldsfld, flagBatch),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, sr),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, anim),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, withoutAnim),
+                        Instruction.Create(OpCodes.Ldsfld, yStretchId),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, helper));
+                    log.Add("VITASWITCH: FireFXController.LateUpdate -> FireLateUpdate");
+                    patched++;
+                }
             }
         }
 

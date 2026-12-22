@@ -44,7 +44,8 @@ namespace UnityEngine.Rendering.PostProcessing
                 m_Material = new Material(shader);
             }
             Bloom b = (Bloom)blended;
-            m_Material.SetTexture("_AutoExposureTex", PostFxEffects.White);
+            PostFxEffects.Ids.Ensure();
+            m_Material.SetTexture(PostFxEffects.Ids.AutoExposureTex, PostFxEffects.White);
 
             // The pyramid: from half the source (an anamorphic ratio halves one side less), as deep as diffusion says.
             float ratio = Mathf.Clamp(b.anamorphicRatio.value, -1f, 1f);
@@ -54,13 +55,13 @@ namespace UnityEngine.Rendering.PostProcessing
             int logFloor = Mathf.FloorToInt(logSize);
             int levels = Mathf.Clamp(logFloor, 1, 16);
             float sampleScale = 0.5f + logSize - logFloor;
-            m_Material.SetFloat("_SampleScale", sampleScale);
+            m_Material.SetFloat(PostFxEffects.Ids.SampleScale, sampleScale);
 
             // Threshold and soft knee in linear terms: (threshold, threshold - knee, 2 knee, 0.25 / knee).
             float threshold = Mathf.GammaToLinearSpace(b.threshold.value);
             float knee = threshold * b.softKnee.value + 1e-5f;
-            m_Material.SetVector("_Threshold", new Vector4(threshold, threshold - knee, knee * 2f, 0.25f / knee));
-            m_Material.SetVector("_Params", new Vector4(Mathf.GammaToLinearSpace(b.clamp.value), 0f, 0f, 0f));
+            m_Material.SetVector(PostFxEffects.Ids.Threshold, new Vector4(threshold, threshold - knee, knee * 2f, 0.25f / knee));
+            m_Material.SetVector(PostFxEffects.Ids.Params, new Vector4(Mathf.GammaToLinearSpace(b.clamp.value), 0f, 0f, 0f));
 
             int quality = b.fastMode.value ? 1 : 0;  // the 4-tap passes instead of the 13-tap ones
             RenderTextureFormat format = src.format;
@@ -78,8 +79,8 @@ namespace UnityEngine.Rendering.PostProcessing
             for (int i = levels - 2; i >= 0; i--)
             {
                 // Each level adds itself (_BloomTex) to the upsampled level below it.
-                m_Material.SetTexture("_BloomTex", m_Down[i]);
-                Shader.SetGlobalTexture("_BloomTex", m_Down[i]);
+                m_Material.SetTexture(PostFxEffects.Ids.BloomTex, m_Down[i]);
+                Shader.SetGlobalTexture(PostFxEffects.Ids.BloomTex, m_Down[i]);
                 PostFxEffects.BlitFullscreenTriangle(up, m_Up[i], m_Material, 4 + quality);
                 up = m_Up[i];
             }
@@ -102,12 +103,12 @@ namespace UnityEngine.Rendering.PostProcessing
                 tileOffset.w = (1f - tileOffset.y) * 0.5f;
             }
             uber.EnableKeyword(b.fastMode.value ? "BLOOM_LOW" : "BLOOM");
-            uber.SetVector("_Bloom_DirtTileOffset", tileOffset);
-            uber.SetVector("_Bloom_Settings", new Vector4(sampleScale, intensity, b.dirtIntensity.value, levels));
-            uber.SetColor("_Bloom_Color", b.color.value.linear);
-            uber.SetTexture("_Bloom_DirtTex", dirt);
-            uber.SetTexture("_BloomTex", up);
-            Shader.SetGlobalTexture("_BloomTex", up);
+            uber.SetVector(PostFxEffects.Ids.BloomDirtTileOffset, tileOffset);
+            uber.SetVector(PostFxEffects.Ids.BloomSettings, new Vector4(sampleScale, intensity, b.dirtIntensity.value, levels));
+            uber.SetColor(PostFxEffects.Ids.BloomColor, b.color.value.linear);
+            uber.SetTexture(PostFxEffects.Ids.BloomDirtTex, dirt);
+            uber.SetTexture(PostFxEffects.Ids.BloomTex, up);
+            Shader.SetGlobalTexture(PostFxEffects.Ids.BloomTex, up);
             for (int i = 0; i < levels; i++) m_Down[i] = m_Up[i] = null;
         }
     }
@@ -167,10 +168,11 @@ namespace UnityEngine.Rendering.PostProcessing
                 m_Signature = signature;
                 m_Baked = true;
             }
+            PostFxEffects.Ids.Ensure();
             uber.EnableKeyword(hdr ? "COLOR_GRADING_HDR_2D" : "COLOR_GRADING_LDR_2D");
-            uber.SetVector("_Lut2D_Params", new Vector4(1f / m_Lut.width, 1f / m_Lut.height, m_Lut.height - 1f, 0f));
-            uber.SetTexture("_Lut2D", m_Lut);
-            if (hdr) uber.SetFloat("_PostExposure", Mathf.Pow(2f, g.postExposure.value));
+            uber.SetVector(PostFxEffects.Ids.Lut2DParams, new Vector4(1f / m_Lut.width, 1f / m_Lut.height, m_Lut.height - 1f, 0f));
+            uber.SetTexture(PostFxEffects.Ids.Lut2D, m_Lut);
+            if (hdr) uber.SetFloat(PostFxEffects.Ids.PostExposure, Mathf.Pow(2f, g.postExposure.value));
         }
 
         // Bakes the strip LUT from the blended parameters with Lut2DBaker: its HDR pass, or the LDR pass from scratch.
@@ -182,26 +184,27 @@ namespace UnityEngine.Rendering.PostProcessing
                 if (shader == null) return false;
                 m_Baker = new Material(shader);
             }
+            PostFxEffects.Ids.Ensure();
             Material m = m_Baker;
             m.DisableKeyword("TONEMAPPING_ACES");
             m.DisableKeyword("TONEMAPPING_NEUTRAL");
             m.DisableKeyword("TONEMAPPING_CUSTOM");
             float k = m_Lut.height;
-            m.SetVector("_Lut2D_Params", new Vector4(k, 0.5f / (k * k), 0.5f / k, k / (k - 1f)));
-            m.SetVector("_ColorBalance", ColorBalance(g.temperature.value, g.tint.value));
-            m.SetVector("_ColorFilter", g.colorFilter.value);
+            m.SetVector(PostFxEffects.Ids.Lut2DParams, new Vector4(k, 0.5f / (k * k), 0.5f / k, k / (k - 1f)));
+            m.SetVector(PostFxEffects.Ids.ColorBalance, ColorBalance(g.temperature.value, g.tint.value));
+            m.SetVector(PostFxEffects.Ids.ColorFilter, g.colorFilter.value);
             float hue = g.hueShift.value / 360f;          // -0.5..0.5
             float saturation = g.saturation.value / 100f + 1f;  // 0..2
             float contrast = g.contrast.value / 100f + 1f;      // 0..2
-            m.SetVector("_HueSatCon", new Vector4(hue, saturation, contrast, 0f));
-            m.SetVector("_ChannelMixerRed", new Vector4(g.mixerRedOutRedIn.value, g.mixerRedOutGreenIn.value, g.mixerRedOutBlueIn.value, 0f) / 100f);
-            m.SetVector("_ChannelMixerGreen", new Vector4(g.mixerGreenOutRedIn.value, g.mixerGreenOutGreenIn.value, g.mixerGreenOutBlueIn.value, 0f) / 100f);
-            m.SetVector("_ChannelMixerBlue", new Vector4(g.mixerBlueOutRedIn.value, g.mixerBlueOutGreenIn.value, g.mixerBlueOutBlueIn.value, 0f) / 100f);
+            m.SetVector(PostFxEffects.Ids.HueSatCon, new Vector4(hue, saturation, contrast, 0f));
+            m.SetVector(PostFxEffects.Ids.ChannelMixerRed, new Vector4(g.mixerRedOutRedIn.value, g.mixerRedOutGreenIn.value, g.mixerRedOutBlueIn.value, 0f) / 100f);
+            m.SetVector(PostFxEffects.Ids.ChannelMixerGreen, new Vector4(g.mixerGreenOutRedIn.value, g.mixerGreenOutGreenIn.value, g.mixerGreenOutBlueIn.value, 0f) / 100f);
+            m.SetVector(PostFxEffects.Ids.ChannelMixerBlue, new Vector4(g.mixerBlueOutRedIn.value, g.mixerBlueOutGreenIn.value, g.mixerBlueOutBlueIn.value, 0f) / 100f);
             // Lift, gamma and gain: trackball colours to offsets around their luminance (scaled down in HDR, as PPv2).
-            m.SetVector("_Lift", Offset(g.lift.value * (hdr ? 0.2f : 1f), 0f));
-            m.SetVector("_InvGamma", InverseGamma(g.gamma.value * (hdr ? 0.8f : 1f)));
-            m.SetVector("_Gain", Offset(g.gain.value * (hdr ? 0.8f : 1f), 1f));
-            m.SetTexture("_Curves", Curves(g, hdr));
+            m.SetVector(PostFxEffects.Ids.Lift, Offset(g.lift.value * (hdr ? 0.2f : 1f), 0f));
+            m.SetVector(PostFxEffects.Ids.InvGamma, InverseGamma(g.gamma.value * (hdr ? 0.8f : 1f)));
+            m.SetVector(PostFxEffects.Ids.Gain, Offset(g.gain.value * (hdr ? 0.8f : 1f), 1f));
+            m.SetTexture(PostFxEffects.Ids.Curves, Curves(g, hdr));
             if (hdr)
             {
                 switch (g.tonemapper.value)
@@ -210,13 +213,13 @@ namespace UnityEngine.Rendering.PostProcessing
                         m.EnableKeyword("TONEMAPPING_CUSTOM");
                         m_Hable.Fit(g.toneCurveToeStrength.value, g.toneCurveToeLength.value, g.toneCurveShoulderStrength.value,
                                     g.toneCurveShoulderLength.value, g.toneCurveShoulderAngle.value, g.toneCurveGamma.value);
-                        m.SetVector("_CustomToneCurve", m_Hable.Curve);
-                        m.SetVector("_ToeSegmentA", m_Hable.SegmentA(0));
-                        m.SetVector("_ToeSegmentB", m_Hable.SegmentB(0));
-                        m.SetVector("_MidSegmentA", m_Hable.SegmentA(1));
-                        m.SetVector("_MidSegmentB", m_Hable.SegmentB(1));
-                        m.SetVector("_ShoSegmentA", m_Hable.SegmentA(2));
-                        m.SetVector("_ShoSegmentB", m_Hable.SegmentB(2));
+                        m.SetVector(PostFxEffects.Ids.CustomToneCurve, m_Hable.Curve);
+                        m.SetVector(PostFxEffects.Ids.ToeSegmentA, m_Hable.SegmentA(0));
+                        m.SetVector(PostFxEffects.Ids.ToeSegmentB, m_Hable.SegmentB(0));
+                        m.SetVector(PostFxEffects.Ids.MidSegmentA, m_Hable.SegmentA(1));
+                        m.SetVector(PostFxEffects.Ids.MidSegmentB, m_Hable.SegmentB(1));
+                        m.SetVector(PostFxEffects.Ids.ShoSegmentA, m_Hable.SegmentA(2));
+                        m.SetVector(PostFxEffects.Ids.ShoSegmentB, m_Hable.SegmentB(2));
                         break;
                     case Tonemapper.ACES: m.EnableKeyword("TONEMAPPING_ACES"); break;
                     case Tonemapper.Neutral: m.EnableKeyword("TONEMAPPING_NEUTRAL"); break;
@@ -224,7 +227,7 @@ namespace UnityEngine.Rendering.PostProcessing
             }
             else
             {
-                m.SetFloat("_Brightness", (g.brightness.value + 100f) / 100f);
+                m.SetFloat(PostFxEffects.Ids.Brightness, (g.brightness.value + 100f) / 100f);
             }
             PostFxEffects.BlitFullscreenTriangle(null, m_Lut, m, hdr ? 2 : 0);
             return true;

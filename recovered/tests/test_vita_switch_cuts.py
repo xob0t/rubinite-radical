@@ -47,15 +47,36 @@ static class Harness
         Assert(!VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, true), "paused active slice keeps normal odd-frame skip");
         Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, true), "paused active slice keeps normal every=2 cadence");
 
-        // FireFXController seed-in-color.r & MPB clear math.
+        // FireFXController seed-in-color.r, _YStretch-in-color.g & MPB clear math.
         Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorRedForSeed(1.37f, 0f) - 2.37f) < 1e-5f, "seed with baseSeed=0 -> 1 + seed");
         Assert(Math.Abs((0.4f + VitaSwitchCuts.ComputeFireColorRedForSeed(1.37f, 0.4f)) - 2.37f) < 1e-5f, "baseSeed + color.r == 1 + seed");
+        Assert(VitaSwitchCuts.CanPackFireYStretchInColor(1.22f), "positive baseYStretch can pack");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(0f), "zero baseYStretch rejected");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(1e-5f), "tiny baseYStretch <= 1e-4 rejected");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(-1f), "negative baseYStretch rejected");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(float.NaN), "NaN baseYStretch rejected");
+        Assert(!VitaSwitchCuts.CanPackFireYStretchInColor(float.PositiveInfinity), "Inf baseYStretch rejected");
+        Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorGreenForYStretch(1.22f, 1.22f) - 1.0f) < 1e-5f, "steady _YStretch -> color.g = 1.0");
+        Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorGreenForYStretch(3.0f, 1.22f) - (3.0f / 1.22f)) < 1e-5f, "ramping _YStretch -> value / baseYStretch");
+        Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorGreenForYStretch(2.5f, 0f) - 1.0f) < 1e-5f, "degenerate baseYStretch -> safe fallback 1.0");
+        // Default unhooked white sprite (color.g == 1.0) reproduces exact _YStretch = baseYStretch.
+        Assert(Math.Abs(VitaSwitchCuts.DecodeFireYStretchFromColorGreen(1.0f, 1.22f) - 1.22f) < 1e-5f, "default white color.g=1.0 -> exact baseYStretch");
+        // Round-trip encode/decode across FireFXController's [1.22 .. 3.0] animation range.
+        float enc = VitaSwitchCuts.ComputeFireColorGreenForYStretch(2.45f, 1.22f);
+        Assert(Math.Abs(VitaSwitchCuts.DecodeFireYStretchFromColorGreen(enc, 1.22f) - 2.45f) < 1e-5f, "round-trip _YStretch via color.g");
         Assert(VitaSwitchCuts.ShouldClearFireYStretchMpb(1.22f, 1.22f), "settled _YStretch clears MPB");
         Assert(VitaSwitchCuts.ShouldClearFireYStretchMpb(1.22005f, 1.22f), "within epsilon clears MPB");
         Assert(!VitaSwitchCuts.ShouldClearFireYStretchMpb(2.5f, 1.22f), "ramping _YStretch keeps MPB");
 
         // Analytic fire quad cropping (VitaSwitchFireCropRules.cs).
         float u0, v0, u1, v1;
+        // GhostLevel Phase 2 FireOnGround prefab: _Size=(0.55,0.80), _Offset=(0,0.39), _CircleMaskOffset=(0,-0.90), _YStretch=1.22..3.0.
+        Assert(VitaSwitchCuts.ComputeFireCropUvRect(
+            0.55f, 0.80f, 1.0f, 1.0f, 0f, 0.39f, 0f, -0.90f, 0f,
+            1.22f, 3.0f, 1.0f, 1.30f, 100f, out u0, out v0, out u1, out v1), "FireOnGround crops");
+        float areaGround = (u1 - u0) * (v1 - v0);
+        Assert(areaGround < 0.65f && areaGround > 0.55f, "FireOnGround area ~0.62, got " + areaGround);
+        Assert(u0 < 0.21f && u1 > 0.80f, "FireOnGround u-bounds conservative");
         // Memory3_MazeFire: flame confined to ~13% of quad -> crops under 20% area.
         Assert(VitaSwitchCuts.ComputeFireCropUvRect(
             0.19f, 0.26f, 1.27f, 1.03f, 0f, -0.15f, 0f, -0.70f, 0f,
@@ -150,7 +171,22 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("RUBINITE_FIRE_CROP", src)
         self.assertIn("RUBINITE_FIRE_BATCH", src)
         self.assertIn("FireSetFloat(", src)
+        self.assertIn("FireGetFloat(", src)
+        self.assertIn("FireOnEnable(", src)
+        self.assertIn("FireShouldSkipUpdate(", src)
+        self.assertIn("FireLateUpdate(", src)
         self.assertIn("FireSetSeedStart(", src)
+        self.assertIn("GetComponent<MaterialPropertyAnimator>()", src)
+        self.assertIn("GetComponent<SpriteFlasher>()", src)
+        self.assertIn("TryCropFireSprite(", src)
+        fbn_v = (REPO / "recovered" / "cg" / "fire-baked-noise.vert.cg").read_text(encoding="utf-8")
+        fbn_f = (REPO / "recovered" / "cg" / "fire-baked-noise.frag.cg").read_text(encoding="utf-8")
+        fire_v = (REPO / "recovered" / "cg" / "fire.vert.cg").read_text(encoding="utf-8")
+        fire_f = (REPO / "recovered" / "cg" / "fire.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("o_srgb = float4(lin_to_srgb(_Color.rgb), color.y);", fbn_v)
+        self.assertIn("_YStretch * srgb.w", fbn_f)
+        self.assertIn("o_uv1 = float4(texcoord1.xyz, color.y);", fire_v)
+        self.assertIn("_YStretch * uv1.w", fire_f)
         self.assertIn("bool paused = Time.timeScale <= 0f;", src)
         self.assertIn("bool sliceActive = SliceScreenCore.IsSliceActive;", src)
         self.assertIn("cullingMask != st.LastCullingMask", src)
@@ -183,6 +219,101 @@ class VitaSwitchCutsTest(unittest.TestCase):
             r2 = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("VITA_SWITCH_CUTS_UNIT_OK", r2.stdout)
+
+    def test_prop_id_cache_and_focus_transition_states(self):
+        arena_src = (REPO / "recovered" / "compat" / "VitaArenaScriptCuts.cs").read_text(encoding="utf-8")
+        self.assertIn("RUBINITE_ARENA_PROP_ID", arena_src)
+        self.assertIn("GetCachedPropertyId(", arena_src)
+        self.assertIn("SetMaterialFloatCached(", arena_src)
+        self.assertIn("SetMaterialTextureCached(", arena_src)
+        self.assertIn("SetMaterialVectorCached(", arena_src)
+        self.assertIn("SetMaterialMatrixCached(", arena_src)
+        boss_src = (REPO / "recovered" / "compat" / "VitaBossScriptCuts.cs").read_text(encoding="utf-8")
+        self.assertIn("IsFocusIconTransitionState(", boss_src)
+        hot_src = (REPO / "recovered" / "compat" / "VitaHotScriptCuts.cs").read_text(encoding="utf-8")
+        self.assertIn("HandleSortOrderSetterParticleSet(", hot_src)
+
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        prop_driver = r"""
+using System;
+using System.Collections.Generic;
+
+namespace UnityEngine
+{
+    public static class Shader
+    {
+        public static int PropertyToIdCalls;
+        static readonly Dictionary<string, int> s_Ids = new Dictionary<string, int>(StringComparer.Ordinal);
+        public static int PropertyToID(string name)
+        {
+            PropertyToIdCalls++;
+            int id;
+            if (!s_Ids.TryGetValue(name, out id)) { id = 100 + s_Ids.Count; s_Ids[name] = id; }
+            return id;
+        }
+    }
+}
+
+static class PropCacheDriver
+{
+    static readonly Dictionary<string, int> s_Cache = new Dictionary<string, int>(64, StringComparer.Ordinal);
+    static int GetCachedPropertyId(string name)
+    {
+        if (name == null) return 0;
+        int id;
+        if (s_Cache.TryGetValue(name, out id)) return id;
+        id = UnityEngine.Shader.PropertyToID(name);
+        s_Cache[name] = id;
+        return id;
+    }
+
+    static bool IsFocusIconTransitionState(int state)
+    {
+        return state == 4 || state == 5 || state == 7 || state == 8 || state == 11 || state == 13;
+    }
+
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    public static int Main()
+    {
+        int a1 = GetCachedPropertyId("_LerpAmount");
+        int b1 = GetCachedPropertyId("_RgbTex");
+        int c1 = GetCachedPropertyId("_MaskTex");
+        Assert(UnityEngine.Shader.PropertyToIdCalls == 3, "3 cold misses call PropertyToID 3 times");
+        for (int i = 0; i < 1000; i++)
+        {
+            Assert(GetCachedPropertyId("_LerpAmount") == a1, "cached _LerpAmount");
+            Assert(GetCachedPropertyId("_RgbTex") == b1, "cached _RgbTex");
+            Assert(GetCachedPropertyId("_MaskTex") == c1, "cached _MaskTex");
+        }
+        Assert(UnityEngine.Shader.PropertyToIdCalls == 3, "1000 repeated lookups cause 0 extra PropertyToID calls");
+        Assert(GetCachedPropertyId(null) == 0, "null property name returns 0");
+
+        int[] trans = { 4, 5, 7, 8, 11, 13 };
+        for (int s = 0; s < 20; s++)
+        {
+            bool expected = Array.IndexOf(trans, s) >= 0;
+            Assert(IsFocusIconTransitionState(s) == expected, "FocusIconState " + s);
+        }
+        Console.WriteLine("PROP_CACHE_AND_FOCUS_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "p.cs"
+            exe = Path(td) / "p.exe"
+            cs.write_text(prop_driver, encoding="utf-8")
+            r = subprocess.run([str(csc), "-nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"-out:{exe}", str(cs)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("PROP_CACHE_AND_FOCUS_OK", r2.stdout)
 
 
 if __name__ == "__main__":

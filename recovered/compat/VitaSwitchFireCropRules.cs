@@ -229,12 +229,29 @@ namespace RubCompat
             return (dx * dx + dy * dy + dz * dz) > (snap * snap) || (dSize > 0.25f || dSize < -0.25f);
         }
 
-        // Shader Graphs/Fire and Fire_BakedNoise compute phase = uv1.z + _Seed + color.x and never read color.rgb
-        // for output RGB (only _Color uniform and color.a). Packing the random per-instance _Seed into color.r
-        // reproduces exact phase (1 + seed) with zero MaterialPropertyBlock, allowing Radical to batch fire sprites.
+        // Shader Graphs/Fire and Fire_BakedNoise compute phase = uv1.z + _Seed + color.x and effective
+        // yStretch = _YStretch * color.y (default white color.g = 1.0 leaves _YStretch unchanged), and never
+        // read color.rgb for output RGB (only _Color uniform and color.a). Packing per-instance _Seed into
+        // color.r and _YStretch multiplier into color.g eliminates MaterialPropertyBlocks completely so
+        // Radical batches identical-material fire sprites even while _YStretch animates.
         public static float ComputeFireColorRedForSeed(float seed, float baseSeed)
         {
             return (1f + seed) - baseSeed;
+        }
+
+        public static bool CanPackFireYStretchInColor(float baseYStretch)
+        {
+            return !float.IsNaN(baseYStretch) && !float.IsInfinity(baseYStretch) && baseYStretch > 1e-4f;
+        }
+
+        public static float ComputeFireColorGreenForYStretch(float value, float baseYStretch)
+        {
+            return CanPackFireYStretchInColor(baseYStretch) ? (value / baseYStretch) : 1f;
+        }
+
+        public static float DecodeFireYStretchFromColorGreen(float colorGreen, float baseYStretch)
+        {
+            return colorGreen * baseYStretch;
         }
 
         public static bool ShouldClearFireYStretchMpb(float value, float yStretchMin)

@@ -14,6 +14,7 @@
 //   RUBINITE_ARENA_CANVAS_IDLE      = 1|0  CanvasIdleDisabler.LateUpdate per-instance active Graphic cache (default: master)
 //   RUBINITE_ARENA_CINEMACHINE      = 1|0  Cinemachine cached Application.isPlaying + PushStateToUnityCamera constant lens write-on-change (default: master)
 //   RUBINITE_ARENA_SLEEP_TICK       = 1|0  VitaScriptCuts TickSleepAnims/TickHudAnims/Tick cached GameObject & no-anim fast path (default: master)
+//   RUBINITE_ARENA_PROP_ID          = 1|0  Cache Shader.PropertyToID for AmplifyColorBase/UIMaterialModifier/hot Material string setters (default: master)
 
 using System;
 using System.Collections.Generic;
@@ -40,6 +41,7 @@ namespace RubCompat
         public static bool s_CanvasIdle;
         public static bool s_Cinemachine;
         public static bool s_SleepTick;
+        public static bool s_PropIdCache;
 
         static bool s_Installed;
         static bool s_IsVita;
@@ -67,6 +69,8 @@ namespace RubCompat
         static int s_PropEValue;
         static int s_PropLight;
 
+        static readonly Dictionary<string, int> s_PropIdMap = new Dictionary<string, int>(64, StringComparer.Ordinal);
+
         public static void Install()
         {
             if (s_Installed) return;
@@ -85,10 +89,11 @@ namespace RubCompat
             s_CanvasIdle = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_CANVAS_IDLE", "RADICAL_GAME_ARENA_CANVAS_IDLE"), master);
             s_Cinemachine = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_CINEMACHINE", "RADICAL_GAME_ARENA_CINEMACHINE"), master);
             s_SleepTick = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_SLEEP_TICK", "RADICAL_GAME_ARENA_SLEEP_TICK"), master);
+            s_PropIdCache = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_PROP_ID", "RADICAL_GAME_ARENA_PROP_ID"), master);
 
             bool any = s_ColliderTrigger || s_AroundPoint || s_AnimCtrl || s_CameraSync ||
                        s_PlayerHud || s_Interact || s_LiquidFx || s_CanvasIdle ||
-                       s_Cinemachine || s_SleepTick;
+                       s_Cinemachine || s_SleepTick || s_PropIdCache;
             if (!any) return;
 
             SceneManager.sceneLoaded += OnSceneLoaded;
@@ -104,7 +109,8 @@ namespace RubCompat
                 " liquid=" + (s_LiquidFx ? "1" : "0") +
                 " canvas=" + (s_CanvasIdle ? "1" : "0") +
                 " cm=" + (s_Cinemachine ? "1" : "0") +
-                " sleep=" + (s_SleepTick ? "1" : "0"));
+                " sleep=" + (s_SleepTick ? "1" : "0") +
+                " propid=" + (s_PropIdCache ? "1" : "0"));
         }
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -1873,6 +1879,46 @@ namespace RubCompat
             s_CmPhys = val;
             if (ReferenceEquals(brain, s_LastCmBrain) && ReferenceEquals(cam, s_LastCmCam))
                 s_CmLensValid = true;
+        }
+
+        // ============================================================
+        // 10. Shader.PropertyToID caching for hot Material string setters
+        // ============================================================
+
+        public static int GetCachedPropertyId(string name)
+        {
+            if (name == null) return Shader.PropertyToID(null);
+            int id;
+            if (!s_PropIdMap.TryGetValue(name, out id))
+            {
+                id = Shader.PropertyToID(name);
+                s_PropIdMap[name] = id;
+            }
+            return id;
+        }
+
+        public static void SetMaterialFloatCached(Material mat, string name, float value)
+        {
+            if (!s_PropIdCache) { mat.SetFloat(name, value); return; }
+            mat.SetFloat(GetCachedPropertyId(name), value);
+        }
+
+        public static void SetMaterialTextureCached(Material mat, string name, Texture value)
+        {
+            if (!s_PropIdCache) { mat.SetTexture(name, value); return; }
+            mat.SetTexture(GetCachedPropertyId(name), value);
+        }
+
+        public static void SetMaterialVectorCached(Material mat, string name, Vector4 value)
+        {
+            if (!s_PropIdCache) { mat.SetVector(name, value); return; }
+            mat.SetVector(GetCachedPropertyId(name), value);
+        }
+
+        public static void SetMaterialMatrixCached(Material mat, string name, Matrix4x4 value)
+        {
+            if (!s_PropIdCache) { mat.SetMatrix(name, value); return; }
+            mat.SetMatrix(GetCachedPropertyId(name), value);
         }
     }
 }

@@ -239,6 +239,38 @@ static class VitaBossScriptCuts
             sites++;
         }
 
+        MethodDefinition transComplete = t.Methods.FirstOrDefault(m => m.Name == "HandleTransitionAnimationComplete" && !m.HasParameters && m.HasBody);
+        MethodDefinition getIconCtrl = t.Methods.FirstOrDefault(m => m.Name == "get_iconAnimatorController" && !m.HasParameters);
+        if (transComplete == null || getIconCtrl == null)
+        {
+            errors.Add("VitaBossScriptCuts: FocusItem.HandleTransitionAnimationComplete or get_iconAnimatorController not found");
+        }
+        else if (!HasCallTo(transComplete, "IsFocusIconTransitionState"))
+        {
+            MethodReference getCurAnim = transComplete.Body.Instructions
+                .Select(i => i.Operand as MethodReference)
+                .FirstOrDefault(mr => mr != null && mr.Name == "get_currentAnimation");
+            if (getCurAnim == null)
+            {
+                errors.Add("VitaBossScriptCuts: FocusItem.HandleTransitionAnimationComplete missing get_currentAnimation call");
+            }
+            else
+            {
+                MethodReference isTrans = MakeCompat(compat, "IsFocusIconTransitionState", module.TypeSystem.Boolean, module.TypeSystem.Int32);
+                Instruction first = transComplete.Body.Instructions[0];
+                Prepend(transComplete,
+                    Instruction.Create(OpCodes.Ldsfld, flag),
+                    Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Call, getIconCtrl),
+                    Instruction.Create(OpCodes.Callvirt, getCurAnim),
+                    Instruction.Create(OpCodes.Call, isTrans),
+                    Instruction.Create(OpCodes.Brtrue, first),
+                    Instruction.Create(OpCodes.Ret));
+                sites++;
+            }
+        }
+
         if (sites > 0) log.Add("VITABOSSSCRIPT: FocusItem (" + sites + ")");
         return sites;
     }
