@@ -1,8 +1,9 @@
 // Hidden/Pug-PostProcessing/EdgeDetectionRoberts pass 0 fragment program (Vita SGX543).
 // Uniform-coherent fast path for sub-pixel/1px edges (_Params.x <= 1.0, e.g. MemoryTransitionPostProcess 0.29):
 // 2-tap forward difference reusing `src` (4 total tex2D calls vs 6, -33% bandwidth) with sqrt(2/3) projection
-// matching Roberts cross gradient magnitude on linear ramps and axis-aligned step edges.
-// Wide-edge profiles (_Params.x > 1.0, e.g. MirraShadowEvent_Corridor3_Blink_3 3.08) keep symmetric 4-tap Roberts cross.
+// matching Roberts cross linear-ramp gradient magnitude.
+// Wide-edge profiles (_Params.x > 1.0, e.g. MirraShadowEvent_Corridor3_Blink_3 3.08) keep the exact symmetric
+// 4-tap Roberts cross with 1/sqrt(3) luminance projection.
 uniform sampler2D _MainTex;
 uniform sampler2D _MaskTex;
 #ifdef HAS__ScreenParams
@@ -54,7 +55,7 @@ half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
     half edge;
     if (_Params.x <= 1.0) {
         // 2x _Params.x matches the full 2*step span of +/-step_uv Roberts cross while reusing `src`.
-        // sqrt(2 / 3) compensates both for the 3-channel RGB norm and for Roberts cross summing two
+        // sqrt(2 / 3) compensates both for the 3-channel projection and for Roberts cross summing two
         // diagonal differences (sqrt(2) * 2*step*g vs single-axis forward difference 2*step*g).
         float2 step_uv = float2(_Params.x * 2.0, _Params.x * 2.0) / _ScreenParams.xy;
         half3 c_right = (half3)tex2D(_MainTex, uv_stereo + float2(step_uv.x, 0.0)).rgb;
@@ -66,13 +67,14 @@ half4 main(float2 uv : TEXCOORD0, float2 uv_stereo : TEXCOORD1) : COLOR {
         edge = sqrt(gx * gx + gy * gy);
     } else {
         float2 step_uv = float2(_Params.x, _Params.x) / _ScreenParams.xy;
-        half3 tl = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x,  step_uv.y)).rgb;
-        half3 tr = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x,  step_uv.y)).rgb;
-        half3 bl = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x, -step_uv.y)).rgb;
-        half3 br = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x, -step_uv.y)).rgb;
-        half3 d1 = tr - bl;
-        half3 d2 = tl - br;
-        edge = sqrt(dot(d1, d1) + dot(d2, d2));
+        half3 c0 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x,  step_uv.y)).rgb;
+        half3 c1 = (half3)tex2D(_MainTex, uv_stereo + float2(-step_uv.x, -step_uv.y)).rgb;
+        half3 c2 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x,  step_uv.y)).rgb;
+        half3 c3 = (half3)tex2D(_MainTex, uv_stereo + float2( step_uv.x, -step_uv.y)).rgb;
+        const half3 lum_w = half3(0.57735, 0.57735, 0.57735);
+        half gx = dot(c3 - c0, lum_w);
+        half gy = dot(c1 - c2, lum_w);
+        edge = sqrt(gx * gx + gy * gy);
     }
     half3 bg = lerp(src.rgb, (half3)_BackgroundColor.rgb, (half)_Params.y);
     half3 edge_col = (half3)_EdgeColor.rgb;

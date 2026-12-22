@@ -190,12 +190,25 @@ class VitaPostFxTest(unittest.TestCase):
         self.assertEqual(fast_branch.count("tex2D("), 2, "fast branch (_Params.x <= 1.0) should add only 2 tex2D calls (4 total with src+mask)")
         self.assertEqual(wide_branch.count("tex2D("), 4, "wide branch (_Params.x > 1.0) should keep symmetric 4-tap Roberts cross")
         self.assertIn("0.8164966", fast_branch, "fast branch must use sqrt(2/3) weights to match Roberts cross magnitude")
+        self.assertIn("0.57735", wide_branch, "wide branch must preserve original 1/sqrt(3) luminance projection")
+        self.assertIn("dot(c3 - c0, lum_w)", wide_branch, "wide branch must use scalar luminance diagonal differences")
+        self.assertIn("dot(c1 - c2, lum_w)", wide_branch, "wide branch must use scalar luminance diagonal differences")
+        self.assertNotIn("dot(d1, d1)", wide_branch, "wide branch must not switch to RGB vector norm (changes colored-edge sensitivity)")
+        # Iso-luminant colored-edge regression: (0.3, 0.1, 0.1) vs (0.1, 0.3, 0.1) must yield 0 in both branches.
+        c_left = (0.3, 0.1, 0.1)
+        c_right = (0.1, 0.3, 0.1)
+        wide_w = 0.57735
+        wide_gx = sum((c_right[i] - c_left[i]) * wide_w for i in range(3))
+        wide_gy = sum((c_left[i] - c_right[i]) * wide_w for i in range(3))
+        self.assertAlmostEqual((wide_gx * wide_gx + wide_gy * wide_gy) ** 0.5, 0.0, delta=1e-6)
+        fast_w = 0.8164966
+        fast_gx = sum(c_right[i] * fast_w for i in range(3)) - sum(c_left[i] * fast_w for i in range(3))
+        self.assertAlmostEqual(abs(fast_gx), 0.0, delta=1e-6)
         # Numerical magnitude parity on shipped MemoryTransitionPostProcess settings
         # (edge width 0.29, edge RGB ~15.029, thresholds 0.84 / 0.4) on a 0.02/px linear grayscale ramp.
         ramp_step = 0.02 * (2.0 * 0.29)
         roberts_mag = ((3.0 * ramp_step * ramp_step) * 2.0) ** 0.5
-        fast_lum_w = 0.8164966
-        fast_mag = abs(3.0 * ramp_step * fast_lum_w)
+        fast_mag = abs(3.0 * ramp_step * fast_w)
         self.assertAlmostEqual(fast_mag * 15.029, roberts_mag * 15.029, delta=1e-3,
                                msg="fast branch must match Roberts cross scaled edge magnitude (0.427 > 0.4 threshold)")
         self.assertGreater(fast_mag * 15.029, 0.4)
