@@ -131,11 +131,39 @@ def dxbc_chromaberr(sample_fn, uv, vtx_color, ca_amount, ca_alpha=0.4, main_uv=N
 
 
 def eval_fade(c_rgba, base_alpha, fade_tex_r, burn_rgba, fade_amount, burn_width=0.025, burn_trans=0.075, burn_col=(1.0, 1.0, 0.0, 1.0), burn_glow=2.0):
-    """Exact evaluation of FADE_ON matching allin1-*.frag.cg, returning (rgba, sampled_extra)."""
+    """Exact evaluation of FADE_ON matching allin1.frag.cg, returning (rgba, sampled_fade, sampled_burn)."""
     ftr = max(f32(f32(burn_trans) - f32(0.01)), f32(0.002))
+    fade_inv_ftr = f32(f32(1.0) / ftr)
+    fade_lo_scaled = f32(f32(f32(fade_amount) + f32(0.01)) / ftr)
+    burn_lo_scaled = f32(f32(f32(fade_amount) - f32(burn_width)) * f32(10.0))
+    burn_tint = [
+        f16(f32(burn_col[0]) * f32(burn_glow)),
+        f16(f32(burn_col[1]) * f32(burn_glow)),
+        f16(f32(burn_col[2]) * f32(burn_glow)),
+        f16(burn_col[3]),
+    ]
     c = [f16(x) for x in c_rgba]
     if f32(fade_amount) <= f32(f32(-0.01) - ftr):
-        return tuple(c), False
+        return tuple(c), False, False
+    ft = f32(fade_tex_r)
+    ft1 = sat(f32(f32(ft * fade_inv_ftr) - fade_lo_scaled))
+    fa = f16(ft1 * ft1 * (3.0 - 2.0 * ft1))
+    out_a = f16(c[3] * fa)
+    c[3] = out_a
+    if f32(fade_amount) <= f32(0.0):
+        return tuple(c), True, False
+    bt0 = sat(f32(f32(ft * f32(10.0)) - burn_lo_scaled))
+    bm = f16(sat(f32(f32(bt0 * bt0 * f32(3.0 - 2.0 * bt0)) * f32(fade_amount))))
+    burn_w = f16(f16(bm * f16(base_alpha)) * f16(f16(1.0) - out_a))
+    btex = [f16(x) for x in burn_rgba]
+    out = [f16(c[i] + f16(f16(btex[i] * burn_tint[i]) * burn_w)) for i in range(4)]
+    return tuple(out), True, True
+
+
+def dxbc_fade(c_rgba, base_alpha, fade_tex_r, burn_rgba, fade_amount, burn_width=0.025, burn_trans=0.075, burn_col=(1.0, 1.0, 0.0, 1.0), burn_glow=2.0):
+    """Unoptimized DXBC reference for FADE_ON (always evaluates both fade and burn)."""
+    ftr = max(f32(f32(burn_trans) - f32(0.01)), f32(0.002))
+    c = [f16(x) for x in c_rgba]
     ft = f32(fade_tex_r)
     bt0 = sat(f32(f32(ft - f32(f32(fade_amount) - f32(burn_width))) * f32(10.0)))
     bm = f16(sat(f32(f32(bt0 * bt0 * f32(3.0 - 2.0 * bt0)) * f32(fade_amount))))
@@ -151,13 +179,9 @@ def eval_fade(c_rgba, base_alpha, fade_tex_r, burn_rgba, fade_amount, burn_width
     fa = f16(ft1 * ft1 * (3.0 - 2.0 * ft1))
     out_a = f16(c[3] * fa)
     inv_a = f16(f16(1.0) - out_a)
-    out = [
-        f16(c[0] + f16(bcol[0] * inv_a)),
-        f16(c[1] + f16(bcol[1] * inv_a)),
-        f16(c[2] + f16(bcol[2] * inv_a)),
-        f16(out_a + f16(bcol[3] * inv_a)),
-    ]
-    return tuple(out), True
+    return tuple(
+        f16((c[i] if i < 3 else out_a) + f16(bcol[i] * inv_a)) for i in range(4)
+    )
 
 
 class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
@@ -189,11 +213,25 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
 
         for fname in ALLIN1_FRAGS:
             src = (CG_DIR / fname).read_text(encoding="utf-8")
-            # GLITCH_ON + FADE_ON (no OUTBASE_ON): baseAlpha must NOT be sampled outside FADE_ON's if block.
+            # GLITCH_ON + FADE_ON (no OUTBASE_ON): baseAlpha must NOT be sampled outside FADE_ON's if block,
+            # and _FadeBurnTex must be guarded by if (_FadeAmount > 0.0).
             gf_pp = preprocess_cg(src, {"GLITCH_ON", "FADE_ON", "HAS__GlitchAmount", "HAS__FadeAmount", "HAS__FadeBurnTransition"})
             before_fade, after_fade = gf_pp.split("if (_FadeAmount > -0.01 - ftr)", 1)
             self.assertNotIn("baseAlpha", before_fade, f"{fname} must not sample baseAlpha before active FADE_ON guard")
-            self.assertIn("fadeBaseAlpha", after_fade, f"{fname} must compute fadeBaseAlpha inside active FADE_ON guard")
+            self.assertIn("if (_FadeAmount > 0.0)", after_fade, f"{fname} must guard _FadeBurnTex fetch with _FadeAmount > 0.0")
+            before_burn, after_burn = after_fade.split("if (_FadeAmount > 0.0)", 1)
+            self.assertNotIn("_FadeBurnTex", re.sub(r"//.*", "", before_burn), f"{fname} must not sample _FadeBurnTex before _FadeAmount > 0.0")
+            self.assertIn("fadeBaseAlpha", after_burn, f"{fname} must compute fadeBaseAlpha inside _FadeAmount > 0.0 guard")
+
+            # ATLAS_ON reciprocal for FADE_ON must be hoisted before if (_FadeAmount > -0.01 - ftr)
+            # so psp2cgc moves 1/(_MaxUV - _MinUV) into the secondary program.
+            fa_pp = preprocess_cg(src, {
+                "FADE_ON", "ATLAS_ON", "HAS__FadeAmount", "HAS__FadeBurnTransition",
+                "HAS__MinXUV", "HAS__MaxXUV", "HAS__MinYUV", "HAS__MaxYUV",
+            })
+            fa_before, fa_after = fa_pp.split("if (_FadeAmount > -0.01 - ftr)", 1)
+            self.assertIn("fadeAtlasInv", fa_before, f"{fname} must hoist ATLAS_ON reciprocal before FADE_ON branch")
+            self.assertNotIn("_MaxXUV", fa_after, f"{fname} FADE_ON body must use hoisted fuvScale/buvScale MAD")
 
             # Plain variant (no keywords): no baseAlpha declaration, no glitchHash12, no extra tex2D.
             plain_pp = preprocess_cg(src, {"HAS__Color", "HAS__Alpha"})
@@ -299,13 +337,46 @@ class AllIn1GlitchCaFadeParityTest(unittest.TestCase):
 
     def test_fade_idle_skips_extra_samples_and_active_matches(self):
         base_col = (0.8, 0.4, 0.2, 1.0)
-        out_idle, sampled_idle = eval_fade(base_col, 1.0, 0.5, (1.0, 0.5, 0.0, 1.0), -0.1)
-        self.assertFalse(sampled_idle, "_FadeAmount == -0.1 must skip fade texture reads")
+        out_idle, s_fade, s_burn = eval_fade(base_col, 1.0, 0.5, (1.0, 0.5, 0.0, 1.0), -0.1)
+        self.assertFalse(s_fade, "_FadeAmount == -0.1 must skip _FadeTex read")
+        self.assertFalse(s_burn, "_FadeAmount == -0.1 must skip _FadeBurnTex read")
         self.assertEqual(out_idle, tuple(f16(x) for x in base_col))
 
-        out_act, sampled_act = eval_fade(base_col, 1.0, 0.3, (1.0, 0.5, 0.0, 1.0), 0.4)
-        self.assertTrue(sampled_act, "active fade must evaluate dissolve/burn")
-        self.assertLess(out_act[3], f16(1.0), "active fade reduces alpha where fadeTex < fadeAmount")
+        # WhiteRoom WaterColor_2_2 (_FadeAmount = -0.03, _FadeBurnWidth = 0.0, _FadeBurnTransition = 0.5):
+        # _FadeTex dissolve is active, while _FadeBurnTex is mathematically 0 and skipped bit-identically!
+        for ft in (0.0, 0.1608, 0.35, 0.4863, 0.8706, 1.0):
+            out_wc, sf_wc, sb_wc = eval_fade(
+                (1.0, 0.0, 0.0, 0.36), 1.0, ft, (1.0, 0.8, 0.2, 1.0),
+                fade_amount=-0.03, burn_width=0.0, burn_trans=0.5,
+                burn_col=(0.245, 0.02, 0.0, 1.0), burn_glow=1.0,
+            )
+            ref_wc = dxbc_fade(
+                (1.0, 0.0, 0.0, 0.36), 1.0, ft, (1.0, 0.8, 0.2, 1.0),
+                fade_amount=-0.03, burn_width=0.0, burn_trans=0.5,
+                burn_col=(0.245, 0.02, 0.0, 1.0), burn_glow=1.0,
+            )
+            self.assertTrue(sf_wc, "WaterColor_2_2 must still evaluate _FadeTex dissolve")
+            self.assertFalse(sb_wc, "WaterColor_2_2 (_FadeAmount=-0.03 <= 0) must skip _FadeBurnTex fetch")
+            for a, b in zip(out_wc, ref_wc):
+                self.assertAlmostEqual(a, b, delta=2e-3, msg=f"WaterColor_2_2 fade parity mismatch at ft={ft}")
+
+        # Boundary _FadeAmount == 0.0: burn is still 0 (skipped), fade alpha matches DXBC.
+        out_z, sf_z, sb_z = eval_fade(base_col, 1.0, 0.02, (1.0, 0.5, 0.0, 1.0), 0.0)
+        ref_z = dxbc_fade(base_col, 1.0, 0.02, (1.0, 0.5, 0.0, 1.0), 0.0)
+        self.assertTrue(sf_z)
+        self.assertFalse(sb_z)
+        for a, b in zip(out_z, ref_z):
+            self.assertAlmostEqual(a, b, delta=2e-3)
+
+        # Active fade + burn (e.g. WaterColor_2 _FadeAmount=0.592 and generic 0.4): both reads run and match DXBC.
+        for fade_amt, bw, bt, ft in ((0.4, 0.025, 0.075, 0.3), (0.592, 0.0, 0.01, 0.595), (0.592, 0.0, 0.01, 0.65)):
+            out_act, sf_act, sb_act = eval_fade(base_col, 1.0, ft, (1.0, 0.5, 0.0, 1.0), fade_amt, bw, bt)
+            ref_act = dxbc_fade(base_col, 1.0, ft, (1.0, 0.5, 0.0, 1.0), fade_amt, bw, bt)
+            self.assertTrue(sf_act and sb_act, "active fade must evaluate both dissolve and burn")
+            for a, b in zip(out_act, ref_act):
+                self.assertAlmostEqual(a, b, delta=3e-3, msg=f"active fade parity mismatch at amt={fade_amt} ft={ft}")
+        out_act0, _, _ = eval_fade(base_col, 1.0, 0.3, (1.0, 0.5, 0.0, 1.0), 0.4)
+        self.assertLess(out_act0[3], f16(1.0), "active fade reduces alpha where fadeTex < fadeAmount")
 
 
 class AllIn1Psp2cgcCompileTest(unittest.TestCase):
@@ -323,14 +394,17 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
         ]
         dist_u = ["HAS__DistortAmount", "HAS__DistortTexXSpeed", "HAS__DistortTexYSpeed"]
         blur_u = ["HAS__BlurIntensity", "HAS__BlurHD"]
+        atlas_u = ["HAS__MinXUV", "HAS__MaxXUV", "HAS__MinYUV", "HAS__MaxYUV"]
 
-        # Actual shipped AllIn1SpriteShader fragment blobs selected by Radical in MirrorRoom 5_Room_doff:
+        # Actual shipped AllIn1SpriteShader fragment blobs selected by Radical in MirrorRoom 5_Room_doff & WhiteRoom:
         #   - Blob 344: FADE_ON + CHROMABERR_ON (FakeGlitch_FinalMirror idle clone, GLITCH_ON disabled)
         #   - Blob 352: FADE_ON + CHROMABERR_ON + GLITCH_ON (FakeGlitch_FinalMirror active ShowScaryMira)
+        #   - WhiteRoom WaterColor_2 / WaterColor_2_2: FADE_ON + ATLAS_ON (hoisted ATLAS_ON reciprocal + burn guard)
         #   - Mira_InfiniteCorridor (low preset): BLURISHD_ON + BLUR_ON + GLITCH_ON
         #   - Mira_InfiniteCorridor (full): BLURISHD_ON + BLUR_ON + DISTORT_ON + GLITCH_ON
         cases = [
             ("allin1.frag.cg", base_u, 4, 1),
+            ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + base_u + fade_u + atlas_u, 43, 3),
             ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON"] + base_u + ca_u + fade_u, 62, 3),
             ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 118, 3),
             ("allin1.frag.cg", ["BLURISHD_ON", "BLUR_ON", "GLITCH_ON"] + base_u + blur_u + glitch_u, 40, 1),

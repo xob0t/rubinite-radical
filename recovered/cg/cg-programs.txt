@@ -64,7 +64,9 @@ program	Custom/TilemapMaskWriter	0	-	custom-mask.vert.cg	tilemap-mask-writer.fra
 program	Custom/SpriteMasked	0	-	custom-mask.vert.cg	sprite-masked.frag.cg
 
 # Pug-PostProcessing: EdgeDetectionRoberts (memory transition outline sweep, game over, SpaceParticleEffect).
+# Pass 0 is the 2-tap fast path for _Params.x <= 1.0; pass 1 is the exact 4-tap Roberts cross for _Params.x > 1.0.
 program	Hidden/Pug-PostProcessing/EdgeDetectionRoberts	0	-	postfx-fullscreen.vert.cg	edge-detection-roberts.frag.cg
+program	Hidden/Pug-PostProcessing/EdgeDetectionRoberts	1	-	postfx-fullscreen.vert.cg	edge-detection-roberts-wide.frag.cg
 
 # X-PostProcessing: RapidVignetteV2 (PlagueRootLevel opening & corridor/memory vignettes) and the 6 Glitch shaders
 # (sudden/phantom/memory-area transitions and Mirra shadow events; keyword variants such as NEED_TRASH_FRAME,

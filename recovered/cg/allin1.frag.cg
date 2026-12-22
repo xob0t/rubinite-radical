@@ -593,36 +593,52 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     c.rgb = half3(dot(hsvR, c.rgb), dot(hsvG, c.rgb), dot(hsvB, c.rgb));
 #endif
 #ifdef FADE_ON
+    // Precompute uniform-only terms before the uniform branches so psp2cgc hoists the 1/ftr and ATLAS_ON
+    // 1/(_MaxUV - _MinUV) divisions into the secondary program (once per draw instead of once per pixel).
+    float ftr = max(_FadeBurnTransition - 0.01, 0.002);
+    float fadeInvFtr = 1.0 / ftr;
+    float fadeLoScaled = (_FadeAmount + 0.01) / ftr;
+    float burnLoScaled = (_FadeAmount - _FadeBurnWidth) * 10.0;
+    half4 burnTint = half4((half3)(_FadeBurnColor.rgb * _FadeBurnGlow), (half)_FadeBurnColor.a);
+#ifdef ATLAS_ON
+    float2 fadeAtlasMin = float2(_MinXUV, _MinYUV);
+    float2 fadeAtlasInv = 1.0 / float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV);
+    float2 fuvScale = _FadeTex_ST.xy * fadeAtlasInv;
+    float2 fuvBias = (_FadeTex_ST.zw - fadeAtlasMin) * fadeAtlasInv;
+    float2 buvScale = _FadeBurnTex_ST.xy * fadeAtlasInv;
+    float2 buvBias = (_FadeBurnTex_ST.zw - fadeAtlasMin) * fadeAtlasInv;
+#else
+    float2 fuvScale = _FadeTex_ST.xy;
+    float2 fuvBias = _FadeTex_ST.zw;
+    float2 buvScale = _FadeBurnTex_ST.xy;
+    float2 buvBias = _FadeBurnTex_ST.zw;
+#endif
     // At rest the fade changes nothing: with _FadeAmount <= -0.01 - ftr, ft1 is 1 for every fade texel (ft >= 0), so
-    // fa is 1; and _FadeAmount < 0 makes bm (and the burn colour) 0. Skip both texture reads then (a branch on a
+    // fa is 1; and _FadeAmount <= 0 makes bm (and the burn colour) 0. Skip both texture reads then (a branch on a
     // uniform, so every pixel of a draw takes the same side). Large sprites keep FADE_ON at rest for a dissolve a
     // script may start later (Rubinite's DarkRubyLevel veins, SetDissolveFX).
-    float ftr = max(_FadeBurnTransition - 0.01, 0.002);
     if (_FadeAmount > -0.01 - ftr) {
-        float2 fuv = uv * _FadeTex_ST.xy + _FadeTex_ST.zw;
-        float2 buv = uv * _FadeBurnTex_ST.xy + _FadeBurnTex_ST.zw;
-#ifdef ATLAS_ON
-        float2 atlasMin = float2(_MinXUV, _MinYUV);
-        float2 atlasInvSize = 1.0 / float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV);
-        fuv = (fuv - atlasMin) * atlasInvSize;
-        buv = (buv - atlasMin) * atlasInvSize;
-#endif
-        float ft = tex2D(_FadeTex, fuv).r;
-        float bt0 = saturate((ft - (_FadeAmount - _FadeBurnWidth)) * 10.0);
-        half bm = (half)saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
-        half4 btex = (half4)tex2D(_FadeBurnTex, buv) * bm;
-#ifdef OUTBASE_ON
-        half fadeBaseAlpha = baseAlpha;
-#elif defined(GLITCH_ON)
-        half fadeBaseAlpha = (abs(_GlitchAmount) > 0.0001) ? (half)tex2D(_MainTex, uv).a : raw.a;
-#else
-        half fadeBaseAlpha = raw.a;
-#endif
-        half4 bcol = half4(btex.rgb * (half3)(_FadeBurnColor.rgb * _FadeBurnGlow), btex.a * (half)_FadeBurnColor.a) * fadeBaseAlpha;
-        float ft1 = saturate((ft - (_FadeAmount + 0.01)) / ftr);
+        float ft = tex2D(_FadeTex, uv * fuvScale + fuvBias).r;
+        float ft1 = saturate(ft * fadeInvFtr - fadeLoScaled);
         half fa = (half)(ft1 * ft1 * (3.0 - 2.0 * ft1));
         half outA = c.a * fa;
-        c = half4(c.rgb, outA) + bcol * (half(1.0) - outA);
+        c.a = outA;
+        // When _FadeAmount <= 0 (e.g. WhiteRoom WaterColor_2_2 at -0.03 with _FadeBurnTransition=0.5),
+        // bm = saturate(smoothstep(...) * _FadeAmount) is identically 0, so skip the _FadeBurnTex fetch and burn ALU.
+        if (_FadeAmount > 0.0) {
+            float bt0 = saturate(ft * 10.0 - burnLoScaled);
+            half bm = (half)saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
+#ifdef OUTBASE_ON
+            half fadeBaseAlpha = baseAlpha;
+#elif defined(GLITCH_ON)
+            half fadeBaseAlpha = (abs(_GlitchAmount) > 0.0001) ? (half)tex2D(_MainTex, uv).a : raw.a;
+#else
+            half fadeBaseAlpha = raw.a;
+#endif
+            half burnW = bm * fadeBaseAlpha * (half(1.0) - outA);
+            half4 btex = (half4)tex2D(_FadeBurnTex, uv * buvScale + buvBias);
+            c += (btex * burnTint) * burnW;
+        }
     }
 #endif
 #ifdef GLOW_ON

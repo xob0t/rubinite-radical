@@ -45,6 +45,13 @@ namespace RubCompat
             return false;
         }
 
+        // Vita splits EdgeDetectionRoberts across pass 0 (fast 2-tap for edgeWidth <= 1) and pass 1 (exact 4-tap
+        // Roberts cross for edgeWidth > 1, e.g. MirraShadowEvent_Corridor3_Blink_3 3.08). PC always uses shipped DXBC pass 0.
+        public static int SelectEdgeDetectionRobertsPass(float edgeWidth, bool vitaSplitPass)
+        {
+            return (vitaSplitPass && edgeWidth > 1.0f) ? 1 : 0;
+        }
+
         public static void Install()
         {
             if (s_Installed) return;
@@ -207,7 +214,8 @@ namespace RubCompat
             m_Material.SetFloat("_FocusEdgeSkipOutsideMask", 0f);
             m_Material.SetFloat("_FocusAimShareMask", 0f);
             m_Material.SetFloat("_FocusSkipAimLutOutsideMask", 0f);
-            PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, 0, ViewportScale(dst));
+            int pass = PostFx.SelectEdgeDetectionRobertsPass(e.edgeWidth.value, PostFxEffects.vitaDirectFlip);
+            PostFxEffects.BlitFullscreenTriangle(src, dst, m_Material, pass, ViewportScale(dst));
         }
     }
 }

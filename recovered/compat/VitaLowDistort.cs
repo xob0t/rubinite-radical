@@ -99,6 +99,21 @@ namespace RubCompat
             return s_DistortSwaps.Count;
         }
 
+        static bool AncestorMaskIsOnlySpriteMask(Transform t)
+        {
+            if (t == null) return false;
+            bool sawSpriteMask = false;
+            for (Transform cur = t.parent; cur != null; cur = cur.parent)
+            {
+                if (ContainsCI(cur.name, "mask"))
+                {
+                    if (cur.GetComponent<SpriteMask>() == null) return false;
+                    sawSpriteMask = true;
+                }
+            }
+            return sawSpriteMask;
+        }
+
         static void ApplyStaticDistort(Renderer r, int id, Material m, string path, float areaOrGroupArea, bool fromGroup)
         {
             if (r == null || m == null || s_DistortSwapIds.Contains(id)) return;
@@ -106,9 +121,12 @@ namespace RubCompat
             Material clone;
             if (!s_DistortClones.TryGetValue(mid, out clone) || clone == null)
             {
+                string[] toDisable;
+                if (!PlanStaticDistortKeywords(m.shaderKeywords, out toDisable)) return;
                 clone = new Material(m);
                 clone.name = m.name + " (Vita static)";
-                clone.DisableKeyword("DISTORT_ON");
+                for (int i = 0; i < toDisable.Length; i++)
+                    clone.DisableKeyword(toDisable[i]);
                 s_DistortClones[mid] = clone;
             }
             r.sharedMaterial = clone;
@@ -150,8 +168,15 @@ namespace RubCompat
             if (area <= 0f) return;
             string rootName;
             string path = BuildPathScratch(r.transform, out rootName);
+            bool ancestorMaskIsSpriteMaskOnly = !ContainsCI(r.name, "mask") &&
+                                                ContainsCI(path, "mask") &&
+                                                AncestorMaskIsOnlySpriteMask(r.transform);
             if (!IsStaticDistortEligible(shader, true, r.name, path, layer,
-                                         IsExcludedRendererHierarchy(r), mainDraws, m.name))
+                                         IsExcludedRendererHierarchy(r), mainDraws, m.name,
+                                         ancestorMaskIsSpriteMaskOnly))
+                return;
+            string[] plannedDisable;
+            if (!PlanStaticDistortKeywords(m.shaderKeywords, out plannedDisable))
                 return;
             if (area >= DistortMinViewShare * s_DistortViewArea)
             {
