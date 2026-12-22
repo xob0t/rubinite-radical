@@ -223,15 +223,16 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
             self.assertNotIn("_FadeBurnTex", re.sub(r"//.*", "", before_burn), f"{fname} must not sample _FadeBurnTex before _FadeAmount > 0.0")
             self.assertIn("fadeBaseAlpha", after_burn, f"{fname} must compute fadeBaseAlpha inside _FadeAmount > 0.0 guard")
 
-            # ATLAS_ON reciprocal for FADE_ON must be hoisted before if (_FadeAmount > -0.01 - ftr)
-            # so psp2cgc moves 1/(_MaxUV - _MinUV) into the secondary program.
+            # ATLAS_ON reciprocal for FADE_ON must stay inside if (_FadeAmount > -0.01 - ftr) with a defensive
+            # zero-span guard so inactive fades never evaluate 1.0 / 0.0.
             fa_pp = preprocess_cg(src, {
                 "FADE_ON", "ATLAS_ON", "HAS__FadeAmount", "HAS__FadeBurnTransition",
                 "HAS__MinXUV", "HAS__MaxXUV", "HAS__MinYUV", "HAS__MaxYUV",
             })
             fa_before, fa_after = fa_pp.split("if (_FadeAmount > -0.01 - ftr)", 1)
-            self.assertIn("fadeAtlasInv", fa_before, f"{fname} must hoist ATLAS_ON reciprocal before FADE_ON branch")
-            self.assertNotIn("_MaxXUV", fa_after, f"{fname} FADE_ON body must use hoisted fuvScale/buvScale MAD")
+            self.assertNotIn("fadeAtlasInv", re.sub(r"//.*", "", fa_before), f"{fname} must keep ATLAS_ON division inside FADE_ON guard")
+            self.assertIn("max(float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV), float2(1e-6, 1e-6))", fa_after,
+                          f"{fname} FADE_ON ATLAS_ON must guard zero-span UV divisions")
 
             # Plain variant (no keywords): no baseAlpha declaration, no glitchHash12, no extra tex2D.
             plain_pp = preprocess_cg(src, {"HAS__Color", "HAS__Alpha"})
@@ -431,6 +432,31 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
                 )
                 self.assertLessEqual(instr, max_instr, f"{fname} {defs}: {instr} > {max_instr} SGX543 instructions")
                 self.assertEqual(samp, exp_samp, f"{fname} {defs}: expected {exp_samp} samplers, got {samp}")
+
+            # Also verify shipping precompile_shaders.py flags (-nofastmath -nofastint) stay within budget.
+            ship_cases = [
+                ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + base_u + fade_u + atlas_u, 44, 3),
+                ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 117, 3),
+            ]
+            for fname, defs, max_instr, exp_samp in ship_cases:
+                out = Path(td) / "out_ship.gxp"
+                cmd = [
+                    psp2cgc, "-profile", "sce_fp_psp2", "-entry", "main", "-fx", "-O3",
+                    "-nofastmath", "-nofastint", "-W1", "-lang", "en", "-nocolor",
+                    "-o", str(out),
+                ] + [f"-D{d}" for d in defs] + [str(CG_DIR / fname)]
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f"shipping {fname} {defs} failed:\n{r.stdout}\n{r.stderr}")
+                blob = out.read_bytes()
+                instr = struct.unpack_from("<I", blob, 60)[0]
+                npar = struct.unpack_from("<I", blob, 36)[0]
+                tab = 40 + struct.unpack_from("<I", blob, 40)[0]
+                samp = sum(
+                    1 for i in range(npar)
+                    if (struct.unpack_from("<H", blob, tab + i * 16 + 4)[0] & 15) == 2
+                )
+                self.assertLessEqual(instr, max_instr, f"shipping {fname} {defs}: {instr} > {max_instr} SGX543 instructions")
+                self.assertEqual(samp, exp_samp, f"shipping {fname} {defs}: expected {exp_samp} samplers, got {samp}")
 
 
 if __name__ == "__main__":

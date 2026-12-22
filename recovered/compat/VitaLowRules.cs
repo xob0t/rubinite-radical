@@ -764,6 +764,8 @@ namespace RubCompat
             bool hasOutbase = false;
             bool hasChangeColor = false;
             bool hasGlow = false;
+            bool hasGreyscale = false;
+            bool hasChromAberr = false;
             for (int i = 0; i < currentKeywords.Length; i++)
             {
                 string kw = currentKeywords[i];
@@ -773,6 +775,8 @@ namespace RubCompat
                 else if (kw == "OUTBASE_ON") hasOutbase = true;
                 else if (kw == "CHANGECOLOR_ON") hasChangeColor = true;
                 else if (kw == "GLOW_ON") hasGlow = true;
+                else if (kw == "GREYSCALE_ON") hasGreyscale = true;
+                else if (kw == "CHROMABERR_ON") hasChromAberr = true;
             }
 
             bool hasAtlas = false;
@@ -810,15 +814,19 @@ namespace RubCompat
                 }
             }
 
-            // Guard the 5 shipped AllIn1SpriteShader combinations where removing DISTORT_ON would cause Radical's
-            // select_variant_impl to pick a shipped variant enabling an unrequested implemented effect:
-            //   - OUTBASE_ON + OUTBASEPIXELPERF_ON without ONLYOUTLINE_ON -> upgrades to ONLYOUTLINE_ON
-            //   - FADE_ON alone -> upgrades to GLOW_ON
-            //   - GLITCH_ON + ATLAS_ON alone -> upgrades to GLOW_ON
-            //   - GLOW_ON + GLITCH_ON alone -> upgrades to COLORRAMP_ON
-            //   - GRADIENT_ON + GLITCH_ON alone -> upgrades to GRADIENT2COL_ON
-            if ((hasOutbase && hasOutbasePixelPerf && !hasOnlyOutline) ||
-                (activeCount == 1 && hasFade) ||
+            // Guard shipped AllIn1SpriteShader combinations that have no safe DISTORT_ON-free variant under
+            // Radical's select_variant_impl (either silently re-selecting DISTORT_ON on a useless clone, or
+            // upgrading to an unrequested implemented effect):
+            //   - FADE_ON combinations other than (FADE_ON+ATLAS_ON) and (FADE_ON+GREYSCALE_ON+CHROMABERR_ON+GLITCH_ON):
+            //     10 complex multi-effect combinations re-select DISTORT_ON (e.g. Memory4_AlcinaWatcher
+            //     FADE_ON+INNEROUTLINE_ON+ATLAS_ON, Burnt_Grayscale, DoorBarrier_HideEffect), and FADE_ON alone upgrades to GLOW_ON.
+            //   - OUTBASE_ON + OUTBASEPIXELPERF_ON without ONLYOUTLINE_ON -> upgrades to ONLYOUTLINE_ON.
+            //   - GLITCH_ON paired only with ATLAS_ON, GLOW_ON, or GRADIENT_ON -> upgrades to GLOW_ON/COLORRAMP_ON/GRADIENT2COL_ON.
+            bool fadeSafe = !hasFade ||
+                            (activeCount == 2 && hasAtlas) ||
+                            (activeCount == 4 && hasGreyscale && hasChromAberr && hasGlitch);
+            if (!fadeSafe ||
+                (hasOutbase && hasOutbasePixelPerf && !hasOnlyOutline) ||
                 (activeCount == 2 && hasGlitch && (hasAtlas || hasGlow || hasGradient)))
             {
                 keywordsToDisable = null;

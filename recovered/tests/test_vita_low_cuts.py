@@ -675,6 +675,16 @@ static class VitaLowCutsUnitDriver
         Assert(!VitaLowCuts.PlanStaticDistortKeywords(
             new string[] { "GRADIENT_ON", "BLUR_ON", "GLITCH_ON", "DISTORT_ON", "BLURISHD_ON" }, out dis),
             "GRADIENT_ON+GLITCH_ON+DISTORT_ON skipped to avoid accidental GRADIENT2COL_ON upgrade");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "FADE_ON", "INNEROUTLINE_ON", "DISTORT_ON", "ATLAS_ON" }, out dis),
+            "Memory4_AlcinaWatcher (FADE_ON+INNEROUTLINE_ON+ATLAS_ON+DISTORT_ON) skipped because no DISTORT_ON-free variant exists");
+        Assert(!VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "FADE_ON", "GREYSCALE_ON", "INNEROUTLINE_ON", "DISTORT_ON", "ATLAS_ON" }, out dis),
+            "Burnt_Grayscale skipped because no DISTORT_ON-free variant exists");
+        Assert(VitaLowCuts.PlanStaticDistortKeywords(
+            new string[] { "FADE_ON", "GREYSCALE_ON", "CHROMABERR_ON", "GLITCH_ON", "DISTORT_ON" }, out dis) &&
+            dis.Length == 1,
+            "FADE_ON+GREYSCALE_ON+CHROMABERR_ON+GLITCH_ON+DISTORT_ON accepted (exact DISTORT_ON-free variant exists)");
         Assert(VitaLowCuts.ShouldStaticDistort("AllIn1SpriteShader/AllIn1SpriteShader", true, 70f, view,
             "Garden_Ash_Burt", "[MemoryArea]/Plot_InteractItem (3)_DefaultOff/Characters_OnPlace/Garden_Ash/Garden_Ash_Burt",
             7, false, true, "Burnt_Grayscale"), "Cut3 inactive burnt ash overlay goes static");
@@ -996,22 +1006,27 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIsNotNone(kw_names)
         kw_idx = {k: i for i, k in enumerate(kw_names)}
 
-        variants = []
+        fs_variants = []
+        vs_variants = []
         for ln in tsv.read_text(encoding="utf-8").splitlines()[1:]:
             _, stage, label, _ = ln.split("\t")
-            if stage != "fs" or not label.startswith("AllIn1SpriteShader/AllIn1SpriteShader pass 0 fs"):
+            if not label.startswith("AllIn1SpriteShader/AllIn1SpriteShader pass 0 "):
                 continue
-            m = re.match(r"^AllIn1SpriteShader/AllIn1SpriteShader pass 0 fs(?: \[(.*?)\])?$", label)
-            names = tuple(m.group(1).split()) if m.group(1) else ()
-            variants.append(([kw_idx[k] for k in names], names))
-        dist_vars = [names for _, names in variants if "DISTORT_ON" in names]
+            m = re.match(r"^AllIn1SpriteShader/AllIn1SpriteShader pass 0 (vs|fs)(?: \[(.*?)\])?$", label)
+            if not m:
+                continue
+            st, kw_s = m.groups()
+            names = tuple(kw_s.split()) if kw_s else ()
+            entry = ([kw_idx[k] for k in names], names)
+            (fs_variants if st == "fs" else vs_variants).append(entry)
+        dist_vars = [names for _, names in fs_variants if "DISTORT_ON" in names]
         self.assertGreaterEqual(len(dist_vars), 40)
 
-        def select_exact_radical(enabled_names):
+        def select_exact_radical(stage_variants, enabled_names):
             en = [1 if n in enabled_names else 0 for n in kw_names]
             best = None
             best_on = best_off = best_rank = 0
-            for ki, names in variants:
+            for ki, names in stage_variants:
                 on = off = rank = 0
                 for k in ki:
                     if k < len(en) and en[k]:
@@ -1072,27 +1087,37 @@ static class PlanAudit {
             out_lines = run.stdout.strip().splitlines()
             self.assertEqual(len(out_lines), len(dist_vars))
 
+        accepted = 0
         for orig, res_ln in zip(dist_vars, out_lines):
             flag, dis_str = res_ln.split("|", 1)
             if flag == "0":
                 continue
+            accepted += 1
             dis_set = set(dis_str.split()) if dis_str else set()
             self.assertIn("DISTORT_ON", dis_set)
             remaining = set(orig) - dis_set
-            pick = select_exact_radical(remaining)
+            pick_fs = select_exact_radical(fs_variants, remaining)
+            pick_vs = select_exact_radical(vs_variants, remaining)
+            # Every accepted clone MUST genuinely drop DISTORT_ON on BOTH fragment and vertex stages,
+            # with zero accidental implemented-keyword upgrades and zero lost implemented keywords.
+            self.assertNotIn("DISTORT_ON", pick_fs, f"Accepted clone silently re-selected DISTORT_ON (fs) on {orig}: remaining={sorted(remaining)} -> {pick_fs}")
+            self.assertNotIn("DISTORT_ON", pick_vs, f"Accepted clone silently re-selected DISTORT_ON (vs) on {orig}: remaining={sorted(remaining)} -> {pick_vs}")
             want_eff = effective_cg(set(orig) - {"DISTORT_ON"})
-            got_eff = effective_cg(pick)
-            extra = got_eff - want_eff - {"DISTORT_ON"}
+            got_eff = effective_cg(pick_fs)
+            extra = got_eff - want_eff
             lost = want_eff - got_eff
-            self.assertFalse(extra, f"Accidental implemented-keyword upgrade on {orig}: remaining={sorted(remaining)} -> {pick} (extra={sorted(extra)})")
-            self.assertFalse(lost, f"Lost implemented keyword on {orig}: remaining={sorted(remaining)} -> {pick} (lost={sorted(lost)})")
+            self.assertFalse(extra, f"Accidental implemented-keyword upgrade on {orig}: remaining={sorted(remaining)} -> {pick_fs} (extra={sorted(extra)})")
+            self.assertFalse(lost, f"Lost implemented keyword on {orig}: remaining={sorted(remaining)} -> {pick_fs} (lost={sorted(lost)})")
             # Specific regressions: Ruby_InWater -> plain (), Ruby_InWater_OutLine (OutLine_R) -> DISTORT_ON-free, WaterColor_2 -> FADE_ON+ATLAS_ON.
             if set(orig) == {"WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "ATLAS_ON"}:
-                self.assertEqual(pick, (), f"Ruby_InWater must land on plain () variant, got {pick}")
+                self.assertEqual(pick_fs, (), f"Ruby_InWater must land on plain () variant, got {pick_fs}")
+                self.assertEqual(pick_vs, (), f"Ruby_InWater (vs) must land on plain () variant, got {pick_vs}")
             elif set(orig) == {"OUTBASE_ON", "ONLYOUTLINE_ON", "WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "OUTDIST_ON", "OUTBASEPIXELPERF_ON", "ATLAS_ON"}:
-                self.assertNotIn("DISTORT_ON", pick, f"Ruby_InWater_OutLine (OutLine_R) must drop DISTORT_ON, got {pick}")
+                self.assertNotIn("DISTORT_ON", pick_fs, f"Ruby_InWater_OutLine (OutLine_R) must drop DISTORT_ON, got {pick_fs}")
+                self.assertNotIn("DISTORT_ON", pick_vs, f"Ruby_InWater_OutLine (OutLine_R vs) must drop DISTORT_ON, got {pick_vs}")
             elif set(orig) == {"FADE_ON", "WAVEUV_ON", "ROUNDWAVEUV_ON", "DISTORT_ON", "ATLAS_ON"}:
-                self.assertEqual(set(pick), {"FADE_ON", "ATLAS_ON"}, f"WaterColor_2 must land on FADE_ON+ATLAS_ON, got {pick}")
+                self.assertEqual(set(pick_fs), {"FADE_ON", "ATLAS_ON"}, f"WaterColor_2 must land on FADE_ON+ATLAS_ON, got {pick_fs}")
+        self.assertEqual(accepted, 25, f"Expected all 25 safely-strippable DISTORT_ON variants accepted, got {accepted}")
 
     def test_low_preset_rules_and_revert_symmetry(self):
         csc = find_csc()
