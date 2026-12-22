@@ -12,6 +12,7 @@
 //   - GraphSettingPaper.Enter:             hides Full Screen / Resolution / Frame Rate / Graphic Quality rows on Vita and re-lays out Talismans
 //   - SettingMenu.Init:                    hides Keyboard/Mouse tab on Vita
 //   - RenderTextureResizeWithScreen.ApplySize: routes GetExtraScale through VitaQuality.MaskScale(scale, rt, this)
+//   - GameWinEffect.Reset / DisableMask:   calls VitaQuality.OnGameWinReset() to release inactive CharacterMask CDRAM on Vita
 //
 // Zero reflection: all fields are loaded directly in IL and passed typed to RubCompat.VitaQuality,
 // so --dn2cpp-trim-reflection cannot break any hook. Every behaviour defaults to Vita-only
@@ -35,6 +36,7 @@ static class VitaQuality
         sites += RouteGetGraphicQuality(module, log, errors);
         sites += RouteVitaSettingsMenu(module, log, errors);
         sites += RouteRenderTextureMaskScale(module, log, errors);
+        sites += RouteGameWinReset(module, log, errors);
         return sites;
     }
 
@@ -272,7 +274,7 @@ static class VitaQuality
 
     // Routes RenderTextureResizeWithScreen.ApplySize's GetExtraScale result through
     // RubCompat.VitaQuality.MaskScale(scale, this.rt, this) so mask RTs stay at <= 0.5x screen on Vita, and the ones a
-    // RawImage shows at >= 0.5x (the resizer's flags say whether ApplySize applies the graphic quality).
+    // RawImage shows at >= 1.0x (the resizer's flags say whether ApplySize applies the graphic quality).
     static int RouteRenderTextureMaskScale(ModuleDefinition module, List<string> log, List<string> errors)
     {
         TypeDefinition resizer = module.GetType("RenderTextureResizeWithScreen");
@@ -318,6 +320,35 @@ static class VitaQuality
         }
         log.Add("VITAQUALITY MaskScale: RenderTextureResizeWithScreen.ApplySize (1 site)");
         return 1;
+    }
+
+    // Calls RubCompat.VitaQuality.OnGameWinReset() at the end of GameWinEffect.Reset() and DisableMask() so
+    // CharacterMask (960x544, 4.08 MiB CDRAM on Vita) is released as soon as GameWinEffect deactivates allObjects/mask.
+    static int RouteGameWinReset(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition gwe = module.GetType("GameWinEffect");
+        if (gwe == null) return 0;
+        var helper = new MethodReference("OnGameWinReset", module.TypeSystem.Void, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+        int sites = 0;
+        string[] names = { "Reset", "DisableMask" };
+        for (int i = 0; i < names.Length; i++)
+        {
+            string mname = names[i];
+            MethodDefinition m = gwe.Methods.SingleOrDefault(x => x.Name == mname && !x.HasParameters && x.HasBody);
+            if (m == null)
+            {
+                errors.Add("VitaQuality.GameWinReset: GameWinEffect." + mname + " not found");
+                continue;
+            }
+            if (CallsCompat(m, "VitaQuality", "OnGameWinReset"))
+            {
+                log.Add("VITAQUALITY GameWinReset: GameWinEffect." + mname + " already hooked");
+                continue;
+            }
+            sites += InsertBeforeRets(m, il => new[] { il.Create(OpCodes.Call, helper) });
+        }
+        if (sites > 0) log.Add("VITAQUALITY GameWinReset: GameWinEffect.Reset/DisableMask (" + sites + " sites)");
+        return sites;
     }
 
     static bool CallsCompat(MethodDefinition method, string typeName, string methodName)

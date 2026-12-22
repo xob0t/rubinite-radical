@@ -546,7 +546,7 @@ Per-RT breakdown in `TutorialLevel` (Vita3K `Low`, 9,950 frames through Focus ai
 | # | RenderTexture | Before (`main` High, pre-`radical#331`) | After (`Low` + RT cap) | Created |
 |---:|---|---|---|---|
 | 0 | `FoucsTutorial` | `720x480` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | `360x240` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` (`0.5x` on all qualities) | 0 |
-| 1 | `CharacterMask` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | owned by `RenderTextureResizeWithScreen` (`240x136` when created) | 0 |
+| 1 | `CharacterMask` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | owned by `RenderTextureResizeWithScreen` (`960x544` when created; released on scene load when inactive) | 0 |
 | 2 | `AimingMask_MissionFailed` | `1920x1080` `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | **`240x136`** `R8G8B8A8_UNorm` / `D24_UNorm_S8_UInt` | 1 |
 | 3 | `SliceScreenTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | owned by `RenderTextureResizeWithScreen` (unallocated until active) | 0 |
 | 4 | `SliceScreenLightMaskTexture` | `1920x1080` `R16G16B16A16_SFloat` / `D32_SFloat_S8_UInt` | owned by `RenderTextureResizeWithScreen` (unallocated until active) | 0 |
@@ -567,16 +567,23 @@ icon had stray pixels at its edge. Both come from drawing at the Vita's 960x544 
 into `CharacterMask`, and a `RawImage` (`RowImage`) puts that texture over the whole screen. Its
 `RenderTextureResizeWithScreen` is `switchOnly` with `ignoreGraphicQuality` and `extraScale = Half`: on the Switch the
 game keeps it at half the screen whatever the quality; elsewhere it follows the quality. The Vita forces `Low` (0.25),
-so it was 240x136, each texel 4x4 pixels on screen. The masks Amplify Color blends with stay soft at that size; a mask
-shown as an image doesn't. Now a resizer's render texture that some `RawImage` shows keeps at least half the screen on
-each side (480x272, the Switch's choice), whatever the quality: `VitaQuality.MaskScale` gets the resizer and finds the
-shown textures with one `FindObjectsOfTypeAll<RawImage>` per scene load.
+so it was 240x136 (4x4-pixel blocks), and keeping it at `0.5x` (480x272) still produced visible 2x2 pixelation and pink
+bilinear fringes along white-on-red silhouette edges on the Vita's 960x544 screen. The masks Amplify Color blends with
+stay soft at low resolution; a mask shown directly as an image doesn't. Now a resizer's render texture that some
+`RawImage` shows keeps full native screen size (`ShownMinScale = 1.0f`, 960x544, and `CharacterMask` is excluded from
+`HalfMaskNames`), whatever the quality: `VitaQuality.MaskScale` gets the resizer and finds the shown textures with one
+`FindObjectsOfTypeAll<RawImage>` per scene load. `CharacterMaskCamera` is inactive during all combat (0 ms combat GPU
+cost, `created=0`), and `VitaQuality` calls `Release()` on any created resizer-owned shown RT on `SceneManager.sceneLoaded`
+and at the end of `GameWinEffect.Reset()` / `DisableMask()` when no active camera targets it and no visible `RawImage`
+displays it — reclaiming the 4.08 MiB CDRAM as soon as the next scene resets `GameWinEffect` so tight-CDRAM fights like
+`GhostLevel` keep their full headroom even after earlier boss defeats (Radical/Unity recreates the RT automatically the
+next time `CharacterMaskCamera` renders into it).
 
 | `CharacterMask` | memory (RGBA8 + D24S8) | at 960x544 |
 |---|---:|---|
-| 240x136 (before) | 0.25 MiB | blocky: 4x4-pixel steps along every edge |
-| **480x272 (now)** | **1.0 MiB** | close to the full-size mask; 2-pixel steps, smoothed by the bilinear `RawImage` |
-| 960x544 | 4.0 MiB | the real game's look (1080p on PC) |
+| 240x136 (initial Low) | 0.25 MiB | blocky: 4x4-pixel steps along every edge |
+| 480x272 (prior `0.5x` floor) | 1.04 MiB | visible 2x2-pixel steps and pink bilinear fringes along white-on-red edges |
+| **960x544 (now)** | **4.08 MiB** *(active only; 0 MiB after scene load)* | crisp 1:1 native silhouettes matching PC 1080p |
 
 Which render textures are shown as images (`RawImage.texture` in the data): `CharacterMask` (26 `RowImage`s: the win
 screen in `GamePlayCore`, the execution cutscenes in `PrisonCell` and `level42`, the witch's final strike, red and

@@ -13,8 +13,9 @@
 //   RUBINITE_RT_CAP          = 1|0                   1: scale >screen RenderTexture assets on load (Vita default); 0: off (PC default)
 //   RUBINITE_RT_HALF         = 1|0                   1: cap mask RenderTextures at <= 0.5x screen (Vita default); 0: off (PC default)
 //   RUBINITE_RT_SHOWN        = 1|0                   1: a resizer's RenderTexture that a RawImage shows on screen (the kill
-//                                                    silhouette's CharacterMask) stays at >= 0.5x screen whatever the
-//                                                    graphic quality, the size the game gives it on the Switch (Vita default);
+//                                                    silhouette's CharacterMask) stays at >= 1.0x screen whatever the
+//                                                    graphic quality (native 960x544 on Vita), and is released on scene
+//                                                    load when no active camera or visible RawImage uses it (Vita default);
 //                                                    0: it follows GraphicQuality like the other masks (PC default)
 //   RUBINITE_UI_PIXEL_SNAP   = 1|0                   1: screen-space canvases are pixel-perfect (Canvas.pixelPerfect), so
 //                                                    the UI, laid out for 1920x1080 and drawn at half that, keeps whole
@@ -71,13 +72,13 @@ namespace RubCompat
         // (after a scene load).
         static HashSet<int> s_ShownRtIds;
         // The least share of the screen, on each side, a shown RenderTexture keeps.
-        const float ShownMinScale = 0.5f;
+        const float ShownMinScale = 1.0f;
 
         // Screen-space masks and tutorial preview RTs that stay <= 0.5x screen on Vita (from rubinite-vita perf_rules.py).
+        // CharacterMask is intentionally excluded: it is shown directly on screen via RawImage and stays at native screen size.
         static readonly string[] HalfMaskNames =
         {
             "LightingMap",
-            "CharacterMask",
             "AimingMask",
             "AimingMask_MissionFailed",
             "CamMask_MemoryTransition",
@@ -300,7 +301,99 @@ namespace RubCompat
             string name = string.IsNullOrEmpty(scene.name) ? SceneManager.GetActiveScene().name : scene.name;
             if (string.IsNullOrEmpty(name)) name = "<unnamed>";
             if (s_PixelSnap) SnapCanvases(name);
+            if (s_ShownMasks) ReleaseInactiveShownRts(name);
             ApplyRenderTextureScaling(name);
+        }
+
+        // Called at the end of GameWinEffect.Reset() and GameWinEffect.DisableMask() after allObjects and mask are
+        // deactivated. GameWinEffect.Reset() runs in the new scene's Start() (after SceneManager.sceneLoaded), so
+        // releasing here reclaims CharacterMask's 4.08 MiB CDRAM on the very first scene after a boss defeat without
+        // needing an intermediate transition scene. No-op on PC (s_ShownMasks == false).
+        public static void OnGameWinReset()
+        {
+            EnsureInit();
+            if (s_ShownMasks) ReleaseInactiveShownRts("GameWinReset");
+        }
+
+        // Releases resizer-owned shown RenderTextures (CharacterMask: 960x544 = 4.08 MiB RGBA8+D24S8 on Vita) on scene
+        // load or GameWin reset when no active camera targets them and no visible RawImage displays them. GameWinEffect
+        // lives under DontDestroyOnLoad GamePlayCore, so without this CharacterMask would stay allocated in CDRAM across
+        // all subsequent scenes after a boss defeat (including tight-CDRAM fights like GhostLevel). Unity/Radical
+        // recreates a released RenderTexture automatically when a camera next renders into it.
+        static void ReleaseInactiveShownRts(string sceneName)
+        {
+            RenderTextureResizeWithScreen[] resizers;
+            try { resizers = Resources.FindObjectsOfTypeAll<RenderTextureResizeWithScreen>(); }
+            catch { return; }
+            if (resizers == null || resizers.Length == 0) return;
+
+            RawImage[] images;
+            try { images = Resources.FindObjectsOfTypeAll<RawImage>(); }
+            catch { return; }
+            if (images == null || images.Length == 0) return;
+
+            HashSet<int> shownIds = null;
+            HashSet<int> activeShownIds = null;
+            for (int i = 0; i < images.Length; i++)
+            {
+                RawImage img = images[i];
+                if (img == null) continue;
+                RenderTexture t = img.texture as RenderTexture;
+                if (t == null) continue;
+                int id = t.GetInstanceID();
+                if (shownIds == null) shownIds = new HashSet<int>();
+                shownIds.Add(id);
+                if (img.isActiveAndEnabled && img.color.a > 0f)
+                {
+                    if (activeShownIds == null) activeShownIds = new HashSet<int>();
+                    activeShownIds.Add(id);
+                }
+            }
+            if (shownIds == null) return;
+
+            List<RenderTexture> candidates = null;
+            HashSet<int> candidateIds = null;
+            for (int i = 0; i < resizers.Length; i++)
+            {
+                RenderTextureResizeWithScreen r = resizers[i];
+                if (r == null || r.rt == null) continue;
+                RenderTexture rt = r.rt;
+                int id = rt.GetInstanceID();
+                if (!shownIds.Contains(id)) continue;
+                if (activeShownIds != null && activeShownIds.Contains(id)) continue;
+                if (RenderTexture.active == rt) continue;
+                if (!rt.IsCreated()) continue;
+                if (candidateIds == null)
+                {
+                    candidateIds = new HashSet<int>();
+                    candidates = new List<RenderTexture>();
+                }
+                if (candidateIds.Add(id)) candidates.Add(rt);
+            }
+            if (candidates == null) return;
+
+            Camera[] cameras;
+            try { cameras = Resources.FindObjectsOfTypeAll<Camera>(); }
+            catch { cameras = null; }
+            if (cameras != null)
+            {
+                for (int i = 0; i < cameras.Length; i++)
+                {
+                    Camera cam = cameras[i];
+                    if (cam == null || !cam.isActiveAndEnabled) continue;
+                    RenderTexture target = cam.targetTexture;
+                    if (target != null) candidateIds.Remove(target.GetInstanceID());
+                }
+            }
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                RenderTexture rt = candidates[i];
+                if (!candidateIds.Contains(rt.GetInstanceID())) continue;
+                rt.Release();
+                Debug.Log("RUB_RT [" + sceneName + "] released inactive shown RT " + rt.name +
+                    " (" + rt.width + "x" + rt.height + ")");
+            }
         }
 
         // Rubinite's UI is laid out on a 1920x1080 reference (CanvasScaler) and the Vita draws it at 960x544, half that:

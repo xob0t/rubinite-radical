@@ -102,7 +102,9 @@ static class PassTestDriver
             int vlSites = RunPass("VitaLowCuts(Assembly-CSharp)", mod, VitaLowCuts.Run);
             if (vlSites != 3) throw new Exception("Expected 3 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
-            if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
+            if (vqSites != 9) throw new Exception("Expected 9 VitaQuality sites on Assembly-CSharp, got " + vqSites);
+            if (RunPass("VitaQuality(Assembly-CSharp, again)", mod, VitaQuality.Run) != 0)
+                throw new Exception("VitaQuality(Assembly-CSharp) not idempotent");
             int vfaSites = RunPass("VitaFontAtlases(Assembly-CSharp)", mod, VitaFontAtlases.Run);
             if (vfaSites != 1) throw new Exception("Expected 1 VitaFontAtlases site on Assembly-CSharp, got " + vfaSites);
             if (RunPass("VitaFontAtlases(Assembly-CSharp, again)", mod, VitaFontAtlases.Run) != 0)
