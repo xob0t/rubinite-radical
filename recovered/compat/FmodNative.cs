@@ -907,6 +907,7 @@ namespace RubFmod
             {
                 instance.Volume = clamped;
                 instance.MarkDirty();
+                instance.NotifyStandbyStateChanged();
             }
             return OK;
         }
@@ -960,6 +961,7 @@ namespace RubFmod
             {
                 instance.Position = new Vector3(p.x, p.y, p.z);
                 instance.MarkDirty();
+                instance.NotifyStandbyStateChanged();
             }
             return OK;
         }
@@ -979,8 +981,8 @@ namespace RubFmod
         {
             FmodInstance instance = InstanceOf(_event);
             if (instance == null) return ERR_INVALID_HANDLE;
-            if (index == 3 && instance.MinDistance != value) { instance.MinDistance = value; instance.MarkDirty(); }
-            else if (index == 4 && instance.MaxDistance != value) { instance.MaxDistance = value; instance.MarkDirty(); }
+            if (index == 3 && instance.MinDistance != value) { instance.MinDistance = value; instance.MarkDirty(); instance.NotifyStandbyStateChanged(); }
+            else if (index == 4 && instance.MaxDistance != value) { instance.MaxDistance = value; instance.MarkDirty(); instance.NotifyStandbyStateChanged(); }
             return OK;
         }
 

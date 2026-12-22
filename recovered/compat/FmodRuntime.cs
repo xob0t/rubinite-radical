@@ -126,6 +126,7 @@ namespace RubFmod
         internal bool Sync;
         internal bool Loop;
         internal bool NeedPlayingPoll;
+        internal double NextPlayingCheckDsp;
         internal float InitialRatio;
         internal double StartDsp, EndDsp, AttackStartDsp, PlayOffset;
         internal double FadeInEnd, FadeOutStart, FadeOutEnd;
@@ -169,6 +170,9 @@ namespace RubFmod
         internal const double EnvStreamReviveCooldown = 0.85;
         // Minimum spacing between retriggers of a cooldown-gated event once all maxInstances slots are already active.
         internal const double SaturatedRetriggerFloor = 0.05;
+        // Bounded-frequency health check interval for looping and fixed-pitch sync voices so externally stopped
+        // or failed AudioSources release their voice/stream slots promptly without per-frame isPlaying polling.
+        internal const double PlayingHealthCheckInterval = 0.50;
 
         // Voice steal tiers (lower = higher protection from stealing / Mixer virtualization):
         //   0: Active Music (bus:/Music)
@@ -1128,6 +1132,7 @@ namespace RubFmod
             voice.PlayOffset = 0;
             voice.Loop = false;
             voice.NeedPlayingPoll = false;
+            voice.NextPlayingCheckDsp = 0.0;
             voice.InitialRatio = 0f;
             voice.CompareVolume = 0f;
             voice.StealTier = TierNonMusicFading;

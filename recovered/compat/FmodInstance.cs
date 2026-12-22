@@ -351,11 +351,135 @@ namespace RubFmod
             for (int i = 0; i < ev.Playing.Count; i++)
             {
                 FmodInstance inst = ev.Playing[i];
-                if (inst == exclude || inst.standby || inst.State != PLAYING) continue;
-                if (inst.pendingStart && !inst.skipCooldown) continue;
-                activeCount++;
+                if (inst == exclude || inst.standby) continue;
+                if (inst.State == PLAYING)
+                {
+                    if (inst.pendingStart && !inst.skipCooldown) continue;
+                    activeCount++;
+                }
+                else if (inst.State == STOPPING)
+                {
+                    // Fading-out instances count against the active cap until Finish() releases their
+                    // resources so rapid Stop(false) + replacement bursts cannot bypass standby or exceed maxInstances.
+                    activeCount++;
+                }
             }
             return activeCount;
+        }
+
+        static bool EvaluateStandbyCandidate(FmodInstance inst, out bool audible, out float distSq)
+        {
+            audible = false;
+            distSq = float.PositiveInfinity;
+            if (inst == null || inst.Event == null || inst.WantsPause()) return false;
+            FmodEventData data = inst.Event.Data;
+            float g = inst.Event.Gain * inst.Volume;
+            if (inst.Event.Bus != null) g *= inst.Event.Bus.Gain;
+            if (float.IsNaN(g) || float.IsInfinity(g)) return false;
+            if (data.is3D)
+            {
+                Vector3 listener = FmodRuntime.ListenerPosition;
+                bool hasListener = FmodRuntime.ListenerSet;
+                if (!hasListener)
+                {
+                    Camera camera = Camera.main;
+                    if (camera != null)
+                    {
+                        listener = camera.transform.position;
+                        hasListener = true;
+                    }
+                }
+                if (hasListener)
+                {
+                    float dx = inst.Position.x - listener.x;
+                    float dy = inst.Position.y - listener.y;
+                    float d2 = dx * dx + dy * dy;
+                    if (float.IsNaN(d2) || float.IsInfinity(d2)) return false;
+                    distSq = d2;
+                    float min = inst.MinDistance >= 0 ? inst.MinDistance : data.minDistance;
+                    float max = inst.MaxDistance >= 0 ? inst.MaxDistance : data.maxDistance;
+                    float panTmp, distTmp;
+                    g *= FmodRuntime.Spatialize(min, max, data.rolloff, inst.Position, out panTmp, out distTmp);
+                    if (float.IsNaN(g) || float.IsInfinity(g)) return false;
+                }
+                else
+                {
+                    distSq = 0f;
+                }
+            }
+            else
+            {
+                distSq = 0f;
+            }
+            audible = g > MinAudibleGain;
+            return true;
+        }
+
+        static bool IsEligibleForActiveSlot(FmodInstance inst)
+        {
+            bool audible;
+            float distSq;
+            return EvaluateStandbyCandidate(inst, out audible, out distSq) && audible;
+        }
+
+        static bool HasEligibleStandby(FmodEvent ev)
+        {
+            for (int i = 0; i < ev.Playing.Count; i++)
+            {
+                FmodInstance candidate = ev.Playing[i];
+                if (candidate.standby && candidate.State == PLAYING && IsEligibleForActiveSlot(candidate))
+                    return true;
+            }
+            return false;
+        }
+
+        static bool IsInactiveActiveSlot(FmodInstance inst)
+        {
+            if (inst.standby || inst.State != PLAYING) return false;
+            if (inst.pendingStart && !inst.skipCooldown) return false;
+            if (inst.WantsPause() || inst.effectivePaused || inst.virtualVoices) return true;
+            return !inst.pendingStart && inst.voices.Count == 0 && inst.LiveChildren() == 0 && !IsEligibleForActiveSlot(inst);
+        }
+
+        static bool TryReclaimInactiveActiveSlot(FmodEvent ev, FmodInstance requester)
+        {
+            if (!IsEligibleForActiveSlot(requester)) return false;
+            for (int i = 0; i < ev.Playing.Count; i++)
+            {
+                FmodInstance victim = ev.Playing[i];
+                if (victim == requester || !IsInactiveActiveSlot(victim)) continue;
+                victim.DemoteToStandby();
+                return true;
+            }
+            return false;
+        }
+
+        void DemoteToStandby()
+        {
+            double cur = hasRunPlayback ? (effectivePaused ? planPos : Cursor(AudioSettings.dspTime)) : pendingStartPos;
+            StopEverything();
+            effectivePaused = false;
+            hasRunPlayback = false;
+            soughtWhilePaused = false;
+            virtualVoices = false;
+            needsRevive = false;
+            stolenTick = -1;
+            stolenFrame = -1;
+            stolenDsp = -1.0;
+            streamStolenDsp = -1.0;
+            pausedAsyncVoices.Clear();
+            ClearPlacementState();
+            EnterStandby(cur);
+        }
+
+        internal void NotifyStandbyStateChanged()
+        {
+            if (!standby || State != PLAYING || FmodRuntime.Quitting || !UseStandbyCap(Event)) return;
+            if (!IsEligibleForActiveSlot(this)) return;
+            int maxActive = FmodRuntime.EffectiveMaxActiveInstances(Event);
+            if (maxActive <= 0) return;
+            if (CountActivePlaying(Event, null) >= maxActive && !TryReclaimInactiveActiveSlot(Event, this)) return;
+            PromoteStandby(Event);
         }
 
         void EnterStandby(double position)
@@ -389,28 +513,35 @@ namespace RubFmod
         {
             int maxActive = FmodRuntime.EffectiveMaxActiveInstances(ev);
             if (maxActive <= 0 || CountActivePlaying(ev, null) >= maxActive) return;
-            FmodInstance best = null;
-            float bestDistSq = float.MaxValue;
-            bool use3D = ev.Data != null && ev.Data.is3D && FmodRuntime.ListenerSet;
-            Vector3 listener = FmodRuntime.ListenerPosition;
+            FmodInstance bestAudible = null;
+            float bestAudibleDistSq = float.PositiveInfinity;
+            FmodInstance bestInaudible = null;
+            float bestInaudibleDistSq = float.PositiveInfinity;
             for (int i = ev.Playing.Count - 1; i >= 0; i--)
             {
                 FmodInstance candidate = ev.Playing[i];
                 if (!candidate.standby || candidate.State != PLAYING) continue;
-                if (!use3D)
+                bool audible;
+                float distSq;
+                if (!EvaluateStandbyCandidate(candidate, out audible, out distSq)) continue;
+                if (audible)
                 {
-                    best = candidate;
-                    break;
+                    if (bestAudible == null || distSq < bestAudibleDistSq)
+                    {
+                        bestAudible = candidate;
+                        bestAudibleDistSq = distSq;
+                    }
                 }
-                float dx = candidate.Position.x - listener.x;
-                float dy = candidate.Position.y - listener.y;
-                float distSq = dx * dx + dy * dy;
-                if (best == null || distSq < bestDistSq)
+                else if (bestAudible == null)
                 {
-                    best = candidate;
-                    bestDistSq = distSq;
+                    if (bestInaudible == null || distSq < bestInaudibleDistSq)
+                    {
+                        bestInaudible = candidate;
+                        bestInaudibleDistSq = distSq;
+                    }
                 }
             }
+            FmodInstance best = bestAudible != null ? bestAudible : bestInaudible;
             if (best == null) return;
             best.standby = false;
             best.pendingStart = true;
@@ -448,7 +579,7 @@ namespace RubFmod
             Event.LastStart = now;
             if (standbyCap && maxActive > 0)
             {
-                if (activeLive >= maxActive)
+                if (activeLive >= maxActive && !TryReclaimInactiveActiveSlot(Event, this))
                 {
                     EnterStandby(position);
                     return;
@@ -530,7 +661,7 @@ namespace RubFmod
             }
             if (standbyCap && maxActive > 0)
             {
-                if (CountActivePlaying(Event, this) >= maxActive)
+                if (CountActivePlaying(Event, this) >= maxActive && !TryReclaimInactiveActiveSlot(Event, this))
                 {
                     if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " standby " + data.path);
                     EnterStandby(pos);
@@ -629,6 +760,7 @@ namespace RubFmod
             {
                 paused = value;
                 MarkDirty();
+                if (!value) NotifyStandbyStateChanged();
             }
         }
 
@@ -997,6 +1129,12 @@ namespace RubFmod
                 planPos = Cursor(now);
                 SavePauseState(now);
                 StopEverything();
+                if (State == PLAYING && UseStandbyCap(Event) && HasEligibleStandby(Event))
+                {
+                    DemoteToStandby();
+                    PromoteStandby(Event);
+                    return false;
+                }
                 return true;
             }
 
@@ -1229,6 +1367,12 @@ namespace RubFmod
                 needsRevive = false;
                 for (int i = voices.Count - 1; i >= 0; i--) FmodRuntime.Free(voices[i]);
                 voices.Clear();
+                if (State == PLAYING && UseStandbyCap(Event) && HasEligibleStandby(Event))
+                {
+                    DemoteToStandby();
+                    PromoteStandby(Event);
+                    return false;
+                }
             }
             else if (audible && virtualVoices)
             {
@@ -1255,7 +1399,20 @@ namespace RubFmod
             for (int i = voices.Count - 1; i >= 0; i--)
             {
                 FmodVoice voice = voices[i];
-                if (now >= voice.EndDsp || (voice.NeedPlayingPoll && now > voice.StartDsp + 0.1 && !voice.Source.isPlaying))
+                bool checkPlaying = false;
+                if (now > voice.StartDsp + 0.1)
+                {
+                    if (voice.NeedPlayingPoll)
+                    {
+                        checkPlaying = true;
+                    }
+                    else if (now >= voice.NextPlayingCheckDsp)
+                    {
+                        voice.NextPlayingCheckDsp = now + FmodRuntime.PlayingHealthCheckInterval;
+                        checkPlaying = true;
+                    }
+                }
+                if (now >= voice.EndDsp || (checkPlaying && !voice.Source.isPlaying))
                 {
                     voices.RemoveAt(i);
                     FmodRuntime.Free(voice);
@@ -2236,6 +2393,7 @@ namespace RubFmod
             voice.Loop = loop;
             voice.InitialRatio = ratio;
             voice.NeedPlayingPoll = !loop && (!sync || frames <= 0 || freq <= 0 || ratio <= 0f);
+            voice.NextPlayingCheckDsp = Math.Max(now, dsp) + FmodRuntime.PlayingHealthCheckInterval;
             voice.Db = db;
             voice.Pitch = semitones;
             voice.Attack = attack;
