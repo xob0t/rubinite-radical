@@ -233,6 +233,7 @@ namespace RubFmod
         static AudioClip[] clips = new AudioClip[0];
         static readonly List<FmodInstance> updating = new List<FmodInstance>();
         static readonly List<FmodInstance> lateSnapshot = new List<FmodInstance>();
+        static readonly List<FmodEvent> standbyEvents = new List<FmodEvent>();
         static readonly List<FmodVoice> freeVoices = new List<FmodVoice>(), usedVoices = new List<FmodVoice>();
         internal static readonly List<FmodSnapshotUse> Snapshots = new List<FmodSnapshotUse>();
         static readonly Dictionary<FmodInstrumentData, int> sequence = new Dictionary<FmodInstrumentData, int>();
@@ -632,6 +633,7 @@ namespace RubFmod
             Globals = newGlobals;
             Events = new FmodEvent[Data.events.Length];
             for (int i = 0; i < Events.Length; i++) Events[i] = MakeEvent(Data.events[i], i);
+            standbyEvents.Clear();
             scenePinnedClips.Clear();
             scenePreloadedSamples = 0;
             scenePreloadedStreams = 0;
@@ -1037,6 +1039,23 @@ namespace RubFmod
 
         internal static void Untrack(FmodInstance instance) { updating.Remove(instance); }
 
+        internal static void TrackStandbyEvent(FmodEvent ev)
+        {
+            if (ev != null && !standbyEvents.Contains(ev)) standbyEvents.Add(ev);
+        }
+
+        internal static void ReconcileStandbyEvents()
+        {
+            if (Quitting || standbyEvents.Count == 0) return;
+            for (int i = standbyEvents.Count - 1; i >= 0; i--)
+            {
+                if (i >= standbyEvents.Count) continue;
+                FmodEvent ev = standbyEvents[i];
+                if (!FmodInstance.ReconcileStandby(ev))
+                    standbyEvents.RemoveAt(i);
+            }
+        }
+
         internal static int BusyVoices { get { return usedVoices.Count; } }
 
         static bool RevivalRequiresFreeSlot(bool stream, int tier)
@@ -1245,7 +1264,11 @@ namespace RubFmod
                         : (bus.Parent != null ? bus.Parent.Gain * own : own);
                 }
             }
-            if (stateChanged) StateRevision++;
+            if (stateChanged)
+            {
+                StateRevision++;
+                ReconcileStandbyEvents();
+            }
             if (busDspAvailable) UpdateEffects();
         }
 
@@ -1303,6 +1326,7 @@ namespace RubFmod
             TickSerial++;
             if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
+            ReconcileStandbyEvents();
             if (updating.Count == 0) return;
             double now = AudioSettings.dspTime;
             float dt = Time.unscaledDeltaTime;
@@ -1316,6 +1340,7 @@ namespace RubFmod
                 updating.Remove(instance);
                 if (instance.Released && instance.State == FmodInstance.STOPPED) FmodNative.Recycle(instance);
             }
+            ReconcileStandbyEvents();
         }
 
         static void FlushLateInstance(FmodInstance instance, double now, float unscaledDt, int frame)
@@ -1342,6 +1367,7 @@ namespace RubFmod
             if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
             if (OnTick != null) OnTick();
+            ReconcileStandbyEvents();
             bool anyLate = false;
             for (int i = 0; i < updating.Count; i++)
             {
@@ -1357,6 +1383,13 @@ namespace RubFmod
             for (int i = lateSnapshot.Count - 1; i >= 0; i--)
                 FlushLateInstance(lateSnapshot[i], now, unscaledDt, frame);
             lateSnapshot.Clear();
+            // If flushing a late instance paused or virtualized it, reconcile and flush any newly promoted standby.
+            ReconcileStandbyEvents();
+            for (int i = updating.Count - 1; i >= 0; i--)
+            {
+                if (i < updating.Count && updating[i].PendingStart)
+                    FlushLateInstance(updating[i], now, unscaledDt, frame);
+            }
         }
     }
 
