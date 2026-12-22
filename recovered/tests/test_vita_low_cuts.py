@@ -213,6 +213,97 @@ static class VitaLowCutsUnitDriver
             true, false, false) == VitaLowCuts.ParticleCutKind.None,
             "Undrawable GrabPass shader must NOT be StopUndrawable on PC target");
 
+        // 4b2. IsUndrawableVitaParticleMaterial & Particles/Standard Unlit EFFECT_BUMP pure-distortion cuts.
+        Assert(VitaLowCuts.IsUndrawableVitaParticleMaterial("Game/Distortion", false, 0f),
+            "Game/Distortion always undrawable");
+        Assert(VitaLowCuts.IsUndrawableVitaParticleMaterial("Game/Distortion_NamedGrab", false, 0f),
+            "Game/Distortion_NamedGrab always undrawable");
+        Assert(VitaLowCuts.IsUndrawableVitaParticleMaterial("Particles/Standard Surface", true, 0f),
+            "Particles/Standard Surface with EFFECT_BUMP is undrawable regardless of distortionBlend");
+        Assert(!VitaLowCuts.IsUndrawableVitaParticleMaterial("Particles/Standard Surface", false, 1f),
+            "Particles/Standard Surface without EFFECT_BUMP is not classified undrawable");
+        Assert(VitaLowCuts.IsUndrawableVitaParticleMaterial("Particles/Standard Unlit", true, 1f),
+            "Particles/Standard Unlit EFFECT_BUMP with _DistortionBlend=1.0 is pure-refraction undrawable");
+        Assert(VitaLowCuts.IsUndrawableVitaParticleMaterial("Particles/Standard Unlit", true, 0.999f),
+            "Particles/Standard Unlit EFFECT_BUMP at threshold 0.999 is undrawable");
+        Assert(!VitaLowCuts.IsUndrawableVitaParticleMaterial("Particles/Standard Unlit", true, 0.998f),
+            "Particles/Standard Unlit EFFECT_BUMP below threshold is drawable");
+        Assert(!VitaLowCuts.IsUndrawableVitaParticleMaterial("Particles/Standard Unlit", true, 0.5f),
+            "Particles/Standard Unlit EFFECT_BUMP with _DistortionBlend=0.5 has visible base albedo");
+        Assert(!VitaLowCuts.IsUndrawableVitaParticleMaterial("Particles/Standard Unlit", true, 0f),
+            "Particles/Standard Unlit EFFECT_BUMP with _DistortionBlend=0.0 has full base albedo");
+        Assert(!VitaLowCuts.IsUndrawableVitaParticleMaterial("Particles/Standard Unlit", false, 1f),
+            "Particles/Standard Unlit without EFFECT_BUMP is drawable even if _DistortionBlend=1.0");
+        Assert(!VitaLowCuts.IsUndrawableVitaParticleMaterial("Sprites/Default", true, 1f),
+            "Unrelated shader is not undrawable");
+        Assert(!VitaLowCuts.IsUndrawableVitaParticleMaterial(null, true, 1f),
+            "Null shader is not undrawable");
+
+        // GhostPrince_Sream/Dostortion (Particles/Standard Unlit, EFFECT_BUMP, _DistortionBlend=1.0) stops on Vita.
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Dostortion", "GhostPrince_Sream", "[Boss]",
+            "[Boss]/Ghost/Pivot/Animator/Art/GhostPrince_Sream/Dostortion",
+            "Particles/Standard Unlit", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, true, 1f) == VitaLowCuts.ParticleCutKind.StopUndrawable,
+            "GhostPrince_Sream/Dostortion pure-distortion particle stops as StopUndrawable on Vita");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Dostortion", "GhostPrince_Sream", "[Boss]",
+            "[Boss]/Ghost/Pivot/Animator/Art/GhostPrince_Sream/Dostortion",
+            "Particles/Standard Unlit", false,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, true, 1f) == VitaLowCuts.ParticleCutKind.None,
+            "GhostPrince_Sream/Dostortion must NOT stop on PC target");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Dostortion", "GhostPrince_Sream", "[Boss]",
+            "[Boss]/Ghost/Pivot/Animator/Art/GhostPrince_Sream/Dostortion",
+            "Particles/Standard Unlit", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, true, 0.5f) == VitaLowCuts.ParticleCutKind.None,
+            "Partial-blend EFFECT_BUMP (_DistortionBlend=0.5) must NOT stop");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Dostortion", "GhostPrince_Sream", "[Boss]",
+            "[Boss]/Ghost/Pivot/Animator/Art/GhostPrince_Sream/Dostortion",
+            "Particles/Standard Unlit", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, false, 1f) == VitaLowCuts.ParticleCutKind.None,
+            "Particles/Standard Unlit without EFFECT_BUMP must NOT stop");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "AlcinaByeByeParticle", "BackFromBloodSea", "[Cutscene]",
+            "[Cutscene]/BackFromBloodSea/AlcinaByeByeParticle",
+            "Particles/Standard Unlit", true,
+            false, false, false, false, false, false, true, false,
+            true, true, true, false, true, 1f) == VitaLowCuts.ParticleCutKind.StopUndrawable,
+            "Pure-distortion system with stopAction=Disable stops via StopUndrawable (keeps stopAction intact)");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Dostortion", "GhostPrince_Sream", "[Boss]",
+            "[Boss]/Ghost/Pivot/Animator/Art/GhostPrince_Sream/Dostortion",
+            "Particles/Standard Unlit", true,
+            false, true, false, false, false, false, false, true,
+            true, true, true, false, true, 1f) == VitaLowCuts.ParticleCutKind.None,
+            "Pure-distortion system with SubEmitters must NOT stop");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Dostortion", "GhostPrince_Sream", "[Boss]",
+            "[Boss]/Ghost/Pivot/Animator/Art/GhostPrince_Sream/Dostortion",
+            "Particles/Standard Unlit", true,
+            false, true, true, false, false, false, false, false,
+            true, true, true, false, true, 1f) == VitaLowCuts.ParticleCutKind.None,
+            "Pure-distortion system under PoisonSmoke must NOT stop");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "GlitchLayer3", "EnvironmentEffect", "QueenLevel_Art",
+            "QueenLevel_Art/[FX]/EnvironmentEffect/GlitchLayer3",
+            "Particles/Standard Unlit", true,
+            false, false, false, false, false, true, false, false,
+            true, true, true, false, true, 1f) == VitaLowCuts.ParticleCutKind.None,
+            "UI/Canvas distortion particle skipped by VitaLowCuts (handled by particles-unlit.frag.cg discard)");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "HitDistortion", "Overlay", "FX",
+            "FX/Overlay/HitDistortion",
+            "Particles/Standard Surface", true,
+            false, false, false, false, false, false, false, false,
+            true, true, true, false, true, 0f) == VitaLowCuts.ParticleCutKind.StopUndrawable,
+            "Particles/Standard Surface EFFECT_BUMP stops as StopUndrawable on Vita");
+
         // Telegraphs MUST stay untouched even when ambient, particles, bursts are all ON.
         Assert(VitaLowCuts.ClassifyParticle(
             "WaterSplash", "OutWaterFX", "[Battle]",
@@ -659,6 +750,9 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("PruneMeshParticles()", src)
         self.assertIn("RevertMeshParticles()", src)
         self.assertIn("ScanAllMeshParticles()", src)
+        self.assertIn('mat.IsKeywordEnabled("EFFECT_BUMP")', src)
+        self.assertIn('mat.HasProperty("_DistortionBlend")', src)
+        self.assertIn('mat.GetFloat("_DistortionBlend")', src)
         # Mutual exclusion: ProcessParticleSystem must skip ParticleSystems already capped by mesh-particles,
         # and ScanAllMeshParticles owns all mesh particle cuts without redundant double-scanning in ProcessParticleSystem.
         self.assertIn("s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)", src)
