@@ -545,6 +545,20 @@ namespace RubCompat
             return trackedDisabledByUs && !currentlyEnabled && activeInHierarchy;
         }
 
+        // Stopped ParticleSystems are scanned with FindObjectsInactive.Include, so an enabled
+        // renderer under an inactive parent (e.g. GhostPrince_Sream/Dostortion before the boss
+        // screams) can be disabled while inactive. Restore it on revert even if its parent is
+        // still inactive so later activation does not see a permanently disabled renderer; for
+        // systems that were active when stopped, preserve the activeInHierarchy guard.
+        public static bool ShouldRestoreStoppedRendererOnRevert(
+            bool trackedDisabledByUs,
+            bool currentlyEnabled,
+            bool activeInHierarchy,
+            bool wasInactiveAtCut)
+        {
+            return trackedDisabledByUs && !currentlyEnabled && (activeInHierarchy || wasInactiveAtCut);
+        }
+
         // Share of the camera view a sprite must cover before its AllIn1 distortion is dropped ("distort" part).
         public const float DistortMinViewShare = 0.10f;
         // Aggregate coverage threshold for swarms of smaller sprites sharing one AllIn1 DISTORT_ON material

@@ -122,28 +122,120 @@ def dxbc_effect_bump_over_dst(tex_rgba, mat_color, vtx_rgba, distortion_blend, d
     return tuple(f32(alpha * out_rgb[i] + f32(1.0 - alpha) * dst_rgb[i]) for i in range(3))
 
 
+def eval_cg_scalar(expr: str, env: dict[str, float]) -> float:
+    """Evaluate a half-precision scalar Cg expression from particles-unlit.frag.cg."""
+    py = expr.strip()
+    py = re.sub(r"\(\s*half\s*\)\s*(\w+)", r"f16(\1)", py)
+    py = re.sub(r"\bhalf\s*\(", "f16(", py)
+    py = py.replace("c.a", "c_a")
+    ns = {"f16": f16, "saturate": lambda x: sat(f16(x)), **env}
+    return f16(eval(py, {"__builtins__": {}}, ns))
+
+
+def eval_cg_bool(expr: str, env: dict[str, float]) -> bool:
+    py = expr.strip()
+    py = re.sub(r"\(\s*half\s*\)\s*(\w+)", r"f16(\1)", py)
+    py = re.sub(r"\bhalf\s*\(", "f16(", py)
+    py = py.replace("c.a", "c_a")
+    ns = {"f16": f16, "saturate": lambda x: sat(f16(x)), **env}
+    return bool(eval(py, {"__builtins__": {}}, ns))
+
+
+def extract_preprocessed_main_stmts(source: str, defines: set[str]) -> tuple[dict[str, str], list[str]]:
+    """Preprocess particles-unlit.frag.cg and return (#define map, ordered statements in main())."""
+    pp = preprocess_cg(source, defines)
+    macros: dict[str, str] = {}
+    code_lines = []
+    for raw in pp.splitlines():
+        line = raw.split("//", 1)[0].strip()
+        if not line:
+            continue
+        m = re.match(r"#define\s+(\w+)\s+(.*)$", line)
+        if m:
+            macros[m.group(1)] = m.group(2).strip()
+        else:
+            code_lines.append(line)
+    text = "\n".join(code_lines)
+    m_main = re.search(r"half4\s+main\s*\([^)]*\)\s*:\s*COLOR\s*\{([\s\S]*)\}", text)
+    if not m_main:
+        raise AssertionError(f"Could not find main() in preprocessed Cg:\n{text}")
+    body = m_main.group(1)
+    stmts = [s.strip() for s in body.split(";") if s.strip()]
+    return macros, stmts
+
+
 def cg_particles_unlit_eval(
     tex_rgba,
     mat_color,
     vtx_rgba,
     *,
     effect_bump: bool,
-    distortion_blend: float = 0.5,
+    distortion_blend: float | None = 0.5,
     mode: str = "_ALPHABLEND_ON",
+    source: str | None = None,
 ):
-    """Half-precision Cg evaluation matching recovered/cg/particles-unlit.frag.cg.
+    """Execute the actual preprocessed recovered/cg/particles-unlit.frag.cg main() body in half precision.
     Returns (rgb, alpha, discarded)."""
-    c = [f16(f16(f16(tex_rgba[i]) * f16(mat_color[i])) * f16(vtx_rgba[i])) for i in range(4)]
+    if source is None:
+        source = CG_PATH.read_text(encoding="utf-8")
+    defines = {"HAS__Color"}
+    if mode != "OPAQUE":
+        defines.add(mode)
     if effect_bump:
-        w = sat(f16(c[3] - f16(distortion_blend)))
-        c[3] = f16(c[3] * w)
-        if c[3] <= f16(0.001):
-            return (0.0, 0.0, 0.0), 0.0, True
-    if mode == "_ALPHAPREMULTIPLY_ON":
-        c = [f16(c[0] * c[3]), f16(c[1] * c[3]), f16(c[2] * c[3]), c[3]]
-    elif mode not in ("_ALPHABLEND_ON", "_ALPHAMODULATE_ON", "_ALPHATEST_ON"):
-        c[3] = f16(1.0)
-    return (c[0], c[1], c[2]), c[3], False
+        defines.add("EFFECT_BUMP")
+        if distortion_blend is not None:
+            defines.add("HAS__DistortionBlend")
+
+    macros, stmts = extract_preprocessed_main_stmts(source, defines)
+    env: dict[str, float] = {}
+    if distortion_blend is not None:
+        env["_DistortionBlend"] = f32(distortion_blend)
+    elif "_DistortionBlend" in macros:
+        env["_DistortionBlend"] = float(macros["_DistortionBlend"])
+
+    c: list[float] | None = None
+    for stmt in stmts:
+        if stmt == "half4 c = (half4)tex2D(_MainTex, texcoord) * _Color * color":
+            c = [f16(f16(f16(tex_rgba[i]) * f16(mat_color[i])) * f16(vtx_rgba[i])) for i in range(4)]
+            env["c_a"] = c[3]
+            continue
+        assert c is not None, f"Statement before c initialization: {stmt}"
+
+        m_decl = re.match(r"^half\s+(\w+)\s*=\s*(.+)$", stmt)
+        if m_decl:
+            env[m_decl.group(1)] = eval_cg_scalar(m_decl.group(2), env)
+            continue
+
+        m_ca_mul = re.match(r"^c\.a\s*\*=\s*(.+)$", stmt)
+        if m_ca_mul:
+            c[3] = f16(c[3] * eval_cg_scalar(m_ca_mul.group(1), env))
+            env["c_a"] = c[3]
+            continue
+
+        m_ca_set = re.match(r"^c\.a\s*=\s*(.+)$", stmt)
+        if m_ca_set:
+            c[3] = eval_cg_scalar(m_ca_set.group(1), env)
+            env["c_a"] = c[3]
+            continue
+
+        m_rgb_mul = re.match(r"^c\.rgb\s*\*=\s*(.+)$", stmt)
+        if m_rgb_mul:
+            factor = eval_cg_scalar(m_rgb_mul.group(1), env)
+            c = [f16(c[0] * factor), f16(c[1] * factor), f16(c[2] * factor), c[3]]
+            continue
+
+        m_disc = re.match(r"^if\s*\((.+)\)\s*discard$", stmt)
+        if m_disc:
+            if eval_cg_bool(m_disc.group(1), env):
+                return (0.0, 0.0, 0.0), 0.0, True
+            continue
+
+        if stmt == "return c":
+            return (c[0], c[1], c[2]), c[3], False
+
+        raise AssertionError(f"Unsupported statement in particles-unlit.frag.cg: {stmt}")
+
+    raise AssertionError("main() ended without return c")
 
 
 def blend_over_dst(src_rgb, src_a, discarded, dst_rgb, mode="_ALPHABLEND_ON"):
@@ -177,11 +269,33 @@ class ParticlesUnlitDistortionSourceTest(unittest.TestCase):
         self.assertNotIn("discard", pp_base)
         self.assertNotIn("saturate", pp_base)
 
-        # EFFECT_BUMP with HAS__DistortionBlend declares a float uniform (Vita precision rule).
+        # EFFECT_BUMP with HAS__DistortionBlend declares a float uniform (Vita precision rule)
+        # and executes weight -> alpha multiply -> discard -> blend mode -> return in exact order.
         pp_bump = preprocess_cg(src, {"EFFECT_BUMP", "_ALPHABLEND_ON", "HAS__Color", "HAS__DistortionBlend"})
         self.assertIn("uniform float _DistortionBlend;", pp_bump)
-        self.assertIn("saturate(c.a - (half)_DistortionBlend)", pp_bump)
-        self.assertIn("discard;", pp_bump)
+        _, stmts_ab = extract_preprocessed_main_stmts(
+            src, {"EFFECT_BUMP", "_ALPHABLEND_ON", "HAS__Color", "HAS__DistortionBlend"}
+        )
+        self.assertEqual(stmts_ab, [
+            "half4 c = (half4)tex2D(_MainTex, texcoord) * _Color * color",
+            "half w = saturate(c.a - (half)_DistortionBlend)",
+            "c.a *= w",
+            "if (c.a <= half(0.001)) discard",
+            "return c",
+        ])
+
+        # Premultiply & opaque branches must run strictly AFTER the EFFECT_BUMP discard.
+        _, stmts_pm = extract_preprocessed_main_stmts(
+            src, {"EFFECT_BUMP", "_ALPHAPREMULTIPLY_ON", "HAS__Color", "HAS__DistortionBlend"}
+        )
+        self.assertEqual(stmts_pm[-2:], ["c.rgb *= c.a", "return c"])
+        self.assertLess(stmts_pm.index("if (c.a <= half(0.001)) discard"), stmts_pm.index("c.rgb *= c.a"))
+
+        _, stmts_op = extract_preprocessed_main_stmts(
+            src, {"EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend"}
+        )
+        self.assertEqual(stmts_op[-2:], ["c.a = half(1.0)", "return c"])
+        self.assertLess(stmts_op.index("if (c.a <= half(0.001)) discard"), stmts_op.index("c.a = half(1.0)"))
 
         # EFFECT_BUMP without HAS__DistortionBlend falls back to Unity's default 0.5.
         pp_fallback = preprocess_cg(src, {"EFFECT_BUMP", "_ALPHABLEND_ON", "HAS__Color"})
@@ -230,20 +344,39 @@ class ParticlesUnlitDistortionMathParityTest(unittest.TestCase):
 
     def test_missing_distortion_blend_fallback_is_half(self):
         dst = (0.3, 0.6, 0.9)
-        # With default 0.5: alpha=0.4 discards; alpha=0.8 blends with w=0.3 -> a_eff=0.24.
+        # Exercise the actual !HAS__DistortionBlend (#define _DistortionBlend 0.5) path.
         _, _, disc_low = cg_particles_unlit_eval(
             (1.0, 0.5, 0.2, 1.0), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.4),
-            effect_bump=True, distortion_blend=0.5,
+            effect_bump=True, distortion_blend=None,
         )
         self.assertTrue(disc_low)
         rgb, a, disc_hi = cg_particles_unlit_eval(
             (1.0, 0.5, 0.2, 1.0), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.8),
-            effect_bump=True, distortion_blend=0.5,
+            effect_bump=True, distortion_blend=None,
         )
         self.assertFalse(disc_hi)
         self.assertAlmostEqual(a, 0.24, delta=0.002)
         dx = dxbc_effect_bump_over_dst((1.0, 0.5, 0.2, 1.0), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.8), 0.5, dst)
         self.assertRgbClose(blend_over_dst(rgb, a, disc_hi, dst), dx, tol=0.004)
+
+    def test_mutated_shader_weight_or_discard_is_caught(self):
+        """Meta-test: inverted weight or flipped discard comparison must fail evaluation."""
+        src = CG_PATH.read_text(encoding="utf-8")
+        inv_src = src.replace("c.a *= w;", "c.a *= (half(1.0) - w);")
+        self.assertNotEqual(inv_src, src)
+        _, _, disc_inv = cg_particles_unlit_eval(
+            (1.0, 1.0, 1.0, 1.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0, 0.97),
+            effect_bump=True, distortion_blend=1.0, source=inv_src,
+        )
+        self.assertFalse(disc_inv, "inverted weight must reproduce the opaque black quad")
+
+        flip_src = src.replace("if (c.a <= half(0.001)) discard;", "if (c.a >= half(0.001)) discard;")
+        self.assertNotEqual(flip_src, src)
+        _, _, disc_flip = cg_particles_unlit_eval(
+            (1.0, 1.0, 1.0, 1.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0, 0.97),
+            effect_bump=True, distortion_blend=1.0, source=flip_src,
+        )
+        self.assertFalse(disc_flip, "flipped discard comparison must fail to discard pure refraction")
 
     def test_non_effect_bump_regression(self):
         rgb, a, disc = cg_particles_unlit_eval(

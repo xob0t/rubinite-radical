@@ -473,6 +473,20 @@ static class VitaLowCutsUnitDriver
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, false, false), "do not force on renderer whose GO was deactivated");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(false, false, true), "do not restore renderer we did not disable");
 
+        // 6a. Stopped particle renderer revert symmetry (inactive-at-scan emitters like GhostPrince_Sream/Dostortion).
+        Assert(VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, false, true),
+            "inactive-at-cut particle renderer restores on A/B revert while still inactive");
+        Assert(VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, true, true),
+            "inactive-at-cut particle renderer restores on A/B revert after activation");
+        Assert(!VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, true, false, true),
+            "inactive-at-cut particle renderer already re-enabled by game is untouched");
+        Assert(!VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, false, false),
+            "active-at-cut particle renderer later deactivated by game stays untouched");
+        Assert(VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, true, false),
+            "active-at-cut particle renderer still active restores on revert");
+        Assert(!VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(false, false, false, true),
+            "untracked particle renderer is never restored");
+
         // 6b. "distort": large AllIn1 DISTORT_ON scene overlays only (view 143 u^2 ~ PlagueRoot's 4.48 ortho at 16:9).
         VitaLowCuts.PresetConfig dcfg;
         Assert(VitaLowCuts.TryParsePreset("distort", out dcfg) && dcfg.Distort && dcfg.PartsText == "distort", "Parse distort");
@@ -753,6 +767,13 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn('mat.IsKeywordEnabled("EFFECT_BUMP")', src)
         self.assertIn('mat.HasProperty("_DistortionBlend")', src)
         self.assertIn('mat.GetFloat("_DistortionBlend")', src)
+        self.assertRegex(
+            src,
+            r"ClassifyParticle\([\s\S]*?hasEffectBump,\s*distortionBlend\);",
+            "ProcessParticleSystem must pass hasEffectBump and distortionBlend to ClassifyParticle",
+        )
+        self.assertIn("WasInactiveAtCut = !ps.gameObject.activeInHierarchy", src)
+        self.assertIn("ShouldRestoreStoppedRendererOnRevert(", src)
         # Mutual exclusion: ProcessParticleSystem must skip ParticleSystems already capped by mesh-particles,
         # and ScanAllMeshParticles owns all mesh particle cuts without redundant double-scanning in ProcessParticleSystem.
         self.assertIn("s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)", src)

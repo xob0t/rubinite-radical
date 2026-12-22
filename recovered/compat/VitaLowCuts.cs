@@ -190,6 +190,7 @@ namespace RubCompat
             public ParticleSystem Ps;
             public int Id;
             public bool WasPlaying;
+            public bool WasInactiveAtCut;
             public bool OrigEmissionEnabled;
             public bool OrigPlayOnAwake;
             public bool ModifiedStopState;
@@ -1186,6 +1187,7 @@ namespace RubCompat
                     Ps = ps,
                     Id = id,
                     WasPlaying = ps.isPlaying,
+                    WasInactiveAtCut = !ps.gameObject.activeInHierarchy,
                     OrigEmissionEnabled = emission.enabled,
                     OrigPlayOnAwake = main.playOnAwake,
                     OrigStopAction = main.stopAction,
@@ -1732,7 +1734,8 @@ namespace RubCompat
             for (int i = 0; i < s_StoppedPs.Count; i++)
             {
                 StoppedPs s = s_StoppedPs[i];
-                if (s.Renderer != null && ShouldRestoreOnRevert(true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy))
+                if (s.Renderer != null && ShouldRestoreStoppedRendererOnRevert(
+                        true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy, s.WasInactiveAtCut))
                     s.Renderer.enabled = true;
                 if (s.Ps != null)
                 {
