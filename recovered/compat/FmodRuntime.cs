@@ -1035,10 +1035,14 @@ namespace RubFmod
 
         static FmodVoice FindVictim(bool stream)
         {
+            double now = AudioSettings.dspTime;
             FmodVoice victim = null;
             for (int i = 0; i < usedVoices.Count; i++)
             {
                 FmodVoice candidate = usedVoices[i];
+                if (candidate.Owner != null &&
+                    (candidate.Owner.IsFadingOut || (candidate.FadeOutEnd > 0 && now >= candidate.FadeOutStart)))
+                    candidate.Owner.ApplyVoicePriority(candidate, true);
                 if (stream && streams >= MaxStreams && !candidate.Stream) continue;
                 if (IsMoreStealable(candidate, victim)) victim = candidate;
             }

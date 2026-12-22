@@ -1069,7 +1069,11 @@ namespace RubFmod
             else if (audible && virtualVoices)
             {
                 virtualVoices = false;
-                if (!fading) Revive(now);
+                if (!fading)
+                {
+                    needsRevive = true;
+                    if (CanRevive(now)) Revive(now);
+                }
             }
             else if (audible && !virtualVoices && !fading && needsRevive && CanRevive(now))
             {
@@ -1293,7 +1297,7 @@ namespace RubFmod
             return fade * FmodRuntime.Decibels(db);
         }
 
-        void ApplyVoicePriority(FmodVoice voice, bool voiceFadingOut)
+        internal void ApplyVoicePriority(FmodVoice voice, bool voiceFadingOut)
         {
             int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, voiceFadingOut);
             voice.StealTier = tier;
@@ -1358,7 +1362,7 @@ namespace RubFmod
             float volume = Mathf.Min(1f, baseGain * fade * linearDb / FmodRuntime.VoiceHeadroom);
             voice.AudibleVolume = Mathf.Min(1f, gain * fade * linearDb / FmodRuntime.VoiceHeadroom);
             voice.CompareVolume = compareGain * envFade * linearDb / FmodRuntime.VoiceHeadroom;
-            bool voiceFadingOut = IsFadingOut || (voice.FadeOutEnd > 0 && now >= voice.FadeOutStart);
+            bool voiceFadingOut = IsFadingOut || (voice.FadeOutEnd > 0 && (now >= voice.FadeOutStart || AudioSettings.dspTime >= voice.FadeOutStart));
             ApplyVoicePriority(voice, voiceFadingOut);
             if (Math.Abs(volume - voice.Volume) > 0.002f / FmodRuntime.VoiceHeadroom) voice.Source.volume = voice.Volume = volume;
             if (Math.Abs(pan - voice.Pan) > 0.01f) voice.Source.panStereo = voice.Pan = pan;

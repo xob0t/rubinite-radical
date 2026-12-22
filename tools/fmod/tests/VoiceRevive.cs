@@ -1774,6 +1774,52 @@ namespace RubFmod
             Assert(VoicesOf(wind).Count == 1 && VoicesOf(wind)[0] == windIn, "active wind voice survived; fading-out wind was stolen first");
             Assert(VoicesOf(sfx)[0].Source.priority == 96, "active SFX priority == 96, got " + VoicesOf(sfx)[0].Source.priority);
 
+            // Part B2: Scheduled fade elapsed before owner's next Mix() is refreshed in FindVictim(),
+            // and stale captured `now` in Mix() does not reverse an immediate fade-out demotion.
+            SetupPool(3, data, clips);
+            FmodInstance windSched = StartEvent(1, 0.0);
+            FmodInstance quietAmb = StartEvent(1, 0.5);
+            quietAmb.Volume = 0.25f; // quieter active ambience (-12 dB relative, transition at t=1.5)
+            // At t=0.99, windSched lookahead (0.12s) schedules the transition fadeOut starting at t=1.00 (not elapsed yet).
+            UnityEngine.Time.frameCount = 210;
+            UnityEngine.AudioSettings.dspTime = 0.99;
+            Assert(windSched.Update(0.99), "windSched alive at 0.99");
+            Assert(quietAmb.Update(0.99), "quietAmb alive at 0.99");
+            Assert(VoicesOf(windSched).Count == 2, "windSched scheduled crossfade at 0.99 -> 2 voices");
+            FmodVoice schedOut = VoicesOf(windSched)[0];
+            FmodVoice schedIn = VoicesOf(windSched)[1];
+            Assert(schedOut.FadeOutEnd > 0 && schedOut.FadeOutStart > 0.99, "schedOut has future FadeOutStart");
+            Assert(schedOut.StealTier == FmodRuntime.TierEnvActive && schedOut.Source.priority == 160,
+                "schedOut remains active at 0.99 before FadeOutStart");
+            // Stale captured now (0.99) when live dspTime has already reached 1.01 must NOT revert demotion.
+            UnityEngine.AudioSettings.dspTime = 1.01;
+            Assert(windSched.Update(0.99), "windSched updated with stale captured now=0.99 while live dsp=1.01");
+            Assert(schedOut.StealTier == FmodRuntime.TierNonMusicFading && schedOut.Source.priority == 224,
+                "stale captured now in Mix() must NOT revert elapsed fade demotion, got tier=" + schedOut.StealTier + " prio=" + schedOut.Source.priority);
+
+            // Now repeat without calling windSched.Update() at 1.01: FindVictim() itself must refresh elapsed fade!
+            SetupPool(3, data, clips);
+            FmodInstance windSched2 = StartEvent(1, 0.0);
+            FmodInstance quietAmb2 = StartEvent(1, 0.5);
+            quietAmb2.Volume = 0.25f;
+            UnityEngine.Time.frameCount = 215;
+            UnityEngine.AudioSettings.dspTime = 0.99;
+            Assert(windSched2.Update(0.99), "windSched2 alive at 0.99");
+            Assert(quietAmb2.Update(0.99), "quietAmb2 alive at 0.99");
+            Assert(VoicesOf(windSched2).Count == 2 && VoicesOf(quietAmb2).Count == 1, "3 voices busy (windOut, windIn, quietAmb2)");
+            FmodVoice schedOut2 = VoicesOf(windSched2)[0];
+            FmodVoice schedIn2 = VoicesOf(windSched2)[1];
+            Assert(VoicesOf(quietAmb2)[0].FadeOutEnd <= 0, "quietAmb2 has no fade scheduled at 0.99");
+            Assert(schedOut2.StealTier == FmodRuntime.TierEnvActive, "schedOut2 still active at 0.99");
+            Assert(VoicesOf(quietAmb2)[0].CompareVolume < schedOut2.CompareVolume,
+                "quietAmb2 is strictly quieter than schedOut2 so without fade refresh quietAmb2 would be stolen");
+            // At t=1.01, BEFORE windSched2 mixes again, a new SFX allocates: must steal schedOut2 (elapsed fade), NOT quietAmb2!
+            UnityEngine.AudioSettings.dspTime = 1.01;
+            FmodInstance lateSfx = StartEvent(3, 1.01);
+            Assert(VoicesOf(lateSfx).Count == 1, "lateSfx acquired voice");
+            Assert(VoicesOf(quietAmb2).Count == 1, "quieter active ambience MUST survive; elapsed scheduled fade stolen instead");
+            Assert(VoicesOf(windSched2).Count == 1 && VoicesOf(windSched2)[0] == schedIn2, "schedOut2 was stolen, schedIn2 survived");
+
             // Part C: Exported Event.Data.priority (per-event stealing mode 0..4) does NOT override CompareVolume!
             // Louder SFX (priority=4, +6 dB) steals quieter SFX (priority=0, -6 dB), and quieter priority=0 cannot steal louder priority=4.
             SetupPool(1, data, clips);
@@ -1898,6 +1944,34 @@ namespace RubFmod
             UnityEngine.AudioSettings.dspTime = 1.06;
             FmodRuntime.Update();
             Assert(VoicesOf(victim).Count == 1, "victim revived cleanly on next TickSerial (frame 51)");
+
+            // Part C2: Virtualization -> audible restore on the SAME tick must NOT bypass same-tick theft guard,
+            // and must preserve pending retry for the next tick!
+            SetupPool(1, data, clips);
+            UnityEngine.Time.frameCount = 55;
+            UnityEngine.AudioSettings.dspTime = 2.0;
+            FmodRuntime.Update(); // TickSerial = 1
+            FmodInstance virtVictim = StartEvent(1, 2.0); // -6 dB
+            Assert(VoicesOf(virtVictim).Count == 1, "virtVictim started");
+            UnityEngine.Time.frameCount = 56;
+            UnityEngine.AudioSettings.dspTime = 2.02;
+            FmodRuntime.Update(); // TickSerial = 2
+            // Steal virtVictim on TickSerial = 2, then virtualize it (volume=0), free the slot, and restore volume before LateTick!
+            FmodInstance virtStealer = StartEvent(3, 2.02); // +6 dB steals virtVictim on TickSerial = 2
+            Assert(VoicesOf(virtVictim).Count == 0 && VoicesOf(virtStealer).Count == 1, "virtStealer took slot on TickSerial=2");
+            virtVictim.Volume = 0f;
+            Assert(virtVictim.Update(2.02, 0f), "virtVictim virtualized on TickSerial=2");
+            virtStealer.Stop(true);
+            virtVictim.Volume = 1f;
+            FmodRuntime.LateTick(); // still frame 56, TickSerial = 2!
+            Assert(VoicesOf(virtVictim).Count == 0,
+                "virtual-to-audible restore on same TickSerial MUST NOT bypass same-tick theft guard");
+            // Next frame (TickSerial = 3): pending retry revives virtVictim cleanly!
+            UnityEngine.Time.frameCount = 57;
+            UnityEngine.AudioSettings.dspTime = 2.04;
+            FmodRuntime.Update();
+            Assert(VoicesOf(virtVictim).Count == 1,
+                "virtVictim must revive on next TickSerial after deferred virtual-to-audible retry");
 
             // Part D: Multi-placement event reviving into 1 free slot revives loudest placement first
             // without opening and immediately stealing quieter sibling placements on the same frame!
