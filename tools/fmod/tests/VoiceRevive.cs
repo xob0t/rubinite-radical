@@ -1963,6 +1963,7 @@ namespace RubFmod
             Assert(virtVictim.Update(2.02, 0f), "virtVictim virtualized on TickSerial=2");
             virtStealer.Stop(true);
             virtVictim.Volume = 1f;
+            virtVictim.MarkDirty();
             FmodRuntime.LateTick(); // still frame 56, TickSerial = 2!
             Assert(VoicesOf(virtVictim).Count == 0,
                 "virtual-to-audible restore on same TickSerial MUST NOT bypass same-tick theft guard");
