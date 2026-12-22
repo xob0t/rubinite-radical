@@ -103,9 +103,11 @@ namespace RubFmod
         internal bool HasActiveDynamics;
         internal bool HasSends;  // the master track sends to a mixer bus (a reverb return)
         internal bool Streams;
+        internal int StreamPlacements;
         internal int SampleRefs;
         internal int[] Clips;
-        internal float LastStart = -1e9f;
+        internal double LastStart = -1e9;
+        internal double LastAudibilitySwapDsp = -1e9;
         internal readonly List<FmodInstance> Playing = new List<FmodInstance>();
     }
 
@@ -123,6 +125,10 @@ namespace RubFmod
         internal float BusInputScale = 1f;
         internal bool Stream;
         internal bool Sync;
+        internal bool Loop;
+        internal bool NeedPlayingPoll;
+        internal double NextPlayingCheckDsp;
+        internal float InitialRatio;
         internal double StartDsp, EndDsp, AttackStartDsp, PlayOffset;
         internal double FadeInEnd, FadeOutStart, FadeOutEnd;
         internal float Db;
@@ -156,7 +162,20 @@ namespace RubFmod
 
         internal static bool IsVita { get { return isVita; } }
         internal static int MaxVoices { get { return isVita ? 28 : 32; } }
-        internal static int MaxStreams { get { return isVita ? 6 : 12; } }
+        static int maxStreamsOverride;
+        internal static int MaxStreams { get { return maxStreamsOverride > 0 ? maxStreamsOverride : (isVita ? 8 : 12); } }
+
+        // Cooldown after a non-Music streaming voice is stolen before it may reopen its Vorbis stream.
+        // Music (Tier 0/1) is never delayed. Tier 2 SFX/Cutscene uses 0.50 s; Tier 3 Environment uses 0.85 s.
+        internal const double SfxStreamReviveCooldown = 0.50;
+        internal const double EnvStreamReviveCooldown = 0.85;
+        // Minimum spacing between retriggers of a cooldown-gated event once all maxInstances slots are already active.
+        internal const double SaturatedRetriggerFloor = 0.05;
+        // Bounded-frequency health check interval for looping and fixed-pitch sync voices so externally stopped
+        // or failed AudioSources release their voice/stream slots promptly without per-frame isPlaying polling.
+        internal const double PlayingHealthCheckInterval = 0.50;
+        // Stabilization window before audibility-boundary jitter demotes a previously audible active fire to standby.
+        internal const double StandbyAudibilityHysteresis = 0.25;
 
         // Voice steal tiers (lower = higher protection from stealing / Mixer virtualization):
         //   0: Active Music (bus:/Music)
@@ -217,6 +236,7 @@ namespace RubFmod
         static AudioClip[] clips = new AudioClip[0];
         static readonly List<FmodInstance> updating = new List<FmodInstance>();
         static readonly List<FmodInstance> lateSnapshot = new List<FmodInstance>();
+        static readonly List<FmodEvent> standbyEvents = new List<FmodEvent>();
         static readonly List<FmodVoice> freeVoices = new List<FmodVoice>(), usedVoices = new List<FmodVoice>();
         internal static readonly List<FmodSnapshotUse> Snapshots = new List<FmodSnapshotUse>();
         static readonly Dictionary<FmodInstrumentData, int> sequence = new Dictionary<FmodInstrumentData, int>();
@@ -582,6 +602,8 @@ namespace RubFmod
         {
             if (Data != null) return Data.events.Length > 0;
             isVita = DetectVita();
+            string maxStreamsRaw = RubCompat.VitaEnv.Get("RUBINITE_FMOD_MAX_STREAMS", "RADICAL_GAME_FMOD_MAX_STREAMS");
+            maxStreamsOverride = !string.IsNullOrEmpty(maxStreamsRaw) ? RubCompat.VitaEnv.ParseInt(maxStreamsRaw, 0, 1, 32) : 0;
             string json = LoadEventsJsonText();
             FmodData parsed;
             if (!string.IsNullOrEmpty(json))
@@ -614,6 +636,7 @@ namespace RubFmod
             Globals = newGlobals;
             Events = new FmodEvent[Data.events.Length];
             for (int i = 0; i < Events.Length; i++) Events[i] = MakeEvent(Data.events[i], i);
+            standbyEvents.Clear();
             scenePinnedClips.Clear();
             scenePreloadedSamples = 0;
             scenePreloadedStreams = 0;
@@ -627,7 +650,7 @@ namespace RubFmod
             ConfigureMixerBuses();
             UpdateBuses();
             Debug.Log("RUB_FMOD " + Data.events.Length + " events, " + Data.snapshots.Length + " snapshots, " +
-                      Data.clips.Length + " clips, " + MaxVoices + " voices (zero-transcode FSB5, gain " +
+                      Data.clips.Length + " clips, " + MaxVoices + " voices, " + MaxStreams + " streams (zero-transcode FSB5, gain " +
                       (AudioListener.volume / VoiceHeadroom).ToString("F2", System.Globalization.CultureInfo.InvariantCulture) +
                       "x, headroom " + VoiceHeadroom.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + "x)");
             return Data.events.Length > 0;
@@ -781,25 +804,49 @@ namespace RubFmod
             if (ev.Clips != null) return ev.Clips;
             var found = new List<int>();
             var seen = new HashSet<int>();
-            CollectClips(ev, found, seen, 0);
+            int streamPlacements = 0;
+            FmodPlacementData[] placements = ev.Data.placements;
+            for (int i = 0; i < placements.Length; i++)
+                if (CollectInstrument(Data.instruments[placements[i].instrument], found, seen, 0))
+                    streamPlacements++;
             ev.Clips = found.ToArray();
-            foreach (int c in ev.Clips) ev.Streams |= Data.clips[c].stream;
+            ev.StreamPlacements = streamPlacements;
+            ev.Streams = streamPlacements > 0;
             return ev.Clips;
         }
 
-        static void CollectClips(FmodEvent ev, List<int> found, HashSet<int> seen, int depth)
+        internal static int EffectiveMaxActiveInstances(FmodEvent ev)
         {
-            if (depth > 4) return;
-            foreach (FmodPlacementData placement in ev.Data.placements)
-                CollectInstrument(Data.instruments[placement.instrument], found, seen, depth);
+            if (ev == null || ev.Data == null || ev.Data.maxInstances <= 0) return 0;
+            if (ev.Clips == null && Data != null) EventClips(ev);
+            if (ev.Streams && !ev.IsMusic && !ev.Data.oneshot && ev.StreamPlacements >= 2 && ev.Data.maxInstances > 1)
+                return Math.Min(ev.Data.maxInstances, MaxStreams <= 8 ? 1 : 2);
+            return ev.Data.maxInstances;
         }
 
-        static void CollectInstrument(FmodInstrumentData instrument, List<int> found, HashSet<int> seen, int depth)
+        static bool CollectClips(FmodEvent ev, List<int> found, HashSet<int> seen, int depth)
         {
-            if (instrument.clip >= 0 && seen.Add(instrument.clip)) found.Add(instrument.clip);
+            if (depth > 4) return false;
+            bool anyStream = false;
+            foreach (FmodPlacementData placement in ev.Data.placements)
+                anyStream |= CollectInstrument(Data.instruments[placement.instrument], found, seen, depth);
+            return anyStream;
+        }
+
+        static bool CollectInstrument(FmodInstrumentData instrument, List<int> found, HashSet<int> seen, int depth)
+        {
+            bool anyStream = false;
+            if (instrument.clip >= 0)
+            {
+                if (seen.Add(instrument.clip)) found.Add(instrument.clip);
+                anyStream |= Data.clips[instrument.clip].stream;
+            }
             if (instrument.children != null)
-                foreach (int child in instrument.children) CollectInstrument(Data.instruments[child], found, seen, depth);
-            if (instrument.kind == 3 && instrument.@event >= 0) CollectClips(Events[instrument.@event], found, seen, depth + 1);
+                foreach (int child in instrument.children)
+                    anyStream |= CollectInstrument(Data.instruments[child], found, seen, depth);
+            if (instrument.kind == 3 && instrument.@event >= 0)
+                anyStream |= CollectClips(Events[instrument.@event], found, seen, depth + 1);
+            return anyStream;
         }
 
         internal static void LoadClips(FmodEvent ev)
@@ -995,7 +1042,33 @@ namespace RubFmod
 
         internal static void Untrack(FmodInstance instance) { updating.Remove(instance); }
 
+        internal static void TrackStandbyEvent(FmodEvent ev)
+        {
+            if (ev != null && !standbyEvents.Contains(ev)) standbyEvents.Add(ev);
+        }
+
+        internal static void ReconcileStandbyEvents()
+        {
+            if (Quitting || standbyEvents.Count == 0) return;
+            for (int i = standbyEvents.Count - 1; i >= 0; i--)
+            {
+                if (i >= standbyEvents.Count) continue;
+                FmodEvent ev = standbyEvents[i];
+                if (!FmodInstance.ReconcileStandby(ev))
+                    standbyEvents.RemoveAt(i);
+            }
+        }
+
         internal static int BusyVoices { get { return usedVoices.Count; } }
+
+        static bool RevivalRequiresFreeSlot(bool stream, int tier)
+        {
+            // Music (Tier 0/1) may always reclaim a slot from lower tiers.
+            // Non-Music streaming voices (Tier 2+) and all Environment ambience (Tier 3+) must wait for
+            // a genuinely free voice/stream slot rather than stealing another voice just to ping-pong back.
+            if (tier <= TierMusicFading) return false;
+            return stream || tier >= TierEnvActive;
+        }
 
         internal static FmodVoice Allocate(bool stream, int tier, float gain, bool reviving)
         {
@@ -1009,6 +1082,7 @@ namespace RubFmod
             }
             else
             {
+                if (reviving && RevivalRequiresFreeSlot(stream, tier)) return null;
                 FmodVoice victim = FindVictim(stream);
                 if (!CanSteal(victim, tier, gain, reviving))
                 {
@@ -1062,6 +1136,7 @@ namespace RubFmod
             if (Quitting) return false;
             if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) return true;
             if (!(stream && streams >= MaxStreams) && freeVoices.Count > 0) return true;
+            if (reviving && RevivalRequiresFreeSlot(stream, tier)) return false;
             return CanSteal(FindVictim(stream), tier, gain, reviving);
         }
 
@@ -1077,6 +1152,10 @@ namespace RubFmod
             voice.StartOffset = 0f;
             voice.AttackStartDsp = 0;
             voice.PlayOffset = 0;
+            voice.Loop = false;
+            voice.NeedPlayingPoll = false;
+            voice.NextPlayingCheckDsp = 0.0;
+            voice.InitialRatio = 0f;
             voice.CompareVolume = 0f;
             voice.StealTier = TierNonMusicFading;
             voice.SourcePriority = -1;
@@ -1188,7 +1267,11 @@ namespace RubFmod
                         : (bus.Parent != null ? bus.Parent.Gain * own : own);
                 }
             }
-            if (stateChanged) StateRevision++;
+            if (stateChanged)
+            {
+                StateRevision++;
+                ReconcileStandbyEvents();
+            }
             if (busDspAvailable) UpdateEffects();
         }
 
@@ -1246,6 +1329,8 @@ namespace RubFmod
             TickSerial++;
             if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
+            ReconcileStandbyEvents();
+            if (updating.Count == 0) return;
             double now = AudioSettings.dspTime;
             float dt = Time.unscaledDeltaTime;
             for (int i = updating.Count - 1; i >= 0; i--)
@@ -1256,8 +1341,9 @@ namespace RubFmod
                 instance.LastTickFrame = frame;
                 if (alive) continue;
                 updating.Remove(instance);
-                if (instance.Released) FmodNative.Recycle(instance);
+                if (instance.Released && instance.State == FmodInstance.STOPPED) FmodNative.Recycle(instance);
             }
+            ReconcileStandbyEvents();
         }
 
         static void FlushLateInstance(FmodInstance instance, double now, float unscaledDt, int frame)
@@ -1272,7 +1358,7 @@ namespace RubFmod
             if (!alive)
             {
                 updating.Remove(instance);
-                if (instance.Released) FmodNative.Recycle(instance);
+                if (instance.Released && instance.State == FmodInstance.STOPPED) FmodNative.Recycle(instance);
             }
         }
 
@@ -1284,6 +1370,13 @@ namespace RubFmod
             if (!RubCompat.VitaHotScriptCuts.s_Fmod || BusesDirty || (Snapshots.Count > 0 && !Lean))
                 UpdateBuses();
             if (OnTick != null) OnTick();
+            ReconcileStandbyEvents();
+            bool anyLate = false;
+            for (int i = 0; i < updating.Count; i++)
+            {
+                if (updating[i].NeedsLateUpdate) { anyLate = true; break; }
+            }
+            if (!anyLate) return;
             double now = AudioSettings.dspTime;
             float unscaledDt = Time.unscaledDeltaTime;
             lateSnapshot.Clear();
@@ -1293,6 +1386,13 @@ namespace RubFmod
             for (int i = lateSnapshot.Count - 1; i >= 0; i--)
                 FlushLateInstance(lateSnapshot[i], now, unscaledDt, frame);
             lateSnapshot.Clear();
+            // If flushing a late instance paused or virtualized it, reconcile and flush any newly promoted standby.
+            ReconcileStandbyEvents();
+            for (int i = updating.Count - 1; i >= 0; i--)
+            {
+                if (i < updating.Count && updating[i].PendingStart)
+                    FlushLateInstance(updating[i], now, unscaledDt, frame);
+            }
         }
     }
 

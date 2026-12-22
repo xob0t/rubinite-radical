@@ -237,10 +237,13 @@ namespace RubFmod
             var freeVoices = (List<FmodVoice>)Field(typeof(FmodRuntime), "freeVoices").GetValue(null);
             var usedVoices = (List<FmodVoice>)Field(typeof(FmodRuntime), "usedVoices").GetValue(null);
             var updating = (List<FmodInstance>)Field(typeof(FmodRuntime), "updating").GetValue(null);
+            var standbyEvents = (List<FmodEvent>)Field(typeof(FmodRuntime), "standbyEvents").GetValue(null);
             freeVoices.Clear();
             usedVoices.Clear();
             updating.Clear();
+            standbyEvents.Clear();
             Field(typeof(FmodRuntime), "streams").SetValue(null, 0);
+            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
             Field(typeof(FmodRuntime), "host").SetValue(null, null);
             Field(typeof(FmodRuntime), "lastUpdateFrame").SetValue(null, -1);
             FmodRuntime.TickSerial = 0;
@@ -2020,6 +2023,1507 @@ namespace RubFmod
                 "must open ONLY 1 voice (no quieter-then-louder self-steal), plays=" + (sole.playCount - playsBefore));
         }
 
+        // Scenario 22: Stolen non-Music streams wait for revive cooldown AND a genuinely free stream slot
+        // (no steal/revive ping-pong with fading SFX or rival Ambience), Tier 0 Music is never delayed,
+        // and short (<= 2.0s) non-streaming oneshots do not revive mid-tail after being stolen.
+        static void TestStreamReviveCooldownAndFreeSlotOnlyNoPingPong()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/Music"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":2,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":41760,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":14400,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":4,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":5,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/GhostBGM"",""snapshot"":-1,""length"":4800000,""bus"":1,""volume"":-7.5,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/WindWind"",""snapshot"":-1,""length"":4800000,""bus"":3,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":1,""start"":0,""length"":4800000,""async"":false,""volume"":3},
+                        {""instrument"":2,""start"":0,""length"":4800000,""async"":false,""volume"":-4}
+                     ]},
+                    {""path"":""event:/FireCracking"",""snapshot"":-1,""length"":4800000,""bus"":3,""volume"":0,
+                     ""placements"":[{""instrument"":2,""start"":0,""length"":4800000,""async"":false,""volume"":1}]},
+                    {""path"":""event:/FireStreamSfx"",""snapshot"":-1,""length"":480000,""bus"":4,""volume"":0,""release"":1.2,
+                     ""placements"":[{""instrument"":3,""start"":0,""length"":480000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/ShortBulletOneShot"",""snapshot"":-1,""length"":41760,""bus"":4,""oneshot"":true,""volume"":-3,
+                     ""placements"":[{""instrument"":4,""start"":0,""length"":41760,""async"":false,""volume"":0}]},
+                    {""path"":""event:/LoudShortBlocker"",""snapshot"":-1,""length"":14400,""bus"":4,""oneshot"":true,""volume"":6,
+                     ""placements"":[{""instrument"":5,""start"":0,""length"":14400,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 41760, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 14400, frequency = 48000 },
+            };
+
+            // Part A: MaxStreams=4 filled by BGM (1) + WindWind (2) + FireCracking (1).
+            // Tier 2 FireStreamSfx steals the quietest Tier 3 stream (WindWind pl=1, -4 dB).
+            // While FireStreamSfx fades out (Tier 4), WindWind MUST NOT steal the fading stream back!
+            // Once FireStreamSfx finishes (free slot opens), WindWind STILL waits for EnvStreamReviveCooldown (0.85s),
+            // then revives cleanly into the free slot.
+            SetupPool(16, data, clips);
+            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 4);
+            try
+            {
+                UnityEngine.Time.frameCount = 1;
+                FmodInstance bgm = StartEvent(0, 0.0);
+                FmodInstance wind = StartEvent(1, 0.0);
+                FmodInstance crack = StartEvent(2, 0.0);
+                Assert(VoicesOf(bgm).Count == 1, "BGM holds 1 stream");
+                Assert(VoicesOf(wind).Count == 2, "WindWind holds 2 streams");
+                Assert(VoicesOf(crack).Count == 1, "FireCracking holds 1 stream");
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 4, "4/4 streams busy");
+
+                // At t=1.0s, FireStreamSfx (Tier 2) steals WindWind's quieter stream (pl=1).
+                UnityEngine.Time.frameCount = 50;
+                UnityEngine.AudioSettings.dspTime = 1.0;
+                FmodInstance fireSfx = StartEvent(3, 1.0);
+                Assert(VoicesOf(fireSfx).Count == 1, "fireSfx acquired stream");
+                Assert(VoicesOf(bgm).Count == 1, "BGM untouched");
+                Assert(VoicesOf(wind).Count == 1, "WindWind lost its quieter stream");
+                Assert(VoicesOf(crack).Count == 1, "FireCracking untouched");
+
+                // Immediately fade out fireSfx (Tier 4 fading for 1.2s, ending at t=2.22s — BEYOND EnvStreamReviveCooldown 0.85s!).
+                UnityEngine.Time.frameCount = 51;
+                UnityEngine.AudioSettings.dspTime = 1.02;
+                fireSfx.Stop(false);
+                Assert(VoicesOf(fireSfx)[0].StealTier == FmodRuntime.TierNonMusicFading, "fireSfx demoted to Tier 4");
+
+                // Step through 1.02s..2.10s (past t=1.85s cooldown expiry!): even after EnvStreamReviveCooldown (0.85s)
+                // has elapsed, RevivalRequiresFreeSlot() MUST still prevent WindWind from stealing the fading stream!
+                for (int step = 1; step <= 54; step++)
+                {
+                    double t = 1.02 + step * 0.02;
+                    UnityEngine.Time.frameCount = 51 + step;
+                    UnityEngine.AudioSettings.dspTime = t;
+                    FmodRuntime.Update();
+                    Assert(VoicesOf(fireSfx).Count == 1, "fading fireSfx stream must NOT be stolen by reviving Ambience at t=" + t);
+                    Assert(VoicesOf(wind).Count == 1, "WindWind must stay blocked by RevivalRequiresFreeSlot even after cooldown at t=" + t);
+                }
+
+                // At t=2.24s, fireSfx finishes -> stream slot is now FREE (3/4) and cooldown already elapsed -> immediate recovery!
+                UnityEngine.Time.frameCount = 110;
+                UnityEngine.AudioSettings.dspTime = 2.24;
+                FmodRuntime.Update();
+                Assert(fireSfx.State == FmodInstance.STOPPED && VoicesOf(fireSfx).Count == 0, "fireSfx finished at 2.24");
+                Assert(VoicesOf(wind).Count == 2, "WindWind revived immediately once slot freed after cooldown at t=2.24");
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 4, "all 4 streams active again");
+
+                // Also verify EnvStreamReviveCooldown (0.85s) independently when the slot frees BEFORE 0.85s:
+                // Steal at t=3.0s, stop fireSfx immediately at t=3.1s -> must wait until t=3.85s before reviving.
+                UnityEngine.Time.frameCount = 120;
+                UnityEngine.AudioSettings.dspTime = 3.0;
+                FmodInstance fireSfx2 = StartEvent(3, 3.0);
+                Assert(VoicesOf(fireSfx2).Count == 1 && VoicesOf(wind).Count == 1, "fireSfx2 stole WindWind stream at t=3.0");
+                fireSfx2.Stop(true);
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 3, "stream slot freed immediately at t=3.0");
+                UnityEngine.Time.frameCount = 130;
+                UnityEngine.AudioSettings.dspTime = 3.54; // dt=0.54s < 0.85s
+                FmodRuntime.Update();
+                Assert(VoicesOf(wind).Count == 1, "WindWind still respects EnvStreamReviveCooldown (0.85s) at t=3.54");
+                UnityEngine.Time.frameCount = 146;
+                UnityEngine.AudioSettings.dspTime = 3.86; // dt=0.86s >= 0.85s
+                FmodRuntime.Update();
+                Assert(VoicesOf(wind).Count == 2, "WindWind revived cleanly after EnvStreamReviveCooldown at t=3.86");
+
+                // Part D: Independent Tier 2 SFX stream cooldown (0.50s) regression test!
+                SetupPool(16, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 1);
+                UnityEngine.Time.frameCount = 150;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                var tier2Quiet = new FmodInstance();
+                tier2Quiet.Reset(FmodRuntime.Events[3]); // bus:/SFX/SFX_ExceptUI (Tier 2 SFX)
+                tier2Quiet.Volume = 0.5f;
+                tier2Quiet.StartAt(0.0, 0);
+                Assert(VoicesOf(tier2Quiet).Count == 1, "tier2Quiet holds sole stream");
+
+                // Steal tier2Quiet at t=1.0s with louder Tier 2 stream, then free slot at t=1.1s.
+                UnityEngine.Time.frameCount = 160;
+                UnityEngine.AudioSettings.dspTime = 1.0;
+                var tier2Loud = new FmodInstance();
+                tier2Loud.Reset(FmodRuntime.Events[3]);
+                tier2Loud.Volume = 2.0f;
+                tier2Loud.StartAt(1.0, 0);
+                Assert(VoicesOf(tier2Quiet).Count == 0 && VoicesOf(tier2Loud).Count == 1, "tier2Loud stole tier2Quiet at t=1.0");
+                tier2Loud.Stop(true);
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 0, "sole stream slot is free");
+
+                // At t=1.48s (dt=0.48s < SfxStreamReviveCooldown 0.50s): MUST still be blocked!
+                UnityEngine.Time.frameCount = 170;
+                UnityEngine.AudioSettings.dspTime = 1.48;
+                FmodRuntime.Update();
+                Assert(VoicesOf(tier2Quiet).Count == 0, "Tier 2 SFX stream must wait for SfxStreamReviveCooldown (0.50s) at t=1.48");
+
+                // At t=1.52s (dt=0.52s >= 0.50s): revives cleanly into the free slot!
+                UnityEngine.Time.frameCount = 172;
+                UnityEngine.AudioSettings.dspTime = 1.52;
+                FmodRuntime.Update();
+                Assert(VoicesOf(tier2Quiet).Count == 1, "Tier 2 SFX stream revived cleanly after 0.50s cooldown at t=1.52");
+
+                // Part B: Tier 0 bus:/Music is NEVER blocked by stream revive cooldown or free-slot-only rule!
+                // Fill all 4 streams with 2 WindWind + 2 FireCracking; start BGM -> immediately steals Tier 3.
+                SetupPool(16, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 4);
+                UnityEngine.Time.frameCount = 100;
+                StartEvent(1, 0.0);
+                StartEvent(2, 0.0);
+                StartEvent(2, 0.0);
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 4, "4 Env streams busy");
+                FmodInstance bgmA = StartEvent(0, 0.0);
+                Assert(VoicesOf(bgmA).Count == 1, "Tier 0 Music steals Tier 3 Env immediately");
+                // Steal bgmA with 4 louder Music tracks (Volume=4 before StartAt), then stop one on the next tick (dt=0.02s):
+                // bgmA MUST revive immediately on next tick with ZERO cooldown!
+                var musicFillers = new FmodInstance[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    var m = new FmodInstance();
+                    m.Reset(FmodRuntime.Events[0]);
+                    m.Volume = 4f;
+                    m.StartAt(0.1, 0);
+                    musicFillers[i] = m;
+                }
+                Assert(VoicesOf(bgmA).Count == 0, "bgmA stolen by louder Music tracks");
+                musicFillers[0].Stop(true); // frees 1 stream slot immediately
+                UnityEngine.Time.frameCount = 101;
+                UnityEngine.AudioSettings.dspTime = 0.12; // only 20 ms later!
+                FmodRuntime.Update();
+                Assert(VoicesOf(bgmA).Count == 1, "Tier 0 Music MUST revive immediately on next tick (zero cooldown)");
+            }
+            finally
+            {
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            }
+
+            // Part C: Short (<= 2.0s) non-streaming oneshot SFX stolen mid-playback does NOT revive mid-tail.
+            SetupPool(1, data, clips);
+            UnityEngine.Time.frameCount = 200;
+            FmodInstance shortShot = StartEvent(4, 0.0);
+            Assert(VoicesOf(shortShot).Count == 1, "shortShot started");
+            UnityEngine.Time.frameCount = 205;
+            UnityEngine.AudioSettings.dspTime = 0.1;
+            FmodInstance blocker = StartEvent(5, 0.1); // 0.3s loud blocker -> ends at 0.4s
+            Assert(VoicesOf(shortShot).Count == 0 && VoicesOf(blocker).Count == 1, "blocker stole shortShot");
+            UnityEngine.Time.frameCount = 225;
+            UnityEngine.AudioSettings.dspTime = 0.45;
+            Assert(!blocker.Update(0.45), "blocker finished at 0.45");
+            Assert(FmodRuntime.BusyVoices == 0, "voice slot is free");
+            shortShot.Update(0.45);
+            Assert(VoicesOf(shortShot).Count == 0, "stolen short (0.87s) oneshot MUST NOT revive mid-tail");
+        }
+
+        // Scenario 23: Rapid Fire_Loop_Space burst (16x/sec) uses standby instead of killing/reopening streams,
+        // promotes closest alive standby when an active fire stops, handles independent Stop()/Release() cleanly,
+        // and same-frame cooldown siblings do NOT spuriously steal live Fire_Appear instances.
+        static void TestRapidFireLoopBurstStandbyPromotionAndCooldownOrdering()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":3561600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":1521600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":244800,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":105600,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":-4,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/FireLoopSpace"",""snapshot"":-1,""length"":124800,""bus"":2,""maxInstances"":4,""cooldown"":0.0001,""oneshot"":false,""is3D"":true,""minDistance"":1,""maxDistance"":20,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-3},
+                        {""instrument"":1,""start"":0,""length"":124800,""async"":false,""volume"":-4},
+                        {""instrument"":2,""start"":0,""length"":124800,""async"":false,""volume"":0}
+                     ],
+                     ""transitions"":[{""start"":110400,""end"":110400,""destination"":0,""chance"":100}]},
+                    {""path"":""event:/FireAppear"",""snapshot"":-1,""length"":98695,""bus"":2,""maxInstances"":5,""cooldown"":0.0001,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":3,""start"":0,""length"":98695,""async"":false,""volume"":0},
+                        {""instrument"":3,""start"":0,""length"":38400,""async"":false,""volume"":-4}
+                     ]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 3561600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 1521600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 244800, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 105600, frequency = 48000 },
+            };
+
+            // Part A: Vita stream cap (MaxStreams=8 -> EffectiveMaxActiveInstances=1 for multi-stream looping FireLoopSpace).
+            // Fire 24 starts at 16x/sec (every 60 ms) + same-frame duplicates: ZERO kills of fire[0], ZERO stream churn!
+            SetupPool(24, data, clips);
+            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+            try
+            {
+                var fires = new List<FmodInstance>();
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                var fire0 = new FmodInstance();
+                fire0.Reset(FmodRuntime.Events[0]);
+                fire0.Start();
+                fires.Add(fire0);
+                FmodRuntime.LateTick();
+                Assert(VoicesOf(fire0).Count == 3 && !fire0.Standby, "fire0 started with 3 voices (2 streams + 1 non-stream)");
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 2, "2 streams open");
+                UnityEngine.AudioSource origSrc0 = VoicesOf(fire0)[0].Source;
+                int origPlays0 = origSrc0.playCount;
+
+                // Spawn 20 more fires across 1.2 seconds (every 60 ms, plus 2 extra same-frame calls per wave).
+                for (int wave = 1; wave <= 20; wave++)
+                {
+                    double t = wave * 0.06;
+                    UnityEngine.Time.frameCount = 1 + wave * 3;
+                    UnityEngine.AudioSettings.dspTime = t;
+                    FmodRuntime.Update();
+                    for (int dup = 0; dup < 3; dup++)
+                    {
+                        var f = new FmodInstance();
+                        f.Reset(FmodRuntime.Events[0]);
+                        f.Start();
+                        fires.Add(f);
+                    }
+                    FmodRuntime.LateTick();
+                    Assert(fire0.State == FmodInstance.PLAYING && !fire0.Standby && VoicesOf(fire0).Count == 3,
+                        "fire0 must remain continuously playing at wave " + wave);
+                    Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 2,
+                        "streams must stay at 2 (zero churn) at wave " + wave);
+                }
+                Assert(origSrc0.playCount == origPlays0,
+                    "fire0's original stream must NEVER have been killed/reopened during 16x/sec burst, plays=" + origSrc0.playCount);
+
+                // Stopping a standby fire must NOT affect fire0.
+                FmodInstance standbyFire = null;
+                for (int i = fires.Count - 1; i >= 1; i--)
+                    if (fires[i].Standby && fires[i].State == FmodInstance.PLAYING) { standbyFire = fires[i]; break; }
+                Assert(standbyFire != null, "found live standby fire");
+                standbyFire.Stop(true);
+                standbyFire.Release();
+                Assert(standbyFire.State == FmodInstance.STOPPED, "stopped standby fire cleanly");
+                Assert(fire0.State == FmodInstance.PLAYING && VoicesOf(fire0).Count == 3, "fire0 unaffected by standby Stop()");
+
+                // Stopping fire0 promotes a still-alive standby fire on the same frame's LateTick!
+                UnityEngine.Time.frameCount = 200;
+                UnityEngine.AudioSettings.dspTime = 1.50;
+                fire0.Stop(true);
+                FmodRuntime.LateTick();
+                Assert(fire0.State == FmodInstance.STOPPED && VoicesOf(fire0).Count == 0, "fire0 stopped");
+                int activeAfterPromote = 0;
+                for (int i = 1; i < fires.Count; i++)
+                    if (fires[i].State == FmodInstance.PLAYING && !fires[i].Standby && VoicesOf(fires[i]).Count == 3)
+                        activeAfterPromote++;
+                Assert(activeAfterPromote == 1, "exactly 1 standby fire promoted to active, got " + activeAfterPromote);
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 2, "promoted fire opened 2 streams");
+
+                // Stop every remaining fire -> all voices & streams freed cleanly.
+                for (int i = 0; i < fires.Count; i++) fires[i].Stop(true);
+                FmodRuntime.LateTick();
+                Assert(FmodRuntime.BusyVoices == 0 && (int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 0,
+                    "all fire voices and streams released cleanly");
+                Assert(FmodRuntime.Events[0].Playing.Count == 0, "Playing list empty after stopping all fires");
+
+                // Part B: PC stream cap (MaxStreams=12 -> EffectiveMaxActiveInstances=2) + closest 3D standby promoted!
+                // Create pNear BEFORE pFar and pNaN AFTER pFar so distance selection (not reverse order) chooses pNear,
+                // and NaN positions never win promotion!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 12);
+                FmodRuntime.ListenerSet = true;
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                try
+                {
+                    UnityEngine.Time.frameCount = 300;
+                    UnityEngine.AudioSettings.dspTime = 0.0;
+                    FmodInstance p0 = StartEvent(0, 0.0); p0.Position = new UnityEngine.Vector3(1f, 0f, 0f);
+                    UnityEngine.AudioSettings.dspTime = 0.05;
+                    FmodInstance p1 = StartEvent(0, 0.05); p1.Position = new UnityEngine.Vector3(2f, 0f, 0f);
+                    UnityEngine.AudioSettings.dspTime = 0.08;
+                    FmodInstance pNaNFirst = StartEvent(0, 0.08); pNaNFirst.Position = new UnityEngine.Vector3(float.NaN, 0f, 0f);
+                    UnityEngine.AudioSettings.dspTime = 0.10;
+                    FmodInstance pNear = StartEvent(0, 0.10); pNear.Position = new UnityEngine.Vector3(0.5f, 0f, 0f);
+                    UnityEngine.AudioSettings.dspTime = 0.15;
+                    FmodInstance pFar = StartEvent(0, 0.15); pFar.Position = new UnityEngine.Vector3(25f, 0f, 0f); // > maxDistance 20 (inaudible finite)
+                    UnityEngine.AudioSettings.dspTime = 0.20;
+                    FmodInstance pNaNLast = StartEvent(0, 0.20); pNaNLast.Position = new UnityEngine.Vector3(float.NaN, 0f, 0f);
+                    Assert(!p0.Standby && !p1.Standby, "2 active instances on PC (MaxStreams=12)");
+                    Assert(pNaNFirst.Standby && pNear.Standby && pFar.Standby && pNaNLast.Standby, "standby instances entered standby");
+                    p0.Stop(true);
+                    UnityEngine.Time.frameCount = 301;
+                    UnityEngine.AudioSettings.dspTime = 0.25;
+                    FmodRuntime.LateTick();
+                    Assert(!pNear.Standby && VoicesOf(pNear).Count == 3, "earlier closest standby (pNear) promoted over newer pFar & NaN standbys");
+                    Assert(pFar.Standby && VoicesOf(pFar).Count == 0, "pFar stays in standby");
+                    Assert(pNaNFirst.Standby && pNaNLast.Standby, "NaN-position standbys (first & last) rejected and stay in standby");
+                    // Now stop both audible active instances (p1 and pNear) so ONLY inaudible standbys [pNaNFirst, pFar, pNaNLast] remain:
+                    // without explicit IsNaN validation, pNaNLast would beat finite pFar because (625 < NaN) is false!
+                    p1.Stop(true);
+                    pNear.Stop(true);
+                    UnityEngine.Time.frameCount = 302;
+                    UnityEngine.AudioSettings.dspTime = 0.30;
+                    FmodRuntime.LateTick();
+                    Assert(!pFar.Standby, "finite inaudible pFar MUST promote over NaN standbys when no audible standby exists");
+                    Assert(pNaNFirst.Standby && pNaNLast.Standby, "NaN standbys MUST remain rejected even with no audible standby");
+                }
+                finally
+                {
+                    FmodRuntime.ListenerSet = false;
+                }
+            }
+            finally
+            {
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            }
+
+            // Part C: Same-frame cooldown siblings on FireAppear MUST NOT spuriously steal already-playing instances,
+            // and once saturated at maxInstances=5, back-to-back retriggers obey SaturatedRetriggerFloor (0.05s).
+            SetupPool(24, data, clips);
+            UnityEngine.Time.frameCount = 400;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodRuntime.Update();
+            var fa0 = new FmodInstance(); fa0.Reset(FmodRuntime.Events[1]); fa0.Start();
+            FmodRuntime.LateTick();
+
+            UnityEngine.Time.frameCount = 403;
+            UnityEngine.AudioSettings.dspTime = 0.06;
+            FmodRuntime.Update();
+            var fa1 = new FmodInstance(); fa1.Reset(FmodRuntime.Events[1]); fa1.Start();
+            FmodRuntime.LateTick();
+            Assert(fa0.State == FmodInstance.PLAYING && fa1.State == FmodInstance.PLAYING, "2 live FireAppear instances");
+
+            // Frame 406 (t=0.12): 5 FireAppear instances start on the SAME frame (2 live + 5 pending = 7 > maxInstances=5).
+            // 4 siblings must be dismissed by cooldown BEFORE maxInstances stealing, so BOTH fa0 and fa1 survive!
+            UnityEngine.Time.frameCount = 406;
+            UnityEngine.AudioSettings.dspTime = 0.12;
+            FmodRuntime.Update();
+            var burst = new FmodInstance[5];
+            for (int i = 0; i < 5; i++)
+            {
+                burst[i] = new FmodInstance();
+                burst[i].Reset(FmodRuntime.Events[1]);
+                burst[i].Start();
+            }
+            FmodRuntime.LateTick();
+            Assert(fa0.State == FmodInstance.PLAYING && fa1.State == FmodInstance.PLAYING,
+                "same-frame cooldown burst MUST NOT spuriously steal fa0 or fa1");
+            Assert(FmodRuntime.Events[1].Playing.Count == 3,
+                "exactly 3 live FireAppear instances after same-frame dedup, got " + FmodRuntime.Events[1].Playing.Count);
+
+            // Fill remaining 2 slots to reach maxInstances=5 (t=0.18, t=0.24).
+            double[] fillTimes = { 0.18, 0.24 };
+            for (int k = 0; k < fillTimes.Length; k++)
+            {
+                UnityEngine.Time.frameCount = 410 + k * 3;
+                UnityEngine.AudioSettings.dspTime = fillTimes[k];
+                FmodRuntime.Update();
+                var f = new FmodInstance(); f.Reset(FmodRuntime.Events[1]); f.Start();
+                FmodRuntime.LateTick();
+            }
+            Assert(FmodRuntime.Events[1].Playing.Count == 5, "saturated at maxInstances=5");
+
+            // At t=0.26 (only 20 ms after last start while saturated): suppressed by SaturatedRetriggerFloor (0.05s)!
+            UnityEngine.Time.frameCount = 417;
+            UnityEngine.AudioSettings.dspTime = 0.26;
+            FmodRuntime.Update();
+            var tooSoon = new FmodInstance(); tooSoon.Reset(FmodRuntime.Events[1]); tooSoon.Start();
+            FmodRuntime.LateTick();
+            Assert(tooSoon.State == FmodInstance.STOPPED, "saturated 20 ms retrigger suppressed by 50 ms floor");
+            Assert(fa0.State == FmodInstance.PLAYING, "fa0 survived suppressed burst");
+
+            // At t=0.30 (60 ms >= 50 ms): allowed and steals oldest (fa0) cleanly!
+            UnityEngine.Time.frameCount = 419;
+            UnityEngine.AudioSettings.dspTime = 0.30;
+            FmodRuntime.Update();
+            var allowed = new FmodInstance(); allowed.Reset(FmodRuntime.Events[1]); allowed.Start();
+            FmodRuntime.LateTick();
+            Assert(allowed.State == FmodInstance.PLAYING, "saturated 60 ms retrigger allowed");
+            Assert(fa0.State == FmodInstance.STOPPED, "oldest fa0 stolen cleanly when floor elapsed");
+        }
+
+        // Scenario 24: Inaudible or paused active multi-stream fires cannot suppress audible standby fires,
+        // and paused standby candidates never beat audible unpaused candidates on promotion.
+        static void TestStandbyInaudibleAndPausedActiveDemotion()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":3561600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":1521600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":244800,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":-4,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/FireLoopSpace"",""snapshot"":-1,""length"":124800,""bus"":2,""maxInstances"":4,""cooldown"":0.0001,""oneshot"":false,""is3D"":true,""minDistance"":1,""maxDistance"":11,""rolloff"":0,""volume"":0,""release"":0.82,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-3},
+                        {""instrument"":1,""start"":0,""length"":124800,""async"":false,""volume"":-4},
+                        {""instrument"":2,""start"":0,""length"":124800,""async"":false,""volume"":0}
+                     ],
+                     ""transitions"":[{""start"":110400,""end"":110400,""destination"":0,""chance"":100}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 3561600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 1521600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 244800, frequency = 48000 },
+            };
+
+            // Repro 1: Start fire A out of range (dist=12 > maxDist=11 -> 0 voices), then B at dist=1 after 60 ms.
+            // A must demote to standby and B must play actively!
+            SetupPool(24, data, clips);
+            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+            FmodRuntime.ListenerSet = true;
+            FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+            try
+            {
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                var fireA = new FmodInstance();
+                fireA.Reset(FmodRuntime.Events[0]);
+                fireA.Position = new UnityEngine.Vector3(12f, 0f, 0f);
+                fireA.Start();
+                FmodRuntime.LateTick();
+                Assert(fireA.State == FmodInstance.PLAYING && VoicesOf(fireA).Count == 0, "fireA out of range -> 0 voices");
+
+                UnityEngine.Time.frameCount = 4;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                var fireB = new FmodInstance();
+                fireB.Reset(FmodRuntime.Events[0]);
+                fireB.Position = new UnityEngine.Vector3(1f, 0f, 0f);
+                fireB.Start();
+                FmodRuntime.LateTick();
+                Assert(fireA.Standby && VoicesOf(fireA).Count == 0, "inaudible fireA must demote to standby");
+                Assert(!fireB.Standby && VoicesOf(fireB).Count == 3, "audible fireB must claim active slot and play");
+                Assert(FmodRuntime.BusyVoices == 3, "3 busy voices for fireB");
+
+                // Repro 2: Active A + audible standby B (dist=5) + closer PAUSED standby C (dist=1).
+                // Stopping A must promote audible B, NOT paused C!
+                // Pausing active B must demote B and promote unpaused audible C; later unpausing B keeps cap=1!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                UnityEngine.Time.frameCount = 10;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                var a = new FmodInstance(); a.Reset(FmodRuntime.Events[0]); a.Position = new UnityEngine.Vector3(1f, 0f, 0f); a.Start();
+                FmodRuntime.LateTick();
+                Assert(!a.Standby && VoicesOf(a).Count == 3, "a active");
+
+                UnityEngine.Time.frameCount = 13;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                var b = new FmodInstance(); b.Reset(FmodRuntime.Events[0]); b.Position = new UnityEngine.Vector3(5f, 0f, 0f); b.Start();
+                FmodRuntime.LateTick();
+                Assert(b.Standby, "b standby");
+
+                UnityEngine.Time.frameCount = 16;
+                UnityEngine.AudioSettings.dspTime = 0.12;
+                var c = new FmodInstance(); c.Reset(FmodRuntime.Events[0]); c.Position = new UnityEngine.Vector3(1f, 0f, 0f); c.SetPaused(true); c.Start();
+                FmodRuntime.LateTick();
+                Assert(c.Standby && c.Paused, "c standby & paused");
+
+                // Stop a -> audible b wins over closer paused c!
+                UnityEngine.Time.frameCount = 20;
+                UnityEngine.AudioSettings.dspTime = 0.20;
+                a.Stop(true);
+                FmodRuntime.LateTick();
+                Assert(!b.Standby && VoicesOf(b).Count == 3, "audible b must win promotion over closer paused c");
+                Assert(c.Standby && VoicesOf(c).Count == 0, "paused c must stay standby");
+
+                // Unpausing c while b is actively playing keeps cap=1 (b stays active, c stays standby).
+                c.SetPaused(false);
+                UnityEngine.Time.frameCount = 21;
+                UnityEngine.AudioSettings.dspTime = 0.22;
+                FmodRuntime.LateTick();
+                Assert(!b.Standby && VoicesOf(b).Count == 3 && c.Standby, "unpausing c while b plays keeps active cap=1");
+
+                // Pausing active b demotes b to standby and promotes audible unpaused c!
+                b.SetPaused(true);
+                UnityEngine.Time.frameCount = 22;
+                UnityEngine.AudioSettings.dspTime = 0.24;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(b.Standby && VoicesOf(b).Count == 0, "paused b demoted to standby");
+                Assert(!c.Standby && VoicesOf(c).Count == 3, "audible c promoted when b paused");
+
+                // Unpausing b while c plays keeps active cap=1!
+                b.SetPaused(false);
+                UnityEngine.Time.frameCount = 23;
+                UnityEngine.AudioSettings.dspTime = 0.26;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(!c.Standby && VoicesOf(c).Count == 3 && b.Standby && VoicesOf(b).Count == 0,
+                    "unpausing demoted b while c plays must keep active cap=1");
+
+                // Unpausing a paused standby when the active occupant is ALSO paused promotes immediately on same-frame LateTick!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                UnityEngine.Time.frameCount = 30;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodRuntime.Update(); // already updated frame 30 so LateTick does NOT call Update()
+                var pActive = new FmodInstance(); pActive.Reset(FmodRuntime.Events[0]); pActive.Position = new UnityEngine.Vector3(1f, 0f, 0f); pActive.SetPaused(true); pActive.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 33;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                FmodRuntime.Update();
+                var pWait = new FmodInstance(); pWait.Reset(FmodRuntime.Events[0]); pWait.Position = new UnityEngine.Vector3(1f, 0f, 0f); pWait.SetPaused(true); pWait.Start();
+                FmodRuntime.LateTick();
+                Assert(!pActive.Standby && pActive.EffectivePaused && pWait.Standby, "pActive paused, pWait standby paused");
+                // Now unpause pWait on frame 33: NotifyStandbyStateChanged() MUST promote pWait IMMEDIATELY
+                // (even BEFORE LateTick() runs!) and demote paused pActive!
+                pWait.SetPaused(false);
+                Assert(!pWait.Standby && pWait.PendingStart && pActive.Standby,
+                    "SetPaused(false) must immediately promote standby pWait and demote paused pActive before LateTick");
+                FmodRuntime.LateTick();
+                Assert(!pWait.Standby && VoicesOf(pWait).Count == 3 && pActive.Standby,
+                    "promoted pWait plays with 3 voices on same-frame LateTick");
+            }
+            finally
+            {
+                FmodRuntime.ListenerSet = false;
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            }
+        }
+
+        // Scenario 25: Stop(false) fade-outs count against the standby cap so rapid Stop(false) + replacement
+        // bursts never bypass standby, never exceed authored maxInstances, and promote standby once fade finishes.
+        static void TestStopFadeOutBurstRespectsStandbyCapAndMaxInstances()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":3561600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":1521600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":244800,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":-4,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/FireLoopSpace"",""snapshot"":-1,""length"":124800,""bus"":2,""maxInstances"":4,""cooldown"":0.0001,""oneshot"":false,""is3D"":false,""volume"":0,""release"":0.82,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-3},
+                        {""instrument"":1,""start"":0,""length"":124800,""async"":false,""volume"":-4},
+                        {""instrument"":2,""start"":0,""length"":124800,""async"":false,""volume"":0}
+                     ],
+                     ""transitions"":[{""start"":110400,""end"":110400,""destination"":0,""chance"":100}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 3561600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 1521600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 244800, frequency = 48000 },
+            };
+
+            SetupPool(28, data, clips);
+            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8); // maxActive = 1, authored maxInstances = 4
+            try
+            {
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                var prev = new FmodInstance();
+                prev.Reset(FmodRuntime.Events[0]);
+                prev.Start();
+                FmodRuntime.LateTick();
+                Assert(!prev.Standby && VoicesOf(prev).Count == 3, "initial fire started");
+
+                FmodInstance fadingFirst = prev;
+                FmodInstance survivor = null;
+                // Every 60 ms for 10 waves (0.60s < 0.82s release tail): Stop(false) previous fire + start replacement.
+                for (int wave = 1; wave <= 10; wave++)
+                {
+                    double t = wave * 0.06;
+                    UnityEngine.Time.frameCount = 1 + wave * 3;
+                    UnityEngine.AudioSettings.dspTime = t;
+                    FmodRuntime.Update();
+                    prev.Stop(false);
+                    var next = new FmodInstance();
+                    next.Reset(FmodRuntime.Events[0]);
+                    next.Start();
+                    FmodRuntime.LateTick();
+
+                    int nonStandby = 0;
+                    for (int i = 0; i < FmodRuntime.Events[0].Playing.Count; i++)
+                        if (!FmodRuntime.Events[0].Playing[i].Standby) nonStandby++;
+                    Assert(nonStandby <= 1, "active+fading non-standby count must stay <= maxActive (1), got " + nonStandby + " at wave " + wave);
+                    Assert(FmodRuntime.BusyVoices <= 3, "busy voices must stay <= 3 during fade burst, got " + FmodRuntime.BusyVoices);
+                    Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) <= 2,
+                        "streams must stay <= 2 during fade burst, got " + Field(typeof(FmodRuntime), "streams").GetValue(null));
+                    prev = next;
+                    survivor = next;
+                }
+                Assert(fadingFirst.State == FmodInstance.STOPPING, "fadingFirst still fading out at 0.60s");
+                Assert(survivor != null && survivor.Standby, "replacement survivor waiting cleanly in standby");
+
+                // Advance past fadingFirst's 0.82s release tail (started at t=0.06 -> ends at t=0.88):
+                // fadingFirst finishes cleanly and survivor promotes to active!
+                UnityEngine.Time.frameCount = 100;
+                UnityEngine.AudioSettings.dspTime = 0.92;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(fadingFirst.State == FmodInstance.STOPPED && VoicesOf(fadingFirst).Count == 0, "fadingFirst finished");
+                Assert(!survivor.Standby && VoicesOf(survivor).Count == 3, "survivor promoted cleanly after fade-out finished");
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 2, "survivor holds 2 streams");
+            }
+            finally
+            {
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            }
+        }
+
+        // Scenario 26: Externally stopped or mixer-failed looping AudioSources release their voice & stream slots
+        // within <= 1.0s via bounded-frequency health checks instead of leaking slots forever.
+        static void TestStoppedLoopingSourcesReleaseSlotsPromptly()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":-1,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":-1,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/Sound_Beast_BGM_Environment"",""snapshot"":-1,""length"":4800000,""bus"":2,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":true,""volume"":0},
+                        {""instrument"":1,""start"":0,""length"":4800000,""async"":true,""volume"":0}
+                     ]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+            };
+
+            SetupPool(16, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            FmodInstance env = StartEvent(0, 0.0);
+            Assert(VoicesOf(env).Count == 2, "2 looping streams started");
+            Assert(FmodRuntime.BusyVoices == 2 && (int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 2,
+                "2 busy voices and 2 busy streams");
+
+            // Part A: Stop both looping sources at t=0.12s and step only to t=0.60s (0.48s after stop):
+            // with 0.50s health-check interval, slots are freed at t=0.50s (fails if interval is bumped to 0.70s or 1.0s!).
+            VoicesOf(env)[0].Source.isPlaying = false;
+            VoicesOf(env)[1].Source.isPlaying = false;
+            for (int f = 6; f <= 30; f++)
+            {
+                double t = f * 0.02;
+                UnityEngine.Time.frameCount = f;
+                UnityEngine.AudioSettings.dspTime = t;
+                env.Update(t);
+            }
+            Assert(VoicesOf(env).Count == 0, "stopped looping voices must be freed by t=0.60s (catches >=0.70s/1.0s interval), got " + VoicesOf(env).Count);
+            Assert(FmodRuntime.BusyVoices == 0 && (int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 0,
+                "busy voices and streams must return to 0 by t=0.60s");
+
+            // Part B: Advance past first 0.50s check while healthy (t=0.52s), then stop both sources right after the check
+            // and verify worst-case full interval frees both slots by t=1.04s (0.52s after stop).
+            SetupPool(16, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            env = StartEvent(0, 0.0);
+            for (int f = 2; f <= 26; f++)
+            {
+                double t = f * 0.02;
+                UnityEngine.Time.frameCount = f;
+                UnityEngine.AudioSettings.dspTime = t;
+                env.Update(t);
+            }
+            Assert(VoicesOf(env).Count == 2, "healthy looping voices stay alive past first 0.50s check");
+            VoicesOf(env)[0].Source.isPlaying = false;
+            VoicesOf(env)[1].Source.isPlaying = false;
+
+            for (int f = 27; f <= 52; f++)
+            {
+                double t = f * 0.02;
+                UnityEngine.Time.frameCount = f;
+                UnityEngine.AudioSettings.dspTime = t;
+                env.Update(t);
+            }
+            Assert(VoicesOf(env).Count == 0, "stopped looping voices after 0.52s must be freed by t=1.04s, got " + VoicesOf(env).Count);
+            Assert(FmodRuntime.BusyVoices == 0, "busy voices must return to 0, got " + FmodRuntime.BusyVoices);
+            Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 0,
+                "stream count must return to 0, got " + Field(typeof(FmodRuntime), "streams").GetValue(null));
+        }
+
+        // Scenario 27: ReconcileStandby & worst-first standby trimming handle listener movement, pausing a newly
+        // promoted standby before deferred playback, bus pause/stop/resume, pausing a fading fire, and 8-standby trim
+        // when the oldest standby is the sole audible candidate.
+        static void TestStandbyListenerMovePromotePauseFadeAndTrim()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":3561600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":1521600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":244800,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":-4,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/FireLoopSpace"",""snapshot"":-1,""length"":124800,""bus"":2,""maxInstances"":4,""cooldown"":0.0001,""oneshot"":false,""is3D"":true,""minDistance"":1,""maxDistance"":11,""rolloff"":0,""volume"":0,""release"":0.82,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-3},
+                        {""instrument"":1,""start"":0,""length"":124800,""async"":false,""volume"":-4},
+                        {""instrument"":2,""start"":0,""length"":124800,""async"":false,""volume"":0}
+                     ],
+                     ""transitions"":[{""start"":110400,""end"":110400,""destination"":0,""chance"":100}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 3561600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 1521600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 244800, frequency = 48000 },
+            };
+
+            FmodRuntime.ListenerSet = true;
+            try
+            {
+                // Part A: Listener movement from 0 to +20 (A at -20, B at +20, maxDistance=11) -> B promotes & plays!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                var a = new FmodInstance(); a.Reset(FmodRuntime.Events[0]); a.Position = new UnityEngine.Vector3(-20f, 0f, 0f); a.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 4;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                var b = new FmodInstance(); b.Reset(FmodRuntime.Events[0]); b.Position = new UnityEngine.Vector3(20f, 0f, 0f); b.Start();
+                FmodRuntime.LateTick();
+                Assert(b.Standby && FmodRuntime.BusyVoices == 0, "both out of range at listener=0");
+
+                // Move listener to +20: next Update() must swap out-of-range A to standby and promote audible B!
+                FmodRuntime.ListenerPosition = new UnityEngine.Vector3(20f, 0f, 0f);
+                UnityEngine.Time.frameCount = 5;
+                UnityEngine.AudioSettings.dspTime = 0.08;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(a.Standby && VoicesOf(a).Count == 0, "out-of-range A demoted to standby after listener moved");
+                Assert(!b.Standby && VoicesOf(b).Count == 3 && FmodRuntime.BusyVoices == 3,
+                    "audible standby B must promote and play after listener moved to +20");
+
+                // Part B: Stop A -> promote B -> pause B BEFORE deferred playback begins -> audible C promotes!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                UnityEngine.Time.frameCount = 10;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                a = new FmodInstance(); a.Reset(FmodRuntime.Events[0]); a.Position = new UnityEngine.Vector3(1f, 0f, 0f); a.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 13;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                b = new FmodInstance(); b.Reset(FmodRuntime.Events[0]); b.Position = new UnityEngine.Vector3(1f, 0f, 0f); b.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 16;
+                UnityEngine.AudioSettings.dspTime = 0.12;
+                var c = new FmodInstance(); c.Reset(FmodRuntime.Events[0]); c.Position = new UnityEngine.Vector3(2f, 0f, 0f); c.Start();
+                FmodRuntime.LateTick();
+                Assert(!a.Standby && b.Standby && c.Standby, "a active, b & c standby");
+
+                // Stop a (promotes closer b into pendingStart), then pause b BEFORE LateTick/Update runs!
+                UnityEngine.Time.frameCount = 20;
+                UnityEngine.AudioSettings.dspTime = 0.20;
+                a.Stop(true);
+                Assert(!b.Standby && b.PendingStart, "b promoted to pendingStart");
+                b.SetPaused(true);
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(b.Standby && VoicesOf(b).Count == 0, "paused-before-start b returned to standby");
+                Assert(!c.Standby && VoicesOf(c).Count == 3, "audible c promoted when b was paused before deferred playback");
+
+                // Part C: Bus pause -> stop A -> bus resume -> B promotes!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                UnityEngine.Time.frameCount = 30;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                a = new FmodInstance(); a.Reset(FmodRuntime.Events[0]); a.Position = new UnityEngine.Vector3(1f, 0f, 0f); a.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 33;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                b = new FmodInstance(); b.Reset(FmodRuntime.Events[0]); b.Position = new UnityEngine.Vector3(1f, 0f, 0f); b.Start();
+                FmodRuntime.LateTick();
+                FmodRuntime.Buses[2].Paused = true;
+                FmodRuntime.UpdateBuses();
+                UnityEngine.Time.frameCount = 35;
+                UnityEngine.AudioSettings.dspTime = 0.10;
+                FmodRuntime.Update();
+                a.Stop(true);
+                FmodRuntime.LateTick();
+                Assert(b.Standby && VoicesOf(b).Count == 0, "b stays standby while bus is paused");
+                FmodRuntime.Buses[2].Paused = false;
+                FmodRuntime.UpdateBuses();
+                UnityEngine.Time.frameCount = 36;
+                UnityEngine.AudioSettings.dspTime = 0.12;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(!b.Standby && VoicesOf(b).Count == 3, "b promoted cleanly once bus resumed");
+
+                // Part D: Stop(false) + SetPaused(true) on active A -> paused 0-voice STOPPING A must NOT block audible B!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                UnityEngine.Time.frameCount = 40;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                a = new FmodInstance(); a.Reset(FmodRuntime.Events[0]); a.Position = new UnityEngine.Vector3(1f, 0f, 0f); a.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 43;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                b = new FmodInstance(); b.Reset(FmodRuntime.Events[0]); b.Position = new UnityEngine.Vector3(1f, 0f, 0f); b.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 46;
+                UnityEngine.AudioSettings.dspTime = 0.12;
+                a.Stop(false);
+                a.SetPaused(true);
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(a.State == FmodInstance.STOPPING && VoicesOf(a).Count == 0, "fading paused A holds 0 voices");
+                Assert(!b.Standby && VoicesOf(b).Count == 3, "audible B promoted promptly when fading A is paused");
+
+                // Part E: 8 standbys where oldest (s0) is SOLE audible candidate + pause active A -> s0 preserved & promoted!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                UnityEngine.Time.frameCount = 50;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                a = new FmodInstance(); a.Reset(FmodRuntime.Events[0]); a.Position = new UnityEngine.Vector3(1f, 0f, 0f); a.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 53;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                var soleAudible = new FmodInstance(); soleAudible.Reset(FmodRuntime.Events[0]); soleAudible.Position = new UnityEngine.Vector3(2f, 0f, 0f); soleAudible.Start();
+                FmodRuntime.LateTick();
+                Assert(soleAudible.Standby, "soleAudible entered standby");
+                for (int k = 0; k < 8; k++)
+                {
+                    // Add 8 inaudible standbys (dist=20 > maxDist=11) -> exceeds standbyCap=8, MUST NOT evict soleAudible!
+                    UnityEngine.Time.frameCount = 56 + k * 3;
+                    UnityEngine.AudioSettings.dspTime = 0.12 + k * 0.06;
+                    var far = new FmodInstance(); far.Reset(FmodRuntime.Events[0]); far.Position = new UnityEngine.Vector3(20f + k, 0f, 0f); far.Start();
+                    FmodRuntime.LateTick();
+                }
+                Assert(soleAudible.State == FmodInstance.PLAYING && soleAudible.Standby,
+                    "oldest sole audible standby must NOT be evicted by newer inaudible standbys");
+
+                // Pause active A -> A demotes into standby (at cap=8) and soleAudible promotes cleanly!
+                a.SetPaused(true);
+                UnityEngine.Time.frameCount = 90;
+                UnityEngine.AudioSettings.dspTime = 0.80;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(a.Standby && VoicesOf(a).Count == 0, "paused A demoted to standby");
+                Assert(soleAudible.State == FmodInstance.PLAYING && !soleAudible.Standby && VoicesOf(soleAudible).Count == 3,
+                    "sole audible standby preserved and promoted when active A paused");
+            }
+            finally
+            {
+                FmodRuntime.ListenerSet = false;
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            }
+        }
+
+        // Scenario 28: Bus resume/unmute preserves nearby active fire over weak standby, incoming worse standby
+        // is rejected instead of evicting closer standbys (including while bus is paused/muted), resuming an empty
+        // paused fade does not reclaim the active cap, and boundary listener jitter does not thrash streams.
+        static void TestStandbyBusResumeMuteTrimPausedFadeAndJitter()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":3561600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":1521600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":244800,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":-4,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/FireLoopSpace"",""snapshot"":-1,""length"":124800,""bus"":2,""maxInstances"":4,""cooldown"":0.0001,""oneshot"":false,""is3D"":true,""minDistance"":1,""maxDistance"":11,""rolloff"":1,""volume"":0,""attack"":0.38,""release"":0.82,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-3},
+                        {""instrument"":1,""start"":0,""length"":124800,""async"":false,""volume"":-4},
+                        {""instrument"":2,""start"":0,""length"":124800,""async"":false,""volume"":0}
+                     ],
+                     ""transitions"":[{""start"":110400,""end"":110400,""destination"":0,""chance"":100}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 3561600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 1521600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 244800, frequency = 48000 },
+            };
+
+            FmodRuntime.ListenerSet = true;
+            try
+            {
+                // Part A (Finding 1): Bus pause+resume AND bus mute+unmute MUST keep nearby A (dist=1) active
+                // rather than demoting A via stale effectivePaused/virtualVoices in favor of barely audible B (dist=10.9)!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                var a = new FmodInstance(); a.Reset(FmodRuntime.Events[0]); a.Position = new UnityEngine.Vector3(1f, 0f, 0f); a.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 4;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                var b = new FmodInstance(); b.Reset(FmodRuntime.Events[0]); b.Position = new UnityEngine.Vector3(10.9f, 0f, 0f); b.Start();
+                FmodRuntime.LateTick();
+                Assert(!a.Standby && VoicesOf(a).Count == 3 && b.Standby, "nearby A active, distant B standby");
+
+                // Pause bus for 2 ticks, then resume bus!
+                FmodRuntime.Buses[2].Paused = true;
+                FmodRuntime.UpdateBuses();
+                for (int f = 5; f <= 7; f++)
+                {
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = f * 0.02;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                }
+                Assert(!a.Standby && a.EffectivePaused && b.Standby, "bus pause keeps A in active slot (paused)");
+                FmodRuntime.Buses[2].Paused = false;
+                FmodRuntime.UpdateBuses();
+                for (int f = 8; f <= 10; f++)
+                {
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = f * 0.02;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                }
+                Assert(!a.Standby && VoicesOf(a).Count == 3, "bus resume MUST keep nearby A active (not replaced by dist=10.9 B)");
+                Assert(b.Standby && VoicesOf(b).Count == 0, "barely audible B stays standby after bus resume");
+
+                // Mute bus for 2 ticks, then unmute bus!
+                FmodRuntime.Buses[2].Muted = true;
+                FmodRuntime.UpdateBuses();
+                for (int f = 11; f <= 13; f++)
+                {
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = f * 0.02;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                }
+                Assert(!a.Standby && b.Standby, "bus mute keeps A in active slot");
+                FmodRuntime.Buses[2].Muted = false;
+                FmodRuntime.UpdateBuses();
+                for (int f = 14; f <= 16; f++)
+                {
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = f * 0.02;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                }
+                Assert(!a.Standby && VoicesOf(a).Count == 3, "bus unmute MUST keep nearby A active");
+                Assert(b.Standby && VoicesOf(b).Count == 0, "barely audible B stays standby after bus unmute");
+
+                // Part B1 (Finding 2a): Fires at 1..9 (filling active + 8-slot standby queue), then incoming fire at 50:
+                // incoming 50 MUST be rejected (not evict 9), so moving listener to 19 promotes 9!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                var lineFires = new FmodInstance[9];
+                for (int k = 0; k < 9; k++)
+                {
+                    UnityEngine.Time.frameCount = 20 + k * 3;
+                    UnityEngine.AudioSettings.dspTime = k * 0.06;
+                    var fInst = new FmodInstance();
+                    fInst.Reset(FmodRuntime.Events[0]);
+                    fInst.Position = new UnityEngine.Vector3(1f + k, 0f, 0f); // positions 1..9
+                    fInst.Start();
+                    FmodRuntime.LateTick();
+                    lineFires[k] = fInst;
+                }
+                Assert(!lineFires[0].Standby && lineFires[8].Standby, "fire at 1 active, fires 2..9 fill 8 standby slots");
+                UnityEngine.Time.frameCount = 60;
+                UnityEngine.AudioSettings.dspTime = 0.60;
+                var fire50 = new FmodInstance();
+                fire50.Reset(FmodRuntime.Events[0]);
+                fire50.Position = new UnityEngine.Vector3(50f, 0f, 0f);
+                fire50.Start();
+                FmodRuntime.LateTick();
+                Assert(fire50.State == FmodInstance.STOPPED, "worse incoming fire at 50 must be rejected rather than evicting fire at 9");
+                Assert(lineFires[8].State == FmodInstance.PLAYING && lineFires[8].Standby, "fire at 9 preserved in standby");
+                // Stop active fire 1 and move listener to 19 -> fire 9 (dist=10 <= 11) is the sole audible fire and promotes!
+                lineFires[0].Stop(true);
+                FmodRuntime.ListenerPosition = new UnityEngine.Vector3(19f, 0f, 0f);
+                UnityEngine.Time.frameCount = 62;
+                UnityEngine.AudioSettings.dspTime = 0.64;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(!lineFires[8].Standby && VoicesOf(lineFires[8]).Count == 3, "preserved fire at 9 promotes when listener moves to 19");
+
+                // Part B2 (Finding 2b): While bus is paused (and muted), standby queue trimming still uses intrinsic
+                // spatial rank so the sole spatially audible standby is preserved!
+                for (int mode = 0; mode < 2; mode++)
+                {
+                    SetupPool(24, data, clips);
+                    Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                    FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                    UnityEngine.Time.frameCount = 1;
+                    UnityEngine.AudioSettings.dspTime = 0.0;
+                    var act = new FmodInstance(); act.Reset(FmodRuntime.Events[0]); act.Position = new UnityEngine.Vector3(1f, 0f, 0f); act.Start();
+                    FmodRuntime.LateTick();
+                    UnityEngine.Time.frameCount = 4;
+                    UnityEngine.AudioSettings.dspTime = 0.06;
+                    var audibleOne = new FmodInstance(); audibleOne.Reset(FmodRuntime.Events[0]); audibleOne.Position = new UnityEngine.Vector3(2f, 0f, 0f); audibleOne.Start();
+                    FmodRuntime.LateTick();
+                    if (mode == 0) FmodRuntime.Buses[2].Paused = true;
+                    else FmodRuntime.Buses[2].Muted = true;
+                    FmodRuntime.UpdateBuses();
+                    for (int k = 0; k < 8; k++)
+                    {
+                        UnityEngine.Time.frameCount = 10 + k * 3;
+                        UnityEngine.AudioSettings.dspTime = 0.12 + k * 0.06;
+                        var far = new FmodInstance(); far.Reset(FmodRuntime.Events[0]); far.Position = new UnityEngine.Vector3(20f + k, 0f, 0f); far.Start();
+                        FmodRuntime.LateTick();
+                    }
+                    Assert(audibleOne.State == FmodInstance.PLAYING && audibleOne.Standby,
+                        "spatially audible standby must NOT be evicted while bus is " + (mode == 0 ? "paused" : "muted"));
+                    act.Stop(true);
+                    if (mode == 0) FmodRuntime.Buses[2].Paused = false;
+                    else FmodRuntime.Buses[2].Muted = false;
+                    FmodRuntime.UpdateBuses();
+                    UnityEngine.Time.frameCount = 50;
+                    UnityEngine.AudioSettings.dspTime = 0.80;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                    Assert(!audibleOne.Standby && VoicesOf(audibleOne).Count == 3,
+                        "preserved audible standby promotes once bus " + (mode == 0 ? "resumes" : "unmutes"));
+                }
+
+                // Part C (Finding 3): Resuming a paused fade (both instance pause and bus pause) does NOT reclaim cap without voices!
+                for (int pauseMode = 0; pauseMode < 2; pauseMode++)
+                {
+                    SetupPool(24, data, clips);
+                    Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                    FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                    UnityEngine.Time.frameCount = 1;
+                    UnityEngine.AudioSettings.dspTime = 0.0;
+                    var fA = new FmodInstance(); fA.Reset(FmodRuntime.Events[0]); fA.Position = new UnityEngine.Vector3(1f, 0f, 0f); fA.Start();
+                    FmodRuntime.LateTick();
+                    UnityEngine.Time.frameCount = 4;
+                    UnityEngine.AudioSettings.dspTime = 0.06;
+                    var fB = new FmodInstance(); fB.Reset(FmodRuntime.Events[0]); fB.Position = new UnityEngine.Vector3(1f, 0f, 0f); fB.Start();
+                    FmodRuntime.LateTick();
+                    UnityEngine.Time.frameCount = 7;
+                    UnityEngine.AudioSettings.dspTime = 0.12;
+                    var fC = new FmodInstance(); fC.Reset(FmodRuntime.Events[0]); fC.Position = new UnityEngine.Vector3(1f, 0f, 0f); fC.Start();
+                    FmodRuntime.LateTick();
+
+                    // Fade out A, then pause A (instance or bus) so its voices are destroyed, then resume!
+                    UnityEngine.Time.frameCount = 10;
+                    UnityEngine.AudioSettings.dspTime = 0.18;
+                    fA.Stop(false);
+                    if (pauseMode == 0) fA.SetPaused(true);
+                    else { FmodRuntime.Buses[2].Paused = true; FmodRuntime.UpdateBuses(); }
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                    Assert(fA.State == FmodInstance.STOPPING && VoicesOf(fA).Count == 0, "paused fade A holds 0 voices");
+
+                    if (pauseMode == 0) fA.SetPaused(false);
+                    else { FmodRuntime.Buses[2].Paused = false; FmodRuntime.UpdateBuses(); }
+                    UnityEngine.Time.frameCount = 11;
+                    UnityEngine.AudioSettings.dspTime = 0.20;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                    Assert(fA.State == FmodInstance.STOPPING && VoicesOf(fA).Count == 0, "resumed empty fade A still holds 0 voices");
+                    // Whichever standby promoted (fB or fC), stop it now: the remaining standby MUST promote immediately!
+                    FmodInstance activeOther = !fB.Standby ? fB : fC;
+                    FmodInstance waitingOther = activeOther == fB ? fC : fB;
+                    Assert(!activeOther.Standby && VoicesOf(activeOther).Count == 3 && waitingOther.Standby,
+                        "one standby promoted while empty fade A runs");
+                    activeOther.Stop(true);
+                    UnityEngine.Time.frameCount = 12;
+                    UnityEngine.AudioSettings.dspTime = 0.22;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                    Assert(!waitingOther.Standby && VoicesOf(waitingOther).Count == 3,
+                        "remaining standby MUST promote immediately instead of waiting on resumed empty fade A (mode=" + pauseMode + ")");
+                }
+
+                // Part D (Finding 4): Listener jitter +-0.1 at +-11 for 50 frames causes ZERO swaps and ZERO stream churn,
+                // maintains audible gain, and a clean sustained move to +20 promotes fire +11 within ~0.30s!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+                FmodRuntime.ListenerPosition = new UnityEngine.Vector3(-0.1f, 0f, 0f);
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                var fireMinus = new FmodInstance(); fireMinus.Reset(FmodRuntime.Events[0]); fireMinus.Position = new UnityEngine.Vector3(-11f, 0f, 0f); fireMinus.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 4;
+                UnityEngine.AudioSettings.dspTime = 0.06;
+                var firePlus = new FmodInstance(); firePlus.Reset(FmodRuntime.Events[0]); firePlus.Position = new UnityEngine.Vector3(11f, 0f, 0f); firePlus.Start();
+                FmodRuntime.LateTick();
+                Assert(!fireMinus.Standby && VoicesOf(fireMinus).Count == 3 && firePlus.Standby, "fireMinus active, firePlus standby");
+
+                var allFree = (List<FmodVoice>)Field(typeof(FmodRuntime), "freeVoices").GetValue(null);
+                var allUsed = (List<FmodVoice>)Field(typeof(FmodRuntime), "usedVoices").GetValue(null);
+                int playsBeforeJitter = 0;
+                for (int i = 0; i < allFree.Count; i++) playsBeforeJitter += allFree[i].Source.playCount;
+                for (int i = 0; i < allUsed.Count; i++) playsBeforeJitter += allUsed[i].Source.playCount;
+
+                float maxAudibleSeen = 0f;
+                for (int step = 0; step < 50; step++)
+                {
+                    FmodRuntime.ListenerPosition = new UnityEngine.Vector3((step & 1) == 0 ? 0.1f : -0.1f, 0f, 0f);
+                    UnityEngine.Time.frameCount = 10 + step;
+                    UnityEngine.AudioSettings.dspTime = 0.08 + step * 0.02;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                    Assert(!fireMinus.Standby && firePlus.Standby, "boundary jitter must NOT swap active fire at step " + step);
+                    if ((step & 1) == 1 && VoicesOf(fireMinus).Count > 0)
+                    {
+                        float v = VoicesOf(fireMinus)[0].AudibleVolume;
+                        if (v > maxAudibleSeen) maxAudibleSeen = v;
+                    }
+                }
+                int playsAfterJitter = 0;
+                for (int i = 0; i < allFree.Count; i++) playsAfterJitter += allFree[i].Source.playCount;
+                for (int i = 0; i < allUsed.Count; i++) playsAfterJitter += allUsed[i].Source.playCount;
+                Assert(playsAfterJitter == playsBeforeJitter,
+                    "50 frames of boundary jitter must cause ZERO extra stream plays, got " + (playsAfterJitter - playsBeforeJitter));
+                Assert(maxAudibleSeen > 0.001f, "active fire must ramp and stay audible during boundary jitter, max=" + maxAudibleSeen);
+
+                // Now move listener cleanly to +20 and hold for 0.34s (17 frames) -> firePlus promotes cleanly!
+                FmodRuntime.ListenerPosition = new UnityEngine.Vector3(20f, 0f, 0f);
+                for (int step = 0; step < 17; step++)
+                {
+                    UnityEngine.Time.frameCount = 70 + step;
+                    UnityEngine.AudioSettings.dspTime = 1.10 + step * 0.02;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                }
+                Assert(fireMinus.Standby && VoicesOf(fireMinus).Count == 0, "fireMinus demoted after sustained move to +20");
+                Assert(!firePlus.Standby && VoicesOf(firePlus).Count == 3, "firePlus promoted cleanly after sustained move to +20");
+            }
+            finally
+            {
+                FmodRuntime.ListenerSet = false;
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            }
+        }
+
+        // Scenario 29:
+        //   Part A: A silent 3D fire in its 0.25s spatial hysteresis grace period must NOT spawn new voices or steal
+        //           audible ambience streams (WindWind + FireCracking) when a timeline transition fires during grace.
+        //   Part B: Short (<= 2.0s) non-streaming oneshot with a future-scheduled placement (SummonHammerInHand, 80 ms)
+        //           started while bus-muted or Volume=0 and unmuted/restored at 20 ms STILL schedules & plays at 80 ms,
+        //           while a genuinely stolen mid-tail short oneshot does NOT revive mid-tail.
+        static void TestHysteresisSilentNoAmbienceStealAndShortOneshotFuturePlacement()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":1,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":3561600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":1521600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":48000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":14400,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":4,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":5,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/WindWind"",""snapshot"":-1,""length"":4800000,""bus"":2,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/FireCracking"",""snapshot"":-1,""length"":4800000,""bus"":2,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":1,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":1,""start"":0,""length"":4800000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/FireLoopGrace"",""snapshot"":-1,""length"":124800,""bus"":3,""maxInstances"":4,""oneshot"":false,""is3D"":true,""minDistance"":1,""maxDistance"":11,""rolloff"":1,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":2,""start"":0,""length"":124800,""async"":false,""volume"":0},
+                        {""instrument"":3,""start"":0,""length"":124800,""async"":false,""volume"":0}
+                     ],
+                     ""transitions"":[{""start"":36480,""end"":36480,""destination"":0,""chance"":100,""fadeOut"":24000,""fadeIn"":24000}]},
+                    {""path"":""event:/SummonHammerInHand"",""snapshot"":-1,""length"":51840,""bus"":3,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":4,""start"":3840,""length"":48000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/LoudBlocker"",""snapshot"":-1,""length"":14400,""bus"":3,""oneshot"":true,""volume"":6,
+                     ""placements"":[
+                        {""instrument"":5,""start"":0,""length"":14400,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/GP_Ghost_SummonBullet_Buddies_Collect"",""snapshot"":-1,""length"":41904,""bus"":3,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":4,""start"":1920,""length"":33600,""async"":false,""volume"":0},
+                        {""instrument"":4,""start"":0,""length"":17760,""async"":false,""volume"":0},
+                        {""instrument"":4,""start"":0,""length"":40800,""async"":false,""volume"":1},
+                        {""instrument"":4,""start"":2880,""length"":32640,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/GP_Ghost_SummonBullet_Buddies"",""snapshot"":-1,""length"":104286,""bus"":3,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":6,""start"":0,""length"":36000,""async"":false,""volume"":0,""automation"":[0]},
+                        {""instrument"":6,""start"":3552,""length"":41904,""async"":false,""volume"":0,""automation"":[1]}
+                     ],
+                     ""automation"":[
+                        {""property"":4,""parameter"":-1,""x"":[0,2880],""y"":[0,1]},
+                        {""property"":4,""parameter"":-1,""x"":[3552,5760],""y"":[0,1]}
+                     ]}
+                ]
+            }");
+            // Add nested-event instrument[6] -> event 5 (Collect) for GP_Ghost_SummonBullet_Buddies.
+            var extInsts = new FmodInstrumentData[data.instruments.Length + 1];
+            Array.Copy(data.instruments, extInsts, data.instruments.Length);
+            extInsts[6] = new FmodInstrumentData { kind = 3, clip = -1, @event = 5, volume = 0f, probability = 100f, children = new int[0], weights = new float[0] };
+            data.instruments = extInsts;
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 3561600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 1521600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 48000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 14400, frequency = 48000 },
+            };
+
+            // Part A: 6 ambience streams (WindWind=4, FireCracking=2) + 2 fire streams = 8/8 MaxStreams.
+            // Listener moves out of range at t=0.22s; fire timeline transition at 0.76s crosses StreamLookahead (0.5s) at t=0.26s
+            // (inside the 0.25s grace period). Existing 2 fire voices stay alive, ZERO new silent streams spawn,
+            // and ALL 6 ambience streams survive completely untouched!
+            SetupPool(24, data, clips);
+            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+            FmodRuntime.ListenerSet = true;
+            FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+            try
+            {
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance wind = StartEvent(0, 0.0);
+                FmodInstance crack = StartEvent(1, 0.0);
+                FmodInstance fire = StartEvent(2, 0.0);
+                Assert(VoicesOf(wind).Count == 4 && VoicesOf(crack).Count == 2 && VoicesOf(fire).Count == 2,
+                    "6 ambience + 2 fire streams active (8/8)");
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 8, "8/8 streams busy");
+
+                // Step to t=0.20s in range (horizon = 0.70s < 0.76s transition).
+                for (int f = 2; f <= 11; f++)
+                {
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = (f - 1) * 0.02;
+                    FmodRuntime.Update();
+                }
+                Assert(VoicesOf(wind).Count == 4 && VoicesOf(crack).Count == 2 && VoicesOf(fire).Count == 2,
+                    "all 8 streams intact at t=0.20s");
+
+                // Move listener out of range at t=0.22s and step through t=0.34s (crossing t=0.26s transition lookahead!).
+                FmodRuntime.ListenerPosition = new UnityEngine.Vector3(25f, 0f, 0f);
+                for (int f = 12; f <= 18; f++)
+                {
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = (f - 1) * 0.02;
+                    FmodRuntime.Update();
+                    Assert(VoicesOf(wind).Count == 4 && VoicesOf(crack).Count == 2,
+                        "silent fire in spatial grace period MUST NOT steal audible ambience streams at frame " + f);
+                    Assert(VoicesOf(fire).Count == 2,
+                        "silent fire must keep existing 2 voices during grace without spawning zero-gain transition streams at frame " + f);
+                }
+            }
+            finally
+            {
+                FmodRuntime.ListenerSet = false;
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            }
+
+            // Part B: Short (<= 2.0s) non-streaming oneshot that NEVER started playback MUST still play when restored
+            // or unblocked — even once cursor >= p.start (20 ms, 80 ms, 81 ms)!
+            // 1) SummonHammerInHand started bus-muted or Volume=0, restored at 20 ms, 80 ms, AND 81 ms -> plays!
+            double[] restoreTimes = { 0.02, 0.08, 0.081 };
+            for (int r = 0; r < restoreTimes.Length; r++)
+            {
+                double restoreAt = restoreTimes[r];
+                for (int mode = 0; mode < 2; mode++)
+                {
+                    SetupPool(8, data, clips);
+                    UnityEngine.Time.frameCount = 1;
+                    UnityEngine.AudioSettings.dspTime = 0.0;
+                    if (mode == 0)
+                    {
+                        FmodRuntime.Buses[3].Muted = true;
+                        FmodRuntime.UpdateBuses();
+                    }
+                    var hammer = new FmodInstance();
+                    hammer.Reset(FmodRuntime.Events[3]);
+                    if (mode == 1) hammer.Volume = 0f;
+                    hammer.StartAt(0.0, 0);
+                    Assert(VoicesOf(hammer).Count == 0, "hammer virtualized at t=0 while silent (mode=" + mode + " restore=" + restoreAt + ")");
+
+                    UnityEngine.Time.frameCount = 2;
+                    UnityEngine.AudioSettings.dspTime = restoreAt;
+                    if (mode == 0)
+                    {
+                        FmodRuntime.Buses[3].Muted = false;
+                        FmodRuntime.UpdateBuses();
+                    }
+                    else
+                    {
+                        hammer.Volume = 1f;
+                    }
+                    FmodRuntime.Update();
+                    Assert(VoicesOf(hammer).Count == 1,
+                        "never-played 80 ms placement MUST play when unmuted/restored at " + restoreAt + "s (mode=" + mode + ")");
+                    double expectedStart = Math.Max(0.08, restoreAt);
+                    Assert(Math.Abs(VoicesOf(hammer)[0].StartDsp - expectedStart) < 0.002,
+                        "hammer started cleanly at " + expectedStart + "s, got " + VoicesOf(hammer)[0].StartDsp);
+
+                    UnityEngine.Time.frameCount = 7;
+                    UnityEngine.AudioSettings.dspTime = 0.12;
+                    FmodRuntime.Update();
+                    Assert(VoicesOf(hammer).Count == 1 && VoicesOf(hammer)[0].Source.isPlaying,
+                        "hammer playing at 0.12s (mode=" + mode + " restore=" + restoreAt + ")");
+                }
+            }
+
+            // 2) SummonHammerInHand stolen BEFORE its 80 ms start (t=0.02s), slot frees at 60 ms AND at 80 ms -> plays!
+            double[] freeTimes = { 0.06, 0.08 };
+            for (int ft = 0; ft < freeTimes.Length; ft++)
+            {
+                double freeAt = freeTimes[ft];
+                SetupPool(1, data, clips);
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance hammerPre = StartEvent(3, 0.0);
+                Assert(VoicesOf(hammerPre).Count == 1 && Math.Abs(VoicesOf(hammerPre)[0].StartDsp - 0.08) < 0.002,
+                    "hammerPre scheduled at 0.08s");
+                // Steal at t=0.02s (BEFORE 0.08s StartDsp!)
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.02;
+                FmodInstance preBlocker = StartEvent(4, 0.02);
+                Assert(VoicesOf(hammerPre).Count == 0 && VoicesOf(preBlocker).Count == 1, "hammerPre stolen before start at 0.02s");
+                // Free the slot at freeAt (0.06s or 0.08s) -> hammerPre NEVER played so it MUST revive!
+                preBlocker.Stop(true);
+                UnityEngine.Time.frameCount = 5;
+                UnityEngine.AudioSettings.dspTime = freeAt;
+                FmodRuntime.Update();
+                Assert(VoicesOf(hammerPre).Count == 1,
+                    "pre-start stolen SummonHammerInHand MUST revive when slot frees at " + freeAt + "s");
+            }
+
+            // 3) GP_Ghost_SummonBullet_Buddies (ordinary gameplay, 28 free voices!): parent fade-in starts at 0,
+            //    making each child Collect temporarily virtualized at t=start; once fade-in rises, ALL 4 placements
+            //    in BOTH first two Collect children MUST play (matching origin/main)!
+            SetupPool(28, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance buddies = StartEvent(6, 0.0);
+            var childrenField = Field(typeof(FmodInstance), "children");
+            int child0MaxVoices = 0, child1MaxVoices = 0;
+            for (int f = 2; f <= 15; f++)
+            {
+                double t = (f - 1) * 0.02;
+                UnityEngine.Time.frameCount = f;
+                UnityEngine.AudioSettings.dspTime = t;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                var kids = (List<FmodInstance>)childrenField.GetValue(buddies);
+                if (kids.Count > 0 && VoicesOf(kids[0]).Count > child0MaxVoices) child0MaxVoices = VoicesOf(kids[0]).Count;
+                if (kids.Count > 1 && VoicesOf(kids[1]).Count > child1MaxVoices) child1MaxVoices = VoicesOf(kids[1]).Count;
+            }
+            Assert(child0MaxVoices == 4, "first Collect child MUST play all 4 placements after parent fade-in, got " + child0MaxVoices);
+            Assert(child1MaxVoices == 4, "second Collect child MUST play all 4 placements after parent fade-in, got " + child1MaxVoices);
+
+            // 4) Subcase: Once hammer HAS started playing (at t=0.12s > 0.08s) and is stolen mid-tail in a 1-voice pool,
+            //    it MUST NOT revive mid-tail when the blocker ends at t=0.48s!
+            SetupPool(1, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance hammerMid = StartEvent(3, 0.0);
+            Assert(VoicesOf(hammerMid).Count == 1, "hammerMid scheduled at 0.08s");
+            UnityEngine.Time.frameCount = 7;
+            UnityEngine.AudioSettings.dspTime = 0.12;
+            FmodRuntime.Update();
+            FmodInstance blocker = StartEvent(4, 0.12); // ends at 0.42s
+            Assert(VoicesOf(hammerMid).Count == 0 && VoicesOf(blocker).Count == 1, "hammerMid stolen mid-tail at 0.12s");
+            UnityEngine.Time.frameCount = 25;
+            UnityEngine.AudioSettings.dspTime = 0.48;
+            FmodRuntime.Update();
+            Assert(FmodRuntime.BusyVoices == 0 && VoicesOf(hammerMid).Count == 0,
+                "genuinely stolen mid-tail short oneshot MUST NOT revive mid-tail at 0.48s");
+        }
+
         static int Main()
         {
             try
@@ -2045,6 +3549,14 @@ namespace RubFmod
                 TestEmptyTempoQuantizedTransitionAndGridBoundary();
                 TestMusicBusProtectionFadingOutStealAndSourcePriority();
                 TestFadeInNoSelfStealAndNoNearSilentOrSameFrameReviveThrash();
+                TestStreamReviveCooldownAndFreeSlotOnlyNoPingPong();
+                TestRapidFireLoopBurstStandbyPromotionAndCooldownOrdering();
+                TestStandbyInaudibleAndPausedActiveDemotion();
+                TestStopFadeOutBurstRespectsStandbyCapAndMaxInstances();
+                TestStoppedLoopingSourcesReleaseSlotsPromptly();
+                TestStandbyListenerMovePromotePauseFadeAndTrim();
+                TestStandbyBusResumeMuteTrimPausedFadeAndJitter();
+                TestHysteresisSilentNoAmbienceStealAndShortOneshotFuturePlacement();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }
