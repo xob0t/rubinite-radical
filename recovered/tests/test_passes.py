@@ -87,7 +87,7 @@ static class PassTestDriver
             int pSites = RunPass("Platform", mod, Platform.Run);
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
-            if (fSites != 16) throw new Exception("Expected 16 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
+            if (fSites != 18) throw new Exception("Expected 18 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
             // VideoRedirect: the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
@@ -278,6 +278,25 @@ static class PassTestDriver
                 throw new Exception("BindDummyShadow must be idempotent");
             if (RunPass("HookTimelineFmodDirectors again", check, RubiniteFixes.HookTimelineFmodDirectors) != 0)
                 throw new Exception("HookTimelineFmodDirectors must be idempotent");
+            if (RunPass("FixUSpriteAtlasRect again", check, RubiniteFixes.FixUSpriteAtlasRect) != 0)
+                throw new Exception("FixUSpriteAtlasRect must be idempotent");
+            {
+                TypeDefinition usp = check.GetType("USprite");
+                MethodDefinition updVert = usp.Methods.Single(m => m.Name == "UpdateVertex" && !m.HasParameters);
+                MethodDefinition updMesh = usp.Methods.Single(m => m.Name == "UpdateMeshAndUV" && !m.HasParameters);
+                if (!updVert.Body.Instructions.Any(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                        ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.USpriteAtlasFix" &&
+                        ((MethodReference)i.Operand).Name == "UpdateVertex"))
+                    throw new Exception("USprite.UpdateVertex missing USpriteAtlasFix.UpdateVertex call");
+                if (!updMesh.Body.Instructions.Any(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                        ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.USpriteAtlasFix" &&
+                        ((MethodReference)i.Operand).Name == "UpdateMeshAndUV"))
+                    throw new Exception("USprite.UpdateMeshAndUV missing USpriteAtlasFix.UpdateMeshAndUV call");
+                if (updMesh.Body.Instructions.Any(i => i.Operand is MethodReference &&
+                        ((MethodReference)i.Operand).DeclaringType.FullName == "UnityEngine.Sprite" &&
+                        ((MethodReference)i.Operand).Name == "get_rect"))
+                    throw new Exception("USprite.UpdateMeshAndUV must no longer read Sprite.rect directly");
+            }
             {
                 TypeDefinition csc = check.GetType("CutSceneController");
                 MethodDefinition cscAwake = csc.Methods.Single(m => m.Name == "Awake" && !m.HasParameters);

@@ -55,6 +55,7 @@ static class RubiniteFixes
         sites += InstallCompat(module, "TimelineFmod", log, errors);
         sites += HookTimelineFmodDirectors(module, log, errors);
         sites += WarmSaveMenuInStart(module, log, errors);
+        sites += FixUSpriteAtlasRect(module, log, errors);
         return sites;
     }
 
@@ -894,6 +895,145 @@ static class RubiniteFixes
             at = i;
         }
         return true;
+    }
+
+    // Redirects USprite.UpdateVertex() and USprite.UpdateMeshAndUV() to RubCompat.USpriteAtlasFix so USprite
+    // uses Sprite.textureRect + Sprite.textureRectOffset instead of Sprite.rect / (texture.width, texture.height).
+    // Preserves bit-exact vertices and UVs for uncompacted full-rect sprites while keeping compacted/tight atlases
+    // (e.g. GuardianLevel2's FayeShadow) aligned in world space with valid [0, 1] UVs and zero per-call GC allocations.
+    public static int FixUSpriteAtlasRect(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition usprite = module.GetType("USprite");
+        if (usprite == null) return 0;
+
+        MethodDefinition updateVertex = usprite.Methods.SingleOrDefault(
+            m => m.Name == "UpdateVertex" && !m.HasParameters && m.HasBody);
+        MethodDefinition updateMeshAndUv = usprite.Methods.SingleOrDefault(
+            m => m.Name == "UpdateMeshAndUV" && !m.HasParameters && m.HasBody);
+        MethodDefinition getMeshFilter = usprite.Methods.SingleOrDefault(
+            m => m.Name == "get_meshFilter" && !m.HasParameters);
+
+        FieldDefinition fSprite = usprite.Fields.SingleOrDefault(f => f.Name == "m_Sprite");
+        FieldDefinition fMesh = usprite.Fields.SingleOrDefault(f => f.Name == "m_Mesh");
+        FieldDefinition fPivot = usprite.Fields.SingleOrDefault(f => f.Name == "m_Pivot");
+        FieldDefinition fSkewX = usprite.Fields.SingleOrDefault(f => f.Name == "m_skewX");
+        FieldDefinition fSkewY = usprite.Fields.SingleOrDefault(f => f.Name == "m_skewY");
+        FieldDefinition fRotatePersp = usprite.Fields.SingleOrDefault(f => f.Name == "m_RotatePerspective");
+        FieldDefinition fPerspRange = usprite.Fields.SingleOrDefault(f => f.Name == "m_PerspectiveRange");
+        TypeReference compType = module.GetTypeReferences().FirstOrDefault(t => t.FullName == "UnityEngine.Component");
+
+        if (updateVertex == null || updateMeshAndUv == null || getMeshFilter == null ||
+            fSprite == null || fMesh == null || fPivot == null || fSkewX == null || fSkewY == null ||
+            fRotatePersp == null || fPerspRange == null || compType == null)
+        {
+            errors.Add("FixUSpriteAtlasRect: expected USprite members or UnityEngine.Component ref not found");
+            return 0;
+        }
+
+        Func<MethodDefinition, string, bool> callsFix = (m, name) => m.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).DeclaringType.Name == "USpriteAtlasFix" &&
+            ((MethodReference)i.Operand).Name == name);
+        bool vertDone = callsFix(updateVertex, "UpdateVertex");
+        bool meshDone = callsFix(updateMeshAndUv, "UpdateMeshAndUV");
+        if (vertDone && meshDone)
+        {
+            log.Add("FIXES FixUSpriteAtlasRect: USprite.UpdateVertex and UpdateMeshAndUV already patched");
+            return 0;
+        }
+        if (vertDone || meshDone)
+        {
+            errors.Add("FixUSpriteAtlasRect: USprite is partially patched (UpdateVertex=" + vertDone + ", UpdateMeshAndUV=" + meshDone + ")");
+            return 0;
+        }
+
+        Func<MethodDefinition, string, string, bool> callsMember = (m, declaring, name) => m.Body.Instructions.Any(i =>
+            (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) && i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).Name == name &&
+            ((MethodReference)i.Operand).DeclaringType.FullName == declaring);
+
+        if (!callsMember(updateVertex, "USprite", "get_size") ||
+            !callsMember(updateVertex, "UnityEngine.Mesh", "set_vertices"))
+        {
+            errors.Add("FixUSpriteAtlasRect: USprite.UpdateVertex IL does not match expected get_size/Mesh.set_vertices");
+            return 0;
+        }
+        if (!callsMember(updateMeshAndUv, "USprite", "UpdateVertex") ||
+            !callsMember(updateMeshAndUv, "UnityEngine.Sprite", "get_rect") ||
+            !callsMember(updateMeshAndUv, "UnityEngine.Texture", "get_width") ||
+            !callsMember(updateMeshAndUv, "UnityEngine.Texture", "get_height") ||
+            !callsMember(updateMeshAndUv, "UnityEngine.Mesh", "set_uv") ||
+            !callsMember(updateMeshAndUv, "UnityEngine.Mesh", "set_triangles") ||
+            !callsMember(updateMeshAndUv, "UnityEngine.Mesh", "RecalculateBounds") ||
+            !callsMember(updateMeshAndUv, "UnityEngine.Mesh", "RecalculateNormals") ||
+            !callsMember(updateMeshAndUv, "UnityEngine.MeshFilter", "set_sharedMesh"))
+        {
+            errors.Add("FixUSpriteAtlasRect: USprite.UpdateMeshAndUV IL does not match expected rect/texture/mesh calls");
+            return 0;
+        }
+
+        TypeReference fixType = FindOrMakeCompatType(module, "USpriteAtlasFix");
+
+        var helperVert = new MethodReference("UpdateVertex", module.TypeSystem.Void, fixType) { HasThis = false };
+        helperVert.Parameters.Add(new ParameterDefinition(compType));
+        helperVert.Parameters.Add(new ParameterDefinition(fSprite.FieldType));
+        helperVert.Parameters.Add(new ParameterDefinition(fMesh.FieldType));
+        helperVert.Parameters.Add(new ParameterDefinition(fPivot.FieldType));
+        helperVert.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        helperVert.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        helperVert.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+        helperVert.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var helperMesh = new MethodReference("UpdateMeshAndUV", fMesh.FieldType, fixType) { HasThis = false };
+        helperMesh.Parameters.Add(new ParameterDefinition(compType));
+        helperMesh.Parameters.Add(new ParameterDefinition(fSprite.FieldType));
+        helperMesh.Parameters.Add(new ParameterDefinition(fMesh.FieldType));
+        helperMesh.Parameters.Add(new ParameterDefinition(getMeshFilter.ReturnType));
+        helperMesh.Parameters.Add(new ParameterDefinition(fPivot.FieldType));
+        helperMesh.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        helperMesh.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        helperMesh.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+        helperMesh.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        // Replace USprite.UpdateVertex() body.
+        updateVertex.Body.Variables.Clear();
+        updateVertex.Body.ExceptionHandlers.Clear();
+        updateVertex.Body.Instructions.Clear();
+        updateVertex.Body.InitLocals = false;
+        ILProcessor ilV = updateVertex.Body.GetILProcessor();
+        ilV.Append(ilV.Create(OpCodes.Ldarg_0));
+        ilV.Append(ilV.Create(OpCodes.Ldarg_0)); ilV.Append(ilV.Create(OpCodes.Ldfld, fSprite));
+        ilV.Append(ilV.Create(OpCodes.Ldarg_0)); ilV.Append(ilV.Create(OpCodes.Ldfld, fMesh));
+        ilV.Append(ilV.Create(OpCodes.Ldarg_0)); ilV.Append(ilV.Create(OpCodes.Ldfld, fPivot));
+        ilV.Append(ilV.Create(OpCodes.Ldarg_0)); ilV.Append(ilV.Create(OpCodes.Ldfld, fSkewX));
+        ilV.Append(ilV.Create(OpCodes.Ldarg_0)); ilV.Append(ilV.Create(OpCodes.Ldfld, fSkewY));
+        ilV.Append(ilV.Create(OpCodes.Ldarg_0)); ilV.Append(ilV.Create(OpCodes.Ldfld, fRotatePersp));
+        ilV.Append(ilV.Create(OpCodes.Ldarg_0)); ilV.Append(ilV.Create(OpCodes.Ldfld, fPerspRange));
+        ilV.Append(ilV.Create(OpCodes.Call, helperVert));
+        ilV.Append(ilV.Create(OpCodes.Ret));
+
+        // Replace USprite.UpdateMeshAndUV() body.
+        updateMeshAndUv.Body.Variables.Clear();
+        updateMeshAndUv.Body.ExceptionHandlers.Clear();
+        updateMeshAndUv.Body.Instructions.Clear();
+        updateMeshAndUv.Body.InitLocals = false;
+        ILProcessor ilM = updateMeshAndUv.Body.GetILProcessor();
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); // receiver for stfld m_Mesh
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); // Component self
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); ilM.Append(ilM.Create(OpCodes.Ldfld, fSprite));
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); ilM.Append(ilM.Create(OpCodes.Ldfld, fMesh));
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); ilM.Append(ilM.Create(OpCodes.Call, getMeshFilter));
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); ilM.Append(ilM.Create(OpCodes.Ldfld, fPivot));
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); ilM.Append(ilM.Create(OpCodes.Ldfld, fSkewX));
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); ilM.Append(ilM.Create(OpCodes.Ldfld, fSkewY));
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); ilM.Append(ilM.Create(OpCodes.Ldfld, fRotatePersp));
+        ilM.Append(ilM.Create(OpCodes.Ldarg_0)); ilM.Append(ilM.Create(OpCodes.Ldfld, fPerspRange));
+        ilM.Append(ilM.Create(OpCodes.Call, helperMesh));
+        ilM.Append(ilM.Create(OpCodes.Stfld, fMesh));
+        ilM.Append(ilM.Create(OpCodes.Ret));
+
+        log.Add("FIXES FixUSpriteAtlasRect: redirected USprite.UpdateVertex and UpdateMeshAndUV to RubCompat.USpriteAtlasFix");
+        return 2;
     }
 
     static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
