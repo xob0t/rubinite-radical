@@ -3326,9 +3326,30 @@ namespace RubFmod
                     {""path"":""event:/LoudBlocker"",""snapshot"":-1,""length"":14400,""bus"":3,""oneshot"":true,""volume"":6,
                      ""placements"":[
                         {""instrument"":5,""start"":0,""length"":14400,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/GP_Ghost_SummonBullet_Buddies_Collect"",""snapshot"":-1,""length"":41904,""bus"":3,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":4,""start"":1920,""length"":33600,""async"":false,""volume"":0},
+                        {""instrument"":4,""start"":0,""length"":17760,""async"":false,""volume"":0},
+                        {""instrument"":4,""start"":0,""length"":40800,""async"":false,""volume"":1},
+                        {""instrument"":4,""start"":2880,""length"":32640,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/GP_Ghost_SummonBullet_Buddies"",""snapshot"":-1,""length"":104286,""bus"":3,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":6,""start"":0,""length"":36000,""async"":false,""volume"":0,""automation"":[0]},
+                        {""instrument"":6,""start"":3552,""length"":41904,""async"":false,""volume"":0,""automation"":[1]}
+                     ],
+                     ""automation"":[
+                        {""property"":4,""parameter"":-1,""x"":[0,2880],""y"":[0,1]},
+                        {""property"":4,""parameter"":-1,""x"":[3552,5760],""y"":[0,1]}
                      ]}
                 ]
             }");
+            // Add nested-event instrument[6] -> event 5 (Collect) for GP_Ghost_SummonBullet_Buddies.
+            var extInsts = new FmodInstrumentData[data.instruments.Length + 1];
+            Array.Copy(data.instruments, extInsts, data.instruments.Length);
+            extInsts[6] = new FmodInstrumentData { kind = 3, clip = -1, @event = 5, volume = 0f, probability = 100f, children = new int[0], weights = new float[0] };
+            data.instruments = extInsts;
             var clips = new[]
             {
                 new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
@@ -3387,54 +3408,105 @@ namespace RubFmod
                 Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
             }
 
-            // Part B: Short (<= 2.0s) non-streaming oneshot with delayed placement at 80 ms (SummonHammerInHand):
-            // 1) Started while bus-muted, unmuted at 20 ms -> schedules & plays at 80 ms!
-            // 2) Started with Volume=0, restored to 1 at 20 ms -> schedules & plays at 80 ms!
-            // 3) Stolen mid-tail (after 80 ms start) -> MUST NOT revive mid-tail!
-            for (int mode = 0; mode < 2; mode++)
+            // Part B: Short (<= 2.0s) non-streaming oneshot that NEVER started playback MUST still play when restored
+            // or unblocked — even once cursor >= p.start (20 ms, 80 ms, 81 ms)!
+            // 1) SummonHammerInHand started bus-muted or Volume=0, restored at 20 ms, 80 ms, AND 81 ms -> plays!
+            double[] restoreTimes = { 0.02, 0.08, 0.081 };
+            for (int r = 0; r < restoreTimes.Length; r++)
             {
-                SetupPool(8, data, clips);
-                UnityEngine.Time.frameCount = 1;
-                UnityEngine.AudioSettings.dspTime = 0.0;
-                if (mode == 0)
+                double restoreAt = restoreTimes[r];
+                for (int mode = 0; mode < 2; mode++)
                 {
-                    FmodRuntime.Buses[3].Muted = true;
-                    FmodRuntime.UpdateBuses();
-                }
-                var hammer = new FmodInstance();
-                hammer.Reset(FmodRuntime.Events[3]);
-                if (mode == 1) hammer.Volume = 0f;
-                hammer.StartAt(0.0, 0);
-                Assert(VoicesOf(hammer).Count == 0, "hammer virtualized at t=0 while silent (mode=" + mode + ")");
+                    SetupPool(8, data, clips);
+                    UnityEngine.Time.frameCount = 1;
+                    UnityEngine.AudioSettings.dspTime = 0.0;
+                    if (mode == 0)
+                    {
+                        FmodRuntime.Buses[3].Muted = true;
+                        FmodRuntime.UpdateBuses();
+                    }
+                    var hammer = new FmodInstance();
+                    hammer.Reset(FmodRuntime.Events[3]);
+                    if (mode == 1) hammer.Volume = 0f;
+                    hammer.StartAt(0.0, 0);
+                    Assert(VoicesOf(hammer).Count == 0, "hammer virtualized at t=0 while silent (mode=" + mode + " restore=" + restoreAt + ")");
 
-                // At t=20 ms (before 80 ms placement start): unmute bus / restore Volume!
-                UnityEngine.Time.frameCount = 2;
-                UnityEngine.AudioSettings.dspTime = 0.02;
-                if (mode == 0)
-                {
-                    FmodRuntime.Buses[3].Muted = false;
-                    FmodRuntime.UpdateBuses();
-                }
-                else
-                {
-                    hammer.Volume = 1f;
-                }
-                FmodRuntime.Update();
-                Assert(VoicesOf(hammer).Count == 1,
-                    "future-scheduled 80 ms placement MUST schedule when unmuted/restored at 20 ms (mode=" + mode + ")");
-                Assert(Math.Abs(VoicesOf(hammer)[0].StartDsp - 0.08) < 0.002 && VoicesOf(hammer)[0].Source.timeSamples == 0,
-                    "hammer placement scheduled cleanly at 0.08s sample 0 (mode=" + mode + ")");
+                    UnityEngine.Time.frameCount = 2;
+                    UnityEngine.AudioSettings.dspTime = restoreAt;
+                    if (mode == 0)
+                    {
+                        FmodRuntime.Buses[3].Muted = false;
+                        FmodRuntime.UpdateBuses();
+                    }
+                    else
+                    {
+                        hammer.Volume = 1f;
+                    }
+                    FmodRuntime.Update();
+                    Assert(VoicesOf(hammer).Count == 1,
+                        "never-played 80 ms placement MUST play when unmuted/restored at " + restoreAt + "s (mode=" + mode + ")");
+                    double expectedStart = Math.Max(0.08, restoreAt);
+                    Assert(Math.Abs(VoicesOf(hammer)[0].StartDsp - expectedStart) < 0.002,
+                        "hammer started cleanly at " + expectedStart + "s, got " + VoicesOf(hammer)[0].StartDsp);
 
-                // Advance past 80 ms (t=0.12s): voice is actively playing!
-                UnityEngine.Time.frameCount = 7;
-                UnityEngine.AudioSettings.dspTime = 0.12;
-                FmodRuntime.Update();
-                Assert(VoicesOf(hammer).Count == 1 && VoicesOf(hammer)[0].Source.isPlaying,
-                    "hammer playing at 0.12s (mode=" + mode + ")");
+                    UnityEngine.Time.frameCount = 7;
+                    UnityEngine.AudioSettings.dspTime = 0.12;
+                    FmodRuntime.Update();
+                    Assert(VoicesOf(hammer).Count == 1 && VoicesOf(hammer)[0].Source.isPlaying,
+                        "hammer playing at 0.12s (mode=" + mode + " restore=" + restoreAt + ")");
+                }
             }
 
-            // Subcase 3: Once hammer HAS started playing (at t=0.12s > 0.08s) and is stolen mid-tail in a 1-voice pool,
-            // it MUST NOT revive mid-tail when the blocker ends at t=0.45s!
+            // 2) SummonHammerInHand stolen BEFORE its 80 ms start (t=0.02s), slot frees at 60 ms AND at 80 ms -> plays!
+            double[] freeTimes = { 0.06, 0.08 };
+            for (int ft = 0; ft < freeTimes.Length; ft++)
+            {
+                double freeAt = freeTimes[ft];
+                SetupPool(1, data, clips);
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance hammerPre = StartEvent(3, 0.0);
+                Assert(VoicesOf(hammerPre).Count == 1 && Math.Abs(VoicesOf(hammerPre)[0].StartDsp - 0.08) < 0.002,
+                    "hammerPre scheduled at 0.08s");
+                // Steal at t=0.02s (BEFORE 0.08s StartDsp!)
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.02;
+                FmodInstance preBlocker = StartEvent(4, 0.02);
+                Assert(VoicesOf(hammerPre).Count == 0 && VoicesOf(preBlocker).Count == 1, "hammerPre stolen before start at 0.02s");
+                // Free the slot at freeAt (0.06s or 0.08s) -> hammerPre NEVER played so it MUST revive!
+                preBlocker.Stop(true);
+                UnityEngine.Time.frameCount = 5;
+                UnityEngine.AudioSettings.dspTime = freeAt;
+                FmodRuntime.Update();
+                Assert(VoicesOf(hammerPre).Count == 1,
+                    "pre-start stolen SummonHammerInHand MUST revive when slot frees at " + freeAt + "s");
+            }
+
+            // 3) GP_Ghost_SummonBullet_Buddies (ordinary gameplay, 28 free voices!): parent fade-in starts at 0,
+            //    making each child Collect temporarily virtualized at t=start; once fade-in rises, ALL 4 placements
+            //    in BOTH first two Collect children MUST play (matching origin/main)!
+            SetupPool(28, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance buddies = StartEvent(6, 0.0);
+            var childrenField = Field(typeof(FmodInstance), "children");
+            int child0MaxVoices = 0, child1MaxVoices = 0;
+            for (int f = 2; f <= 15; f++)
+            {
+                double t = (f - 1) * 0.02;
+                UnityEngine.Time.frameCount = f;
+                UnityEngine.AudioSettings.dspTime = t;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                var kids = (List<FmodInstance>)childrenField.GetValue(buddies);
+                if (kids.Count > 0 && VoicesOf(kids[0]).Count > child0MaxVoices) child0MaxVoices = VoicesOf(kids[0]).Count;
+                if (kids.Count > 1 && VoicesOf(kids[1]).Count > child1MaxVoices) child1MaxVoices = VoicesOf(kids[1]).Count;
+            }
+            Assert(child0MaxVoices == 4, "first Collect child MUST play all 4 placements after parent fade-in, got " + child0MaxVoices);
+            Assert(child1MaxVoices == 4, "second Collect child MUST play all 4 placements after parent fade-in, got " + child1MaxVoices);
+
+            // 4) Subcase: Once hammer HAS started playing (at t=0.12s > 0.08s) and is stolen mid-tail in a 1-voice pool,
+            //    it MUST NOT revive mid-tail when the blocker ends at t=0.48s!
             SetupPool(1, data, clips);
             UnityEngine.Time.frameCount = 1;
             UnityEngine.AudioSettings.dspTime = 0.0;
