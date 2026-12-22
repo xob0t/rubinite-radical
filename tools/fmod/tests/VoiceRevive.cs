@@ -3269,6 +3269,189 @@ namespace RubFmod
             }
         }
 
+        // Scenario 29:
+        //   Part A: A silent 3D fire in its 0.25s spatial hysteresis grace period must NOT spawn new voices or steal
+        //           audible ambience streams (WindWind + FireCracking) when a timeline transition fires during grace.
+        //   Part B: Short (<= 2.0s) non-streaming oneshot with a future-scheduled placement (SummonHammerInHand, 80 ms)
+        //           started while bus-muted or Volume=0 and unmuted/restored at 20 ms STILL schedules & plays at 80 ms,
+        //           while a genuinely stolen mid-tail short oneshot does NOT revive mid-tail.
+        static void TestHysteresisSilentNoAmbienceStealAndShortOneshotFuturePlacement()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":1,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":3561600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":1521600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":48000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":14400,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":4,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":5,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/WindWind"",""snapshot"":-1,""length"":4800000,""bus"":2,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/FireCracking"",""snapshot"":-1,""length"":4800000,""bus"":2,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":1,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":1,""start"":0,""length"":4800000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/FireLoopGrace"",""snapshot"":-1,""length"":124800,""bus"":3,""maxInstances"":4,""oneshot"":false,""is3D"":true,""minDistance"":1,""maxDistance"":11,""rolloff"":1,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":2,""start"":0,""length"":124800,""async"":false,""volume"":0},
+                        {""instrument"":3,""start"":0,""length"":124800,""async"":false,""volume"":0}
+                     ],
+                     ""transitions"":[{""start"":36480,""end"":36480,""destination"":0,""chance"":100,""fadeOut"":24000,""fadeIn"":24000}]},
+                    {""path"":""event:/SummonHammerInHand"",""snapshot"":-1,""length"":51840,""bus"":3,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":4,""start"":3840,""length"":48000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/LoudBlocker"",""snapshot"":-1,""length"":14400,""bus"":3,""oneshot"":true,""volume"":6,
+                     ""placements"":[
+                        {""instrument"":5,""start"":0,""length"":14400,""async"":false,""volume"":0}
+                     ]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 3561600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 1521600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 48000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 14400, frequency = 48000 },
+            };
+
+            // Part A: 6 ambience streams (WindWind=4, FireCracking=2) + 2 fire streams = 8/8 MaxStreams.
+            // Listener moves out of range at t=0.22s; fire timeline transition at 0.76s crosses StreamLookahead (0.5s) at t=0.26s
+            // (inside the 0.25s grace period). Existing 2 fire voices stay alive, ZERO new silent streams spawn,
+            // and ALL 6 ambience streams survive completely untouched!
+            SetupPool(24, data, clips);
+            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+            FmodRuntime.ListenerSet = true;
+            FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+            try
+            {
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance wind = StartEvent(0, 0.0);
+                FmodInstance crack = StartEvent(1, 0.0);
+                FmodInstance fire = StartEvent(2, 0.0);
+                Assert(VoicesOf(wind).Count == 4 && VoicesOf(crack).Count == 2 && VoicesOf(fire).Count == 2,
+                    "6 ambience + 2 fire streams active (8/8)");
+                Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 8, "8/8 streams busy");
+
+                // Step to t=0.20s in range (horizon = 0.70s < 0.76s transition).
+                for (int f = 2; f <= 11; f++)
+                {
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = (f - 1) * 0.02;
+                    FmodRuntime.Update();
+                }
+                Assert(VoicesOf(wind).Count == 4 && VoicesOf(crack).Count == 2 && VoicesOf(fire).Count == 2,
+                    "all 8 streams intact at t=0.20s");
+
+                // Move listener out of range at t=0.22s and step through t=0.34s (crossing t=0.26s transition lookahead!).
+                FmodRuntime.ListenerPosition = new UnityEngine.Vector3(25f, 0f, 0f);
+                for (int f = 12; f <= 18; f++)
+                {
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = (f - 1) * 0.02;
+                    FmodRuntime.Update();
+                    Assert(VoicesOf(wind).Count == 4 && VoicesOf(crack).Count == 2,
+                        "silent fire in spatial grace period MUST NOT steal audible ambience streams at frame " + f);
+                    Assert(VoicesOf(fire).Count == 2,
+                        "silent fire must keep existing 2 voices during grace without spawning zero-gain transition streams at frame " + f);
+                }
+            }
+            finally
+            {
+                FmodRuntime.ListenerSet = false;
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            }
+
+            // Part B: Short (<= 2.0s) non-streaming oneshot with delayed placement at 80 ms (SummonHammerInHand):
+            // 1) Started while bus-muted, unmuted at 20 ms -> schedules & plays at 80 ms!
+            // 2) Started with Volume=0, restored to 1 at 20 ms -> schedules & plays at 80 ms!
+            // 3) Stolen mid-tail (after 80 ms start) -> MUST NOT revive mid-tail!
+            for (int mode = 0; mode < 2; mode++)
+            {
+                SetupPool(8, data, clips);
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                if (mode == 0)
+                {
+                    FmodRuntime.Buses[3].Muted = true;
+                    FmodRuntime.UpdateBuses();
+                }
+                var hammer = new FmodInstance();
+                hammer.Reset(FmodRuntime.Events[3]);
+                if (mode == 1) hammer.Volume = 0f;
+                hammer.StartAt(0.0, 0);
+                Assert(VoicesOf(hammer).Count == 0, "hammer virtualized at t=0 while silent (mode=" + mode + ")");
+
+                // At t=20 ms (before 80 ms placement start): unmute bus / restore Volume!
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.02;
+                if (mode == 0)
+                {
+                    FmodRuntime.Buses[3].Muted = false;
+                    FmodRuntime.UpdateBuses();
+                }
+                else
+                {
+                    hammer.Volume = 1f;
+                }
+                FmodRuntime.Update();
+                Assert(VoicesOf(hammer).Count == 1,
+                    "future-scheduled 80 ms placement MUST schedule when unmuted/restored at 20 ms (mode=" + mode + ")");
+                Assert(Math.Abs(VoicesOf(hammer)[0].StartDsp - 0.08) < 0.002 && VoicesOf(hammer)[0].Source.timeSamples == 0,
+                    "hammer placement scheduled cleanly at 0.08s sample 0 (mode=" + mode + ")");
+
+                // Advance past 80 ms (t=0.12s): voice is actively playing!
+                UnityEngine.Time.frameCount = 7;
+                UnityEngine.AudioSettings.dspTime = 0.12;
+                FmodRuntime.Update();
+                Assert(VoicesOf(hammer).Count == 1 && VoicesOf(hammer)[0].Source.isPlaying,
+                    "hammer playing at 0.12s (mode=" + mode + ")");
+            }
+
+            // Subcase 3: Once hammer HAS started playing (at t=0.12s > 0.08s) and is stolen mid-tail in a 1-voice pool,
+            // it MUST NOT revive mid-tail when the blocker ends at t=0.45s!
+            SetupPool(1, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance hammerMid = StartEvent(3, 0.0);
+            Assert(VoicesOf(hammerMid).Count == 1, "hammerMid scheduled at 0.08s");
+            UnityEngine.Time.frameCount = 7;
+            UnityEngine.AudioSettings.dspTime = 0.12;
+            FmodRuntime.Update();
+            FmodInstance blocker = StartEvent(4, 0.12); // ends at 0.42s
+            Assert(VoicesOf(hammerMid).Count == 0 && VoicesOf(blocker).Count == 1, "hammerMid stolen mid-tail at 0.12s");
+            UnityEngine.Time.frameCount = 25;
+            UnityEngine.AudioSettings.dspTime = 0.48;
+            FmodRuntime.Update();
+            Assert(FmodRuntime.BusyVoices == 0 && VoicesOf(hammerMid).Count == 0,
+                "genuinely stolen mid-tail short oneshot MUST NOT revive mid-tail at 0.48s");
+        }
+
         static int Main()
         {
             try
@@ -3301,6 +3484,7 @@ namespace RubFmod
                 TestStoppedLoopingSourcesReleaseSlotsPromptly();
                 TestStandbyListenerMovePromotePauseFadeAndTrim();
                 TestStandbyBusResumeMuteTrimPausedFadeAndJitter();
+                TestHysteresisSilentNoAmbienceStealAndShortOneshotFuturePlacement();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }

@@ -1045,16 +1045,18 @@ namespace RubFmod
 
         internal void Lose(FmodVoice voice)
         {
+            double now = AudioSettings.dspTime;
+            bool isFuture = voice.StartDsp > now;
             if (voices.Remove(voice) && State != STOPPED && !virtualVoices &&
                 voice.Placement >= 0 && voice.Placement < placementState.Length &&
                 voice.Occurrence == placementState[voice.Placement].Epoch &&
                 voice.FadeOutEnd <= 0 &&
-                IsRevivable(voice.Placement))
+                IsRevivable(voice.Placement, isFuture))
             {
                 needsRevive = true;
                 stolenTick = FmodRuntime.TickSerial;
                 stolenFrame = Time.frameCount;
-                stolenDsp = AudioSettings.dspTime;
+                stolenDsp = now;
                 if (voice.Stream && !IsMusic) streamStolenDsp = stolenDsp;
             }
         }
@@ -1066,13 +1068,15 @@ namespace RubFmod
             return now - streamStolenDsp < cooldown;
         }
 
-        bool IsRevivable(int placement)
+        bool IsRevivable(int placement, bool isFuture)
         {
             if (placement < 0 || placement >= active.Length) return false;
             FmodPlacementData p = Event.Data.placements[placement];
             FmodInstrumentData inst = Instrument(placement);
             if (inst.kind > 1) return false;
-            if (!IsMusic && Event.Data.oneshot && Event.Data.length <= 96000 && !PlacementStreams(inst))
+            // Suppress mid-tail revival for already-started short (<= 2.0s) non-streaming oneshots,
+            // but never block future-scheduled placements that have not started playing yet.
+            if (!isFuture && !IsMusic && Event.Data.oneshot && Event.Data.length <= 96000 && !PlacementStreams(inst))
                 return false;
             if (!(p.async || p.sheet)) return true;
             if (inst.loopCount != 0) return true;
@@ -1187,11 +1191,12 @@ namespace RubFmod
             bool anyMissing = false;
             for (int i = 0; i < placements.Length; i++)
             {
-                if (!IsPlacementLiveForRevive(i, evalNow) || !IsRevivable(i) || HasVoice(i)) continue;
+                if (!IsPlacementLiveForRevive(i, evalNow) || HasVoice(i)) continue;
                 FmodPlacementData p = placements[i];
                 bool async = p.async || p.sheet;
                 double spawnDsp = evalNow;
                 double offset = 0;
+                bool isFuture = false;
                 if (!async)
                 {
                     offset = cursor - p.start;
@@ -1199,9 +1204,11 @@ namespace RubFmod
                     {
                         spawnDsp = evalNow - offset / Rate;
                         offset = 0;
+                        isFuture = true;
                     }
                     else if (p.length - offset < MinVoice) continue;
                 }
+                if (!IsRevivable(i, isFuture)) continue;
                 FmodInstrumentData inst = Instrument(i);
                 float db, attack;
                 bool stream;
@@ -2186,11 +2193,12 @@ namespace RubFmod
                 double bestOffset = 0;
                 for (int i = 0; i < placements.Length; i++)
                 {
-                    if (reviveTried[i] || !IsPlacementLiveForRevive(i, evalNow) || !IsRevivable(i) || HasVoice(i)) continue;
+                    if (reviveTried[i] || !IsPlacementLiveForRevive(i, evalNow) || HasVoice(i)) continue;
                     FmodPlacementData p = placements[i];
                     bool async = p.async || p.sheet;
                     double spawnDsp = evalNow;
                     double offset = 0;
+                    bool isFuture = false;
                     if (!async)
                     {
                         offset = cursor - p.start;
@@ -2198,12 +2206,18 @@ namespace RubFmod
                         {
                             spawnDsp = evalNow - offset / Rate;
                             offset = 0;
+                            isFuture = true;
                         }
                         else if (p.length - offset < MinVoice)
                         {
                             reviveTried[i] = true;
                             continue;
                         }
+                    }
+                    if (!IsRevivable(i, isFuture))
+                    {
+                        reviveTried[i] = true;
+                        continue;
                     }
                     FmodInstrumentData inst = Instrument(i);
                     float db, attack;
@@ -2538,20 +2552,29 @@ namespace RubFmod
             double now = AudioSettings.dspTime;
             double attackStartDsp = instrument.kind <= 1 ? placementState[placement].AttackStartDsp : dsp;
             double fadeInEnd = instrument.kind <= 1 ? placementState[placement].FadeInEnd : 0;
+            bool isFuture = dsp > now + 1e-6;
+            if (audibleGain <= MinAudibleGain && !IsMusic)
+            {
+                // Never allocate or steal a voice/stream for a silent non-Music instance (e.g. a timeline
+                // transition firing during the 0.25s 3D spatial hysteresis grace period); mark needsRevive
+                // so if the instance returns to audible range it revives cleanly without stealing ambience.
+                if (IsRevivable(placement, isFuture)) needsRevive = true;
+                return;
+            }
             float requestGain, preAudible;
             bool fadingOut;
             VoiceRequestMetrics(placement, now, dsp, db, attack, attackStartDsp, fadeInEnd,
                                 out requestGain, out preAudible, out fadingOut);
             if (reviving && preAudible <= MinAudibleGain)
             {
-                if (IsRevivable(placement)) needsRevive = true;
+                if (IsRevivable(placement, isFuture)) needsRevive = true;
                 return;
             }
             int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, fadingOut);
             FmodVoice voice = FmodRuntime.Allocate(stream, tier, requestGain, reviving);
             if (voice == null)
             {
-                if (IsRevivable(placement)) needsRevive = true;
+                if (IsRevivable(placement, isFuture)) needsRevive = true;
                 return;
             }
             if (reviving && FmodNative.Tracing)
