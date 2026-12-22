@@ -612,6 +612,14 @@ namespace RubCompat
             return trackedDisabledByUs && !currentlyEnabled && (activeInHierarchy || disabledWhileInactive);
         }
 
+        // Restoring Behaviour.enabled = true on an inactive GameObject does not run OnEnable() until
+        // the game reactivates that GameObject, so tracked behaviours we disabled (e.g. BlendModeEffect
+        // or LightFlash) are restored even if their parent was deactivated between cut and RevertLow().
+        public static bool ShouldRestoreTrackedBehaviourOnRevert(bool trackedDisabledByUs, bool currentlyEnabled)
+        {
+            return trackedDisabledByUs && !currentlyEnabled;
+        }
+
         // Stopped ParticleSystems are scanned with FindObjectsInactive.Include, so an enabled
         // renderer under an inactive parent (e.g. GhostPrince_Sream/Dostortion before the boss
         // screams) can be disabled while inactive. Restore it on revert even if its parent is

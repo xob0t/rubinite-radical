@@ -132,8 +132,12 @@ namespace RubCompat
             public Vector3 LastPos;
             public float LastSize;
             public RenderTexture LastTarget;
+            public int LastTargetId;
+            public bool LastTargetCreated;
             public int LastW;
             public int LastH;
+            public int LastCullingMask;
+            public bool LastPaused;
             public int LastFrame = -1;
             public bool DisabledByUs;
         }
@@ -527,20 +531,31 @@ namespace RubCompat
             }
 
             RenderTexture rt = lightCamera.targetTexture;
+            int rtId = rt != null ? rt.GetInstanceID() : 0;
+            bool rtCreated = rt != null && rt.IsCreated();
             int w = rt != null ? rt.width : 0;
             int h = rt != null ? rt.height : 0;
-            bool targetChanged = (st.LastFrame < 0 || rt != st.LastTarget || w != st.LastW || h != st.LastH);
+            int cullingMask = lightCamera.cullingMask;
+            bool paused = Time.timeScale <= 0f;
+            bool sliceActive = SliceScreenCore.IsSliceActive;
+            bool targetChanged = (st.LastFrame < 0 || !ReferenceEquals(rt, st.LastTarget) ||
+                                  rtId != st.LastTargetId || (rt != null && !rtCreated) ||
+                                  rtCreated != st.LastTargetCreated || w != st.LastW || h != st.LastH ||
+                                  cullingMask != st.LastCullingMask || (paused && !st.LastPaused));
+            st.LastPaused = paused;
             if (targetChanged)
             {
                 st.LastTarget = rt;
+                st.LastTargetId = rtId;
+                st.LastTargetCreated = rtCreated;
                 st.LastW = w;
                 st.LastH = h;
+                st.LastCullingMask = cullingMask;
             }
 
             int frame = FrameClock.Count;
-            bool paused = Time.timeScale <= 0f;
             bool draw = noMain || ShouldRedrawLightMask(
-                frame, st.LastFrame, s_LightMaskEvery, targetChanged, dx, dy, dz, ds, s_LightMaskSnap, paused);
+                frame, st.LastFrame, s_LightMaskEvery, targetChanged, dx, dy, dz, ds, s_LightMaskSnap, paused, sliceActive);
             if (draw)
             {
                 st.LastFrame = frame;

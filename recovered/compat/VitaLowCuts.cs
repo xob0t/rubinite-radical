@@ -1772,7 +1772,7 @@ namespace RubCompat
             for (int i = 0; i < s_OffBehaviours.Count; i++)
             {
                 TrackedBehaviour tb = s_OffBehaviours[i];
-                if (tb.Behaviour != null && ShouldRestoreOnRevert(true, tb.Behaviour.enabled, tb.Behaviour.gameObject.activeInHierarchy, tb.WasInactive))
+                if (tb.Behaviour != null && ShouldRestoreTrackedBehaviourOnRevert(true, tb.Behaviour.enabled))
                     tb.Behaviour.enabled = true;
             }
             s_OffBehaviours.Clear();

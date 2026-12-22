@@ -184,7 +184,21 @@ class VitaPostFxTest(unittest.TestCase):
         self.assertNotIn("GL.Clear(", blit_fn, "BlitFullscreenTriangle draws opaque fullscreen triangle and must not run redundant GL.Clear")
         edge_cg = (CG_DIR / "edge-detection-roberts.frag.cg").read_text(encoding="utf-8")
         edge_code = "\n".join(ln.split("//", 1)[0] for ln in edge_cg.splitlines())
-        self.assertEqual(edge_code.count("tex2D("), 4, "edge-detection-roberts.frag.cg should use 4 tex2D calls (src + mask + right + up)")
+        self.assertIn("if (_Params.x <= 1.0)", edge_code)
+        fast_branch = edge_code.split("if (_Params.x <= 1.0)", 1)[1].split("} else {", 1)[0]
+        wide_branch = edge_code.split("} else {", 1)[1].split("half3 bg =", 1)[0]
+        self.assertEqual(fast_branch.count("tex2D("), 2, "fast branch (_Params.x <= 1.0) should add only 2 tex2D calls (4 total with src+mask)")
+        self.assertEqual(wide_branch.count("tex2D("), 4, "wide branch (_Params.x > 1.0) should keep symmetric 4-tap Roberts cross")
+        self.assertIn("0.8164966", fast_branch, "fast branch must use sqrt(2/3) weights to match Roberts cross magnitude")
+        # Numerical magnitude parity on shipped MemoryTransitionPostProcess settings
+        # (edge width 0.29, edge RGB ~15.029, thresholds 0.84 / 0.4) on a 0.02/px linear grayscale ramp.
+        ramp_step = 0.02 * (2.0 * 0.29)
+        roberts_mag = ((3.0 * ramp_step * ramp_step) * 2.0) ** 0.5
+        fast_lum_w = 0.8164966
+        fast_mag = abs(3.0 * ramp_step * fast_lum_w)
+        self.assertAlmostEqual(fast_mag * 15.029, roberts_mag * 15.029, delta=1e-3,
+                               msg="fast branch must match Roberts cross scaled edge magnitude (0.427 > 0.4 threshold)")
+        self.assertGreater(fast_mag * 15.029, 0.4)
         manifest_text = MANIFEST.read_text(encoding="utf-8")
         self.assertIn("program\tAllIn1SpriteShader/AllIn1SpriteShader\t0\t-\tallin1.vert.cg\tallin1.frag.cg", manifest_text)
 

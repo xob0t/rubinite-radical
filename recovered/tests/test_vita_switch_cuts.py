@@ -35,13 +35,17 @@ static class Harness
         // Legacy snap=0 redraws on any sub-pixel pan.
         Assert(VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0.001f, 0f, 0f, 0f, 0f), "snap=0 redraws on sub-pixel motion");
         Assert(!VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0f, 0f, 0f, 0f, 0f), "snap=0 skips still camera");
-        // Paused (Time.timeScale == 0): skips redundant redraws when camera pose is unchanged, but draws on first frame, RT resize, or camera move.
-        Assert(VitaSwitchCuts.ShouldRedrawLightMask(10, -1, 2, false, 0f, 0f, 0f, 0f, 1.0f, true), "paused first frame draws");
-        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true), "paused still camera skips even on cadence frame");
-        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(20, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true), "paused still camera skips indefinitely");
-        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, true, 0f, 0f, 0f, 0f, 1.0f, true), "paused RT resize redraws");
-        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0.01f, 0f, 0f, 0f, 1.0f, true), "paused camera move redraws");
-        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0.01f, 1.0f, true), "paused ortho zoom change redraws");
+        // Paused (Time.timeScale == 0): uses bounded refresh cadence (PausedLightMaskEvery=6) when still and not slicing,
+        // redraws immediately on first frame, target/mask/RT change, or camera move, and preserves normal cadence during active slices.
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(10, -1, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, false), "paused first frame draws");
+        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, false), "paused still camera skips on normal cadence frame");
+        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(15, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, false), "paused still camera skips before bounded refresh");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(16, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, false), "paused still camera refreshes at bounded interval");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, true, 0f, 0f, 0f, 0f, 1.0f, true, false), "paused target/mask/RT change redraws immediately");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0.01f, 0f, 0f, 0f, 1.0f, true, false), "paused camera move redraws");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0.01f, 1.0f, true, false), "paused ortho zoom change redraws");
+        Assert(!VitaSwitchCuts.ShouldRedrawLightMask(11, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, true), "paused active slice keeps normal odd-frame skip");
+        Assert(VitaSwitchCuts.ShouldRedrawLightMask(12, 10, 2, false, 0f, 0f, 0f, 0f, 1.0f, true, true), "paused active slice keeps normal every=2 cadence");
 
         // FireFXController seed-in-color.r & MPB clear math.
         Assert(Math.Abs(VitaSwitchCuts.ComputeFireColorRedForSeed(1.37f, 0f) - 2.37f) < 1e-5f, "seed with baseSeed=0 -> 1 + seed");
@@ -148,6 +152,11 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("FireSetFloat(", src)
         self.assertIn("FireSetSeedStart(", src)
         self.assertIn("bool paused = Time.timeScale <= 0f;", src)
+        self.assertIn("bool sliceActive = SliceScreenCore.IsSliceActive;", src)
+        self.assertIn("cullingMask != st.LastCullingMask", src)
+        self.assertIn("paused && !st.LastPaused", src)
+        self.assertIn("rt.IsCreated()", src)
+        self.assertIn("!ReferenceEquals(rt, st.LastTarget)", src)
         self.assertIn("CropFireSprites(", src)
         self.assertIn("ShouldRedrawLightMask(", src)
         self.assertIn("st.LastPos = pos;", src)

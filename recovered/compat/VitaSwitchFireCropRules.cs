@@ -204,16 +204,25 @@ namespace RubCompat
             return ComputeGameOverRestoreMask(currentMask, originMask, targetMask);
         }
 
+        // Bounded paused refresh interval: avoids redundant every-2-frame light-mask draws while
+        // paused, while ensuring unscaled-time lighting updates can never freeze indefinitely.
+        public const int PausedLightMaskEvery = 6;
+
         // Pure decision helper (unit-tested in recovered/tests): decides whether LightMaskCamera should
         // render on `frame` given its last rendered pose, interval `every`, off-cadence jump threshold `snap`,
-        // and pause state (skipping redundant redraws when Time.timeScale == 0 and camera pose is unchanged).
+        // pause state, and whether a slice-screen animation (which updates on unscaledDeltaTime) is active.
         public static bool ShouldRedrawLightMask(
             int frame, int lastFrame, int every, bool targetChanged,
-            float dx, float dy, float dz, float dSize, float snap, bool paused = false)
+            float dx, float dy, float dz, float dSize, float snap,
+            bool paused = false, bool sliceActive = false)
         {
             if (targetChanged || lastFrame < 0 || frame < lastFrame) return true;
-            if (paused)
+            if (paused && !sliceActive)
+            {
+                int pausedEvery = every > PausedLightMaskEvery ? every : PausedLightMaskEvery;
+                if ((frame - lastFrame) >= pausedEvery) return true;
                 return (dx * dx + dy * dy + dz * dz) > 1e-10f || (dSize > 1e-5f || dSize < -1e-5f);
+            }
             if ((frame - lastFrame) >= every) return true;
             if (snap <= 0f)
                 return (dx * dx + dy * dy + dz * dz) > 1e-10f || (dSize > 1e-5f || dSize < -1e-5f);

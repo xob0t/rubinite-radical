@@ -478,6 +478,11 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.ShouldRestoreOnRevert(true, false, true, true), "restore inactive glow renderer that later activated");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, true, false, true), "do not touch inactive glow game re-enabled");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(false, false, false, true), "never enable originally-disabled inactive renderer");
+        // Tracked behaviours (BlendModeEffect, LightFlash): restore even if GO was active at cut and deactivated before revert,
+        // so reactivating the parent (e.g. GhostLevel Phase_GoGoOut/light_ColorUp) does not leave LightFlash permanently off.
+        Assert(VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, false), "restore disabled LightFlash even while GO inactive");
+        Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, true), "do not touch LightFlash game already re-enabled");
+        Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(false, false), "never enable untracked LightFlash");
 
         // 4c. AirDirstortion+FireParticle ambient LightParticle* / LigjtParticle* stop while real fire hazards stay protected.
         Assert(!VitaLowCuts.IsGameplayFireAncestorName("AirDirstortion+FireParticle"), "AirDirstortion+FireParticle is ambient container");
@@ -849,6 +854,7 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("bool includeInactiveRend = s_Config.Distort || s_Config.Glow || s_Config.MaskWave;", src)
         self.assertIn("DisableGlowExtras(", src)
         self.assertIn("r.GetComponent<LightFlash>()", src)
+        self.assertIn("ShouldRestoreTrackedBehaviourOnRevert(", src)
         self.assertIn("s_TransitionMaskCams", src)
         self.assertIn("ShouldDrawTransitionMaskCamera(", src)
         self.assertIn("ParticleCutKind.CapSingle", src)
