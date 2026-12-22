@@ -129,6 +129,7 @@ namespace UnityEngine
         public float volume;
         public float panStereo;
         public float pitch;
+        public int priority = 128;
         public bool isPlaying;
         public double scheduledStart = -1;
         public double scheduledEnd = -1;
@@ -216,7 +217,19 @@ namespace RubFmod
             FmodRuntime.OnTick = null;
             FmodRuntime.VoiceHeadroom = 1f;
             FmodRuntime.Data = data;
-            FmodRuntime.Buses = new FmodBus[0];
+            var buses = new FmodBus[data.buses.Length];
+            for (int i = 0; i < buses.Length; i++)
+            {
+                var bus = new FmodBus { Data = data.buses[i], Index = i, Gain = FmodRuntime.Decibels(data.buses[i].volume), OwnGain = FmodRuntime.Decibels(data.buses[i].volume) };
+                if (bus.Data.parent >= 0 && bus.Data.parent < i)
+                {
+                    bus.Parent = buses[bus.Data.parent];
+                    bus.Gain *= bus.Parent.Gain;
+                }
+                FmodRuntime.ClassifyBus(bus);
+                buses[i] = bus;
+            }
+            FmodRuntime.Buses = buses;
             FmodRuntime.Globals = new float[0];
             FmodRuntime.VcaVolumes = new float[0];
             FmodRuntime.Snapshots.Clear();
@@ -243,6 +256,12 @@ namespace RubFmod
             {
                 FmodEventData ed = data.events[i];
                 var ev = new FmodEvent { Data = ed, Index = i, Gain = FmodRuntime.Decibels(ed.volume) };
+                if (ed.bus >= 0 && ed.bus < buses.Length)
+                {
+                    ev.Bus = buses[ed.bus];
+                    ev.IsMusic = ev.Bus.IsMusic;
+                    ev.IsEnvironment = ev.Bus.IsEnvironment;
+                }
                 FmodRuntime.Events[i] = ev;
                 FmodRuntime.EventClips(ev);
             }
@@ -1448,6 +1467,346 @@ namespace RubFmod
                 "older maxInstances=1 instance must be stolen by newer, not vice versa");
         }
 
+        // Scenario 19: Empty-tempo quantized transitions use FMOD's implicit 120 BPM 4/4 grid,
+        // never roll per frame, and never double-roll a grid point when planPos lands on a grid boundary.
+        static void TestEmptyTempoQuantizedTransitionAndGridBoundary()
+        {
+            // Event 0: GP_SecondPhase_WindWind style (tempos=[], start=7.0s, end=85.0s, dest=0, q=beats/5 -> 2.5s grid, chance=100% first, then 20%).
+            // Event 1: GP_Puppet_Item_Fire_Loop_Space style (tempos=[], start=0.3s, end=1.9s, dest=0, q=bar/3 -> 6.0s grid, chance=100%).
+            // Event 2: Boundary test (tempos=[], start=7.0s, end=85.0s, dest=0, q=beats/5 -> 2.5s grid, chance=50% to verify exact-boundary single roll).
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":4320000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":124800,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/WindWind_100"",""snapshot"":-1,""length"":4320000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":4320000,""async"":false,""volume"":0}],
+                     ""transitions"":[{""start"":336000,""end"":4080000,""destination"":0,""quantization"":1,""quantizationCount"":5,""chance"":100,""fadeOut"":624000,""fadeIn"":624000}]},
+                    {""path"":""event:/FireLoopSpace"",""snapshot"":-1,""length"":124800,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":124800,""async"":false,""volume"":0}],
+                     ""transitions"":[{""start"":14400,""end"":91200,""destination"":0,""quantization"":2,""quantizationCount"":3,""chance"":100,""fadeOut"":48000,""fadeIn"":48000}]},
+                    {""path"":""event:/WindWind_Chance"",""snapshot"":-1,""length"":4320000,""bus"":-1,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":4320000,""async"":false,""volume"":0}],
+                     ""transitions"":[{""start"":336000,""end"":4080000,""destination"":0,""quantization"":1,""quantizationCount"":5,""chance"":20,""fadeOut"":624000,""fadeIn"":624000}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 4320000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 124800, frequency = 48000 },
+            };
+            SetupPool(16, data, clips);
+
+            // Part A: With tempos=[], beats/5 at 120 BPM = 2.5s (120,000 samples).
+            // Region starts at 7.0s (336,000), so first grid point is 7.5s (360,000).
+            FmodInstance wind100 = StartEvent(0, 0.0);
+            Assert(VoicesOf(wind100).Count == 1, "wind100 started with 1 voice");
+            // Step to t=6.98s (horizon = 7.48s < 7.5s): must NOT have jumped yet even though horizon > start (7.0s)!
+            for (int f = 1; f <= 349; f++)
+            {
+                double t = f * 0.02;
+                UnityEngine.Time.frameCount = f + 1;
+                UnityEngine.AudioSettings.dspTime = t;
+                Assert(wind100.Update(t), "wind100 alive at " + t);
+            }
+            Assert(VoicesOf(wind100).Count == 1, "no jump before 7.5s grid point (horizon=7.48s), voices=" + VoicesOf(wind100).Count);
+
+            // Step to t=7.02s (horizon = 7.52s >= 7.5s): MUST jump at exactly 7.5s!
+            UnityEngine.Time.frameCount = 352;
+            UnityEngine.AudioSettings.dspTime = 7.02;
+            Assert(wind100.Update(7.02), "wind100 alive at 7.02");
+            Assert(VoicesOf(wind100).Count == 2, "wind100 jumped at 7.5s grid point -> 2 crossfading voices, got " + VoicesOf(wind100).Count);
+            Assert(Math.Abs(VoicesOf(wind100)[1].StartDsp - 7.5) < 0.002,
+                "wind100 incoming voice scheduled at 7.5s, got " + VoicesOf(wind100)[1].StartDsp);
+
+            // Part B: FireLoopSpace (tempos=[], q=bar/3 = 6.0s grid) in [0.3s, 1.9s) has NO grid point -> never jumps early.
+            FmodInstance fire = StartEvent(1, 0.0);
+            for (int f = 1; f <= 100; f++)
+            {
+                double t = f * 0.02;
+                UnityEngine.Time.frameCount = 500 + f;
+                UnityEngine.AudioSettings.dspTime = t;
+                fire.Update(t);
+            }
+            Assert(VoicesOf(fire).Count <= 1, "FireLoopSpace must not jump inside [0.3s, 1.9s) on bar/3 grid");
+
+            // Part C: Exact grid boundary landing must NEVER re-evaluate the same grid point on the next frame!
+            // Set chance=0% on frame landing exactly on horizon=7.5s (t=7.0s + StreamLookahead 0.5s = 7.5s!),
+            // then flip chance=100% on the very next frame (t=7.02s): if 7.5s were re-evaluated it would jump at 7.5s;
+            // it MUST wait until 10.0s!
+            SetupPool(16, data, clips);
+            data.events[2].transitions[0].chance = 0f;
+            FmodInstance boundary = StartEvent(2, 0.0);
+            UnityEngine.Time.frameCount = 1000;
+            UnityEngine.AudioSettings.dspTime = 7.0; // horizon = 7.0 + 0.5 = 7.5s EXACTLY!
+            Assert(boundary.Update(7.0), "boundary alive at 7.0");
+            Assert(VoicesOf(boundary).Count == 1, "chance=0 failed at 7.5s");
+
+            // Now flip chance=100% and step to t=7.02s (horizon=7.52s): 7.5s was ALREADY evaluated -> must NOT jump until 10.0s!
+            data.events[2].transitions[0].chance = 100f;
+            UnityEngine.Time.frameCount = 1001;
+            UnityEngine.AudioSettings.dspTime = 7.02;
+            Assert(boundary.Update(7.02), "boundary alive at 7.02");
+            Assert(VoicesOf(boundary).Count == 1,
+                "grid point 7.5s must NOT be re-evaluated after planPos landed exactly on 7.5s");
+
+            // Step to t=9.52s (horizon=10.02s): MUST jump at 10.0s!
+            UnityEngine.Time.frameCount = 1002;
+            UnityEngine.AudioSettings.dspTime = 9.52;
+            Assert(boundary.Update(9.52), "boundary alive at 9.52");
+            Assert(VoicesOf(boundary).Count == 2, "boundary jumped at next grid point 10.0s");
+            Assert(Math.Abs(VoicesOf(boundary)[1].StartDsp - 10.0) < 0.002,
+                "next grid point jump scheduled at 10.0s, got " + VoicesOf(boundary)[1].StartDsp);
+        }
+
+        // Scenario 20: Music bus is strictly protected over loud SFX/ambience, fading-out voices are stolen first,
+        // Event.Data.priority orders same-tier SFX, and AudioSource.priority reflects tier + priority for Radical's Mixer.
+        static void TestMusicBusProtectionFadingOutStealAndSourcePriority()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/Music"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":2,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/Fei_LevelBGM"",""snapshot"":-1,""length"":480000,""bus"":1,""priority"":2,""volume"":-9,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":480000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/WindAmbience"",""snapshot"":-1,""length"":480000,""bus"":3,""priority"":2,""volume"":3,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":480000,""async"":false,""volume"":0}],
+                     ""transitions"":[{""start"":48000,""end"":48000,""destination"":0,""chance"":100,""fadeOut"":192000,""fadeIn"":48000}]},
+                    {""path"":""event:/LoudCombatSfx"",""snapshot"":-1,""length"":96000,""bus"":4,""priority"":0,""volume"":6,
+                     ""placements"":[{""instrument"":2,""start"":0,""length"":96000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/LowPrioLoudSfx"",""snapshot"":-1,""length"":96000,""bus"":4,""priority"":4,""volume"":6,
+                     ""placements"":[{""instrument"":3,""start"":0,""length"":96000,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+            };
+
+            // Part A: 1 voice pool with quiet (-9 dB) Music; loud (+6 dB, prio=0) SFX must NOT steal Music!
+            SetupPool(1, data, clips);
+            FmodInstance bgm = StartEvent(0, 0.0);
+            Assert(VoicesOf(bgm).Count == 1, "BGM acquired sole voice");
+            Assert(VoicesOf(bgm)[0].Source.priority == 16, "active music AudioSource.priority == 16, got " + VoicesOf(bgm)[0].Source.priority);
+
+            FmodInstance loudSfx = StartEvent(2, 0.1);
+            Assert(VoicesOf(bgm).Count == 1, "quiet Music MUST NOT be stolen by loud priority=0 SFX");
+            Assert(VoicesOf(loudSfx).Count == 0, "loud SFX dropped when only Music occupies pool");
+
+            // Part B: 3 voice pool: BGM + active Wind + fading-out Wind.
+            // New SFX must steal the fading-out Wind voice first, leaving active Wind and BGM intact!
+            SetupPool(3, data, clips);
+            bgm = StartEvent(0, 0.0);
+            FmodInstance wind = StartEvent(1, 0.0);
+            // Advance past t=1.0s loop transition so wind has 1 outgoing fading-out voice + 1 incoming active voice.
+            UnityEngine.Time.frameCount = 200;
+            UnityEngine.AudioSettings.dspTime = 1.2;
+            Assert(bgm.Update(1.2), "bgm alive at 1.2");
+            Assert(wind.Update(1.2), "wind alive at 1.2");
+            Assert(VoicesOf(wind).Count == 2, "wind has outgoing fading + incoming active voice");
+            FmodVoice windOut = VoicesOf(wind)[0];
+            FmodVoice windIn = VoicesOf(wind)[1];
+            Assert(windOut.Source.priority > windIn.Source.priority,
+                "fading-out ambience priority (" + windOut.Source.priority + ") must be worse (higher num) than active (" + windIn.Source.priority + ")");
+            Assert(VoicesOf(bgm)[0].Source.priority < windIn.Source.priority,
+                "music priority (" + VoicesOf(bgm)[0].Source.priority + ") must beat ambience (" + windIn.Source.priority + ")");
+
+            FmodInstance sfx = StartEvent(2, 1.2);
+            Assert(VoicesOf(sfx).Count == 1, "SFX acquired a voice by stealing fading-out ambience");
+            Assert(VoicesOf(bgm).Count == 1, "BGM untouched");
+            Assert(VoicesOf(wind).Count == 1 && VoicesOf(wind)[0] == windIn, "active wind voice survived; fading-out wind was stolen first");
+            Assert(VoicesOf(sfx)[0].Source.priority < windIn.Source.priority && VoicesOf(sfx)[0].Source.priority > VoicesOf(bgm)[0].Source.priority,
+                "AudioSource.priority ordering: Music < ActiveSFX < ActiveEnv, got " +
+                VoicesOf(bgm)[0].Source.priority + " < " + VoicesOf(sfx)[0].Source.priority + " < " + windIn.Source.priority);
+
+            // Part C: Event.Data.priority within active SFX: prio=4 loud SFX cannot steal prio=0 SFX,
+            // while prio=0 SFX steals prio=4 SFX even if quieter.
+            SetupPool(1, data, clips);
+            FmodInstance lowPrio = StartEvent(3, 0.0); // prio=4, +6 dB
+            Assert(VoicesOf(lowPrio).Count == 1, "lowPrio started");
+            FmodInstance hiPrio = StartEvent(2, 0.1); // prio=0, +6 dB
+            hiPrio.Volume = 0.25f;
+            Assert(VoicesOf(hiPrio).Count == 1 && VoicesOf(lowPrio).Count == 0, "prio=0 SFX stole prio=4 SFX");
+
+            UnityEngine.Time.frameCount = 300;
+            UnityEngine.AudioSettings.dspTime = 0.2;
+            Assert(hiPrio.Update(0.2), "hiPrio updated at lower volume");
+            FmodInstance lowPrio2 = StartEvent(3, 0.2); // prio=4, louder than hiPrio
+            Assert(VoicesOf(hiPrio).Count == 1 && VoicesOf(lowPrio2).Count == 0,
+                "louder prio=4 SFX must NOT steal quieter prio=0 SFX");
+        }
+
+        // Scenario 21: Fade-in PROP_FADE curve does not cause CompareVolume=0 self-stealing,
+        // near-silent streams do not churn revivals, and same-frame steal+revive is prevented.
+        static void TestFadeInNoSelfStealAndNoNearSilentOrSameFrameReviveThrash()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/ShootAttackFadeIn"",""snapshot"":-1,""length"":96000,""bus"":-1,""volume"":1,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":0,""automation"":[0]}],
+                     ""automation"":[{""property"":4,""parameter"":-1,""x"":[0,4800],""y"":[0,1]}]},
+                    {""path"":""event:/QuieterSfx"",""snapshot"":-1,""length"":96000,""bus"":-1,""volume"":-6,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":96000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/SlowFadeInWind"",""snapshot"":-1,""length"":480000,""bus"":-1,""volume"":-20,
+                     ""placements"":[{""instrument"":2,""start"":0,""length"":480000,""async"":false,""volume"":0,""automation"":[0]}],
+                     ""automation"":[{""property"":4,""parameter"":-1,""x"":[0,240000],""y"":[0,1]}]},
+                    {""path"":""event:/LoudBlocker"",""snapshot"":-1,""length"":48000,""bus"":-1,""volume"":6,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":48000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/StuckOnGroundDecay"",""snapshot"":-1,""length"":77986,""bus"":-1,""volume"":3,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":77986,""async"":false,""volume"":0,""automation"":[0]}],
+                     ""automation"":[{""property"":4,""parameter"":-1,""x"":[4800,77986],""y"":[1,0]}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+            };
+
+            // Part A: ShootAttackFadeIn starts with Source.volume == 0.0 (PROP_FADE fade-in) but CompareVolume > 0,
+            // so a quieter SFX (-6 dB) must NOT steal it at t=0!
+            SetupPool(1, data, clips);
+            FmodInstance shoot = StartEvent(0, 0.0);
+            Assert(VoicesOf(shoot).Count == 1, "shoot started");
+            Assert(VoicesOf(shoot)[0].Source.volume < 0.001f, "shoot audible volume starts at 0 due to fade-in");
+            Assert(VoicesOf(shoot)[0].CompareVolume > 0.5f, "shoot CompareVolume uses sustain gain, got " + VoicesOf(shoot)[0].CompareVolume);
+            FmodInstance quieter = StartEvent(1, 0.0);
+            Assert(VoicesOf(shoot).Count == 1 && VoicesOf(quieter).Count == 0,
+                "quieter SFX must NOT steal fade-in ShootAttack at t=0");
+
+            // Part A2: Active SFX with an authored PROP_FADE decay envelope (StuckOnGround-style) stays in active SFX tier
+            // while still loud, so a much quieter active SFX must NOT steal it!
+            SetupPool(1, data, clips);
+            FmodInstance stuck = StartEvent(4, 0.0);
+            UnityEngine.Time.frameCount = 10;
+            UnityEngine.AudioSettings.dspTime = 0.2;
+            Assert(stuck.Update(0.2), "stuck alive at 0.2");
+            Assert(VoicesOf(stuck)[0].StealTier == FmodRuntime.TierSfxActive,
+                "active PROP_FADE decay SFX must stay TierSfxActive, got " + VoicesOf(stuck)[0].StealTier);
+            FmodInstance quieterDecayTest = StartEvent(1, 0.2); // -6 dB < stuck (~+2.4 dB at 0.2s)
+            Assert(VoicesOf(stuck).Count == 1 && VoicesOf(quieterDecayTest).Count == 0,
+                "quieter active SFX must NOT steal louder active PROP_FADE decay SFX");
+
+            // Part B: Near-silent stream revival is suppressed until instantaneous audible gain crosses -66 dB (0.0005).
+            SetupPool(1, data, clips);
+            FmodInstance blocker = StartEvent(3, 0.0);
+            FmodInstance slowWind = StartEvent(2, 0.0); // dropped at t=0; 5s fade-in from -20 dB (0.1 linear)
+            Assert(VoicesOf(slowWind).Count == 0, "slowWind initially dropped");
+            // Free the slot immediately at t=0.01s: slowWind audible gain = 0.1 * (0.01/5.0) = 0.0002 <= 0.0005 -> MUST NOT revive yet!
+            blocker.Stop(true);
+            Assert(FmodRuntime.BusyVoices == 0, "pool is free");
+            UnityEngine.Time.frameCount = 2;
+            UnityEngine.AudioSettings.dspTime = 0.01;
+            Assert(slowWind.Update(0.01), "slowWind alive at 0.01");
+            Assert(VoicesOf(slowWind).Count == 0, "near-silent slowWind (0.0002) must NOT revive at 0.01s");
+
+            // Advance to t=0.10s: slowWind audible gain = 0.1 * (0.10/5.0) = 0.002 > 0.0005 -> MUST revive cleanly now!
+            UnityEngine.Time.frameCount = 6;
+            UnityEngine.AudioSettings.dspTime = 0.10;
+            Assert(slowWind.Update(0.10), "slowWind alive at 0.10");
+            Assert(VoicesOf(slowWind).Count == 1, "slowWind revived once audible (> 0.0005) at 0.10s");
+
+            // Part C: Same-frame steal + free must NOT revive on the exact same (frame, dspTime) tick,
+            // then revives cleanly on the next frame!
+            SetupPool(1, data, clips);
+            UnityEngine.Time.frameCount = 50;
+            UnityEngine.AudioSettings.dspTime = 1.0;
+            FmodInstance victim = StartEvent(1, 1.0); // -6 dB
+            Assert(VoicesOf(victim).Count == 1, "victim started");
+            FmodInstance stealer = StartEvent(3, 1.0); // +6 dB steals victim on frame 50, dsp 1.0
+            Assert(VoicesOf(victim).Count == 0 && VoicesOf(stealer).Count == 1, "stealer took slot");
+            // Even if stealer stops on the exact same tick (frame 50, dsp 1.0), victim waits until next tick to revive!
+            stealer.Stop(true);
+            Assert(victim.Update(1.0), "victim updated same tick");
+            Assert(VoicesOf(victim).Count == 0, "no same-frame steal-then-revive on tick (50, 1.0)");
+
+            UnityEngine.Time.frameCount = 51;
+            UnityEngine.AudioSettings.dspTime = 1.02;
+            Assert(victim.Update(1.02), "victim updated next frame");
+            Assert(VoicesOf(victim).Count == 1, "victim revived cleanly on next frame (51, 1.02)");
+
+            // Part D: Multi-placement event reviving into 1 free slot revives loudest placement first
+            // without opening and immediately stealing quieter sibling placements on the same frame!
+            var multiData = FmodJson.Deserialize(@"{
+                ""clips"":[
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":48000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":-1,""volume"":-9,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":3,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":9,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/TwoLayerWind"",""snapshot"":-1,""length"":480000,""bus"":-1,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":480000,""async"":true,""volume"":0},
+                        {""instrument"":1,""start"":0,""length"":480000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/HugeBlocker"",""snapshot"":-1,""length"":48000,""bus"":-1,""volume"":9,
+                     ""placements"":[{""instrument"":2,""start"":0,""length"":48000,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var multiClips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 48000, frequency = 48000 },
+            };
+            SetupPool(1, multiData, multiClips);
+            FmodInstance huge = StartEvent(1, 0.0);
+            UnityEngine.AudioSource sole = VoicesOf(huge)[0].Source;
+            FmodInstance twoLayer = StartEvent(0, 0.0); // both placements dropped
+            Assert(VoicesOf(twoLayer).Count == 0, "twoLayer dropped while blocked");
+            huge.Stop(true);
+            int playsBefore = sole.playCount;
+
+            UnityEngine.Time.frameCount = 60;
+            UnityEngine.AudioSettings.dspTime = 0.2;
+            Assert(twoLayer.Update(0.2), "twoLayer alive at 0.2");
+            Assert(VoicesOf(twoLayer).Count == 1 && VoicesOf(twoLayer)[0].Placement == 1,
+                "loudest placement (1) must revive into the sole slot");
+            Assert(sole.playCount == playsBefore + 1,
+                "must open ONLY 1 voice (no quieter-then-louder self-steal), plays=" + (sole.playCount - playsBefore));
+        }
+
         static int Main()
         {
             try
@@ -1470,6 +1829,9 @@ namespace RubFmod
                 TestLateTickParentVolumeReachesChildSameFrame();
                 TestVitaInactivePreloadBudgetCountsCachedUnpinnedClips();
                 TestLateTickCompetingMaxInstances1KeepsNewer();
+                TestEmptyTempoQuantizedTransitionAndGridBoundary();
+                TestMusicBusProtectionFadingOutStealAndSourcePriority();
+                TestFadeInNoSelfStealAndNoNearSilentOrSameFrameReviveThrash();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }
