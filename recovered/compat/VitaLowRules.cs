@@ -271,6 +271,25 @@ namespace RubCompat
                    string.Equals(shaderName, "Game/Distortion_NamedGrab", StringComparison.Ordinal);
         }
 
+        public const float PureDistortionBlendThreshold = 0.999f;
+
+        // Materials that produce 0 visible pixels on Vita (no GrabPass):
+        // - GrabPass-only shaders with no Vita Cg pass (Game/Distortion, Game/Distortion_NamedGrab,
+        //   and Particles/Standard Surface with EFFECT_BUMP).
+        // - Particles/Standard Unlit with EFFECT_BUMP and _DistortionBlend >= 0.999 (100% refraction,
+        //   0% base albedo: particles-unlit.frag.cg discards all fragments, so stopping simulation
+        //   avoids wasted CPU updates and texture uploads).
+        public static bool IsUndrawableVitaParticleMaterial(string shaderName, bool hasEffectBump, float distortionBlend)
+        {
+            if (IsUndrawableVitaParticleShader(shaderName)) return true;
+            if (string.IsNullOrEmpty(shaderName) || !hasEffectBump) return false;
+            if (string.Equals(shaderName, "Particles/Standard Surface", StringComparison.Ordinal))
+                return true;
+            if (string.Equals(shaderName, "Particles/Standard Unlit", StringComparison.Ordinal))
+                return distortionBlend >= PureDistortionBlendThreshold;
+            return false;
+        }
+
         static bool ContainsOutWaterTelegraph(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
@@ -464,7 +483,9 @@ namespace RubCompat
             bool wantAmbient,
             bool wantParticles,
             bool wantBursts,
-            bool aimMaskDisabled = false)
+            bool aimMaskDisabled = false,
+            bool hasEffectBump = false,
+            float distortionBlend = 0f)
         {
             if (isUiOrCanvas || hasGameplayScriptComponent)
                 return ParticleCutKind.None;
@@ -472,10 +493,10 @@ namespace RubCompat
             if (IsTelegraphParticlePath(psName, parentName, ancestorPath))
                 return ParticleCutKind.None;
 
-            // 1. Undrawable GrabPass distortion shaders on Vita (and AimingMask particles when MaskCamera is disabled)
+            // 1. Undrawable GrabPass distortion shaders/materials on Vita (and AimingMask particles when MaskCamera is disabled)
             // draw 0 pixels; stop their simulation if no sub-emitters/PoisonSmoke.
             if (wantAmbient && !hasSubEmitters && !hasPoisonSmoke &&
-                ((isVitaTarget && IsUndrawableVitaParticleShader(shaderName)) ||
+                ((isVitaTarget && IsUndrawableVitaParticleMaterial(shaderName, hasEffectBump, distortionBlend)) ||
                  (aimMaskDisabled && IsAimMaskParticlePath(psName, ancestorPath))))
                 return ParticleCutKind.StopUndrawable;
 
@@ -589,6 +610,20 @@ namespace RubCompat
             bool trackedDisabledByUs, bool currentlyEnabled, bool activeInHierarchy, bool disabledWhileInactive = false)
         {
             return trackedDisabledByUs && !currentlyEnabled && (activeInHierarchy || disabledWhileInactive);
+        }
+
+        // Stopped ParticleSystems are scanned with FindObjectsInactive.Include, so an enabled
+        // renderer under an inactive parent (e.g. GhostPrince_Sream/Dostortion before the boss
+        // screams) can be disabled while inactive. Restore it on revert even if its parent is
+        // still inactive so later activation does not see a permanently disabled renderer; for
+        // systems that were active when stopped, preserve the activeInHierarchy guard.
+        public static bool ShouldRestoreStoppedRendererOnRevert(
+            bool trackedDisabledByUs,
+            bool currentlyEnabled,
+            bool activeInHierarchy,
+            bool wasInactiveAtCut)
+        {
+            return trackedDisabledByUs && !currentlyEnabled && (activeInHierarchy || wasInactiveAtCut);
         }
 
         // Share of the camera view a sprite must cover before its AllIn1 distortion is dropped ("distort" part).

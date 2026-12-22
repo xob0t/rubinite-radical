@@ -201,6 +201,7 @@ namespace RubCompat
             public ParticleSystem Ps;
             public int Id;
             public bool WasPlaying;
+            public bool WasInactiveAtCut;
             public bool OrigEmissionEnabled;
             public bool OrigPlayOnAwake;
             public bool ModifiedStopState;
@@ -1172,7 +1173,18 @@ namespace RubCompat
             if (isUiOrCanvas || hasGameplayScript) return;
 
             ParticleSystemRenderer psr = ps.GetComponent<ParticleSystemRenderer>();
-            string shaderName = psr != null ? GetShaderName(psr.sharedMaterial) : "";
+            Material mat = psr != null ? psr.sharedMaterial : null;
+            string shaderName = GetShaderName(mat);
+            bool hasEffectBump = false;
+            float distortionBlend = 0f;
+            if (s_IsVita && mat != null &&
+                (string.Equals(shaderName, "Particles/Standard Unlit", StringComparison.Ordinal) ||
+                 string.Equals(shaderName, "Particles/Standard Surface", StringComparison.Ordinal)))
+            {
+                hasEffectBump = mat.IsKeywordEnabled("EFFECT_BUMP");
+                if (hasEffectBump)
+                    distortionBlend = mat.HasProperty("_DistortionBlend") ? mat.GetFloat("_DistortionBlend") : 0.5f;
+            }
             ParticleSystem.MainModule main = ps.main;
             bool hasNonNoneStopAction = main.stopAction != ParticleSystemStopAction.None;
             bool hasSubEmitters = ps.subEmitters.enabled;
@@ -1204,7 +1216,9 @@ namespace RubCompat
                 s_Config.Ambient,
                 s_Config.Particles,
                 s_Config.Bursts,
-                s_Config.AimUi || s_Config.Aim);
+                s_Config.AimUi || s_Config.Aim,
+                hasEffectBump,
+                distortionBlend);
 
             if (kind == ParticleCutKind.None) return;
 
@@ -1216,6 +1230,7 @@ namespace RubCompat
                     Ps = ps,
                     Id = id,
                     WasPlaying = ps.isPlaying,
+                    WasInactiveAtCut = !ps.gameObject.activeInHierarchy,
                     OrigEmissionEnabled = emission.enabled,
                     OrigPlayOnAwake = main.playOnAwake,
                     OrigStopAction = main.stopAction,
@@ -1827,7 +1842,8 @@ namespace RubCompat
             for (int i = 0; i < s_StoppedPs.Count; i++)
             {
                 StoppedPs s = s_StoppedPs[i];
-                if (s.Renderer != null && ShouldRestoreOnRevert(true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy))
+                if (s.Renderer != null && ShouldRestoreStoppedRendererOnRevert(
+                        true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy, s.WasInactiveAtCut))
                     s.Renderer.enabled = true;
                 if (s.Ps != null)
                 {

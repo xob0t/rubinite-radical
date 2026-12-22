@@ -5,8 +5,25 @@ uniform half4 _Color;
 #else
 #define _Color half4(1.0, 1.0, 1.0, 1.0)
 #endif
+#ifdef EFFECT_BUMP
+#ifdef HAS__DistortionBlend
+uniform float _DistortionBlend;
+#else
+#define _DistortionBlend 0.5
+#endif
+#endif
 half4 main(half4 color : COLOR0, float2 texcoord : TEXCOORD0) : COLOR {
     half4 c = (half4)tex2D(_MainTex, texcoord) * _Color * color;
+#ifdef EFFECT_BUMP
+    // Unity DXBC blends base albedo over GrabPass refraction by w = saturate(c.a - _DistortionBlend):
+    //   out.rgb = c.a * lerp(grab, c.rgb, w) + (1 - c.a) * dst
+    // Without GrabPass on Vita (grab == dst), that reduces to blending c.rgb over dst with alpha c.a * w.
+    // Pure refraction (w <= 0, e.g. _DistortionBlend == 1.0) has zero base contribution and discards
+    // so non-alpha blend modes (e.g. _ALPHAMODULATE_ON / opaque) cannot darken the framebuffer either.
+    half w = saturate(c.a - (half)_DistortionBlend);
+    c.a *= w;
+    if (c.a <= half(0.001)) discard;
+#endif
 #if defined(_ALPHAPREMULTIPLY_ON)
     c.rgb *= c.a;
 #elif !defined(_ALPHABLEND_ON) && !defined(_ALPHAMODULATE_ON) && !defined(_ALPHATEST_ON)
