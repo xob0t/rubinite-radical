@@ -60,31 +60,97 @@ class Rules(unittest.TestCase):
         rich_opaque = _many_colors(2000, alpha=255)
         fmt, w, h, mips, why = rules.decide("bg", 3000, 1500, 4, 1, 1, source=opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 512, "cap"))
-        # Point-filtered sheets > 1024 colors (or > 4096 px) fall back to POT DXT: >= 2560 px keep up to 4096
-        # on the longer side (never 4096x4096); sheets under 2560 px stay capped at 2048.
+        # Point-filtered POT DXT fallbacks always cap at 2048 (never rounding up to 4 MiB 4096x2048 / 2048x4096).
+        fmt, w, h, mips, why = rules.decide("Alcina_Attack3", 2930, 1470, 4, 1, rules.POINT, source=rich_opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 1024, "cap"))
         fmt, w, h, mips, why = rules.decide("Beast_Execution", 3480, 1881, 4, 1, rules.POINT, source=rich_opaque)
-        self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "pot"))
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 1024, "cap"))
         fmt, w, h, mips, why = rules.decide("Beast_Attack4", 4860, 2630, 4, 1, rules.POINT, source=opaque)
-        self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "cap"))
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 1024, "cap"))
         fmt, w, h, mips, why = rules.decide("Nestling_Execution", 3276, 2580, 4, 1, rules.POINT, source=rich_opaque)
-        self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "pot"))
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "cap"))
         fmt, w, h, mips, why = rules.decide("Master_OpeningBattle_Master", 2928, 2336, 4, 1, rules.POINT, source=rich_opaque)
-        self.assertEqual((fmt, w, h, why), ("DXT1", 4096, 2048, "pot"))
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "cap"))
+        fmt, w, h, mips, why = rules.decide("DragonBreath_Base", 2772, 3792, 4, 1, rules.POINT, source=rich_opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "cap"))
+        fmt, w, h, mips, why = rules.decide("UI_MapSelect LevelScene", 2920, 2300, 4, 1, rules.POINT, source=rich_opaque)
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "cap"))
         fmt, w, h, mips, why = rules.decide("Master_Execution_MasterOnly", 2471, 1785, 4, 1, rules.POINT, source=rich_opaque)
         self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "cap"))
         fmt, w, h, mips, why = rules.decide("DragonBreath_UpperJaw", 3168, 3552, 4, 1, rules.POINT, source=rich_opaque)
-        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "pot"))
-        # Water-splash VFX frames stay capped at 1024 (P4_ABGR when <= 16 colors, DXT when > 256).
+        self.assertEqual((fmt, w, h, why), ("DXT1", 2048, 2048, "cap"))
+        # Water-splash VFX frames cap at 512 (P4_ABGR when <= 16 colors, DXT when > 256).
         fmt, w, h, mips, why = rules.decide("T_Water_Splash_8_10", 1920, 828, 4, 1, rules.POINT, source=opaque)
-        self.assertEqual((fmt, w, h, mips, why), ("P4_ABGR", 1024, 442, 1, "water-splash"))
+        self.assertEqual((fmt, w, h, mips, why), ("P4_ABGR", 512, 221, 1, "water-splash"))
         fmt, w, h, mips, why = rules.decide("T_Water_Splash_Rich", 1920, 828, 4, 1, rules.POINT, source=rich_opaque)
-        self.assertEqual((fmt, w, h, why), ("DXT1", 1024, 512, "water-splash"))
+        self.assertEqual((fmt, w, h, why), ("DXT1", 512, 256, "water-splash"))
         binary = opaque.copy()
         binary[:8, :, 3] = 0
         self.assertEqual(rules.decide("s", 100, 60, 4, 1, 1, source=binary)[:3], ("DXT1A", 128, 64))
         soft = opaque.copy()
         soft[..., 3] = 128
         self.assertEqual(rules.decide("s", 100, 60, 4, 1, 1, source=soft)[0], "DXT5")
+
+    def test_vita_cdram_trim_caps_and_guardrails(self):
+        c10 = _many_colors(10, binary_zero=True)
+        c60 = _many_colors(60, binary_zero=True)
+        c450_soft = _many_colors(450, alpha=128, binary_zero=True)
+        rich_opaque = _many_colors(2000, alpha=255)
+        rich_soft = _many_colors(2000, alpha=128, binary_zero=True)
+
+        # Oversized painted backdrops cap at 1024 even when p8-quant would otherwise accept them.
+        self.assertEqual(rules.decide("ThroneRoom_Curtain", 2160, 2112, 4, 1, rules.POINT, source=c450_soft),
+                         ("DXT5", 1024, 1024, 1, "painted-backdrop"))
+        self.assertEqual(rules.decide("ThroneRoom_Sketch", 1696, 1816, 4, 1, rules.POINT, source=rich_soft),
+                         ("DXT5", 1024, 1024, 1, "painted-backdrop"))
+        self.assertEqual(rules.decide("ThroneRoom_Ground", 1680, 1316, 4, 1, rules.POINT, source=rich_soft),
+                         ("DXT5", 1024, 1024, 1, "painted-backdrop"))
+        self.assertEqual(rules.decide("Sanctuary_WitchLevel", 1080, 1524, 4, 1, rules.POINT, source=rich_soft),
+                         ("DXT5", 1024, 1024, 1, "painted-backdrop"))
+        self.assertEqual(rules.decide("PrinceLevel_Sky_FarView_Extention_", 1760, 932, 4, 1, rules.POINT, source=rich_soft),
+                         ("DXT5", 1024, 512, 1, "painted-backdrop"))
+        self.assertEqual(rules.decide("QueenLevel_Sketch", 1696, 1572, 4, 1, rules.POINT, source=rich_soft),
+                         ("DXT5", 1024, 1024, 1, "painted-backdrop"))
+        self.assertEqual(rules.decide("MasterLevel_Scenes_Expansion_Bridge", 1480, 2552, 4, 1, rules.POINT, source=rich_soft),
+                         ("DXT5", 512, 1024, 1, "painted-backdrop"))
+
+        # 1080p decorative UI frames cap at 1024 (matching the Vita's 960x544 display) and never jump to 2 MiB p8-quant.
+        for name, (lw, lh), expected in [
+            ("UI_SkillBook_v2", (1920, 1080), (1024, 512)),
+            ("UI_MapSelect_Frame", (1920, 1080), (1024, 512)),
+            ("UI_Skill", (1920, 1080), (1024, 512)),
+            ("UI_SkillDecoration_", (1600, 836), (1024, 512)),
+            ("UI_FrameConner_Dec", (1660, 1200), (1024, 1024)),
+            ("UI_LevelWinMenu", (1920, 1080), (1024, 512)),
+            ("UI_MapSelect", (1688, 968), (1024, 512)),
+        ]:
+            self.assertEqual(rules.decide(name, lw, lh, 4, 1, rules.POINT, source=c450_soft),
+                             ("DXT5", expected[0], expected[1], 1, "ui-frame"))
+
+        # Full-screen 1080p Point memory screenshots match the bilinear ones at 1024x512 DXT1 (0.25 MiB).
+        self.assertEqual(rules.decide("MemoryScreenshot_Hall_03", 1919, 1079, 4, 1, rules.POINT, source=rich_opaque),
+                         ("DXT1", 1024, 512, 1, "memory-screenshot"))
+        # Bilinear memory screenshots keep their standard bilinear cap behavior.
+        self.assertEqual(rules.decide("MemoryScreenshot_BedRoom_01", 1919, 1079, 4, 1, 1, source=rich_opaque),
+                         ("DXT1", 1024, 512, 1, "cap"))
+
+        # Guardrails: fonts, crisp UI/HUD icons, small sprites, defeat/emission masks, and title logos stay untouched.
+        self.assertEqual(rules.decide("Cubic_11_1 Atlas", 8192, 8192, rules.TF_ALPHA8, 1, 1),
+                         ("A8", 2048, 2048, 1, "alpha8-cap"))
+        self.assertEqual(rules.decide("PSControllerIcon", 123, 160, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 123, 160, 1, "p4"))
+        self.assertEqual(rules.decide("SkillsTreeIcon", 524, 156, 4, 1, rules.POINT, source=c60),
+                         ("P8_ABGR", 524, 156, 1, "p8"))
+        self.assertEqual(rules.decide("UI_SavingIcon", 120, 175, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 120, 175, 1, "p4"))
+        self.assertEqual(rules.decide("Ghost_Prince_PP_Bow_Attack1_EmissionMask_Purple", 1854, 1644, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 1854, 1644, 1, "p4"))
+        self.assertEqual(rules.decide("Map_Mask", 1024, 2048, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 1024, 2048, 1, "p4"))
+        self.assertEqual(rules.decide("Alcina_Execution_First_ShadowFX", 2335, 2280, 4, 1, rules.POINT, source=c10),
+                         ("P4_ABGR", 2335, 2280, 1, "p4"))
+        self.assertEqual(rules.decide("LOGO_v2", 2048, 1363, 4, 1, rules.POINT, source=rich_soft),
+                         ("DXT5", 2048, 1024, 1, "pot"))
 
     def test_bilinear_light_fade_textures_are_capped_at_256_with_mipmaps(self):
         from unittest.mock import patch
@@ -131,11 +197,11 @@ class Rules(unittest.TestCase):
         self.assertEqual(rules.decide("Beast_Attack6", 2200, 1500, 4, 1, rules.POINT, source=c60),
                          ("P8_ABGR", 2200, 1500, 1, "p8"))
         # Huge P8 sheets > 4 MiB (e.g. Beast_Opening 3740x2290 = 8.18 MiB, DragonBreath_UpperJaw 3168x3552 = 10.73 MiB)
-        # fall back to NEAREST POT DXT <= 4 MiB so GxmHeap never allocates >= 8 MiB dedicated kernel CDRAM blocks.
+        # fall back to NEAREST POT DXT <= 2 MiB (capped at 2048) so GxmHeap never allocates huge CDRAM blocks.
         self.assertEqual(rules.decide("Beast_Opening", 3740, 2290, 4, 1, rules.POINT, source=c60),
-                         ("DXT1A", 4096, 2048, 1, "pot"))
+                         ("DXT1A", 2048, 1024, 1, "cap"))
         self.assertEqual(rules.decide("DragonBreath_UpperJaw", 3168, 3552, 4, 1, rules.POINT, source=c60),
-                         ("DXT1A", 2048, 2048, 1, "pot"))
+                         ("DXT1A", 2048, 2048, 1, "cap"))
         # Wide narrow P4 sheet (<= 8M pixels = <= 4 MiB) stays lossless P4_ABGR.
         self.assertEqual(rules.decide("WideBoss_P4", 3600, 1800, 4, 1, rules.POINT, source=c10),
                          ("P4_ABGR", 3600, 1800, 1, "p4"))
@@ -317,13 +383,19 @@ class Rules(unittest.TestCase):
         self.assertEqual((fmt_p, pw, ph, why_p), ("DXT1", 128, 128, "pot"))
         self.assertLess(p8_photo["psnr_p8"], rules.P8_QUANT_MIN_PSNR)
 
-        # P8_MAX_PIXELS (4.6M) allows ThroneRoom_Curtain (2160x2112 = 4.56M) while keeping DragonBreath_Tongue (4.66M) on DXT.
+        # P8_MAX_PIXELS (4 MiB) keeps <= 4M px pixel-art sheets (Ghost_Prince_PP_H_Attack1_sheet_ 3.72M) on P8_ABGR
+        # while keeping > 4M px sheets (Alcina_Attack3 4.31M, Master_Execution_MasterOnly 4.41M, DragonBreath_Tongue
+        # 4.66M) on <= 2 MiB POT DXT.
         c450 = _many_colors(450, binary_zero=True)
-        self.assertEqual(rules.decide("ThroneRoom_Curtain", 2160, 2112, 4, 1, rules.POINT, source=c450),
-                         ("P8_ABGR", 2160, 2112, 1, "p8-quant"))
+        self.assertEqual(rules.decide("Ghost_Prince_PP_H_Attack1_sheet_", 2268, 1640, 4, 1, rules.POINT, source=c450),
+                         ("P8_ABGR", 2268, 1640, 1, "p8-quant"))
         c60 = _many_colors(60, binary_zero=True)
+        self.assertEqual(rules.decide("Alcina_Attack3", 2930, 1470, 4, 1, rules.POINT, source=c60),
+                         ("DXT1A", 2048, 1024, 1, "cap"))
+        self.assertEqual(rules.decide("Master_Execution_MasterOnly", 2471, 1785, 4, 1, rules.POINT, source=c60),
+                         ("DXT1A", 2048, 2048, 1, "cap"))
         self.assertEqual(rules.decide("DragonBreath_Tongue", 1776, 2622, 4, 1, rules.POINT, source=c60),
-                         ("DXT1A", 2048, 2048, 1, "pot"))
+                         ("DXT1A", 1024, 2048, 1, "cap"))
 
     def test_psnr_rgba_chunked_matches_float64_reference(self):
         rng = np.random.default_rng(99)
