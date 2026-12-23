@@ -200,6 +200,20 @@ class TestRollingWindowPerfAndAudio(unittest.TestCase):
             self.assertEqual(pc_res["status"], "PASS")
             self.assertAlmostEqual(pc_res["worst_window"]["fmod_steals_per_sec"], 4.0)
 
+            # Fixed-dt shorter window (--window-frames 25 at 50 Hz = 0.50s): 5 steals in 25 frames = 10.0/s -> FAIL!
+            pc25_dir = Path(tmp) / "pc_fixed_dt_25"
+            pc25_dir.mkdir()
+            _write_frames_tsv(pc25_dir / "frames.tsv", pc_rows)
+            pc25_log = ["I host     startup ok"]
+            for fr in (50, 55, 60, 65, 70):
+                pc25_log.append(
+                    f"I script   RUB_FMOD_EV f={fr} voice stolen from event:/SFX/Slash (t=3 0.1 < t=2 0.8)"
+                )
+            (pc25_dir / "radical.log").write_text("\n".join(pc25_log) + "\n", encoding="utf-8")
+            pc25_res = ps.evaluate_perf_run(pc25_dir, window_frames=25, warmup_frames=10, is_vita_log=False)
+            self.assertEqual(pc25_res["status"], "FAIL")
+            self.assertAlmostEqual(pc25_res["worst_window"]["fmod_steals_per_sec"], 10.0)
+
     def test_profile_window_tsv_uses_header_frame_count(self):
         """profile-window.tsv with 11,000 PropertyToID calls over 50 header frames (= 220/f > 100/f) MUST fail."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -325,8 +339,13 @@ class TestRollingWindowPerfAndAudio(unittest.TestCase):
             (d_emptylog / "radical.log").write_text("   \n\n", encoding="utf-8")
             self.assertEqual(ps.main(["--suite", "perf", "--vita-log", str(d_emptylog)]), 2)
 
-            # Unrecognizable garbage radical.log (including 'I am garbage' starting with 'I ') -> exit 2
-            for idx, bad_text in enumerate(("hello world not a radical log\n", "I am garbage\n")):
+            # Unrecognizable garbage radical.log (including 'I am garbage', 'I am  garbage', unclosed '[frame 123') -> exit 2
+            for idx, bad_text in enumerate((
+                "hello world not a radical log\n",
+                "I am garbage\n",
+                "I am  garbage\n",
+                "[frame 123\n",
+            )):
                 d_garbagelog = root / f"garbagelog_{idx}"
                 d_garbagelog.mkdir()
                 _write_frames_tsv(d_garbagelog / "frames.tsv", good_rows)

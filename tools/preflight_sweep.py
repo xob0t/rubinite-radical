@@ -595,12 +595,13 @@ def run_icalls_suite(
 _RADICAL_LOG_RECOGNIZED_RE = re.compile(
     r"^(?:"
     r"[IWEF]\s+(?:host|shader|shacccg|icalls|audio|profile|script|scene|progress|mem|player|"
-    r"render|physics|physics2d|anim|animator|input|gxm|d3d11|vk|runtime|assets|asset|save|"
-    r"tp|texture|gc|video|fmod|core|vita|crash|il2cpp|dn2cpp|debug|log)\s+"
-    r"|[IWEF]\s+[a-z0-9_.-]{2,14}\s{2,}"
-    r"|\[[IWEF]\]"
+    r"render|physics|physics2d|physics3d|particles|ui|anim|animator|input|gxm|d3d11|vk|runtime|"
+    r"assets|asset|save|tp|texture|gc|video|fmod|core|vita|crash|il2cpp|dn2cpp|debug|bench|"
+    r"console|log)\b"
+    r"|RESULT\s+exit\s+\d+"
+    r"|RUB_[A-Z0-9_]+\b"
+    r"|\[frame\s+\d+\]\s+\S"
     r")"
-    r"|\bRUB_[A-Z0-9_]+\b|\bRADICAL_[A-Z0-9_]+\b|\[frame \d+",
 )
 _FMOD_EV_RE = re.compile(r"RUB_FMOD_EV\s+f=(\d+)\s+(.*)$")
 _FMOD_PLAYING_SILENTLY_RE = re.compile(r"playing silently", re.IGNORECASE)
@@ -1160,9 +1161,11 @@ def evaluate_perf_run(
         steals_cnt = p_steals[j] - p_steals[i]
         revives_cnt = p_revives[j] - p_revives[i]
         drops_cnt = p_drops[j] - p_drops[i]
-        # Normalize rates against at least window_seconds (1.0s) so partial trailing windows
-        # never artificially inflate e.g. 5 steals in 0.90s into 5.55/s.
-        rate_denom = max(w_sec, window_seconds)
+        # Floor rate denominator to the target window duration (1.0s for real-time wall-clock windows,
+        # window_frames / fps for fixed-dt windows) so partial trailing windows never inflate rates
+        # while shorter fixed-dt windows (e.g. --window-frames 25 at 50 Hz = 0.50s) report true /sec rates.
+        target_rate_sec = window_seconds if use_wall_frame_ms else (window_frames / max(fps, 1.0))
+        rate_denom = max(w_sec, target_rate_sec)
         steals_per_s = steals_cnt / rate_denom
         revives_per_s = revives_cnt / rate_denom
         worst_summary["fmod_steals_per_sec"] = max(float(worst_summary["fmod_steals_per_sec"]), steals_per_s)
