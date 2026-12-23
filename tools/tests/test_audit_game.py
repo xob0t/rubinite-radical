@@ -413,6 +413,75 @@ class TestRenderTextureAudit(unittest.TestCase):
             # SliceScreenLightMaskTexture ignores GraphicQuality and bypasses VitaQuality.MaskScaleOf on Low!
             self.assertEqual([r["name"] for r in res["half_mask_bypasses"]], ["SliceScreenLightMaskTexture"])
             self.assertEqual([r["name"] for r in res["cdram_alerts"]], ["SliceScreenLightMaskTexture"])
+            slice_unfixed = next(r for r in res["all_render_textures"] if r["name"] == "SliceScreenLightMaskTexture")
+            # 960x544 tiled RGBA8 color in CDRAM = 1.99 MiB; depth lives in LPDDR = 1.99 MiB separately.
+            self.assertEqual(slice_unfixed["cdram_mib"], 1.99)
+            self.assertEqual(slice_unfixed["lpddr_depth_mib"], 1.99)
+
+            # When VitaQuality.MaskScale propagates effective quality and MaskScaleOf caps <= 0.5x on (scale * quality),
+            # SliceScreenLightMaskTexture is capped at 480x272 -> tiled 480x288 RGBA8 = 0.53 MiB CDRAM (+ 0.53 MiB LPDDR depth)
+            # with 0 half_mask_bypasses.
+            valid_vq = (
+                'const float ShownMinScale = 1.0f;\n'
+                'static readonly string[] HalfMaskNames = { "SliceScreenLightMaskTexture", "AimingMask" };\n'
+                'public static float MaskScale(float scale, RenderTexture rt, RenderTextureResizeWithScreen resizer)\n'
+                '{\n'
+                '    bool qualityApplies = resizer == null || !resizer.ignoreGraphicQuality || resizer.switchOnly;\n'
+                '    float quality = qualityApplies ? CurrentRenderScale() : 1f;\n'
+                '    float s = MaskScaleOf(scale, rt, quality);\n'
+                '    return s;\n'
+                '}\n'
+                'static float MaskScaleOf(float scale, RenderTexture rt, float quality)\n'
+                '{\n'
+                '    if (quality > 0f && scale * quality > 0.5f && IsHalfMask(rt)) return 0.5f / quality;\n'
+                '    return scale;\n'
+                '}\n'
+            )
+            (compat / "VitaQuality.cs").write_text(valid_vq, encoding="utf-8")
+            self.assertTrue(ag.parse_vita_quality_caps_effective_half_masks(root))
+            res_fixed = ag.audit_render_textures(assets, root)
+            self.assertEqual(res_fixed["half_mask_bypasses"], [])
+            slice_rt = next(r for r in res_fixed["all_render_textures"] if r["name"] == "SliceScreenLightMaskTexture")
+            self.assertEqual(slice_rt["vita_size"], "480x272")
+            self.assertEqual(slice_rt["vita_scale"], 0.5)
+            self.assertEqual(slice_rt["cdram_mib"], 0.53)
+            self.assertEqual(slice_rt["lpddr_depth_mib"], 0.53)
+            char_rt = next(r for r in res_fixed["all_render_textures"] if r["name"] == "CharacterMask")
+            self.assertEqual(char_rt["vita_size"], "960x544")
+            self.assertEqual(char_rt["vita_scale"], 1.0)
+            self.assertEqual(char_rt["cdram_mib"], 1.99)
+            self.assertEqual(char_rt["lpddr_depth_mib"], 1.99)
+            aim_fixed = next(r for r in res_fixed["all_render_textures"] if r["name"] == "AimingMask")
+            self.assertEqual(aim_fixed["vita_size"], "240x136")
+            self.assertEqual(aim_fixed["vita_scale"], 0.25)
+            self.assertEqual(aim_fixed["cdram_mib"], 0.16)
+
+            # Negative mutation 1: MaskScaleOf checks `scale * quality > 0.5f` but returns `scale` instead of `0.5f / quality`.
+            mut_return_scale = valid_vq.replace("return 0.5f / quality;", "return scale;")
+            (compat / "VitaQuality.cs").write_text(mut_return_scale, encoding="utf-8")
+            self.assertFalse(ag.parse_vita_quality_caps_effective_half_masks(root))
+            res_mut1 = ag.audit_render_textures(assets, root)
+            self.assertEqual([r["name"] for r in res_mut1["half_mask_bypasses"]], ["SliceScreenLightMaskTexture"])
+
+            # Negative mutation 2: MaskScale passes CurrentRenderScale() unconditionally instead of `qualityApplies ? CurrentRenderScale() : 1f`.
+            mut_uncond_crs = valid_vq.replace(
+                "float s = MaskScaleOf(scale, rt, quality);",
+                "float s = MaskScaleOf(scale, rt, CurrentRenderScale());",
+            )
+            (compat / "VitaQuality.cs").write_text(mut_uncond_crs, encoding="utf-8")
+            self.assertFalse(ag.parse_vita_quality_caps_effective_half_masks(root))
+            res_mut2 = ag.audit_render_textures(assets, root)
+            self.assertEqual([r["name"] for r in res_mut2["half_mask_bypasses"]], ["SliceScreenLightMaskTexture"])
+
+            # Negative mutation 3: MaskScale skips `qualityApplies` ternary when computing `quality`.
+            mut_no_ternary = valid_vq.replace(
+                "float quality = qualityApplies ? CurrentRenderScale() : 1f;",
+                "float quality = CurrentRenderScale();",
+            )
+            (compat / "VitaQuality.cs").write_text(mut_no_ternary, encoding="utf-8")
+            self.assertFalse(ag.parse_vita_quality_caps_effective_half_masks(root))
+            res_mut3 = ag.audit_render_textures(assets, root)
+            self.assertEqual([r["name"] for r in res_mut3["half_mask_bypasses"]], ["SliceScreenLightMaskTexture"])
 
 
 class TestPrefabAndSceneTraps(unittest.TestCase):
@@ -827,9 +896,12 @@ class TestBinaryParsersAndMarkdown(unittest.TestCase):
 
         shown_min, half_masks, slice_name = ag.parse_vita_quality_rules(repo)
         self.assertGreater(shown_min, 0.0)
-        self.assertIn("CharacterMask", half_masks)
+        self.assertNotIn("CharacterMask", half_masks)
         self.assertIn("SliceScreenLightMaskTexture", half_masks)
+        self.assertIn("AimingMask", half_masks)
         self.assertEqual(slice_name, "SliceScreenTexture")
+        self.assertTrue(ag.parse_vita_quality_caps_effective_half_masks(repo))
+        self.assertIn("Custom/VignetteBlur", cg)
 
         undrawable, thresh = ag.parse_vita_low_rules(repo)
         self.assertIn("Game/Distortion", undrawable)

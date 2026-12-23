@@ -232,14 +232,14 @@ namespace RubCompat
         public static float MaskScale(float scale, RenderTexture rt, RenderTextureResizeWithScreen resizer)
         {
             EnsureInit();
-            float s = MaskScaleOf(scale, rt);
+            // RenderTextureResizeWithScreen applies the quality unless ignoreGraphicQuality is set and the resizer
+            // isn't switchOnly (off the Switch, a switchOnly resizer's flags are ignored).
+            bool qualityApplies = resizer == null || !resizer.ignoreGraphicQuality || resizer.switchOnly;
+            float quality = qualityApplies ? CurrentRenderScale() : 1f;
+            float s = MaskScaleOf(scale, rt, quality);
             if (s_SliceScale < 1f && rt != null && rt.name == SliceScreenName) s *= s_SliceScale;
             if (s_ShownMasks && rt != null && IsShownRt(rt))
             {
-                // RenderTextureResizeWithScreen applies the quality unless ignoreGraphicQuality is set and the resizer
-                // isn't switchOnly (off the Switch, a switchOnly resizer's flags are ignored).
-                bool qualityApplies = resizer == null || !resizer.ignoreGraphicQuality || resizer.switchOnly;
-                float quality = qualityApplies ? CurrentRenderScale() : 1f;
                 if (quality > 0f && s * quality < ShownMinScale) s = ShownMinScale / quality;
             }
             return s;
@@ -272,14 +272,16 @@ namespace RubCompat
             return s_ShownRtIds.Contains(rt.GetInstanceID());
         }
 
-        static float MaskScaleOf(float scale, RenderTexture rt)
+        static float MaskScaleOf(float scale, RenderTexture rt, float quality)
         {
             if (!s_RtCap && s_Ab.Mode == "rt-cap" && Screen.width == 960 && Screen.height == 544)
                 return scale * 2.0f; // Faithfully emulate pre-PR 1920x1080 SetResolution target during rt-cap A-side.
-            if (!s_HalfMasks || rt == null || scale <= 0.5f) return scale;
-            // On Medium/Low, DataSaver.GetRenderScale() already scales by 0.5x/0.25x; only halve extraScale on High.
-            if (CurrentRenderScale() <= 0.5f) return scale;
-            return IsHalfMask(rt) ? 0.5f : scale;
+            if (!s_HalfMasks || rt == null) return scale;
+            // Cap effective final RT scale (scale * quality) to <= 0.5x for HalfMaskNames RTs, including resizers
+            // with ignoreGraphicQuality=true (e.g. SliceScreenLightMaskTexture) where quality == 1.0f even on Vita Low/Medium.
+            if (quality > 0f && scale * quality > 0.5f && IsHalfMask(rt))
+                return 0.5f / quality;
+            return scale;
         }
 
         static float CurrentRenderScale()

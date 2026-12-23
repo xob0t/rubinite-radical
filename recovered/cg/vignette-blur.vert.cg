@@ -1,0 +1,12 @@
+// Custom/VignetteBlur pass 1 vertex program (PS Vita / GXM).
+// On PC, Pass 0 is `GrabPass { "_GrabTex" }` and Pass 1 performs a pure 4-tap radial screen blur
+// of `_GrabTex` masked by `_MainTex` with zero colour tint or darkening (vertex COLOR is unused).
+// GXM has no mid-frame GrabPass (`Device::grabs() == false`): sampling `_GrabTex` would read the
+// 1x1 white fallback texture and wash out cutscenes (`DarkRubyLevel`, `Library`, `MasterLevel`,
+// `NamelessChurch`). When grab == dst, Pass 1 is an RGB identity (its original alpha lerp can only
+// alter destination alpha); collapse every vertex strictly outside the clip frustum
+// (x, y, z >= 2.0 > w = 1.0) while keeping POSITION live so the hardware clipper discards the quad
+// before rasterization (zero pixel fill).
+void main(float3 position : POSITION, out float4 o_position : POSITION) {
+    o_position = float4(2.0 + abs(position.x), 2.0 + abs(position.y), 2.0 + abs(position.z), 1.0);
+}
