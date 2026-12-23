@@ -66,9 +66,7 @@ namespace RubCompat
         const float kNearParallelGuard = 1e-4f;
         const float kRotWriteEps = 1e-6f;
         const float kWorldChangeEps = 1e-5f;
-        const float kVerifyPosEpsSq = 1e-10f;
-        const float kVerifyScaleEpsSq = 1e-10f;
-        const float kVerifyRotDotMin = 0.999999f;
+        const float kVerifyRotCompEps = 2e-7f;
         const float kFabrikEndEpsSq = 1e-8f;
         const float kFabrikStepEpsSq = 1e-10f;
 
@@ -828,13 +826,25 @@ namespace RubCompat
             Vector3 lp;
             Quaternion lr;
             t.GetLocalPositionAndRotation(out lp, out lr);
-            float dx = lp.x - expLp.x, dy = lp.y - expLp.y, dz = lp.z - expLp.z;
-            if (dx * dx + dy * dy + dz * dz > kVerifyPosEpsSq) return false;
-            float dot = lr.x * expLr.x + lr.y * expLr.y + lr.z * expLr.z + lr.w * expLr.w;
-            if (Mathf.Abs(dot) < kVerifyRotDotMin) return false;
+            if (lp.x != expLp.x || lp.y != expLp.y || lp.z != expLp.z) return false;
+
+            // Sign-aware component-wise check (2e-7f ~= 0.000023 deg, allows float32 normalization ULP on writeback
+            // while rejecting tiny accumulated mutations such as 0.1 deg rotations).
+            float sign = (lr.x * expLr.x + lr.y * expLr.y + lr.z * expLr.z + lr.w * expLr.w) < 0f ? -1f : 1f;
+            float rx = lr.x - sign * expLr.x;
+            float ry = lr.y - sign * expLr.y;
+            float rz = lr.z - sign * expLr.z;
+            float rw = lr.w - sign * expLr.w;
+            if (rx > kVerifyRotCompEps || rx < -kVerifyRotCompEps ||
+                ry > kVerifyRotCompEps || ry < -kVerifyRotCompEps ||
+                rz > kVerifyRotCompEps || rz < -kVerifyRotCompEps ||
+                rw > kVerifyRotCompEps || rw < -kVerifyRotCompEps)
+            {
+                return false;
+            }
+
             Vector3 ls = t.localScale;
-            float sx = ls.x - expLs.x, sy = ls.y - expLs.y, sz = ls.z - expLs.z;
-            return sx * sx + sy * sy + sz * sz <= kVerifyScaleEpsSq;
+            return ls.x == expLs.x && ls.y == expLs.y && ls.z == expLs.z;
         }
 
         // Full 3D fallback for non-planar ancestors/bones/targets and near-parallel LookRotation threshold cases.

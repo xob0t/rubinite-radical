@@ -597,7 +597,13 @@ namespace UnityEngine
         public Quaternion localRotation
         {
             get { return m_LocalRot; }
-            set { TestCounters.SetLocalRotCalls++; m_LocalRot = value; }
+            set
+            {
+                TestCounters.SetLocalRotCalls++;
+                // Mirror Radical's Transform::set_local_rotation normalization.
+                float n = Mathf.Sqrt(value.x * value.x + value.y * value.y + value.z * value.z + value.w * value.w);
+                m_LocalRot = n > 1e-15f ? new Quaternion(value.x / n, value.y / n, value.z / n, value.w / n) : Quaternion.identity;
+            }
         }
         public Vector3 localScale
         {
@@ -607,7 +613,10 @@ namespace UnityEngine
 
         public void SetLocalNoCount(Vector3 p, Quaternion r, Vector3 s)
         {
-            m_LocalPos = p; m_LocalRot = r; m_LocalScale = s;
+            m_LocalPos = p;
+            float n = Mathf.Sqrt(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w);
+            m_LocalRot = n > 1e-15f ? new Quaternion(r.x / n, r.y / n, r.z / n, r.w / n) : Quaternion.identity;
+            m_LocalScale = s;
         }
 
         public void GetLocalPositionAndRotation(out Vector3 lp, out Quaternion lr)
@@ -1376,6 +1385,54 @@ static class Driver
             for (int i = 0; i < rest.Length; i++)
                 AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 scale44 fallback v" + i);
             cb.Transforms[44].SetLocalNoCount(cb.Transforms[44].localPosition, cb.Transforms[44].localRotation, Vector3.one);
+
+            // Regression #1c (Astra): Tiny single/accumulated mutations between Update and LateUpdate must reject handoff!
+            // (i) Bone 43 rotated by just 0.1 deg.
+            Time.frameCount++;
+            Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "WL89 pre-rot0.1");
+            Quaternion orig43 = cb.Transforms[43].localRotation;
+            cb.Transforms[43].SetLocalNoCount(cb.Transforms[43].localPosition, orig43 * Quaternion.FromEulerNoCount(0f, 0f, 0.1f), Vector3.one);
+            TestCounters.Reset();
+            InvokePrivate(ss, "LateUpdate");
+            Assert(TestCounters.LocalToWorldCalls >= 2, "0.1 deg rotation on bone 43 must reject handoff");
+            expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
+            for (int i = 0; i < rest.Length; i++)
+                AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 rot0.1-bone43 v" + i);
+            cb.Transforms[43].SetLocalNoCount(cb.Transforms[43].localPosition, orig43, Vector3.one);
+
+            // (ii) Accumulated 0.1 deg rotation across bones 43..82.
+            Time.frameCount++;
+            Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "WL89 pre-rot0.1-accum");
+            for (int b = 43; b <= 82; b++)
+                cb.Transforms[b].SetLocalNoCount(cb.Transforms[b].localPosition,
+                    cb.Transforms[b].localRotation * Quaternion.FromEulerNoCount(0f, 0f, 0.1f), Vector3.one);
+            TestCounters.Reset();
+            InvokePrivate(ss, "LateUpdate");
+            Assert(TestCounters.LocalToWorldCalls >= 2, "accumulated 0.1 deg rotations on bones 43..82 must reject handoff");
+            expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
+            for (int i = 0; i < rest.Length; i++)
+                AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 rot0.1-accum v" + i);
+
+            // (iii) Accumulated 1.000009 X-scale across bones 1..87.
+            Time.frameCount++;
+            Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "WL89 pre-scale-accum");
+            for (int b = 1; b <= 87; b++)
+                cb.Transforms[b].SetLocalNoCount(cb.Transforms[b].localPosition, cb.Transforms[b].localRotation, new Vector3(1.000009f, 1f, 1f));
+            TestCounters.Reset();
+            InvokePrivate(ss, "LateUpdate");
+            Assert(TestCounters.LocalToWorldCalls >= 2, "1.000009 X-scale across bones 1..87 must reject handoff");
+            expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
+            for (int i = 0; i < rest.Length; i++)
+                AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 scale-accum v" + i);
+            for (int b = 1; b <= 87; b++)
+                cb.Transforms[b].SetLocalNoCount(cb.Transforms[b].localPosition, cb.Transforms[b].localRotation, Vector3.one);
+
+            // Confirm untouched bones still hit the handoff fast path (1 root localToWorld call, 0 bone walks).
+            Time.frameCount++;
+            Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "WL89 untouched-check");
+            TestCounters.Reset();
+            InvokePrivate(ss, "LateUpdate");
+            Assert(TestCounters.LocalToWorldCalls == 1, "untouched bones must still hit handoff, got " + TestCounters.LocalToWorldCalls);
 
             // Regression #4 (Astra): In-place permutation swap of boneTransforms[1] <-> [20] on a stationary sleeping chain!
             // Reset chain to a stationary pose so SpriteSkin enters O(1) handoff sleep.
