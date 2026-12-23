@@ -226,6 +226,8 @@ class TestMonoBehaviourMessages(unittest.TestCase):
                 '// Fake comment: "OnParticleCollision" "OnGUI"\n'
                 '/* Block comment: "OnMouseUp" */\n'
                 'RLOG("debug", "unrelated log mentions OnAudioFilterRead");\n'
+                'static const char* const kDiagnosticLabels[] = { "OnAudioFilterRead", "OnParticleTrigger" };\n'
+                'if (std::strcmp(debug_label, "OnMouseUp") == 0) return;\n'
                 'constexpr const char* kPhysicsMessageNames[2] = { "OnTriggerEnter2D", "OnCollisionEnter2D" };\n'
                 'm.on_enable = find_message(klass, "OnEnable", 0);\n'
                 'm.on_became_visible = find_message(klass, "OnBecameVisible", 0);\n',
@@ -549,10 +551,12 @@ class TestTimelineAndSpriteShape(unittest.TestCase):
             ("level1", 2): {"name": "AudioObj", "file": "level1", "file_key": "level1", "layer": 0, "active": True, "comps": []},
             ("level1", 3): {"name": "BowtieShape", "file": "level1", "file_key": "level1", "layer": 0, "active": True, "comps": []},
             ("level1", 4): {"name": "OpenShape", "file": "level1", "file_key": "level1", "layer": 0, "active": True, "comps": []},
+            ("level1", 5): {"name": "NullAssetDir", "file": "level1", "file_key": "level1", "layer": 0, "active": True, "comps": []},
+            ("level1", 6): {"name": "StaleAudioObj", "file": "level1", "file_key": "level1", "layer": 0, "active": True, "comps": []},
         }
-        assets["studio_emitters_by_go"] = {("level1", 2): 2}
+        assets["studio_emitters_by_go"] = {("level1", 2): 2, ("level1", 6): 1}
         assets["timeline_assets"] = {
-            ("res", 10): {"file": "res", "file_key": "res", "name": "IntroTL", "tracks": [("res", 11), ("res", 12), ("res", 13)]}
+            ("res", 10): {"file": "res", "file_key": "res", "name": "IntroTL", "tracks": [("res", 11), ("res", 12), ("res", 13), ("res", 14)]}
         }
         assets["track_assets"] = {
             ("res", 11): {
@@ -570,22 +574,42 @@ class TestTimelineAndSpriteShape(unittest.TestCase):
                 "name": "Signals", "header": {"anim_clip": None, "muted": False, "curves": None, "parent": ("res", 10), "children": [], "clip_count": 1},
                 "tail_clips": [],
             },
+            ("res", 14): {
+                "file": "res", "file_key": "res", "cls": "ActivationTrack", "full_cls": "UnityEngine.Timeline.ActivationTrack",
+                "name": "MutedAct", "header": {"anim_clip": None, "muted": True, "curves": None, "parent": ("res", 10), "children": [], "clip_count": 1},
+                "tail_clips": [],
+            },
+            ("res", 15): {
+                "file": "res", "file_key": "res", "cls": "ActivationTrack", "full_cls": "UnityEngine.Timeline.ActivationTrack",
+                "name": "OrphanStaleTrack", "header": {"anim_clip": None, "muted": False, "curves": None, "parent": None, "children": [], "clip_count": 1},
+                "tail_clips": [],
+            },
         }
         assets["fmod_playables"] = {
             ("res", 20): {"file": "res", "has_path": False, "has_guid": True, "event_len": 1.2},
             ("res", 21): {"file": "res", "has_path": False, "has_guid": False, "event_len": 0.0},
         }
-        # Bind AnimationTrack to an Animator *component* key (resolved via comp_to_go) + include a null track key
+        # Bind AnimationTrack to an Animator *component* key (resolved via comp_to_go), plus null/muted/stale tracks
+        # and a second director whose playableAsset is null (must be excluded!).
         assets["comp_to_go"] = {("level1", 200): ("level1", 2)}
         assets["directors"] = [
             {
                 "key": ("level1", 50), "file": "level1", "file_key": "level1", "go": ("level1", 1), "enabled": True,
                 "asset": ("res", 10),
                 "bindings": [
-                    (None, ("level1", 2)),               # null track key -> must be filtered out
-                    (("res", 11), ("level1", 200)),      # Animator component -> resolves to GO ("level1", 2)
+                    (None, ("level1", 2)),               # null track key -> filtered out
+                    (("res", 14), ("level1", 6)),        # muted ActivationTrack -> filtered out
+                    (("res", 15), ("level1", 6)),        # stale/unreachable track not in IntroTL -> filtered out
+                    (("res", 11), ("level1", 200)),      # reachable AnimationTrack -> Animator component -> AudioObj
                 ],
-            }
+            },
+            {
+                "key": ("level1", 51), "file": "level1", "file_key": "level1", "go": ("level1", 5), "enabled": True,
+                "asset": None,                           # null TimelineAsset -> director excluded completely
+                "bindings": [
+                    (("res", 11), ("level1", 6)),
+                ],
+            },
         ]
 
         # Closed bowtie + Open 4-point bowtie (3 segments crossing at (2, 2)!)
@@ -630,7 +654,10 @@ class TestTimelineAndSpriteShape(unittest.TestCase):
         self.assertEqual(tl["fmod_playables_null_guid"], 1)
         self.assertIn("SignalTrack", tl["unhandled_track_types"])
         self.assertEqual(tl["directors_binding_studio_emitters"]["count"], 1)
-        self.assertEqual(tl["directors_binding_studio_emitters"]["samples"][0]["emitter_bindings"][0]["target"], "AudioObj")
+        self.assertEqual(
+            [b["target"] for b in tl["directors_binding_studio_emitters"]["samples"][0]["emitter_bindings"]],
+            ["AudioObj"],
+        )
 
         ss = res["sprite_shapes"]
         self.assertEqual([x["path"] for x in ss["open_splines"]], ["OpenShape"])
@@ -713,11 +740,34 @@ class TestBinaryParsersAndMarkdown(unittest.TestCase):
     def test_cli_fail_closed_missing_paths_unknown_sections_and_unicode(self):
         # Missing --game with --check must exit non-zero (never fail open with 0)
         rc_missing = ag.main(["--game", "nonexistent_game_dir_xyz", "--radical", "nonexistent_rad_xyz", "--check"])
-        self.assertNotEqual(rc_missing, 0)
+        self.assertEqual(rc_missing, 2)
 
-        # Unknown --sections name must exit non-zero (never silently skip and return 0)
+        # Unknown --sections name must exit 2
         rc_bad_sec = ag.main(["--game", "nonexistent_game_dir_xyz", "--radical", "nonexistent_rad_xyz", "--sections", "material", "--check"])
-        self.assertNotEqual(rc_bad_sec, 0)
+        self.assertEqual(rc_bad_sec, 2)
+
+        # Empty / comma-only --sections must exit 2 (never return 0 with empty audit)
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_dir = Path(tmp) / "empty_game"
+            empty_dir.mkdir()
+            rad_dir = Path(tmp) / "fake_rad"
+            (rad_dir / "runtime").mkdir(parents=True)
+
+            self.assertEqual(
+                ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", ",", "--check"]), 2
+            )
+            self.assertEqual(
+                ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "", "--check"]), 2
+            )
+            # Existing directory with NO Unity data files must exit 2 (never return 0 with 0 materials)
+            self.assertEqual(
+                ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "materials", "--check"]), 2
+            )
+            # Existing directory with empty Managed/ (no .dlls) must exit 2 for messages section
+            (empty_dir / "Managed").mkdir()
+            self.assertEqual(
+                ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "messages", "--check"]), 2
+            )
 
         # Unicode asset names render safely to UTF-8 Markdown without raising UnicodeEncodeError
         report = {

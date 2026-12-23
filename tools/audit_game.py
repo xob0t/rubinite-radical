@@ -477,17 +477,20 @@ def parse_dotnet_assembly(path):
 # ====================================================================================================
 
 _C_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-# Match actual Radical Unity-message dispatch/lookup call sites and dispatch tables (not arbitrary log strings).
+# Match ONLY Radical's actual Unity-message dispatch/lookup call sites and dispatch tables
+# (never arbitrary diagnostic string arrays or unrelated strcmp() checks).
 _RADICAL_DISPATCH_CALL_RE = re.compile(
     r'\b(?:'
     r'find_message|find_method|il2cpp_class_get_method_from_name|'
     r'send_message|send_physics_message|send_hierarchy_message|send_application_message|'
-    r'dispatch_camera_message|has_physics_message|managed::invoke|send'
+    r'dispatch_camera_message|has_physics_message|managed::invoke'
     r')\s*\([^;{}]*?"(Awake|Start|Update|FixedUpdate|LateUpdate|On[A-Z][A-Za-z0-9_]*)"'
 )
 _RADICAL_DISPATCH_TABLE_RE = re.compile(
-    r'(?:kDimensionMessages|kPhysicsMessageNames|kPhysicsMessages|kMsg|is_noop_uibehaviour_message|strcmp\s*\([^)]*,)\s*[^;{}]*'
-    r'|(?:static\s+)?(?:constexpr\s+)?const\s+char\*\s+(?:const\s+)?\w+\s*\[\s*[^\]]*\]\s*=\s*\{[^}]*\}',
+    r'\b(?:kPhysicsMessageNames|kDimensionMessages)\s*\[[^\]]*\]\s*=\s*\{[^}]*\}'
+    r'|\bconst\s+char\*\s+kMsg\s*=\s*"[^"]+"'
+    r'|\bwill_render\s*\?\s*"OnWillRenderObject"\s*:\s*visible\s*\?\s*"OnBecameVisible"\s*:\s*"OnBecameInvisible"'
+    r'|\bsend\s*\(\s*\w+\s*,\s*m\.\w+\s*,\s*"[^"]+"',
     re.S,
 )
 _RADICAL_MSG_LIT_RE = re.compile(r'"(Awake|Start|Update|FixedUpdate|LateUpdate|On[A-Z][A-Za-z0-9_]*)"')
@@ -509,14 +512,7 @@ def collect_radical_dispatched_messages(radical_root):
                 if name in STANDARD_UNITY_CALLBACKS:
                     dispatched.setdefault(name, set()).add(rel)
             for tm in _RADICAL_DISPATCH_TABLE_RE.finditer(stripped):
-                chunk = tm.group(0)
-                for lm in _RADICAL_MSG_LIT_RE.finditer(chunk):
-                    name = lm.group(1)
-                    if name in STANDARD_UNITY_CALLBACKS:
-                        dispatched.setdefault(name, set()).add(rel)
-            # Also capture ternary/conditional message selectors (e.g. will_render ? "OnWillRenderObject" : ...)
-            for m in re.finditer(r'(?:const\s+char\*\s+(?:name|kMsg)\s*=|kDimensionMessages[^=]*=)\s*[^;]+;', stripped):
-                for lm in _RADICAL_MSG_LIT_RE.finditer(m.group(0)):
+                for lm in _RADICAL_MSG_LIT_RE.finditer(tm.group(0)):
                     name = lm.group(1)
                     if name in STANDARD_UNITY_CALLBACKS:
                         dispatched.setdefault(name, set()).add(rel)
@@ -2621,18 +2617,43 @@ def audit_timelines_and_spriteshapes(assets):
             if hdr["clip_count"] == 0:
                 fmod_tracks_summary["zero_clip_tracks"] += 1
 
+    # Precompute reachable, unmuted ActivationTrack / AnimationTrack keys per TimelineAsset
+    # (matching TimelineFmod.PreloadDirector: skips muted tracks/groups and unreachable/stale tracks).
+    tl_reachable_tracks = {}
+    for tl_key, tl in assets["timeline_assets"].items():
+        reachable = set()
+        stack = list(tl["tracks"])
+        seen = set()
+        while stack:
+            tk = stack.pop()
+            if tk in seen:
+                continue
+            seen.add(tk)
+            tr = assets["track_assets"].get(tk)
+            if not tr:
+                continue
+            if tr["header"]["muted"]:
+                continue
+            if tr["cls"] in ("ActivationTrack", "AnimationTrack"):
+                reachable.add(tk)
+            stack.extend(tr["header"]["children"])
+        tl_reachable_tracks[tl_key] = reachable
+
     # Check PlayableDirectors binding GameObjects or Components (resolved to owning GO) with StudioEventEmitters,
-    # matching TimelineFmod.PreloadDirector (non-null ActivationTrack / AnimationTrack keys only).
+    # strictly for reachable, unmuted ActivationTrack / AnimationTrack tracks of the director's assigned TimelineAsset.
     comp_to_go = assets.get("comp_to_go", {})
     directors_with_emitters = []
     for d in assets["directors"]:
+        asset_key = d["asset"]
+        if not asset_key or asset_key not in assets["timeline_assets"]:
+            continue
+        reachable_tracks = tl_reachable_tracks.get(asset_key, set())
+        if not reachable_tracks:
+            continue
         emitter_targets = []
         seen_target_gos = set()
         for track_key, target_key in d["bindings"]:
-            if not track_key or not target_key:
-                continue
-            tr = assets["track_assets"].get(track_key)
-            if tr is not None and tr["cls"] not in ("ActivationTrack", "AnimationTrack"):
+            if not track_key or not target_key or track_key not in reachable_tracks:
                 continue
             go = target_key if target_key in assets["gos"] else comp_to_go.get(target_key)
             if not go or go in seen_target_gos:
@@ -2652,11 +2673,11 @@ def audit_timelines_and_spriteshapes(assets):
             if cnt > 0:
                 emitter_targets.append({"target": assets["go_path"](go), "emitters": cnt})
         if emitter_targets:
-            tl = assets["timeline_assets"].get(d["asset"])
+            tl = assets["timeline_assets"][asset_key]
             directors_with_emitters.append({
                 "scene": assets["scene_label"](d["file_key"]),
                 "director_path": assets["go_path"](d["go"]),
-                "timeline": tl["name"] if tl else "<none>",
+                "timeline": tl["name"],
                 "emitter_bindings": emitter_targets[:6],
             })
 
@@ -2752,10 +2773,15 @@ def audit_timelines_and_spriteshapes(assets):
 # 8. Report assembly, Markdown formatting & CLI
 # ====================================================================================================
 
+_UNITY_DATA_FILE_RE = re.compile(r"globalgamemanagers|resources\.assets|sharedassets\d+\.assets|level\d+", re.I)
+
+
 def run_audit(game_dir, radical_root, repo_root=REPO, sections=None):
     """Execute the full static audit and return a JSON-serializable report dict."""
     t0 = time.perf_counter()
     if sections is not None:
+        if len(sections) == 0:
+            raise ValueError(f"--sections must name at least one section (valid: {', '.join(VALID_SECTIONS)})")
         unknown = sorted(set(sections) - set(VALID_SECTIONS))
         if unknown:
             raise ValueError(f"Unknown --sections value(s): {', '.join(unknown)} (valid: {', '.join(VALID_SECTIONS)})")
@@ -2768,14 +2794,20 @@ def run_audit(game_dir, radical_root, repo_root=REPO, sections=None):
     managed_dir = data_dir / "Managed"
     if not data_dir.is_dir():
         raise FileNotFoundError(f"Game data directory not found: {data_dir}")
-    if "messages" in wanted and not managed_dir.is_dir():
-        raise FileNotFoundError(f"Managed assemblies directory not found: {managed_dir}")
+
+    has_unity_data = any(_UNITY_DATA_FILE_RE.fullmatch(p.name) for p in data_dir.iterdir() if p.is_file())
+    if (wanted & {"materials", "rt", "prefabs", "timeline"}) and not has_unity_data:
+        raise FileNotFoundError(f"No Unity serialized data files (*.assets / level*) found in: {data_dir}")
+
+    if "messages" in wanted:
+        if not managed_dir.is_dir() or not any(managed_dir.glob("*.dll")):
+            raise FileNotFoundError(f"Managed assemblies (*.dll) not found in: {managed_dir}")
 
     radical_root = Path(radical_root)
     if (wanted & {"messages", "materials"}) and not (radical_root / "runtime").is_dir():
         raise FileNotFoundError(f"Radical runtime directory not found: {radical_root / 'runtime'}")
 
-    assets = load_game_assets(data_dir)
+    assets = load_game_assets(data_dir) if has_unity_data else None
 
     report = {
         "elapsed_seconds": 0.0,
@@ -3146,13 +3178,19 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="Exit 1 if any high-severity error is found")
     a = ap.parse_args(argv)
 
-    sections = [s.strip() for s in a.sections.split(",") if s.strip()] if a.sections else None
-    if sections is not None:
+    if a.sections is not None:
+        sections = [s.strip() for s in a.sections.split(",") if s.strip()]
+        if not sections:
+            print(f"error: --sections must name at least one section (valid: {', '.join(VALID_SECTIONS)})",
+                  file=sys.stderr)
+            return 2
         unknown = sorted(set(sections) - set(VALID_SECTIONS))
         if unknown:
             print(f"error: unknown --sections value(s): {', '.join(unknown)} (valid: {', '.join(VALID_SECTIONS)})",
                   file=sys.stderr)
             return 2
+    else:
+        sections = None
 
     # Defer scripts/locate.py import until needed so explicit --game + --radical rescues failed auto-discovery.
     if a.game is None or a.radical is None:
