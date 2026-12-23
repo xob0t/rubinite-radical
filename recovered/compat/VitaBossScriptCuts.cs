@@ -1073,5 +1073,42 @@ namespace RubCompat
             if (s_Misc && go.activeSelf == active) return;
             go.SetActive(active);
         }
+
+        // GhostCore.LateUpdate(): reads each prototype SpriteRenderer's current color once (instead of 3x
+        // get_color for r, g, b + unconditional set_color) and writes only when alpha actually changed.
+        public static void HandleGhostCoreLateUpdate(
+            GhostCore self,
+            ref float mCurrentAlpha,
+            float targetAlpha,
+            float alphaChangeSpeed,
+            SpriteRenderer[] renderers,
+            float[] originAlphas)
+        {
+            float dt = s_HubActive ? s_HubDt : Time.deltaTime;
+            float nextAlpha = mCurrentAlpha + (float)(targetAlpha - mCurrentAlpha).CompareTo(0f) * dt * alphaChangeSpeed;
+            float minAlpha = self.focusItem.currentFocusCount > 0 ? 0.2f : 0f;
+            nextAlpha = Mathf.Clamp(nextAlpha, minAlpha, 1f);
+            mCurrentAlpha = nextAlpha;
+
+            if (renderers != null && originAlphas != null)
+            {
+                int n = renderers.Length;
+                for (int i = 0; i < n; i++)
+                {
+                    SpriteRenderer sr = renderers[i];
+                    Color col = sr.color;
+                    float wantA = nextAlpha * originAlphas[i];
+                    if (col.a != wantA)
+                    {
+                        col.a = wantA;
+                        sr.color = col;
+                    }
+                }
+            }
+
+            bool inv = (double)nextAlpha < 0.2;
+            self.invisible = inv;
+            self.focusItem.hideRing = inv;
+        }
     }
 }

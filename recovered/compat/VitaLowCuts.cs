@@ -58,6 +58,9 @@ namespace RubCompat
         const int ScanBatchSize = 256;
         const int CameraRecheckEvery = 240;
 
+        // Fast zero-overhead flag checked by Cecil-injected ObjectPooler / BasicEnemyCore hooks.
+        public static bool s_Active;
+
         static bool s_Installed;
         static bool s_IsVita;
         static bool s_Hooked;
@@ -192,6 +195,8 @@ namespace RubCompat
             public float Distance;
             public bool Noise;
             public ParticleSystem.Burst[] OrigBursts;
+            public bool ModifiedLifetime;
+            public ParticleSystem.MinMaxCurve OrigLifetime;
         }
         static readonly List<CutPs> s_CutPs = new List<CutPs>();
         static readonly HashSet<int> s_CutPsIds = new HashSet<int>();
@@ -285,6 +290,7 @@ namespace RubCompat
         static void SyncSwitchThrottleFlagsForLight(string effLight)
         {
             bool active = s_Config.PartsText != "off" && !s_Suspended;
+            s_Active = active;
             VitaSwitchCuts.LowForceLightMaskOff = active && effLight != "game";
             VitaSwitchCuts.LowDisableShadowMasks = active && s_Config.MaskCams;
             VitaSwitchCuts.LowPoisonMaskEvery = (active && s_Config.MaskCams) ? PoisonEvery : 0;
@@ -1116,6 +1122,42 @@ namespace RubCompat
             return b;
         }
 
+        // Called from Cecil-hooked ObjectPooler.SpawnFromPool (fresh mid-fight pool instantiations only,
+        // NOT queue dequeues) and BasicEnemyCore.Awake (late-instantiated enemies like Ghost_Puppet Variant)
+        // so dynamically spawned objects receive the same particle cuts as scene-load objects.
+        public static void OnLateSpawn(GameObject go)
+        {
+            if (!s_Active || go == null) return;
+            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
+            if (!needPs) return;
+            ParticleSystem[] systems = go.GetComponentsInChildren<ParticleSystem>(true);
+            if (systems == null) return;
+            for (int i = 0; i < systems.Length; i++)
+            {
+                if (systems[i] != null)
+                    ProcessParticleSystem(systems[i]);
+            }
+        }
+
+        static ParticleSystem.MinMaxCurve ClampMinMaxCurve(ParticleSystem.MinMaxCurve curve, float maxVal)
+        {
+            ParticleSystem.MinMaxCurve c = curve;
+            switch (c.mode)
+            {
+                case ParticleSystemCurveMode.Constant:
+                    if (c.constant > maxVal) c.constant = maxVal;
+                    break;
+                case ParticleSystemCurveMode.TwoConstants:
+                    if (c.constantMin > maxVal) c.constantMin = maxVal;
+                    if (c.constantMax > maxVal) c.constantMax = maxVal;
+                    break;
+                default:
+                    if (c.curveMultiplier > maxVal) c.curveMultiplier = maxVal;
+                    break;
+            }
+            return c;
+        }
+
         static void ProcessParticleSystem(ParticleSystem ps)
         {
             if (ps == null) return;
@@ -1252,14 +1294,24 @@ namespace RubCompat
                     ps.Clear(false);
                 }
                 if (st.Renderer != null) st.Renderer.enabled = false;
+                SortOrderSetterParticle sosp = ps.GetComponent<SortOrderSetterParticle>();
+                if (sosp != null) DisableBehaviour(sosp, false, true);
                 s_StoppedPs.Add(st);
                 s_StoppedPsIds.Add(id);
                 return;
             }
 
-            if (kind == ParticleCutKind.CapSingle)
+            if (kind == ParticleCutKind.CapSingle || kind == ParticleCutKind.CapShortBurnt)
             {
-                if (main.maxParticles <= 1) return;
+                bool capLife = (kind == ParticleCutKind.CapShortBurnt);
+                ParticleSystem.MinMaxCurve origLife = main.startLifetime;
+                ParticleSystem.MinMaxCurve clampedLife = capLife ? ClampMinMaxCurve(origLife, BurntOnGroundMaxLifetime) : origLife;
+                bool lifeChanged = capLife && (
+                    clampedLife.constant != origLife.constant ||
+                    clampedLife.constantMin != origLife.constantMin ||
+                    clampedLife.constantMax != origLife.constantMax ||
+                    clampedLife.curveMultiplier != origLife.curveMultiplier);
+                if (main.maxParticles <= 1 && !lifeChanged) return;
                 ParticleSystem.NoiseModule capNoise = ps.noise;
                 var capCut = new CutPs
                 {
@@ -1270,8 +1322,11 @@ namespace RubCompat
                     Distance = emission.rateOverDistanceMultiplier,
                     Noise = capNoise.enabled,
                     OrigBursts = null,
+                    ModifiedLifetime = lifeChanged,
+                    OrigLifetime = origLife,
                 };
-                main.maxParticles = 1;
+                if (main.maxParticles > 1) main.maxParticles = 1;
+                if (lifeChanged) main.startLifetime = clampedLife;
                 s_CutPs.Add(capCut);
                 s_CutPsIds.Add(id);
                 return;
@@ -1756,6 +1811,7 @@ namespace RubCompat
 
         static void RevertLow()
         {
+            s_Active = false;
             VitaSwitchCuts.LowForceLightMaskOff = false;
             VitaSwitchCuts.LowDisableShadowMasks = false;
             VitaSwitchCuts.LowPoisonMaskEvery = 0;
@@ -1768,6 +1824,32 @@ namespace RubCompat
             }
             s_OffRenderers.Clear();
             s_OffRendererIds.Clear();
+
+            // Restore stopped ParticleSystemRenderers BEFORE re-enabling tracked behaviours (e.g.
+            // SortOrderSetterParticle) so synchronous OnEnable() -> Set() sees psr.enabled == true
+            // and computes the sortingOrder immediately for OnlySetOnStart emitters.
+            for (int i = 0; i < s_StoppedPs.Count; i++)
+            {
+                StoppedPs s = s_StoppedPs[i];
+                if (s.Renderer != null && ShouldRestoreStoppedRendererOnRevert(
+                        true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy, s.WasInactiveAtCut))
+                    s.Renderer.enabled = true;
+                if (s.Ps != null)
+                {
+                    ParticleSystem.EmissionModule emission = s.Ps.emission;
+                    emission.enabled = s.OrigEmissionEnabled;
+                    if (s.ModifiedStopState)
+                    {
+                        ParticleSystem.MainModule main = s.Ps.main;
+                        main.playOnAwake = s.OrigPlayOnAwake;
+                        main.stopAction = s.OrigStopAction;
+                    }
+                    if (s.WasPlaying && s.Ps.gameObject.activeInHierarchy)
+                        s.Ps.Play(false);
+                }
+            }
+            s_StoppedPs.Clear();
+            s_StoppedPsIds.Clear();
 
             for (int i = 0; i < s_OffBehaviours.Count; i++)
             {
@@ -1826,6 +1908,7 @@ namespace RubCompat
                 ParticleSystem.EmissionModule emission = c.Ps.emission;
                 ParticleSystem.NoiseModule noise = c.Ps.noise;
                 main.maxParticles = c.Max;
+                if (c.ModifiedLifetime) main.startLifetime = c.OrigLifetime;
                 emission.rateOverTimeMultiplier = c.Rate;
                 emission.rateOverDistanceMultiplier = c.Distance;
                 if (c.OrigBursts != null)
@@ -1838,29 +1921,6 @@ namespace RubCompat
             }
             s_CutPs.Clear();
             s_CutPsIds.Clear();
-
-            for (int i = 0; i < s_StoppedPs.Count; i++)
-            {
-                StoppedPs s = s_StoppedPs[i];
-                if (s.Renderer != null && ShouldRestoreStoppedRendererOnRevert(
-                        true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy, s.WasInactiveAtCut))
-                    s.Renderer.enabled = true;
-                if (s.Ps != null)
-                {
-                    ParticleSystem.EmissionModule emission = s.Ps.emission;
-                    emission.enabled = s.OrigEmissionEnabled;
-                    if (s.ModifiedStopState)
-                    {
-                        ParticleSystem.MainModule main = s.Ps.main;
-                        main.playOnAwake = s.OrigPlayOnAwake;
-                        main.stopAction = s.OrigStopAction;
-                    }
-                    if (s.WasPlaying && s.Ps.gameObject.activeInHierarchy)
-                        s.Ps.Play(false);
-                }
-            }
-            s_StoppedPs.Clear();
-            s_StoppedPsIds.Clear();
 
             s_MaskTargets.Clear();
             RevertDistort();

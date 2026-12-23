@@ -68,6 +68,20 @@ static class Harness
         Assert(VitaSwitchCuts.ShouldClearFireYStretchMpb(1.22005f, 1.22f), "within epsilon clears MPB");
         Assert(!VitaSwitchCuts.ShouldClearFireYStretchMpb(2.5f, 1.22f), "ramping _YStretch keeps MPB");
 
+        // Analytic invisible-quad proof for FireOnGround_End zombie culling (_YStretch=2.50, _Offset.y=0.39, _Size.y=0.80).
+        Assert(!VitaSwitchCuts.IsFireFullyInvisibleAtYStretch(1.22f, 0.80f, 1.0f, 0.39f, 0f, 1.0f, 1.30f, 100f),
+            "FireOnGround at steady _YStretch=1.22 is visible");
+        Assert(!VitaSwitchCuts.IsFireFullyInvisibleAtYStretch(2.00f, 0.80f, 1.0f, 0.39f, 0f, 1.0f, 1.30f, 100f),
+            "FireOnGround at start _YStretch=2.00 is visible");
+        Assert(VitaSwitchCuts.IsFireFullyInvisibleAtYStretch(2.50f, 0.80f, 1.0f, 0.39f, 0f, 1.0f, 1.30f, 100f),
+            "FireOnGround at end _YStretch=2.50 is completely invisible");
+        Assert(VitaSwitchCuts.IsFireFullyInvisibleAtYStretch(3.00f, 0.80f, 1.0f, 0.39f, 0f, 1.0f, 1.30f, 100f),
+            "FireOnGround at _YStretch=3.00 is completely invisible");
+        Assert(!VitaSwitchCuts.IsFireFullyInvisibleAtYStretch(2.50f, 0.80f, 1.0f, 0.39f, 15f, 1.0f, 1.30f, 100f),
+            "rotated fire conservatively treated as visible");
+        Assert(!VitaSwitchCuts.IsFireFullyInvisibleAtYStretch(2.50f, 0.80f, 1.0f, 0.0f, 0f, 1.0f, 1.30f, 100f),
+            "zero-offset fire (uv.y reaches 0) conservatively treated as visible");
+
         // Analytic fire quad cropping (VitaSwitchFireCropRules.cs).
         float u0, v0, u1, v1;
         // GhostLevel Phase 2 FireOnGround prefab: _Size=(0.55,0.80), _Offset=(0,0.39), _CircleMaskOffset=(0,-0.90), _YStretch=1.22..3.0.
@@ -268,27 +282,41 @@ namespace UnityEngine
         }
     }
 
+    public struct Vector4
+    {
+        public float x, y, z, w;
+        public Vector4(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
+    }
+
     public class Material
     {
         public Shader shader;
         readonly Dictionary<int, float> m_Floats = new Dictionary<int, float>();
+        readonly Dictionary<int, Vector4> m_Vectors = new Dictionary<int, Vector4>();
         public void SetFloat(int id, float v) { m_Floats[id] = v; }
-        public bool HasProperty(int id) { return m_Floats.ContainsKey(id); }
+        public void SetVector(int id, Vector4 v) { m_Vectors[id] = v; }
+        public bool HasProperty(int id) { return m_Floats.ContainsKey(id) || m_Vectors.ContainsKey(id); }
         public float GetFloat(int id) { float v; return m_Floats.TryGetValue(id, out v) ? v : 0f; }
+        public Vector4 GetVector(int id) { Vector4 v; return m_Vectors.TryGetValue(id, out v) ? v : new Vector4(0f, 0f, 0f, 0f); }
     }
 
     public class MaterialPropertyBlock
     {
         public readonly Dictionary<int, float> Floats = new Dictionary<int, float>();
+        public readonly Dictionary<int, Vector4> Vectors = new Dictionary<int, Vector4>();
         public void SetFloat(int id, float v) { Floats[id] = v; }
+        public void SetVector(int id, Vector4 v) { Vectors[id] = v; }
         public float GetFloat(int id) { float v; return Floats.TryGetValue(id, out v) ? v : 0f; }
         public bool HasFloat(int id) { return Floats.ContainsKey(id); }
-        public void Clear() { Floats.Clear(); }
+        public bool HasVector(int id) { return Vectors.ContainsKey(id); }
+        public void Clear() { Floats.Clear(); Vectors.Clear(); }
         public void CopyFrom(MaterialPropertyBlock other)
         {
             Floats.Clear();
+            Vectors.Clear();
             if (other == null) return;
             foreach (var kv in other.Floats) Floats[kv.Key] = kv.Value;
+            foreach (var kv in other.Vectors) Vectors[kv.Key] = kv.Value;
         }
     }
 
@@ -336,23 +364,40 @@ namespace UnityEngine
 
     public enum AnimatorUpdateMode { Normal = 0, UnscaledTime = 2 }
 
+    public class RuntimeAnimatorController { public string name; }
+
+    public struct AnimatorStateInfo
+    {
+        public int shortNameHash;
+        public float normalizedTime;
+        public bool loop;
+    }
+
     public class Animator : Component
     {
-        public bool isActiveAndEnabled = true;
+        public bool enabled = true;
+        public bool isActiveAndEnabled { get { return enabled && gameObject.activeInHierarchy; } }
         public AnimatorUpdateMode updateMode = AnimatorUpdateMode.Normal;
+        public RuntimeAnimatorController runtimeAnimatorController;
+        public bool InTransition;
+        public AnimatorStateInfo CurrentState;
+        public bool IsInTransition(int layer) { return InTransition; }
+        public AnimatorStateInfo GetCurrentAnimatorStateInfo(int layer) { return CurrentState; }
     }
 
     public class SpriteRenderer : Component
     {
+        public bool enabled = true;
         public Material sharedMaterial;
         public Color color = new Color(1f, 1f, 1f, 1f);
         MaterialPropertyBlock m_Mpb;
         public int ClearCalls;
-        public bool HasPropertyBlock() { return m_Mpb != null && m_Mpb.Floats.Count > 0; }
+        public int HasMpbCalls;
+        public bool HasPropertyBlock() { HasMpbCalls++; return m_Mpb != null && (m_Mpb.Floats.Count > 0 || m_Mpb.Vectors.Count > 0); }
         public void GetPropertyBlock(MaterialPropertyBlock dst) { dst.CopyFrom(m_Mpb); }
         public void SetPropertyBlock(MaterialPropertyBlock src)
         {
-            if (src == null || src.Floats.Count == 0) { m_Mpb = null; ClearCalls++; return; }
+            if (src == null || (src.Floats.Count == 0 && src.Vectors.Count == 0)) { m_Mpb = null; ClearCalls++; return; }
             if (m_Mpb == null) m_Mpb = new MaterialPropertyBlock();
             m_Mpb.CopyFrom(src);
         }
@@ -535,6 +580,127 @@ static class FireBatchDriver
             Assert(!VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 2.0f, ref cache),
                 "MaterialPropertyAnimator excludes packing");
             Assert(Math.Abs(sr.color.g - 1.0f) < 1e-6f, "MPA color.g stays 1.0");
+        }
+
+        // 7. RandomDownArrow embedded FireOnGroundNoEndTime: withoutAnimator=false, ownAnim != null,
+        //    ancestor Animator has a real RuntimeAnimatorController (DownArrowWithFire) and no PlayableDirector ->
+        //    packs _YStretch into color.g and clears MPB!
+        {
+            var arrowAnimGo = new GameObject();
+            var arrowAnim = arrowAnimGo.AddComponent<Animator>();
+            arrowAnim.runtimeAnimatorController = new RuntimeAnimatorController { name = "DownArrowWithFire" };
+            var fireGo = new GameObject();
+            fireGo.transform.parent = arrowAnimGo.transform;
+            var ownAnim = fireGo.AddComponent<Animator>();
+            ownAnim.runtimeAnimatorController = new RuntimeAnimatorController { name = "FireOnGround" };
+            var srGo = new GameObject();
+            srGo.transform.parent = fireGo.transform;
+            var sr = srGo.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.66f, 1.22f);
+
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            Assert(VitaSwitchCuts.FireSetFloat(sr, ownAnim, false, ref ctrlMpb, seedId, yId, 1.22f, yId, 2.44f, ref cache),
+                "RandomDownArrow embedded fire packs _YStretch");
+            Assert(Math.Abs(sr.color.g - 2.0f) < 1e-5f, "RandomDownArrow color.g == 2.0");
+            Assert(!sr.HasPropertyBlock(), "RandomDownArrow has 0 MPB");
+        }
+
+        // 8. Conflicted withoutAnimator fires (AllFire / level31 Timeline) MUST NEVER clear their MPB,
+        //    even when _YStretch settles at sharedMaterial._YStretch, so unrelated MPB properties (_Color,
+        //    _Size, _DistortionStrength, etc.) are always preserved untouched.
+        {
+            var allFire = new GameObject();
+            allFire.AddComponent<Animator>(); // null controller
+            var child = new GameObject();
+            child.transform.parent = allFire.transform;
+            var ctrl = child.AddComponent<Component>();
+            var sr = child.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.33f, 1.22f);
+            int colorId = Shader.PropertyToID("_Color");
+            var mpbWithColor = new MaterialPropertyBlock();
+            mpbWithColor.SetFloat(yId, 1.5f);
+            mpbWithColor.SetVector(colorId, new Vector4(1f, 0.2f, 0.2f, 0.5f));
+            sr.SetPropertyBlock(mpbWithColor);
+
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            // Mid-ramp returns false (keeps color.g == 1.0 and MPB intact).
+            Assert(!VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 1.5f, ref cache),
+                "conflicted withoutAnimator mid-ramp does not pack color.g");
+            // Settled at exact baseYStretch with unrelated _Color on the MPB -> MUST NOT clear MPB!
+            Assert(!VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 1.22f, ref cache),
+                "conflicted withoutAnimator settled _YStretch must fall through and preserve MPB");
+            Assert(sr.HasPropertyBlock() && Math.Abs(sr.color.g - 1.0f) < 1e-6f,
+                "unrelated _Color on MPB preserved untouched and color.g remains 1.0");
+
+            // Also verify level31 _Size vector MPB stays preserved untouched.
+            var tlMpb = new MaterialPropertyBlock();
+            tlMpb.SetFloat(yId, 1.22f);
+            tlMpb.SetVector(sizeId, new Vector4(0.5f, 0.8f, 0f, 0f));
+            sr.SetPropertyBlock(tlMpb);
+            Assert(!VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 1.22f, ref cache),
+                "level31 fire with _Size in MPB MUST NOT clear MPB");
+            Assert(sr.HasPropertyBlock(), "level31 MPB preserved untouched");
+        }
+
+        // 9. Zombie FireOnGround_End Animator parking + invisible quad hiding + clean pool reuse re-enable!
+        {
+            var fireOnGround = new GameObject();
+            var ownAnim = fireOnGround.AddComponent<Animator>();
+            ownAnim.CurrentState = new AnimatorStateInfo { shortNameHash = 1001, normalizedTime = 1.5f, loop = false };
+            var fireChild = new GameObject();
+            fireChild.transform.parent = fireOnGround.transform;
+            var sr = fireChild.AddComponent<SpriteRenderer>();
+            Material mat = MakeFireMat(0.66f, 1.22f);
+            mat.SetVector(Shader.PropertyToID("_Size"), new Vector4(0.55f, 0.80f, 0f, 0f));
+            mat.SetVector(Shader.PropertyToID("_Scale"), new Vector4(1f, 1f, 0f, 0f));
+            mat.SetVector(Shader.PropertyToID("_Offset"), new Vector4(0f, 0.39f, 0f, 0f));
+            mat.SetFloat(Shader.PropertyToID("_Angle"), 0f);
+            mat.SetFloat(Shader.PropertyToID("_DistortionStrength"), 1.0f);
+            mat.SetFloat(Shader.PropertyToID("_FireBottomOffset"), 1.30f);
+            mat.SetFloat(Shader.PropertyToID("_PixelateAmount"), 100f);
+            sr.sharedMaterial = mat;
+
+            object cache = null;
+            // EndSent triggered at t=2.01 > startTime(0) + endTime(2.0).
+            Time.time = 2.01f; FrameClock.Count = 100;
+            Assert(!VitaSwitchCuts.FireShouldSkipUpdate(0f, 2.0f, false, false, ref cache), "SetEnd fires once");
+            Assert(VitaSwitchCuts.FireShouldSkipUpdate(0f, 2.0f, false, false, ref cache), "subsequent Update skipped");
+
+            // First LateUpdate while still in FireOnGround_Start (hash 1001, nt=1.5) -> MUST NOT park yet!
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(ownAnim.enabled && sr.enabled, "must not park while still in FireOnGround_Start");
+
+            // Animator transitions to FireOnGround_End (hash 2002, nt=0.5 -> playing)
+            ownAnim.CurrentState = new AnimatorStateInfo { shortNameHash = 2002, normalizedTime = 0.5f, loop = false };
+            var endMpb = new MaterialPropertyBlock(); endMpb.SetFloat(yId, 1.80f); sr.SetPropertyBlock(endMpb);
+            FrameClock.Count = 110;
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(ownAnim.enabled && sr.enabled, "must not park mid-FireOnGround_End");
+
+            // FireOnGround_End reaches nt=1.0 with _YStretch=2.50 -> 1st settled frame drains MPB, 2nd parks Animator & hides invisible SR!
+            ownAnim.CurrentState = new AnimatorStateInfo { shortNameHash = 2002, normalizedTime = 1.0f, loop = false };
+            var finalMpb = new MaterialPropertyBlock(); finalMpb.SetFloat(yId, 2.50f); sr.SetPropertyBlock(finalMpb);
+            FrameClock.Count = 120;
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(ownAnim.enabled, "waits 1 settled frame before parking");
+            Assert(!sr.HasPropertyBlock(), "drained final _YStretch=2.50 MPB");
+
+            FrameClock.Count = 121;
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(!ownAnim.enabled, "zombie FireOnGround Animator parked after FireOnGround_End finished");
+            Assert(!sr.enabled, "mathematically invisible Fire SR hidden during 7.58s zombie tail");
+
+            // Subsequent zombie frames do 0 HasPropertyBlock icalls!
+            int mpbChecksBefore = sr.HasMpbCalls;
+            FrameClock.Count = 122;
+            VitaSwitchCuts.FireLateUpdate(sr, ownAnim, ownAnim, false, yId, ref cache);
+            Assert(sr.HasMpbCalls == mpbChecksBefore, "parked zombie does 0 HasPropertyBlock calls");
+
+            // Pool reuse (ResetFireBatchState called by FireOnEnable): cleanly re-enables both Animator & SR!
+            VitaSwitchCuts.ResetFireBatchState(ref cache);
+            Assert(ownAnim.enabled && sr.enabled, "pool reuse cleanly re-enables parked Animator and hidden SR");
         }
 
         Console.WriteLine("FIRE_BATCH_PRODUCTION_OK");

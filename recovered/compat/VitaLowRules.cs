@@ -22,6 +22,7 @@ namespace RubCompat
             CutDecorative = 3,
             CutBurst = 4,
             CapSingle = 5,
+            CapShortBurnt = 6,
         }
 
         public struct PresetConfig
@@ -420,12 +421,47 @@ namespace RubCompat
             return ContainsCI(ancestorPath, "AimingAction") && ContainsCI(ancestorPath, "MaskAnimator");
         }
 
+        // Pooled fire spark emitters (2-particle noise=1 Fire_BakedNoise sparks on top of already-animated
+        // ground flames in FireOnGround / FireWallOnGroundNoEndTime / BloodFireOnGround / RandomDownArrow).
+        public static bool IsPooledFireSparkPath(string psName, string ancestorPath)
+        {
+            if (!string.Equals(psName, "LightParticle_", StringComparison.Ordinal)) return false;
+            return ContainsCI(ancestorPath, "FireOnGround") ||
+                   ContainsCI(ancestorPath, "FireWallOnGround") ||
+                   ContainsCI(ancestorPath, "BloodFireOnGround");
+        }
+
+        // Pooled ground scorch marks (BurntOnGroundFX: 1-particle scorch with maxParticles=1000 and 5..10s
+        // lifetime that lingers 7.6s after the 2.4s flame ends -> up to 52 simultaneous 1-particle draws).
+        // Capping maxParticles=1 and startLifetime<=3.0s preserves the full scorch under the live flame and
+        // its smooth ColorOverLifetime fade-out while eliminating zombie scorch particle systems.
+        public const float BurntOnGroundMaxLifetime = 3.0f;
+
+        public static bool IsPooledBurntGroundPath(string psName, string ancestorPath)
+        {
+            if (!string.Equals(psName, "BurntOnGroundFX", StringComparison.Ordinal)) return false;
+            return ContainsCI(ancestorPath, "FireOnGround") ||
+                   ContainsCI(ancestorPath, "FireWallOnGround") ||
+                   ContainsCI(ancestorPath, "BloodFireOnGround");
+        }
+
         // Explicit allowlist of pooled combat/blood/hit/splash bursts and cosmetic ripples/bubbles.
         // Never stops playback or alters duration/stopAction; only lowers density/burst counts (>= 1) and disables NoiseModule.
         public static bool IsAllowedBurstOrWakeParticlePath(string psName, string parentName, string ancestorPath)
         {
             if (IsTelegraphParticlePath(psName, parentName, ancestorPath))
                 return false;
+
+            // Secondary filler sub-emitters on RandomDownArrow & DownArrow ground impacts (keep primary
+            // arrow sprite, warning circle, core flame, and root impact flash untouched).
+            if ((string.Equals(parentName, "Carmot_ArrowOnGround", StringComparison.Ordinal) ||
+                 string.Equals(parentName, "GhostPrince_pp_ArrowOnGround", StringComparison.Ordinal)) &&
+                (string.Equals(psName, "Smoke", StringComparison.Ordinal) ||
+                 string.Equals(psName, "splash", StringComparison.Ordinal) ||
+                 string.Equals(psName, "RoundSmoke", StringComparison.Ordinal) ||
+                 string.Equals(psName, "Rocks", StringComparison.Ordinal) ||
+                 string.Equals(psName, "Rocks_onground", StringComparison.Ordinal)))
+                return true;
 
             // Dive/entry splashes and footstep ripples (OutWaterFX telegraphs rejected above).
             if (ContainsCI(ancestorPath, "IntoWaterSplash") ||
@@ -510,6 +546,16 @@ namespace RubCompat
             if (wantBursts && !hasPoisonSmoke && !hasSubEmitters && !hasNonNoneStopAction &&
                 IsCosmeticWakeParticlePath(psName, parentName, ancestorPath))
                 return ParticleCutKind.StopAmbient;
+
+            // 2b2. Pooled ground-fire 2-particle noise=1 sparks on top of already-animated ground flames.
+            if (wantBursts && hasExcludedAncestorName && !hasPoisonSmoke && !hasSubEmitters && !hasNonNoneStopAction &&
+                IsPooledFireSparkPath(psName, ancestorPath))
+                return ParticleCutKind.StopAmbient;
+
+            // 2b3. Pooled ground-fire scorch marks: cap maxParticles 1000 -> 1 and trim 10s zombie lifetime -> 3.0s.
+            if (wantBursts && hasExcludedAncestorName && !hasPoisonSmoke && !hasSubEmitters && !hasNonNoneStopAction &&
+                IsPooledBurntGroundPath(psName, ancestorPath))
+                return ParticleCutKind.CapShortBurnt;
 
             // 2c. Oversized memory-transition mask emitter (TransitionObj/MaskCamera/DecParticle): cap maxParticles 3 -> 1.
             if (wantParticles && !hasExcludedAncestorName && !hasPoisonSmoke &&
@@ -620,18 +666,17 @@ namespace RubCompat
             return trackedDisabledByUs && !currentlyEnabled;
         }
 
-        // Stopped ParticleSystems are scanned with FindObjectsInactive.Include, so an enabled
-        // renderer under an inactive parent (e.g. GhostPrince_Sream/Dostortion before the boss
-        // screams) can be disabled while inactive. Restore it on revert even if its parent is
-        // still inactive so later activation does not see a permanently disabled renderer; for
-        // systems that were active when stopped, preserve the activeInHierarchy guard.
+        // Restoring Renderer.enabled = true on an inactive GameObject does not draw it while inactive,
+        // so any stopped ParticleSystemRenderer we disabled (whether inactive at cut or active at cut
+        // and later returned to an ObjectPool / deactivated by the game) is restored unconditionally
+        // on revert so subsequent pool reuse or reactivation renders cleanly.
         public static bool ShouldRestoreStoppedRendererOnRevert(
             bool trackedDisabledByUs,
             bool currentlyEnabled,
             bool activeInHierarchy,
             bool wasInactiveAtCut)
         {
-            return trackedDisabledByUs && !currentlyEnabled && (activeInHierarchy || wasInactiveAtCut);
+            return trackedDisabledByUs && !currentlyEnabled;
         }
 
         // Share of the camera view a sprite must cover before its AllIn1 distortion is dropped ("distort" part).

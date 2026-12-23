@@ -258,5 +258,61 @@ namespace RubCompat
         {
             return Math.Abs(value - yStretchMin) <= 1e-4f;
         }
+
+        // Analytically proves that Shader Graphs/Fire(_BakedNoise) produces emask == 0 (alpha == 0) at EVERY
+        // pixel on the quad for all noise n in [0, 1] at the given _YStretch (e.g. FireOnGround_End settles at
+        // _YStretch = 2.50 with _Offset.y = 0.39, _Size.y = 0.80, where p.y >= 0.74 -> g^2 <= 0.068 -> |ed.y| > 1).
+        // Conservative: returns false on any degenerate/rotated/uncertain parameter set.
+        public static bool IsFireFullyInvisibleAtYStretch(
+            float yStretch,
+            float sizeY,
+            float scaleY,
+            float offsetY,
+            float angle,
+            float distortionStrength,
+            float fireBottomOffset,
+            float pixelateAmount)
+        {
+            if (Math.Abs(angle) >= 0.001f) return false;
+            if (sizeY <= 0.001f || scaleY <= 0.001f || yStretch <= 0f) return false;
+            if (float.IsNaN(yStretch) || float.IsInfinity(yStretch) ||
+                float.IsNaN(sizeY) || float.IsNaN(scaleY) || float.IsNaN(offsetY) ||
+                float.IsNaN(distortionStrength) || float.IsNaN(fireBottomOffset) || float.IsNaN(pixelateAmount))
+                return false;
+
+            double g2Lo = Math.Max(0.0, 0.5 - 0.5 * (double)sizeY);
+            if (g2Lo <= 0.0) return false; // ellipse reaches g2 == 0 -> never completely clipped by _YStretch alone
+            double pReqHi = 1.0 - Math.Sqrt(g2Lo);
+
+            double invSy = 1.0 / Math.Max((double)scaleY, 0.0001);
+            double baseOffY = (invSy - 1.0) * 2.0 + (double)offsetY;
+            double pix = Math.Max((double)pixelateAmount, 1.0);
+            double cell = 1.0 / pix;
+            double qLo = Math.Floor(baseOffY * pix) * cell;
+            double qHi = Math.Floor((invSy + baseOffY) * pix) * cell;
+            if (qLo <= 0.0 || qHi < qLo) return false;
+
+            double dLo = Math.Min(-0.8 * (double)distortionStrength, 0.2 * (double)distortionStrength);
+            double ys = yStretch;
+            double botOff = fireBottomOffset;
+
+            // Sample conservative lower bound of p.y = y * ys + dist over [qLo, qHi] (with 1-cell safety margin).
+            const int Steps = 64;
+            double yStart = Math.Max(0.0001, qLo - cell);
+            double yEnd = Math.Max(yStart, qHi + cell);
+            double dy = (yEnd - yStart) / Steps;
+            for (int i = 0; i < Steps; i++)
+            {
+                double ya = yStart + dy * i;
+                double yb = ya + dy;
+                double prodMin = ya * ys;
+                double powMax = Math.Max(Math.Pow(ya, botOff), Math.Pow(yb, botOff));
+                double powMin = Math.Min(Math.Pow(ya, botOff), Math.Pow(yb, botOff));
+                double distMin = Math.Min(dLo * powMin, dLo * powMax);
+                if (prodMin + distMin < pReqHi + 0.005)
+                    return false;
+            }
+            return true;
+        }
     }
 }

@@ -729,12 +729,14 @@ namespace RubFmod
             if (started) Finish();
             double now = Math.Max(dsp, AudioSettings.dspTime);
             bool standbyCap = UseStandbyCap(Event);
+            bool isChild = Parent != null;
             int maxActive = FmodRuntime.EffectiveMaxActiveInstances(Event);
             int activeLive = maxActive > 0 ? CountActivePlaying(Event, this) : 0;
-            double cd = data.cooldown;
-            if (!standbyCap && cd > 0.0 && maxActive > 0 && activeLive >= maxActive && cd < FmodRuntime.SaturatedRetriggerFloor)
-                cd = FmodRuntime.SaturatedRetriggerFloor;
+            double cd = FmodRuntime.ComputeEffectiveCooldown(Event, maxActive, activeLive, standbyCap, isChild);
             if (cd > 0.0 && now - Event.LastStart < cd) return;
+            if (FmodRuntime.UsesOneshotBurstCoalesce(Event, standbyCap, isChild) &&
+                ShouldCoalesceBurstOneshot(Event, this, now, ComputeBurstAudibleGain(true)))
+                return;
             Event.LastStart = now;
             if (standbyCap && maxActive > 0)
             {
@@ -782,6 +784,93 @@ namespace RubFmod
             }
         }
 
+        // Computes the effective audible gain of an instance for oneshot burst coalescing.
+        // Returns 0 for paused, muted, stopped, standby, or spatially out-of-range instances so an
+        // inaudible or paused instance can never suppress an audible incoming sound.
+        float ComputeBurstAudibleGain(bool allowPending)
+        {
+            if (Event == null || Event.Data == null) return 0f;
+            if (standby || stopping) return 0f;
+            if (!allowPending && (pendingStart || State != PLAYING)) return 0f;
+            if (WantsPause()) return 0f;
+            float busGain = Event.Bus != null ? Event.Bus.Gain : 1f;
+            float g = Event.Gain * Volume * busGain;
+            if (float.IsNaN(g) || float.IsInfinity(g) || g <= 0f) return 0f;
+            FmodEventData data = Event.Data;
+            if (data.is3D)
+            {
+                float min = MinDistance >= 0 ? MinDistance : data.minDistance;
+                float max = MaxDistance >= 0 ? MaxDistance : data.maxDistance;
+                float panTmp, distTmp;
+                g *= FmodRuntime.Spatialize(min, max, data.rolloff, Position, out panTmp, out distTmp);
+                if (float.IsNaN(g) || float.IsInfinity(g) || g <= 0f) return 0f;
+            }
+            return g;
+        }
+
+        bool HasActiveOrUpcomingBurstAudio(double now)
+        {
+            if (voices.Count > 0 || LiveChildren() > 0) return true;
+            if (virtualVoices) return false;
+            FmodPlacementData[] placements = Event.Data.placements;
+            if (placements == null || placements.Length == 0) return false;
+            if (!timelineDone)
+            {
+                for (int i = 0; i < placements.Length; i++)
+                {
+                    FmodPlacementData p = placements[i];
+                    if (!p.sheet && !placementState[i].Triggered && p.start >= planPos)
+                        return true;
+                }
+            }
+            if (needsRevive)
+            {
+                for (int i = 0; i < placements.Length; i++)
+                {
+                    if (IsPlacementLiveForRevive(i, now) && IsRevivable(i))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        static bool ShouldCoalesceBurstOneshot(FmodEvent ev, FmodInstance incoming, double now, float incomingGain)
+        {
+            if (ev == null) return false;
+            bool incomingAudible = incomingGain > MinAudibleGain;
+            for (int i = 0; i < ev.Playing.Count; i++)
+            {
+                FmodInstance other = ev.Playing[i];
+                if (other == null || other == incoming || other.standby || other.pendingStart ||
+                    other.stopping || other.State != PLAYING)
+                    continue;
+                if (now - other.startDsp >= FmodRuntime.OneshotBurstCoalesceWindow)
+                    continue;
+                if (!other.HasActiveOrUpcomingBurstAudio(now))
+                    continue;
+                float otherGain = other.ComputeBurstAudibleGain(false);
+                if (otherGain <= MinAudibleGain)
+                    continue;
+                // Never let a quieter/farther active instance suppress a louder/closer incoming one.
+                if (!incomingAudible || otherGain >= incomingGain)
+                    return true;
+            }
+            return false;
+        }
+
+        bool HasLouderAudiblePendingSibling(float myGain)
+        {
+            for (int i = 0; i < Event.Playing.Count; i++)
+            {
+                FmodInstance other = Event.Playing[i];
+                if (other == null || other == this || !other.pendingStart || other.skipCooldown) continue;
+                float sibGain = other.ComputeBurstAudibleGain(true);
+                if (sibGain > MinAudibleGain && sibGain > myGain)
+                    return true;
+            }
+            return false;
+        }
+
         bool BeginDeferredPlayback(double now)
         {
             FmodEventData data = Event.Data;
@@ -795,24 +884,43 @@ namespace RubFmod
             int activeLive = maxActive > 0 ? CountActivePlaying(Event, this) : 0;
             if (!promoted)
             {
-                double cd = data.cooldown;
-                if (!standbyCap && cd > 0.0 && maxActive > 0 && activeLive >= maxActive && cd < FmodRuntime.SaturatedRetriggerFloor)
-                    cd = FmodRuntime.SaturatedRetriggerFloor;
+                bool isChild = Parent != null;
+                bool burstCoalesce = FmodRuntime.UsesOneshotBurstCoalesce(Event, standbyCap, isChild);
+                float myGain = burstCoalesce ? ComputeBurstAudibleGain(true) : 0f;
+                if (burstCoalesce && HasLouderAudiblePendingSibling(myGain))
+                {
+                    if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " cooldown " + data.path);
+                    Finish();
+                    return false;
+                }
+                double cd = FmodRuntime.ComputeEffectiveCooldown(Event, maxActive, activeLive, standbyCap, isChild);
                 if (cd > 0.0 && now - Event.LastStart < cd)
                 {
                     if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " cooldown " + data.path);
                     Finish();
                     return false;
                 }
+                if (burstCoalesce && ShouldCoalesceBurstOneshot(Event, this, now, myGain))
+                {
+                    if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " cooldown " + data.path);
+                    Finish();
+                    return false;
+                }
                 Event.LastStart = now;
-                // Same-tick siblings on a cooldown-gated event are guaranteed to fail cooldown on this tick;
-                // dismiss them before checking maxInstances so they do not falsely steal already-playing instances.
-                if (data.cooldown > 0f)
+                // Same-tick siblings on a cooldown-gated event, or quieter/duplicate siblings behind an
+                // audible burst-coalesced oneshot, are dismissed BEFORE checking maxInstances so they
+                // neither allocate wasted voices nor spuriously steal already-playing instances.
+                if (data.cooldown > 0f || (burstCoalesce && myGain > MinAudibleGain))
                 {
                     for (int i = Event.Playing.Count - 1; i >= 0; i--)
                     {
                         FmodInstance other = Event.Playing[i];
                         if (other == this || !other.pendingStart || other.skipCooldown) continue;
+                        if (burstCoalesce && data.cooldown <= 0f)
+                        {
+                            float sibGain = other.ComputeBurstAudibleGain(true);
+                            if (sibGain > myGain) continue;
+                        }
                         if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " cooldown " + data.path);
                         other.Finish();
                     }

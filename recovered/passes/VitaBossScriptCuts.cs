@@ -693,7 +693,44 @@ static class VitaBossScriptCuts
             else sites += n;
         }
 
-        if (sites > 0) log.Add("VITABOSSSCRIPT: Misc (RenderTextureResizeWithScreen/ChangeAllInOneValue/ShootAction) (" + sites + ")");
+        // 10d. GhostCore.LateUpdate write-on-change alpha
+        TypeDefinition gcType = module.GetType("GhostCore");
+        MethodDefinition gcLate = gcType == null ? null : gcType.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        FieldDefinition fGcCurAlpha = gcType == null ? null : gcType.Fields.FirstOrDefault(f => f.Name == "mCurrentAlpha");
+        FieldDefinition fGcTargetAlpha = gcType == null ? null : gcType.Fields.FirstOrDefault(f => f.Name == "targetAlpha");
+        FieldDefinition fGcSpeed = gcType == null ? null : gcType.Fields.FirstOrDefault(f => f.Name == "alphaChangeSpeed");
+        FieldDefinition fGcSrs = gcType == null ? null : gcType.Fields.FirstOrDefault(f => f.Name == "prototypeSpriteRenderers");
+        FieldDefinition fGcOrigA = gcType == null ? null : gcType.Fields.FirstOrDefault(f => f.Name == "prototypeSpriteRenderersOriginAlpha");
+        if (gcType == null || gcLate == null || fGcCurAlpha == null || fGcTargetAlpha == null ||
+            fGcSpeed == null || fGcSrs == null || fGcOrigA == null)
+        {
+            errors.Add("VitaBossScriptCuts: GhostCore missing expected members");
+        }
+        else if (!HasCallTo(gcLate, "HandleGhostCoreLateUpdate"))
+        {
+            MethodReference fn = MakeCompat(compat, "HandleGhostCoreLateUpdate", module.TypeSystem.Void,
+                gcType,
+                new ByReferenceType(module.TypeSystem.Single),
+                module.TypeSystem.Single,
+                module.TypeSystem.Single,
+                fGcSrs.FieldType,
+                fGcOrigA.FieldType);
+            Instruction first = gcLate.Body.Instructions[0];
+            Prepend(gcLate,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fGcCurAlpha),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fGcTargetAlpha),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fGcSpeed),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fGcSrs),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fGcOrigA),
+                Instruction.Create(OpCodes.Call, fn),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITABOSSSCRIPT: Misc (RenderTextureResizeWithScreen/ChangeAllInOneValue/ShootAction/GhostCore) (" + sites + ")");
         return sites;
     }
 }

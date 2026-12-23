@@ -14,6 +14,13 @@ namespace RubCompat
         static bool s_FireBatchPropIdsReady;
         static int s_IdYStretch;
         static int s_IdSeed;
+        static int s_IdBatchSize;
+        static int s_IdBatchScale;
+        static int s_IdBatchOffset;
+        static int s_IdBatchAngle;
+        static int s_IdBatchDistortion;
+        static int s_IdBatchBottomOffset;
+        static int s_IdBatchPixelate;
         static MaterialPropertyBlock s_FireScratchMpb;
         static int s_FireTimeFrame = -1;
         static float s_FireTimeNow;
@@ -25,6 +32,13 @@ namespace RubCompat
             s_FireBatchPropIdsReady = true;
             s_IdYStretch = Shader.PropertyToID("_YStretch");
             s_IdSeed = Shader.PropertyToID("_Seed");
+            s_IdBatchSize = Shader.PropertyToID("_Size");
+            s_IdBatchScale = Shader.PropertyToID("_Scale");
+            s_IdBatchOffset = Shader.PropertyToID("_Offset");
+            s_IdBatchAngle = Shader.PropertyToID("_Angle");
+            s_IdBatchDistortion = Shader.PropertyToID("_DistortionStrength");
+            s_IdBatchBottomOffset = Shader.PropertyToID("_FireBottomOffset");
+            s_IdBatchPixelate = Shader.PropertyToID("_PixelateAmount");
         }
 
         sealed class FireBatchState
@@ -41,9 +55,24 @@ namespace RubCompat
             public float BaseSeed;
             public float BaseYStretch;
             public bool CanPackYStretch;
+            public float MatSizeY;
+            public float MatScaleY;
+            public float MatOffsetY;
+            public float MatAngle;
+            public float MatDistortion;
+            public float MatBottomOffset;
+            public float MatPixelate;
             public float LastColorG = float.NaN;
+            public float LastYStretch = float.NaN;
             public bool ColorGDirty = true;
             public bool EndSent;
+            public bool HasPreEndHash;
+            public int PreEndStateHash;
+            public bool SawEndPlaying;
+            public int EndDoneTicks;
+            public bool EndParked;
+            public Animator ParkedAnim;
+            public SpriteRenderer HiddenSr;
         }
 
         static partial void EnsureFireBatchInit();
@@ -68,7 +97,20 @@ namespace RubCompat
             }
         }
 
-        static bool HasExternalAnimatorOrDirector(Transform start, Animator ownAnim, Transform stopAt)
+        static bool IsConflictingExternalAnimator(Animator a, Animator ownAnim, bool withoutAnimator)
+        {
+            if (a == null || ReferenceEquals(a, ownAnim)) return false;
+            // When withoutAnimator == true (e.g., level31 Timeline-driven fires) or the fire has no own
+            // Animator, ANY Animator on the SpriteRenderer, controller, or ancestor is a conflict.
+            if (withoutAnimator || ownAnim == null) return true;
+            // When the fire has its own Animator driving Fire:material._YStretch (e.g., RandomDownArrow's
+            // FireOnGroundNoEndTime under DownArrowWithFire), an ancestor Animator with a null
+            // RuntimeAnimatorController could be Timeline-driven (conflict), whereas a prefab's own
+            // non-Timeline RuntimeAnimatorController (with no PlayableDirector ancestor) does not conflict.
+            return a.runtimeAnimatorController == null;
+        }
+
+        static bool HasExternalAnimatorOrDirector(Transform start, Animator ownAnim, bool withoutAnimator, Transform stopAt)
         {
             Transform cur = start;
             while (cur != null && !ReferenceEquals(cur, stopAt))
@@ -76,7 +118,7 @@ namespace RubCompat
                 if (cur.GetComponent<PlayableDirector>() != null)
                     return true;
                 Animator a = cur.GetComponent<Animator>();
-                if (a != null && !ReferenceEquals(a, ownAnim))
+                if (IsConflictingExternalAnimator(a, ownAnim, withoutAnimator))
                     return true;
                 cur = cur.parent;
             }
@@ -86,10 +128,11 @@ namespace RubCompat
         // Excludes renderers whose color or MPB can be driven externally:
         // - MaterialPropertyAnimator / SpriteFlasher on the SpriteRenderer
         // - Any PlayableDirector on the SpriteRenderer, controller, or any ancestor
-        // - Any Animator on the SpriteRenderer, controller, or any ancestor other than the
-        //   FireFXController's own Animator (when withoutAnimator == true, ANY Animator is external;
-        //   protects Timeline-driven fires such as level31 where an ancestor Animator writes _YStretch,
-        //   _Size, and _DistortionStrength into the MPB alongside FireFXController's coroutine).
+        // - Any Animator on the SpriteRenderer, controller, or any ancestor that could drive fire material
+        //   properties (when withoutAnimator == true, ANY Animator is external, protecting all 17 level31
+        //   Timeline fires; when withoutAnimator == false and ownAnim != null, any null-controller Animator
+        //   is still treated as potentially Timeline-driven, while a non-Timeline prefab ancestor controller
+        //   such as RandomDownArrow/Animator is allowed).
         static bool HasExternalFireAnimationConflict(SpriteRenderer sr, Component controller, bool withoutAnimator)
         {
             if (sr == null) return false;
@@ -111,11 +154,11 @@ namespace RubCompat
                 if (cur.GetComponent<PlayableDirector>() != null)
                     return true;
                 Animator a = cur.GetComponent<Animator>();
-                if (a != null && !ReferenceEquals(a, ownAnim))
+                if (IsConflictingExternalAnimator(a, ownAnim, withoutAnimator))
                     return true;
                 cur = cur.parent;
             }
-            if (!sawController && ctrlTr != null && HasExternalAnimatorOrDirector(ctrlTr, ownAnim, null))
+            if (!sawController && ctrlTr != null && HasExternalAnimatorOrDirector(ctrlTr, ownAnim, withoutAnimator, null))
                 return true;
             return false;
         }
@@ -149,6 +192,7 @@ namespace RubCompat
                 st.BaseYStretch = 1f;
                 st.CanPackYStretch = false;
                 st.LastColorG = float.NaN;
+                st.LastYStretch = float.NaN;
                 st.ColorGDirty = true;
             }
             if (sr == null) return st;
@@ -163,6 +207,13 @@ namespace RubCompat
                     st.BaseSeed = mat.HasProperty(s_IdSeed) ? mat.GetFloat(s_IdSeed) : 0f;
                     st.BaseYStretch = mat.HasProperty(s_IdYStretch) ? mat.GetFloat(s_IdYStretch) : 1f;
                     st.CanPackYStretch = CanPackFireYStretchInColor(st.BaseYStretch);
+                    st.MatSizeY = mat.HasProperty(s_IdBatchSize) ? mat.GetVector(s_IdBatchSize).y : 1f;
+                    st.MatScaleY = mat.HasProperty(s_IdBatchScale) ? mat.GetVector(s_IdBatchScale).y : 1f;
+                    st.MatOffsetY = mat.HasProperty(s_IdBatchOffset) ? mat.GetVector(s_IdBatchOffset).y : 0f;
+                    st.MatAngle = mat.HasProperty(s_IdBatchAngle) ? mat.GetFloat(s_IdBatchAngle) : 0f;
+                    st.MatDistortion = mat.HasProperty(s_IdBatchDistortion) ? mat.GetFloat(s_IdBatchDistortion) : 1f;
+                    st.MatBottomOffset = mat.HasProperty(s_IdBatchBottomOffset) ? mat.GetFloat(s_IdBatchBottomOffset) : 1.3f;
+                    st.MatPixelate = mat.HasProperty(s_IdBatchPixelate) ? mat.GetFloat(s_IdBatchPixelate) : 32f;
                 }
                 else
                 {
@@ -180,15 +231,31 @@ namespace RubCompat
             return st;
         }
 
-        static void ResetFireBatchState(ref object cacheObj)
+        internal static void ResetFireBatchState(ref object cacheObj)
         {
             var st = cacheObj as FireBatchState;
             if (st != null)
             {
+                if (st.ParkedAnim != null)
+                {
+                    st.ParkedAnim.enabled = true;
+                    st.ParkedAnim = null;
+                }
+                if (st.HiddenSr != null)
+                {
+                    st.HiddenSr.enabled = true;
+                    st.HiddenSr = null;
+                }
                 st.EndSent = false;
+                st.HasPreEndHash = false;
+                st.PreEndStateHash = 0;
+                st.SawEndPlaying = false;
+                st.EndDoneTicks = 0;
+                st.EndParked = false;
                 st.Resolved = false;
                 st.CheckedConflict = false;
                 st.LastColorG = float.NaN;
+                st.LastYStretch = float.NaN;
                 st.ColorGDirty = true;
             }
         }
@@ -230,8 +297,9 @@ namespace RubCompat
         // Carries _Seed in SpriteRenderer.color.r and _YStretch scale (value / sharedMaterial._YStretch) in
         // SpriteRenderer.color.g (unused for RGB output by Fire/Fire_BakedNoise; preserves color.a) without
         // allocating or setting a MaterialPropertyBlock, so Radical batches identical-material fire sprites
-        // even while _YStretch animates. Externally animated / Timeline-driven fires are excluded so color.g
-        // stays 1.0 and their MPB properties (_YStretch, _Size, _DistortionStrength) are preserved untouched.
+        // even while _YStretch animates. Externally animated / Timeline-driven fires keep color.g = 1.0 and
+        // leave their MaterialPropertyBlock untouched so unrelated MPB properties (_Color, _Size,
+        // _DistortionStrength, etc.) are never cleared.
         public static bool FireSetFloat(
             SpriteRenderer sr,
             Component controller,
@@ -255,7 +323,8 @@ namespace RubCompat
             }
             if (propertyId == yStretchId)
             {
-                if (st.HasConflict || !st.CanPackYStretch) return false;
+                if (st.HasConflict || !st.CanPackYStretch)
+                    return false;
                 float g = ComputeFireColorGreenForYStretch(value, st.BaseYStretch);
                 if (g != st.LastColorG)
                 {
@@ -267,6 +336,7 @@ namespace RubCompat
                     }
                     st.LastColorG = g;
                 }
+                st.LastYStretch = value;
                 st.ColorGDirty = (g != 1f);
                 if (sr.HasPropertyBlock())
                 {
@@ -308,11 +378,67 @@ namespace RubCompat
             return false;
         }
 
+        static void TryParkEndedFireAnimator(FireBatchState st, SpriteRenderer sr, Animator animator)
+        {
+            if (!st.EndSent || st.EndParked || animator == null || !animator.isActiveAndEnabled) return;
+            if (animator.IsInTransition(0))
+            {
+                st.SawEndPlaying = true;
+                st.EndDoneTicks = 0;
+                return;
+            }
+            AnimatorStateInfo info = animator.GetCurrentAnimatorStateInfo(0);
+            if (!st.HasPreEndHash)
+            {
+                st.HasPreEndHash = true;
+                st.PreEndStateHash = info.shortNameHash;
+                // If already in the non-looping end state with normalizedTime < 1, mark end as playing.
+                if (!info.loop && info.normalizedTime < 1f)
+                    st.SawEndPlaying = true;
+                return;
+            }
+            if (info.shortNameHash != st.PreEndStateHash || (!info.loop && info.normalizedTime < 1f))
+                st.SawEndPlaying = true;
+            if (!st.SawEndPlaying || info.loop || info.normalizedTime < 1f)
+            {
+                st.EndDoneTicks = 0;
+                return;
+            }
+            // Wait one full settled frame at normalizedTime >= 1.0 so final keyframes have been applied and drained.
+            if (st.EndDoneTicks < 1)
+            {
+                st.EndDoneTicks++;
+                return;
+            }
+            animator.enabled = false;
+            st.ParkedAnim = animator;
+            st.EndParked = true;
+
+            // FireOnGround_End leaves the Fire child active at _YStretch=2.50 (mathematically 0 alpha everywhere)
+            // for 7.58s until the pool returns it; hide the invisible quad until pool reuse in FireOnEnable.
+            if (sr != null && sr.enabled)
+            {
+                bool srInactive = (st.SrGo == null || !st.SrGo.activeInHierarchy);
+                float finalYs = !float.IsNaN(st.LastYStretch)
+                    ? st.LastYStretch
+                    : DecodeFireYStretchFromColorGreen(sr.color.g, st.BaseYStretch);
+                if (srInactive || IsFireFullyInvisibleAtYStretch(
+                        finalYs, st.MatSizeY, st.MatScaleY, st.MatOffsetY, st.MatAngle,
+                        st.MatDistortion, st.MatBottomOffset, st.MatPixelate))
+                {
+                    sr.enabled = false;
+                    st.HiddenSr = sr;
+                }
+            }
+        }
+
         // Added as FireFXController.LateUpdate() by the VitaSwitchCuts pass (guarded by s_FireBatch).
         // FireOnGround's Animator clips animate Fire:material._YStretch directly via Radical's native material
         // curve, which writes into the SpriteRenderer's MaterialPropertyBlock between Update and LateUpdate.
         // Drains that _YStretch into SpriteRenderer.color.g and clears the MPB before rendering so all active
-        // ground fires batch into a single draw call even while growing/shrinking.
+        // ground fires batch into a single draw call even while growing/shrinking. Once the non-looping End
+        // clip finishes, parks the zombie Animator and hides the mathematically-invisible flame quad until
+        // pool reuse (FireOnEnable), eliminating 7.58s of per-frame Animator ticks, MPB ping-pong, and GPU fill.
         public static void FireLateUpdate(
             SpriteRenderer sr,
             Component controller,
@@ -323,10 +449,18 @@ namespace RubCompat
         {
             if (withoutAnimator || sr == null) return;
             var st = cacheObj as FireBatchState;
+            if (st != null && st.EndParked) return;
             if (st == null || !st.Resolved || !ReferenceEquals(sr, st.LastSr) ||
                 !ReferenceEquals(controller, st.LastController) || withoutAnimator != st.LastWithoutAnimator)
                 st = ResolveFireBatchState(sr, controller, withoutAnimator, ref cacheObj);
             if (!st.IsFireMat || st.HasConflict || !st.CanPackYStretch) return;
+
+            bool srActive = (st.SrGo != null && st.SrGo.activeInHierarchy);
+            if (!srActive)
+            {
+                TryParkEndedFireAnimator(st, sr, animator);
+                return;
+            }
 
             if (sr.HasPropertyBlock())
             {
@@ -345,34 +479,47 @@ namespace RubCompat
                     }
                     st.LastColorG = g;
                 }
+                st.LastYStretch = ys;
                 st.ColorGDirty = (g != 1f);
                 sr.SetPropertyBlock(null);
+                TryParkEndedFireAnimator(st, sr, animator);
                 return;
+            }
+
+            // Check end-of-clip parking BEFORE resetting ColorGDirty so a settled final frame whose
+            // Animator did not emit a new MPB still sees st.LastYStretch (e.g. 2.50) and parks cleanly
+            // without reverting sr.color.g back to 1.0.
+            if (st.EndSent)
+            {
+                TryParkEndedFireAnimator(st, sr, animator);
+                if (st.EndParked) return;
             }
 
             // When the Animator's curve returns to sharedMaterial._YStretch after we cleared the MPB on the
             // previous frame, Radical's native animator sees cur == sharedMaterial._YStretch == v[0] and does
             // not re-create an MPB. Reset color.g back to 1.0 once whenever the Animator actively ticked.
-            if (!st.ColorGDirty) return;
-            if (st.SrGo == null || !st.SrGo.activeInHierarchy) return;
-            int f = FrameClock.Count;
-            if (f != s_FireTimeFrame)
+            if (st.ColorGDirty)
             {
-                s_FireTimeFrame = f;
-                s_FireTimeNow = Time.time;
-                s_FireDeltaTime = Time.deltaTime;
-            }
-            if (animator != null && animator.isActiveAndEnabled &&
-                (s_FireDeltaTime > 0f || animator.updateMode == AnimatorUpdateMode.UnscaledTime))
-            {
-                Color c = sr.color;
-                if (c.g != 1f)
+                int f = FrameClock.Count;
+                if (f != s_FireTimeFrame)
                 {
-                    c.g = 1f;
-                    sr.color = c;
+                    s_FireTimeFrame = f;
+                    s_FireTimeNow = Time.time;
+                    s_FireDeltaTime = Time.deltaTime;
                 }
-                st.LastColorG = 1f;
-                st.ColorGDirty = false;
+                if (animator != null && animator.isActiveAndEnabled &&
+                    (s_FireDeltaTime > 0f || animator.updateMode == AnimatorUpdateMode.UnscaledTime))
+                {
+                    Color c = sr.color;
+                    if (c.g != 1f)
+                    {
+                        c.g = 1f;
+                        sr.color = c;
+                    }
+                    st.LastColorG = 1f;
+                    st.LastYStretch = st.BaseYStretch;
+                    st.ColorGDirty = false;
+                }
             }
         }
     }
