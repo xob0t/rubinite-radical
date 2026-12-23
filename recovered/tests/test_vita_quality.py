@@ -1,8 +1,8 @@
 """Unit tests for RubCompat.VitaQuality: Vita forces Low regardless of save and hides the
 graphicQuality row (leaving only Talismans laid out & navigable), RUBINITE_GRAPHIC_QUALITY
-overrides work for A/B, a render texture a RawImage shows stays at >= 0.5x the screen on Vita
-(RUBINITE_RT_SHOWN), screen-space canvases become pixel-perfect on Vita (RUBINITE_UI_PIXEL_SNAP),
-and PC stays completely unchanged.
+overrides work for A/B, a render texture a RawImage shows stays at >= 1.0x the screen on Vita
+and is released on scene load when inactive (RUBINITE_RT_SHOWN), screen-space canvases become
+pixel-perfect on Vita (RUBINITE_UI_PIXEL_SNAP), and PC stays completely unchanged.
 """
 
 import os
@@ -73,7 +73,12 @@ namespace UnityEngine
         public override string ToString() { return "(" + x + "," + y + ")"; }
     }
 
-    public struct Color { public static Color clear { get { return new Color(); } } }
+    public struct Color
+    {
+        public float r, g, b, a;
+        public Color(float r, float g, float b, float a) { this.r = r; this.g = g; this.b = b; this.a = a; }
+        public static Color clear { get { return new Color(0f, 0f, 0f, 0f); } }
+    }
 
     public class Object
     {
@@ -163,7 +168,13 @@ namespace UnityEngine
 
     public class Behaviour : Component
     {
-        public bool isActiveAndEnabled { get { return gameObject != null && gameObject.activeSelf; } }
+        public bool enabled = true;
+        public bool isActiveAndEnabled { get { return enabled && gameObject != null && gameObject.activeSelf; } }
+    }
+
+    public class Camera : Behaviour
+    {
+        public RenderTexture targetTexture;
     }
 
     public class MonoBehaviour : Behaviour { }
@@ -220,13 +231,15 @@ namespace UnityEngine
         public int height;
         public GraphicsFormat graphicsFormat;
         public GraphicsFormat depthStencilFormat;
+        public bool Created;
+        public int ReleaseCount;
         public RenderTextureDescriptor descriptor
         {
             get { return new RenderTextureDescriptor { graphicsFormat = graphicsFormat, depthStencilFormat = depthStencilFormat }; }
         }
-        public bool IsCreated() { return false; }
-        public void Release() { }
-        public bool Create() { return true; }
+        public bool IsCreated() { return Created; }
+        public void Release() { Created = false; ReleaseCount++; }
+        public bool Create() { Created = true; return true; }
     }
 }
 
@@ -248,6 +261,9 @@ namespace UnityEngine.UI
 
     public class Graphic : Component
     {
+        public bool enabled = true;
+        public bool isActiveAndEnabled { get { return enabled && gameObject != null && gameObject.activeSelf; } }
+        public Color color = new Color(1f, 1f, 1f, 1f);
         public int Dirtied;
         public void SetVerticesDirty() { Dirtied++; }
     }
@@ -353,18 +369,27 @@ static class VitaQualityUnitDriver
         // Render textures as in Rubinite's data: CharacterMask shown by a RawImage (the kill silhouette), AimingMask a
         // mask nothing shows, both with switchOnly + ignoreGraphicQuality resizers (quality applies off the Switch), and
         // a shown one whose resizer ignores the quality everywhere.
-        var characterMask = new RenderTexture { name = "CharacterMask" };
-        var aimingMask = new RenderTexture { name = "AimingMask" };
-        var shownNoQuality = new RenderTexture { name = "ShownNoQuality" };
+        var characterMask = new RenderTexture { name = "CharacterMask", width = 960, height = 544 };
+        var aimingMask = new RenderTexture { name = "AimingMask", width = 240, height = 136 };
+        var shownNoQuality = new RenderTexture { name = "ShownNoQuality", width = 960, height = 544 };
         var rowImage = new GameObject("RowImage").AddComponent<RawImage>();
         rowImage.texture = characterMask;
+        rowImage.color = new Color(1f, 1f, 1f, 0f);
         var otherImage = new GameObject("Other").AddComponent<RawImage>();
         otherImage.texture = shownNoQuality;
+        otherImage.color = new Color(1f, 1f, 1f, 0f);
+        var characterCam = new GameObject("CharacterMaskCamera").AddComponent<Camera>();
+        characterCam.targetTexture = characterMask;
+        characterCam.gameObject.SetActive(false);
         Resources.All.Add(rowImage);
         Resources.All.Add(otherImage);
+        Resources.All.Add(characterCam);
         var characterResizer = MakeResizer(characterMask, true, true);
         var aimingResizer = MakeResizer(aimingMask, true, true);
         var noQualityResizer = MakeResizer(shownNoQuality, true, false);
+        Resources.All.Add(characterResizer);
+        Resources.All.Add(aimingResizer);
+        Resources.All.Add(noQualityResizer);
 
         // Canvases: a root overlay one holding a Graphic, a world-space one, a nested one, an already pixel-perfect one.
         var overlay = new GameObject("SavingDisplay").AddComponent<Canvas>();
@@ -439,23 +464,56 @@ static class VitaQualityUnitDriver
             Assert(DataSaver.SavedQuality == GraphicQuality.High, "Vita read path must not mutate saved quality");
             Assert(VitaQuality.VSyncOnly(), "Vita forces VSync");
 
-            // Low (0.25): the shown CharacterMask keeps 0.5 of the screen (ApplySize multiplies 2 by 0.25), the mask
-            // nothing shows follows the quality, and a shown resizer that ignores the quality keeps >= 0.5 on its own.
-            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 2f, "shown CharacterMask -> 0.5x screen on Low");
+            // Low (0.25): the shown CharacterMask keeps 1.0 of the screen (ApplySize multiplies 4 by 0.25 -> 960x544),
+            // the mask nothing shows follows the quality, and a shown resizer that ignores the quality keeps >= 1.0 on its own.
+            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 4f, "shown CharacterMask -> 1.0x screen on Low");
             Assert(VitaQuality.MaskScale(1f, aimingMask, aimingResizer) == 1f, "AimingMask follows Low (0.25x screen)");
             Assert(VitaQuality.MaskScale(1f, shownNoQuality, noQualityResizer) == 1f, "shown, quality ignored: full scale kept");
-            Assert(VitaQuality.MaskScale(0.25f, shownNoQuality, noQualityResizer) == 0.5f, "shown, quality ignored: >= 0.5x");
-            Assert(VitaQuality.MaskScale(1f, characterMask, null) == 2f, "no resizer: the quality is taken to apply");
+            Assert(VitaQuality.MaskScale(0.25f, shownNoQuality, noQualityResizer) == 1f, "shown, quality ignored: >= 1.0x");
+            Assert(VitaQuality.MaskScale(1f, characterMask, null) == 4f, "no resizer: the quality is taken to apply");
 
-            // A scene load makes the root screen-space canvases pixel-perfect and rebuilds their graphics once.
+            // Inactive shown RT (CharacterMask after boss defeat) is released on scene load, while non-shown masks stay.
+            characterMask.Create();
+            aimingMask.Create();
+            // A scene load makes the root screen-space canvases pixel-perfect, rebuilds their graphics once,
+            // and releases inactive created shown RTs.
             UnityEngine.SceneManagement.SceneManager.LoadScene("Prologue");
+            Assert(!characterMask.IsCreated() && characterMask.ReleaseCount == 1,
+                "Vita: inactive created CharacterMask released on scene load");
+            Assert(aimingMask.IsCreated() && aimingMask.ReleaseCount == 0,
+                "Vita: non-shown AimingMask not released on scene load");
             Assert(overlay.pixelPerfect, "Vita: overlay canvas pixel-perfect");
             Assert(icon.Dirtied == 1, "Vita: the overlay canvas's graphics are rebuilt");
             Assert(!world.pixelPerfect, "Vita: world-space canvas untouched");
             Assert(!nested.pixelPerfect, "Vita: nested canvas untouched (it takes its root's)");
             Assert(alreadyIcon.Dirtied == 0, "Vita: an already pixel-perfect canvas isn't rebuilt");
+
+            // Active camera targeting CharacterMask prevents release on scene load.
+            characterMask.Create();
+            characterCam.gameObject.SetActive(true);
             UnityEngine.SceneManagement.SceneManager.LoadScene("TutorialLevel");
+            Assert(characterMask.IsCreated() && characterMask.ReleaseCount == 1,
+                "Vita: CharacterMask not released while an active camera targets it");
             Assert(icon.Dirtied == 1, "Vita: a canvas is snapped once");
+
+            // Visible active RawImage showing CharacterMask also prevents release on scene load.
+            characterCam.gameObject.SetActive(false);
+            rowImage.color = new Color(1f, 1f, 1f, 1f);
+            UnityEngine.SceneManagement.SceneManager.LoadScene("BeastLevel");
+            Assert(characterMask.IsCreated() && characterMask.ReleaseCount == 1,
+                "Vita: CharacterMask not released while a visible RawImage displays it");
+
+            // Once camera is inactive and RawImage is transparent again, next scene load releases it cleanly.
+            rowImage.color = new Color(1f, 1f, 1f, 0f);
+            UnityEngine.SceneManagement.SceneManager.LoadScene("GhostLevel");
+            Assert(!characterMask.IsCreated() && characterMask.ReleaseCount == 2,
+                "Vita: CharacterMask released once camera inactive and RawImage transparent");
+
+            // OnGameWinReset() also releases inactive CharacterMask immediately (e.g. GameWinEffect.Reset in Start()).
+            characterMask.Create();
+            VitaQuality.OnGameWinReset();
+            Assert(!characterMask.IsCreated() && characterMask.ReleaseCount == 3,
+                "Vita: OnGameWinReset releases inactive CharacterMask");
 
             VitaQuality.GraphicsPage(fullScreen, resolution, frameRate, quality, talismans, selectMat);
             Assert(!fullScreen.gameObject.activeSelf, "Vita hides fullScreen row");
@@ -488,25 +546,43 @@ static class VitaQualityUnitDriver
             Assert(VitaQuality.OverrideGraphicQuality() == 0, "RUBINITE_GRAPHIC_QUALITY=high overrides Vita to High");
             Assert(DataSaver.GetGraphicQuality() == GraphicQuality.High, "GetGraphicQuality == High under A/B override");
             Assert(DataSaver.GetRenderScale() == 1.0f, "GetRenderScale == 1.0f under High override");
-            // High: RT_HALF already puts the CharacterMask at 0.5x, which a shown texture keeps.
-            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 0.5f, "High: CharacterMask at 0.5x (RT_HALF)");
+            // High + RT_HALF=1: CharacterMask is not in HalfMaskNames and ShownMinScale is 1.0x -> 1.0x screen;
+            // non-shown masks (AimingMask) are still halved to 0.5x by RT_HALF.
+            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 1f, "High: CharacterMask stays 1.0x (not halved by RT_HALF)");
+            Assert(VitaQuality.MaskScale(1f, aimingMask, aimingResizer) == 0.5f, "High: AimingMask stays 0.5x (RT_HALF)");
+        }
+        else if (mode == "vita-high-shown-off")
+        {
+            // High + RT_HALF=1 + RT_SHOWN=0: CharacterMask is still not halved (removed from HalfMaskNames); AimingMask is halved.
+            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 1f, "High + RT_SHOWN=0: CharacterMask stays 1.0x");
+            Assert(VitaQuality.MaskScale(1f, aimingMask, aimingResizer) == 0.5f, "High + RT_SHOWN=0: AimingMask stays 0.5x");
         }
         else if (mode == "vita-medium")
         {
             Assert(VitaQuality.OverrideGraphicQuality() == 1, "RADICAL_GAME_GRAPHIC_QUALITY=medium overrides Vita to Medium");
             Assert(DataSaver.GetGraphicQuality() == GraphicQuality.Medium, "GetGraphicQuality == Medium");
             Assert(DataSaver.GetRenderScale() == 0.5f, "GetRenderScale == 0.5f");
+            // Medium (0.5): shown CharacterMask keeps 1.0x screen (ApplySize multiplies 2 by 0.5 -> 960x544);
+            // non-shown AimingMask follows Medium (1 * 0.5 = 0.5x).
+            Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 2f, "Medium: shown CharacterMask -> 1.0x screen");
+            Assert(VitaQuality.MaskScale(1f, aimingMask, aimingResizer) == 1f, "Medium: AimingMask follows Medium (0.5x screen)");
         }
         else if (mode == "vita-shown-off")
         {
             Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 1f, "RUBINITE_RT_SHOWN=0: CharacterMask follows Low");
+            characterMask.Create();
             UnityEngine.SceneManagement.SceneManager.LoadScene("Prologue");
+            VitaQuality.OnGameWinReset();
+            Assert(characterMask.IsCreated() && characterMask.ReleaseCount == 0, "RUBINITE_RT_SHOWN=0 does not release CharacterMask");
             Assert(!overlay.pixelPerfect, "RUBINITE_UI_PIXEL_SNAP=0 leaves canvases alone");
         }
         else if (mode == "pc-default")
         {
             Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 1f, "PC leaves the shown mask's scale alone");
+            characterMask.Create();
             UnityEngine.SceneManagement.SceneManager.LoadScene("Prologue");
+            VitaQuality.OnGameWinReset();
+            Assert(characterMask.IsCreated() && characterMask.ReleaseCount == 0, "PC does not release CharacterMask");
             Assert(!overlay.pixelPerfect, "PC leaves canvases as the scene has them");
             Assert(icon.Dirtied == 0, "PC rebuilds nothing");
             Assert(VitaQuality.DefaultGraphicQuality() == 0, "PC DefaultGraphicQuality == High");
@@ -573,6 +649,7 @@ class VitaQualityTest(unittest.TestCase):
             cases = [
                 ("vita-default", {"TEST_RADICAL_TARGET": "vita"}),
                 ("vita-high", {"TEST_RADICAL_TARGET": "vita", "RUBINITE_GRAPHIC_QUALITY": "high"}),
+                ("vita-high-shown-off", {"TEST_RADICAL_TARGET": "vita", "RUBINITE_GRAPHIC_QUALITY": "high", "RUBINITE_RT_SHOWN": "0"}),
                 ("vita-medium", {"TEST_RADICAL_TARGET": "vita", "RADICAL_GAME_GRAPHIC_QUALITY": "medium"}),
                 ("vita-shown-off", {"TEST_RADICAL_TARGET": "vita", "RUBINITE_RT_SHOWN": "0", "RUBINITE_UI_PIXEL_SNAP": "0"}),
                 ("pc-default", {"TEST_RADICAL_TARGET": "pc"}),
