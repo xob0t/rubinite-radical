@@ -171,6 +171,27 @@ namespace RubFmod
         internal const double EnvStreamReviveCooldown = 0.85;
         // Minimum spacing between retriggers of a cooldown-gated event once all maxInstances slots are already active.
         internal const double SaturatedRetriggerFloor = 0.05;
+        // Minimum spacing for simultaneous/rapid-fire bursts of the same non-Music, non-Environment oneshot SFX
+        // (e.g., 10 RandomDownArrows or 8 SwordAttack2FireSpawners firing in 1-2 frames) so duplicates are
+        // coalesced BEFORE allocating AudioSource voices or stealing ambience/active voices.
+        internal const double OneshotBurstCoalesceWindow = 0.05;
+
+        internal static bool UsesOneshotBurstCoalesce(FmodEvent ev, bool standbyCap, bool isChild)
+        {
+            if (isChild || standbyCap || ev == null || ev.Data == null) return false;
+            return !ev.IsMusic && !ev.IsEnvironment && ev.Data.oneshot && ev.Data.maxInstances >= 2;
+        }
+
+        internal static double ComputeEffectiveCooldown(FmodEvent ev, int maxActive, int activeLive, bool standbyCap, bool isChild)
+        {
+            if (ev == null || ev.Data == null) return 0.0;
+            double cd = ev.Data.cooldown;
+            if (UsesOneshotBurstCoalesce(ev, standbyCap, isChild) && activeLive > 0 && cd < OneshotBurstCoalesceWindow)
+                return OneshotBurstCoalesceWindow;
+            if (!standbyCap && cd > 0.0 && maxActive > 0 && activeLive >= maxActive && cd < SaturatedRetriggerFloor)
+                return SaturatedRetriggerFloor;
+            return cd;
+        }
         // Bounded-frequency health check interval for looping and fixed-pitch sync voices so externally stopped
         // or failed AudioSources release their voice/stream slots promptly without per-frame isPlaying polling.
         internal const double PlayingHealthCheckInterval = 0.50;

@@ -100,7 +100,7 @@ static class PassTestDriver
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
             if (vrSites != 1) throw new Exception("Expected 1 VitaRenderCuts site on Assembly-CSharp, got " + vrSites);
             int vlSites = RunPass("VitaLowCuts(Assembly-CSharp)", mod, VitaLowCuts.Run);
-            if (vlSites != 3) throw new Exception("Expected 3 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
+            if (vlSites != 8) throw new Exception("Expected 8 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 7) throw new Exception("Expected 7 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             int vfaSites = RunPass("VitaFontAtlases(Assembly-CSharp)", mod, VitaFontAtlases.Run);
@@ -196,9 +196,9 @@ static class PassTestDriver
                     throw new Exception("SortOrderSetter.OnEnable must start with ldsfld s_SortOrder + brfalse fast-path guard");
             }
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
-            if (vbSites != 32) throw new Exception("Expected 32 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
+            if (vbSites != 33) throw new Exception("Expected 33 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
             int vaSites = RunPass("VitaArenaScriptCuts(Assembly-CSharp)", mod, VitaArenaScriptCuts.Run);
-            if (vaSites != 39) throw new Exception("Expected 39 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
+            if (vaSites != 42) throw new Exception("Expected 42 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
             // Verify EyeMoveController.Update still runs VitaLowCuts.ParkCosmetic BEFORE VitaBossScriptCuts.s_EyeMove,
             // and ParkCosmetic's brfalse jumps to s_EyeMove (not over it).
             {
@@ -351,6 +351,40 @@ static class PassTestDriver
                 MethodDefinition sortPartSet = sortPart.Methods.Single(m => m.Name == "Set" && !m.HasParameters);
                 if (!sortPartSet.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "HandleSortOrderSetterParticleSet"))
                     throw new Exception("SortOrderSetterParticle.Set missing HandleSortOrderSetterParticleSet call");
+
+                // Ghost P2 Archer & fire-pool pass invariants:
+                // 1. ObjectPooler.SpawnFromPool (both overloads) have 2 OnLateSpawn calls each, guarded by s_Active.
+                TypeDefinition pooler = check.GetType("ObjectPooler");
+                foreach (MethodDefinition spm in pooler.Methods.Where(m => m.Name == "SpawnFromPool"))
+                {
+                    int lateCalls = spm.Body.Instructions.Count(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "OnLateSpawn");
+                    if (lateCalls != 2)
+                        throw new Exception("Expected 2 OnLateSpawn calls in " + spm.FullName + ", got " + lateCalls);
+                }
+                MethodDefinition becAwake = check.GetType("BasicEnemyCore").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
+                if (!becAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "OnLateSpawn"))
+                    throw new Exception("BasicEnemyCore.Awake missing VitaLowCuts.OnLateSpawn call");
+                // 2. AttackTrigger.Awake -> RegisterAttackTrigger, EnemyHurtTrigger.Awake -> TrackEnemyHurtTrigger.
+                MethodDefinition atkAwake = check.GetType("AttackTrigger").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
+                if (!atkAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "RegisterAttackTrigger"))
+                    throw new Exception("AttackTrigger.Awake missing VitaArenaScriptCuts.RegisterAttackTrigger call");
+                MethodDefinition ehtAwake = check.GetType("EnemyHurtTrigger").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
+                if (!ehtAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "TrackEnemyHurtTrigger"))
+                    throw new Exception("EnemyHurtTrigger.Awake missing VitaArenaScriptCuts.TrackEnemyHurtTrigger call");
+                // 3. PooledObjectReturnByTime.Update -> HandlePooledReturnByTimeUpdate (guarded by s_AnimCtrl).
+                MethodDefinition prtUpd = check.GetType("PooledObjectReturnByTime").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
+                var prtFr = prtUpd.Body.Instructions[0].Operand as FieldReference;
+                if (prtUpd.Body.Instructions[0].OpCode != OpCodes.Ldsfld || prtFr == null || prtFr.Name != "s_AnimCtrl" ||
+                    prtUpd.Body.Instructions[1].OpCode != OpCodes.Brfalse ||
+                    !prtUpd.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "HandlePooledReturnByTimeUpdate"))
+                    throw new Exception("PooledObjectReturnByTime.Update missing s_AnimCtrl-guarded HandlePooledReturnByTimeUpdate");
+                // 4. GhostCore.LateUpdate -> HandleGhostCoreLateUpdate (guarded by s_Misc).
+                MethodDefinition gcLate = check.GetType("GhostCore").Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
+                var gcFr = gcLate.Body.Instructions[0].Operand as FieldReference;
+                if (gcLate.Body.Instructions[0].OpCode != OpCodes.Ldsfld || gcFr == null || gcFr.Name != "s_Misc" ||
+                    gcLate.Body.Instructions[1].OpCode != OpCodes.Brfalse ||
+                    !gcLate.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "HandleGhostCoreLateUpdate"))
+                    throw new Exception("GhostCore.LateUpdate missing s_Misc-guarded HandleGhostCoreLateUpdate");
             }
             {
                 TypeDefinition goe = check.GetType("GameOverEffect");

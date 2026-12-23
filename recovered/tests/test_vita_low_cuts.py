@@ -834,6 +834,44 @@ static class VitaLowCutsUnitDriver
             Assert((crx * cx + crz * cz) > 0f || cry > 0f, "outward/upward winding on triangle " + t);
         }
 
+        // 6f. Ghost P2 pooled fire & arrow particle rules:
+        Assert(VitaLowCuts.ClassifyParticle(
+            "LightParticle_", "FireOnGround(Clone)", "LevelManager",
+            "LevelManager/ObjectpoolPoint/FireOnGround(Clone)/LightParticle_",
+            "Shader Graphs/Fire_BakedNoise", true, false, true, false, true, true, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "FireOnGround LightParticle_ stopped under bursts");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "LightParticle_", "FireOnGroundNoEndTime", "LevelManager",
+            "LevelManager/ObjectpoolPoint/RandomDownArrow(Clone)/Animator/FX/FireOnGroundNoEndTime/LightParticle_",
+            "Shader Graphs/Fire_BakedNoise", true, false, true, false, true, true, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopAmbient,
+            "RandomDownArrow embedded FireOnGroundNoEndTime LightParticle_ stopped");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "BurntOnGroundFX", "FireOnGround(Clone)", "LevelManager",
+            "LevelManager/ObjectpoolPoint/FireOnGround(Clone)/BurntOnGroundFX",
+            "Particles/Standard Unlit", true, false, true, false, true, true, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CapShortBurnt,
+            "FireOnGround BurntOnGroundFX capped + lifetime trimmed");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Smoke", "Carmot_ArrowOnGround", "LevelManager",
+            "LevelManager/ObjectpoolPoint/RandomDownArrow(Clone)/Animator/Art/Carmot_ArrowOnGround/Smoke",
+            "Sprites/Default", true, false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "RandomDownArrow Smoke sub-emitter CutBurst");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Rocks", "GhostPrince_pp_ArrowOnGround", "LevelManager",
+            "LevelManager/ObjectpoolPoint/DownArrow(Clone)/Animator/Art/GhostPrince_pp_ArrowOnGround/Rocks",
+            "Sprites/Default", true, false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "DownArrow Rocks sub-emitter CutBurst");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Carmot_ArrowOnGround", "Art", "LevelManager",
+            "LevelManager/ObjectpoolPoint/RandomDownArrow(Clone)/Animator/Art/Carmot_ArrowOnGround",
+            "Sprites/Default", true, false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.None,
+            "RandomDownArrow primary impact PS untouched");
+
         // 7. Runner idle-parking, periodic camera gating, and fast particle/glow early-skip rules.
         Assert(VitaLowCuts.HasGlowName("Light_Glow_01"), "HasGlowName light/glow");
         Assert(VitaLowCuts.HasGlowName("FadeCircle_BG"), "HasGlowName FadeCircle");

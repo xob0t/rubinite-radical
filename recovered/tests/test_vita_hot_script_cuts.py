@@ -360,11 +360,13 @@ namespace UnityEngine
 
     public class ParticleSystemRenderer : Object
     {
+        public bool enabled = true;
         int m_Order;
         public int OrderWrites;
+        public int OrderReads;
         public int sortingOrder
         {
-            get { return m_Order; }
+            get { OrderReads++; return m_Order; }
             set { m_Order = value; OrderWrites++; }
         }
     }
@@ -417,10 +419,18 @@ static class SortParticleDriver
         Assert(psr1.sortingOrder == -195 && psr1.OrderWrites == 1, "initial sortingOrder set once");
         Assert(setter.GetComponentCalls == 1 && ps.GetComponentCalls == 1, "1 GetComponent pair on init");
 
-        // 2. Repeated call at same position does 0 GetComponent calls and 0 redundant sortingOrder writes.
+        // 2. Repeated call at same position does 0 GetComponent calls, 0 redundant sortingOrder reads or writes.
+        int readsBefore = psr1.OrderReads;
         VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setter, ref fieldPsr, ref cache);
         Assert(setter.GetComponentCalls == 1 && ps.GetComponentCalls == 1, "0 GetComponent on steady live psr");
-        Assert(psr1.OrderWrites == 1, "0 redundant sortingOrder writes");
+        Assert(psr1.OrderWrites == 1 && psr1.OrderReads == readsBefore, "0 redundant sortingOrder reads/writes when stationary");
+
+        // 2b. Disabled ParticleSystemRenderer early-outs without writing.
+        psr1.enabled = false;
+        setter.transform.position = new Vector3 { y = 9.0f };
+        VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setter, ref fieldPsr, ref cache);
+        Assert(psr1.OrderWrites == 1, "disabled psr skips sortingOrder write");
+        psr1.enabled = true;
 
         // 3. P2 regression: destroy psr1 and replace it on the ParticleSystem with psr2.
         psr1.Destroyed = true;

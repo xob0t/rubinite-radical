@@ -731,9 +731,7 @@ namespace RubFmod
             bool standbyCap = UseStandbyCap(Event);
             int maxActive = FmodRuntime.EffectiveMaxActiveInstances(Event);
             int activeLive = maxActive > 0 ? CountActivePlaying(Event, this) : 0;
-            double cd = data.cooldown;
-            if (!standbyCap && cd > 0.0 && maxActive > 0 && activeLive >= maxActive && cd < FmodRuntime.SaturatedRetriggerFloor)
-                cd = FmodRuntime.SaturatedRetriggerFloor;
+            double cd = FmodRuntime.ComputeEffectiveCooldown(Event, maxActive, activeLive, standbyCap, Parent != null);
             if (cd > 0.0 && now - Event.LastStart < cd) return;
             Event.LastStart = now;
             if (standbyCap && maxActive > 0)
@@ -795,9 +793,8 @@ namespace RubFmod
             int activeLive = maxActive > 0 ? CountActivePlaying(Event, this) : 0;
             if (!promoted)
             {
-                double cd = data.cooldown;
-                if (!standbyCap && cd > 0.0 && maxActive > 0 && activeLive >= maxActive && cd < FmodRuntime.SaturatedRetriggerFloor)
-                    cd = FmodRuntime.SaturatedRetriggerFloor;
+                bool isChild = Parent != null;
+                double cd = FmodRuntime.ComputeEffectiveCooldown(Event, maxActive, activeLive, standbyCap, isChild);
                 if (cd > 0.0 && now - Event.LastStart < cd)
                 {
                     if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " cooldown " + data.path);
@@ -805,9 +802,10 @@ namespace RubFmod
                     return false;
                 }
                 Event.LastStart = now;
-                // Same-tick siblings on a cooldown-gated event are guaranteed to fail cooldown on this tick;
-                // dismiss them before checking maxInstances so they do not falsely steal already-playing instances.
-                if (data.cooldown > 0f)
+                // Same-tick siblings on a cooldown-gated or burst-coalesced oneshot event are guaranteed to fail
+                // cooldown/coalesce on this tick; dismiss them BEFORE checking maxInstances so they neither
+                // allocate wasted voices nor spuriously steal already-playing instances.
+                if (data.cooldown > 0f || FmodRuntime.UsesOneshotBurstCoalesce(Event, standbyCap, isChild))
                 {
                     for (int i = Event.Playing.Count - 1; i >= 0; i--)
                     {

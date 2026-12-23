@@ -8,6 +8,15 @@ namespace RubCompat
 {
     public static partial class VitaHotScriptCuts
     {
+        sealed class SortParticleCache
+        {
+            public Transform Tr;
+            public ParticleSystemRenderer LastPsr;
+            public float LastY;
+            public int LastOffset;
+            public bool HasOrder;
+        }
+
         public static void HandleSortOrderSetterParticleSet(
             SortOrderSetterParticle self,
             ref ParticleSystemRenderer psr,
@@ -21,15 +30,28 @@ namespace RubCompat
                 if ((bool)ps) psr = ps.GetComponent<ParticleSystemRenderer>();
                 if (!psr) return;
             }
-            var tr = cacheObj as Transform;
-            if ((object)tr == null)
+            if (!psr.enabled) return;
+            var c = cacheObj as SortParticleCache;
+            if (c == null)
             {
-                tr = self.transform;
-                cacheObj = tr;
+                c = new SortParticleCache { Tr = self.transform };
+                cacheObj = c;
             }
-            int order = (int)(tr.position.y * -100f) + self.offset;
+            else if ((object)c.Tr == null)
+            {
+                c.Tr = self.transform;
+            }
+            float y = c.Tr.position.y;
+            int offset = self.offset;
+            if (c.HasOrder && ReferenceEquals(psr, c.LastPsr) && y == c.LastY && offset == c.LastOffset)
+                return;
+            int order = (int)(y * -100f) + offset;
             if (psr.sortingOrder != order)
                 psr.sortingOrder = order;
+            c.LastPsr = psr;
+            c.LastY = y;
+            c.LastOffset = offset;
+            c.HasOrder = true;
         }
     }
 }

@@ -280,7 +280,134 @@ static class VitaArenaScriptCuts
             sites++;
         }
 
-        if (sites > 0) log.Add("VITAARENASCRIPT: ColliderTrigger + NestlingLava + CombustionTrigger (" + sites + ")");
+        // AttackTrigger.Awake: capture prev OnTrigger right after mColliderTrigger is resolved, then register before ret
+        TypeDefinition atkType = module.GetType("AttackTrigger");
+        FieldDefinition fAtkTrig = atkType == null ? null : atkType.Fields.FirstOrDefault(f => f.Name == "mColliderTrigger");
+        MethodDefinition atkAwake = atkType == null ? null : atkType.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        if (atkType == null || fAtkTrig == null || atkAwake == null)
+        {
+            errors.Add("VitaArenaScriptCuts: AttackTrigger.Awake or mColliderTrigger missing");
+        }
+        else if (!HasCallTo(atkAwake, "RegisterAttackTrigger"))
+        {
+            ExpandShortBranches(atkAwake.Body);
+            Instruction stTrig = atkAwake.Body.Instructions.FirstOrDefault(i =>
+                i.OpCode == OpCodes.Stfld && i.Operand is FieldReference &&
+                ((FieldReference)i.Operand).Name == "mColliderTrigger");
+            if (stTrig == null || stTrig.Next == null)
+            {
+                errors.Add("VitaArenaScriptCuts: AttackTrigger.Awake missing stfld mColliderTrigger");
+            }
+            else
+            {
+                atkAwake.Body.InitLocals = true;
+                var ctLocal = new VariableDefinition(trigType);
+                var prevLocal = new VariableDefinition(fOnTrigger.FieldType);
+                atkAwake.Body.Variables.Add(ctLocal);
+                atkAwake.Body.Variables.Add(prevLocal);
+
+                Instruction afterSt = stTrig.Next;
+                ILProcessor il = atkAwake.Body.GetILProcessor();
+                Instruction[] pre = new[] {
+                    Instruction.Create(OpCodes.Ldsfld, flag),
+                    Instruction.Create(OpCodes.Brfalse, afterSt),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldfld, fAtkTrig),
+                    Instruction.Create(OpCodes.Isinst, trigType),
+                    Instruction.Create(OpCodes.Stloc, ctLocal),
+                    Instruction.Create(OpCodes.Ldloc, ctLocal),
+                    Instruction.Create(OpCodes.Brfalse, afterSt),
+                    Instruction.Create(OpCodes.Ldloc, ctLocal),
+                    Instruction.Create(OpCodes.Ldfld, fOnTrigger),
+                    Instruction.Create(OpCodes.Stloc, prevLocal),
+                };
+                for (int i = 0; i < pre.Length; i++) il.InsertBefore(afterSt, pre[i]);
+
+                MethodReference reg = MakeCompat(compat, "RegisterAttackTrigger", module.TypeSystem.Void,
+                    atkType, trigType, fOnTrigger.FieldType, fOnTrigger.FieldType,
+                    new ByReferenceType(module.TypeSystem.Object));
+                InsertBeforeAllRets(atkAwake, () =>
+                {
+                    Instruction nopEnd = Instruction.Create(OpCodes.Nop);
+                    return new[] {
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, nopEnd),
+                        Instruction.Create(OpCodes.Ldloc, ctLocal),
+                        Instruction.Create(OpCodes.Brfalse, nopEnd),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldloc, ctLocal),
+                        Instruction.Create(OpCodes.Ldloc, prevLocal),
+                        Instruction.Create(OpCodes.Ldloc, ctLocal),
+                        Instruction.Create(OpCodes.Ldfld, fOnTrigger),
+                        Instruction.Create(OpCodes.Ldloc, ctLocal),
+                        Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, reg),
+                        nopEnd,
+                    };
+                });
+                sites++;
+            }
+        }
+
+        // EnemyHurtTrigger.Awake: track dynamically spawned enemies (e.g., Ghost_Puppet Variant(Clone))
+        TypeDefinition ehtType = module.GetType("EnemyHurtTrigger");
+        MethodDefinition ehtAwake = ehtType == null ? null : ehtType.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        if (ehtType == null || ehtAwake == null)
+        {
+            errors.Add("VitaArenaScriptCuts: EnemyHurtTrigger.Awake missing");
+        }
+        else if (!HasCallTo(ehtAwake, "TrackEnemyHurtTrigger"))
+        {
+            MethodReference trackHurt = MakeCompat(compat, "TrackEnemyHurtTrigger", module.TypeSystem.Void, ehtType);
+            InsertBeforeAllRets(ehtAwake, () =>
+            {
+                Instruction nopEnd = Instruction.Create(OpCodes.Nop);
+                return new[] {
+                    Instruction.Create(OpCodes.Ldsfld, flag),
+                    Instruction.Create(OpCodes.Brfalse, nopEnd),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Call, trackHurt),
+                    nopEnd,
+                };
+            });
+            sites++;
+        }
+
+        // PooledObjectReturnByTime.Update: hoist Time.deltaTime / Time.unscaledDeltaTime once per frame
+        TypeDefinition prtType = module.GetType("PooledObjectReturnByTime");
+        MethodDefinition prtUpd = prtType == null ? null : prtType.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        FieldDefinition fPrtTimer = prtType == null ? null : prtType.Fields.FirstOrDefault(f => f.Name == "timer");
+        FieldDefinition fPrtTime = prtType == null ? null : prtType.Fields.FirstOrDefault(f => f.Name == "time");
+        FieldDefinition fPrtUnscaled = prtType == null ? null : prtType.Fields.FirstOrDefault(f => f.Name == "unScaleTime");
+        FieldDefinition fPrtBossDead = prtType == null ? null : prtType.Fields.FirstOrDefault(f => f.Name == "returnWhenBossIsDead");
+        if (prtType == null || prtUpd == null || fPrtTimer == null || fPrtTime == null || fPrtUnscaled == null || fPrtBossDead == null)
+        {
+            errors.Add("VitaArenaScriptCuts: PooledObjectReturnByTime missing expected members");
+        }
+        else if (!HasCallTo(prtUpd, "HandlePooledReturnByTimeUpdate"))
+        {
+            FieldReference animFlag = MakeCompatBool(module, compat, "s_AnimCtrl");
+            MethodReference fn = MakeCompat(compat, "HandlePooledReturnByTimeUpdate", module.TypeSystem.Void,
+                prtType,
+                new ByReferenceType(module.TypeSystem.Single),
+                module.TypeSystem.Single,
+                module.TypeSystem.Boolean,
+                module.TypeSystem.Boolean);
+            Instruction first = prtUpd.Body.Instructions[0];
+            Prepend(prtUpd,
+                Instruction.Create(OpCodes.Ldsfld, animFlag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrtTimer),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPrtTime),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPrtUnscaled),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPrtBossDead),
+                Instruction.Create(OpCodes.Call, fn),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITAARENASCRIPT: ColliderTrigger + NestlingLava + CombustionTrigger + AttackTrigger + PooledObjectReturnByTime (" + sites + ")");
         return sites;
     }
 

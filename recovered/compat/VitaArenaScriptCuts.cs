@@ -119,11 +119,20 @@ namespace RubCompat
 
             // Reset ColliderTrigger target tracking.
             s_TargetsScanned = false;
+            s_TriggerablesScanned = false;
+            s_SceneTriggerableLayerMask = 0;
             s_PlayerBoxFrame = -1;
+            s_PlayerHurtCols = null;
+            s_PlayerHurtColsOwner = null;
             s_NestlingBoxFrame = -1;
             s_BurnEnemyBoxFrame = -1;
+            s_AllEnemyBoxFrame = -1;
             s_Nestlings.Clear();
             s_BurnEnemies.Clear();
+            s_EnemyHurts.Clear();
+            s_NestlingBoxes.Clear();
+            s_BurnEnemyBoxes.Clear();
+            s_AllEnemyBoxes.Clear();
 
             // Reset InteractItem scene tracking.
             s_InteractScanned = false;
@@ -180,12 +189,13 @@ namespace RubCompat
         }
 
         // ============================================================
-        // 1. ColliderTrigger exact spatial pre-cull (NestlingLava & CombustionTrigger)
+        // 1. ColliderTrigger exact spatial pre-cull (NestlingLava, CombustionTrigger & AttackTrigger)
         // ============================================================
 
         const int TargetNestling = 1;
         const int TargetPlayer = 2;
         const int TargetBurnableEnemy = 4;
+        const int TargetAllEnemies = 8;
         const float BoundsSafetyMargin = 0.5f;
 
         sealed class TrigCache
@@ -197,6 +207,7 @@ namespace RubCompat
             public Animator LavaAnim;
             public bool LavaAnimChecked;
             public CombustionTrigger Combustion;
+            public AttackTrigger Attack;
             public bool StaticChecked;
             public bool IsStatic;
             public Transform ColTr;
@@ -211,33 +222,106 @@ namespace RubCompat
             public Collider2D[] Colliders;
         }
 
+        sealed class HurtColEntry
+        {
+            public EnemyHurtTrigger Hurt;
+            public Collider2D[] Colliders;
+        }
+
         static bool s_TargetsScanned;
+        static bool s_TriggerablesScanned;
+        static int s_SceneTriggerableLayerMask;
         static readonly List<EnemyColEntry> s_Nestlings = new List<EnemyColEntry>(2);
         static readonly List<EnemyColEntry> s_BurnEnemies = new List<EnemyColEntry>(8);
+        static readonly List<HurtColEntry> s_EnemyHurts = new List<HurtColEntry>(16);
 
         static int s_PlayerBoxFrame = -1;
         static bool s_PlayerBoxValid;
         static bool s_PlayerBoxEmpty;
         static float s_PlayerMinX, s_PlayerMaxX, s_PlayerMinY, s_PlayerMaxY;
+        static PlayerCore s_PlayerHurtColsOwner;
+        static Collider2D[] s_PlayerHurtCols;
 
+        // Per-enemy padded AABBs (flat 4-float tuples: minX, maxX, minY, maxY) so multi-enemy arenas
+        // (e.g., GhostLevel Phase 2 with 4 spread-out targets) don't collapse into a whole-arena union AABB.
         static int s_NestlingBoxFrame = -1;
         static bool s_NestlingBoxValid;
-        static bool s_NestlingBoxEmpty;
-        static float s_NestlingMinX, s_NestlingMaxX, s_NestlingMinY, s_NestlingMaxY;
+        static readonly List<float> s_NestlingBoxes = new List<float>(8);
 
         static int s_BurnEnemyBoxFrame = -1;
         static bool s_BurnEnemyBoxValid;
-        static bool s_BurnEnemyBoxEmpty;
-        static float s_BurnMinX, s_BurnMaxX, s_BurnMinY, s_BurnMaxY;
+        static readonly List<float> s_BurnEnemyBoxes = new List<float>(32);
+
+        static int s_AllEnemyBoxFrame = -1;
+        static bool s_AllEnemyBoxValid;
+        static readonly List<float> s_AllEnemyBoxes = new List<float>(64);
+
+        static int GetSceneTriggerableLayerMask()
+        {
+            if (!s_TriggerablesScanned)
+            {
+                s_TriggerablesScanned = true;
+                // Conservatively include Default (0) and Projectile (10) so dynamically spawned projectile
+                // TriggerableItems (Needle, ThrowingKnife, GhostBullet, etc.) are always reachable by
+                // AttackTriggers whose layerMask includes those layers, while FootCollider (6) / BodyCollider (14)
+                // triggers skip cleanly unless a scene TriggerableItem actually occupies those layers.
+                int mask = (1 << 0) | (1 << 10);
+                TriggerableItem[] items = UnityEngine.Object.FindObjectsByType<TriggerableItem>(
+                    FindObjectsInactive.Include, FindObjectsSortMode.None);
+                if (items != null)
+                {
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        TriggerableItem ti = items[i];
+                        if (ti == null) continue;
+                        int lyr = ti.gameObject.layer;
+                        if ((uint)lyr < 32u) mask |= (1 << lyr);
+                        Collider2D[] cols = ti.GetComponentsInChildren<Collider2D>(true);
+                        if (cols != null)
+                        {
+                            for (int j = 0; j < cols.Length; j++)
+                            {
+                                if (cols[j] == null) continue;
+                                int cl = cols[j].gameObject.layer;
+                                if ((uint)cl < 32u) mask |= (1 << cl);
+                            }
+                        }
+                    }
+                }
+                s_SceneTriggerableLayerMask = mask;
+            }
+            return s_SceneTriggerableLayerMask;
+        }
 
         static void EnsureEnemiesScanned()
         {
             if (s_TargetsScanned) return;
             s_TargetsScanned = true;
             EnemyCoreBase[] all = UnityEngine.Object.FindObjectsByType<EnemyCoreBase>(FindObjectsInactive.Include, FindObjectsSortMode.None);
-            if (all == null) return;
-            for (int i = 0; i < all.Length; i++)
-                TrackEnemy(all[i]);
+            if (all != null)
+            {
+                for (int i = 0; i < all.Length; i++)
+                    TrackEnemy(all[i]);
+            }
+            EnemyHurtTrigger[] hurts = UnityEngine.Object.FindObjectsByType<EnemyHurtTrigger>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (hurts != null)
+            {
+                for (int i = 0; i < hurts.Length; i++)
+                    TrackEnemyHurtTrigger(hurts[i]);
+            }
+        }
+
+        public static void TrackEnemyHurtTrigger(EnemyHurtTrigger hurt)
+        {
+            if (hurt == null) return;
+            for (int i = 0; i < s_EnemyHurts.Count; i++)
+                if (ReferenceEquals(s_EnemyHurts[i].Hurt, hurt)) return;
+            s_EnemyHurts.Add(new HurtColEntry
+            {
+                Hurt = hurt,
+                Colliders = hurt.GetComponentsInChildren<Collider2D>(true)
+            });
+            s_AllEnemyBoxFrame = -1;
         }
 
         public static void TrackEnemy(EnemyCoreBase enemy)
@@ -324,6 +408,31 @@ namespace RubCompat
             }
         }
 
+        public static void RegisterAttackTrigger(
+            AttackTrigger at,
+            ColliderTrigger trig,
+            UnityAction<Collider2D> prev,
+            UnityAction<Collider2D> after,
+            ref object cacheObj)
+        {
+            if (trig == null) return;
+            var c = cacheObj as TrigCache;
+            if (c == null)
+            {
+                c = new TrigCache();
+                cacheObj = c;
+            }
+            if (c.OnlyKnown && c.Attack == null && (prev == null || ReferenceEquals(prev, c.KnownDelegate)))
+            {
+                c.KnownDelegate = after;
+                c.Attack = at;
+            }
+            else
+            {
+                c.OnlyKnown = false;
+            }
+        }
+
         public static void InvalidateTriggerCache(object cacheObj)
         {
             var c = cacheObj as TrigCache;
@@ -342,6 +451,23 @@ namespace RubCompat
             }
         }
 
+        static void ExpandBox(
+            Collider2D col,
+            ref bool any,
+            ref float minX, ref float maxX, ref float minY, ref float maxY)
+        {
+            if (col == null || !col.enabled || !col.gameObject.activeInHierarchy) return;
+            Bounds b = col.bounds;
+            if (!any) { minX = b.min.x; maxX = b.max.x; minY = b.min.y; maxY = b.max.y; any = true; }
+            else
+            {
+                if (b.min.x < minX) minX = b.min.x;
+                if (b.max.x > maxX) maxX = b.max.x;
+                if (b.min.y < minY) minY = b.min.y;
+                if (b.max.y > maxY) maxY = b.max.y;
+            }
+        }
+
         static bool RefreshPlayerBox(int frame)
         {
             if (frame == s_PlayerBoxFrame) return s_PlayerBoxValid;
@@ -354,28 +480,26 @@ namespace RubCompat
             PlayerCore player = gp.player;
             if (player == null) return false;
 
+            if (!ReferenceEquals(player, s_PlayerHurtColsOwner))
+            {
+                s_PlayerHurtColsOwner = player;
+                PlayerHurtTrigger pht = player.GetComponentInChildren<PlayerHurtTrigger>(true);
+                s_PlayerHurtCols = pht != null ? pht.GetComponentsInChildren<Collider2D>(true) : null;
+            }
+
             float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
             float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
             bool any = false;
 
-            Collider2D c1 = player.bodyCollier;
-            if (c1 != null && c1.enabled && c1.gameObject.activeInHierarchy)
+            ExpandBox(player.bodyCollier, ref any, ref minX, ref maxX, ref minY, ref maxY);
+            ExpandBox(player.footCollider, ref any, ref minX, ref maxX, ref minY, ref maxY);
+            if (s_PlayerHurtCols != null)
             {
-                Bounds b = c1.bounds;
-                minX = b.min.x; maxX = b.max.x; minY = b.min.y; maxY = b.max.y;
-                any = true;
-            }
-            Collider2D c2 = player.footCollider;
-            if (c2 != null && c2.enabled && c2.gameObject.activeInHierarchy)
-            {
-                Bounds b = c2.bounds;
-                if (!any) { minX = b.min.x; maxX = b.max.x; minY = b.min.y; maxY = b.max.y; any = true; }
-                else
+                for (int i = 0; i < s_PlayerHurtCols.Length; i++)
                 {
-                    if (b.min.x < minX) minX = b.min.x;
-                    if (b.max.x > maxX) maxX = b.max.x;
-                    if (b.min.y < minY) minY = b.min.y;
-                    if (b.max.y > maxY) maxY = b.max.y;
+                    Collider2D hc = s_PlayerHurtCols[i];
+                    if (ReferenceEquals(hc, player.bodyCollier) || ReferenceEquals(hc, player.footCollider)) continue;
+                    ExpandBox(hc, ref any, ref minX, ref maxX, ref minY, ref maxY);
                 }
             }
 
@@ -391,15 +515,10 @@ namespace RubCompat
             return true;
         }
 
-        static bool RefreshEnemyListBox(
-            List<EnemyColEntry> list,
-            out bool empty,
-            out float outMinX, out float outMaxX, out float outMinY, out float outMaxY)
+        static bool RefreshEnemyListBoxes(List<EnemyColEntry> list, List<float> outBoxes)
         {
             EnsureEnemiesScanned();
-            float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
-            float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
-            bool any = false;
+            outBoxes.Clear();
 
             for (int i = list.Count - 1; i >= 0; i--)
             {
@@ -412,34 +531,55 @@ namespace RubCompat
                 if (!entry.Enemy.gameObject.activeInHierarchy) continue;
                 Collider2D[] cols = entry.Colliders;
                 if (cols == null) continue;
+                float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+                float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
+                bool any = false;
                 for (int j = 0; j < cols.Length; j++)
+                    ExpandBox(cols[j], ref any, ref minX, ref maxX, ref minY, ref maxY);
+                if (any)
                 {
-                    Collider2D col = cols[j];
-                    if (col == null || !col.enabled || !col.gameObject.activeInHierarchy) continue;
-                    Bounds b = col.bounds;
-                    if (!any) { minX = b.min.x; maxX = b.max.x; minY = b.min.y; maxY = b.max.y; any = true; }
-                    else
-                    {
-                        if (b.min.x < minX) minX = b.min.x;
-                        if (b.max.x > maxX) maxX = b.max.x;
-                        if (b.min.y < minY) minY = b.min.y;
-                        if (b.max.y > maxY) maxY = b.max.y;
-                    }
+                    outBoxes.Add(minX - BoundsSafetyMargin);
+                    outBoxes.Add(maxX + BoundsSafetyMargin);
+                    outBoxes.Add(minY - BoundsSafetyMargin);
+                    outBoxes.Add(maxY + BoundsSafetyMargin);
+                }
+            }
+            return true;
+        }
+
+        static bool RefreshAllEnemiesBox(int frame)
+        {
+            if (frame == s_AllEnemyBoxFrame) return s_AllEnemyBoxValid;
+            s_AllEnemyBoxFrame = frame;
+            EnsureEnemiesScanned();
+            s_AllEnemyBoxes.Clear();
+
+            for (int i = s_EnemyHurts.Count - 1; i >= 0; i--)
+            {
+                HurtColEntry entry = s_EnemyHurts[i];
+                if (entry.Hurt == null)
+                {
+                    s_EnemyHurts.RemoveAt(i);
+                    continue;
+                }
+                if (!entry.Hurt.gameObject.activeInHierarchy) continue;
+                Collider2D[] cols = entry.Colliders;
+                if (cols == null) continue;
+                float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+                float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
+                bool any = false;
+                for (int j = 0; j < cols.Length; j++)
+                    ExpandBox(cols[j], ref any, ref minX, ref maxX, ref minY, ref maxY);
+                if (any)
+                {
+                    s_AllEnemyBoxes.Add(minX - BoundsSafetyMargin);
+                    s_AllEnemyBoxes.Add(maxX + BoundsSafetyMargin);
+                    s_AllEnemyBoxes.Add(minY - BoundsSafetyMargin);
+                    s_AllEnemyBoxes.Add(maxY + BoundsSafetyMargin);
                 }
             }
 
-            empty = !any;
-            if (any)
-            {
-                outMinX = minX - BoundsSafetyMargin;
-                outMaxX = maxX + BoundsSafetyMargin;
-                outMinY = minY - BoundsSafetyMargin;
-                outMaxY = maxY + BoundsSafetyMargin;
-            }
-            else
-            {
-                outMinX = outMaxX = outMinY = outMaxY = 0f;
-            }
+            s_AllEnemyBoxValid = true;
             return true;
         }
 
@@ -447,9 +587,7 @@ namespace RubCompat
         {
             if (frame == s_NestlingBoxFrame) return s_NestlingBoxValid;
             s_NestlingBoxFrame = frame;
-            s_NestlingBoxValid = RefreshEnemyListBox(
-                s_Nestlings, out s_NestlingBoxEmpty,
-                out s_NestlingMinX, out s_NestlingMaxX, out s_NestlingMinY, out s_NestlingMaxY);
+            s_NestlingBoxValid = RefreshEnemyListBoxes(s_Nestlings, s_NestlingBoxes);
             return s_NestlingBoxValid;
         }
 
@@ -457,9 +595,7 @@ namespace RubCompat
         {
             if (frame == s_BurnEnemyBoxFrame) return s_BurnEnemyBoxValid;
             s_BurnEnemyBoxFrame = frame;
-            s_BurnEnemyBoxValid = RefreshEnemyListBox(
-                s_BurnEnemies, out s_BurnEnemyBoxEmpty,
-                out s_BurnMinX, out s_BurnMaxX, out s_BurnMinY, out s_BurnMaxY);
+            s_BurnEnemyBoxValid = RefreshEnemyListBoxes(s_BurnEnemies, s_BurnEnemyBoxes);
             return s_BurnEnemyBoxValid;
         }
 
@@ -468,6 +604,20 @@ namespace RubCompat
             float bMinX, float bMaxX, float bMinY, float bMaxY)
         {
             return !(aMaxX < bMinX || aMinX > bMaxX || aMaxY < bMinY || aMinY > bMaxY);
+        }
+
+        static bool OverlapsAnyBox(
+            float aMinX, float aMaxX, float aMinY, float aMaxY,
+            List<float> boxes)
+        {
+            int count = boxes.Count;
+            for (int i = 0; i < count; i += 4)
+            {
+                if (BoxesOverlap(aMinX, aMaxX, aMinY, aMaxY,
+                        boxes[i], boxes[i + 1], boxes[i + 2], boxes[i + 3]))
+                    return true;
+            }
+            return false;
         }
 
         public static bool ShouldSkipColliderTrigger(
@@ -488,14 +638,8 @@ namespace RubCompat
             {
                 c.StaticChecked = true;
                 c.IsStatic = (col.attachedRigidbody == null);
-                if (!c.IsStatic)
-                {
-                    c.OnlyKnown = false;
-                    return false;
-                }
                 c.ColTr = col.transform;
             }
-            if (!c.IsStatic) return false;
 
             if (!col.enabled)
             {
@@ -510,21 +654,39 @@ namespace RubCompat
                 if (tt == TeamType.Enemy) mask |= TargetPlayer;
                 else if (tt == TeamType.Player) mask |= TargetBurnableEnemy;
             }
+            bool hasLiveAttack = false;
+            if (c.Attack != null && c.Attack.atk != 0f)
+            {
+                if (c.Attack.canInteract && (self.layerMask.value & GetSceneTriggerableLayerMask()) != 0)
+                    return false;
+                hasLiveAttack = true;
+                TeamType ut = c.Attack.userTeam;
+                if (ut == TeamType.Enemy) mask |= TargetPlayer;
+                else if (ut == TeamType.Player) mask |= TargetAllEnemies;
+                else mask |= (TargetPlayer | TargetAllEnemies);
+            }
             if (mask == 0)
             {
                 if (result != null && result.Count > 0) result.Clear();
                 return true;
             }
 
+            // Non-AttackTrigger dynamic rigidbodies keep the conservative Physics2D path.
+            // Live AttackTriggers always read synced live col.bounds directly, so parent Rigidbodies
+            // (e.g., Ghost_Puppet melee hitboxes) are safe to pre-cull.
+            if (!c.IsStatic && !hasLiveAttack) return false;
+
             int frame = FrameClock.Count;
             if ((mask & TargetPlayer) != 0 && !RefreshPlayerBox(frame)) return false;
             if ((mask & TargetNestling) != 0 && !RefreshNestlingBox(frame)) return false;
             if ((mask & TargetBurnableEnemy) != 0 && !RefreshBurnEnemyBox(frame)) return false;
+            if ((mask & TargetAllEnemies) != 0 && !RefreshAllEnemiesBox(frame)) return false;
 
             bool anyTargetActive =
                 ((mask & TargetPlayer) != 0 && !s_PlayerBoxEmpty) ||
-                ((mask & TargetNestling) != 0 && !s_NestlingBoxEmpty) ||
-                ((mask & TargetBurnableEnemy) != 0 && !s_BurnEnemyBoxEmpty);
+                ((mask & TargetNestling) != 0 && s_NestlingBoxes.Count > 0) ||
+                ((mask & TargetBurnableEnemy) != 0 && s_BurnEnemyBoxes.Count > 0) ||
+                ((mask & TargetAllEnemies) != 0 && s_AllEnemyBoxes.Count > 0);
             if (!anyTargetActive)
             {
                 if (result != null && result.Count > 0) result.Clear();
@@ -537,14 +699,24 @@ namespace RubCompat
                 c.LavaAnim = c.Lava.GetComponentInChildren<Animator>(true);
             }
 
-            bool animActive = (c.LavaAnim != null && c.LavaAnim.enabled);
-            if (!c.HasBounds || animActive)
+            // Live AttackTriggers may have Animator-resized BoxCollider2Ds (RandomDownArrow), animated
+            // transforms (Ghost_Puppet sword/halberd), or PolygonCollider2Ds (FireWall), so read live
+            // col.bounds directly (1 synced AABB read vs full Box2D OverlapCollider narrowphase).
+            bool dynamicBounds = hasLiveAttack || (c.LavaAnim != null && c.LavaAnim.enabled);
+            if (!c.HasBounds || dynamicBounds)
             {
                 Bounds b = col.bounds;
                 c.MinX = b.min.x; c.MaxX = b.max.x;
                 c.MinY = b.min.y; c.MaxY = b.max.y;
-                c.Pos = c.ColTr.position;
-                c.HasBounds = !animActive;
+                if (!dynamicBounds)
+                {
+                    c.Pos = c.ColTr.position;
+                    c.HasBounds = true;
+                }
+                else
+                {
+                    c.HasBounds = false;
+                }
             }
             else
             {
@@ -562,16 +734,41 @@ namespace RubCompat
                 BoxesOverlap(c.MinX, c.MaxX, c.MinY, c.MaxY, s_PlayerMinX, s_PlayerMaxX, s_PlayerMinY, s_PlayerMaxY))
                 return false;
 
-            if ((mask & TargetNestling) != 0 && !s_NestlingBoxEmpty &&
-                BoxesOverlap(c.MinX, c.MaxX, c.MinY, c.MaxY, s_NestlingMinX, s_NestlingMaxX, s_NestlingMinY, s_NestlingMaxY))
+            if ((mask & TargetNestling) != 0 && s_NestlingBoxes.Count > 0 &&
+                OverlapsAnyBox(c.MinX, c.MaxX, c.MinY, c.MaxY, s_NestlingBoxes))
                 return false;
 
-            if ((mask & TargetBurnableEnemy) != 0 && !s_BurnEnemyBoxEmpty &&
-                BoxesOverlap(c.MinX, c.MaxX, c.MinY, c.MaxY, s_BurnMinX, s_BurnMaxX, s_BurnMinY, s_BurnMaxY))
+            if ((mask & TargetBurnableEnemy) != 0 && s_BurnEnemyBoxes.Count > 0 &&
+                OverlapsAnyBox(c.MinX, c.MaxX, c.MinY, c.MaxY, s_BurnEnemyBoxes))
+                return false;
+
+            if ((mask & TargetAllEnemies) != 0 && s_AllEnemyBoxes.Count > 0 &&
+                OverlapsAnyBox(c.MinX, c.MaxX, c.MinY, c.MaxY, s_AllEnemyBoxes))
                 return false;
 
             if (result != null && result.Count > 0) result.Clear();
             return true;
+        }
+
+        // PooledObjectReturnByTime.Update(): hoists Time.deltaTime / Time.unscaledDeltaTime (and
+        // GamePlayCore.Instance) once per frame across 47-59 simultaneous pooled fires/arrows.
+        public static void HandlePooledReturnByTimeUpdate(
+            PooledObjectReturnByTime self,
+            ref float timer,
+            float time,
+            bool unScaleTime,
+            bool returnWhenBossIsDead)
+        {
+            RefreshTime();
+            timer += unScaleTime ? s_UnscaledDeltaTime : s_DeltaTime;
+            if (timer > time)
+                self.ReturnPoolObject();
+            if (returnWhenBossIsDead)
+            {
+                GamePlayCore gp = GetGamePlayCore();
+                if (gp.levelManager.boss.isDead)
+                    self.ReturnPoolObject();
+            }
         }
 
         // ============================================================

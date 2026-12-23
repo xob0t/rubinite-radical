@@ -3524,6 +3524,92 @@ namespace RubFmod
                 "genuinely stolen mid-tail short oneshot MUST NOT revive mid-tail at 0.48s");
         }
 
+        // Scenario 30: Simultaneous / rapid-fire bursts of the same non-Music, non-Environment oneshot SFX
+        // (e.g. 10 RandomDownArrows spawning MagicSound/ArrowFallDown in 1-2 frames) coalesce duplicate spawns
+        // BEFORE allocating AudioSource voices or stealing active voices, while Music, Environment,
+        // maxInstances=1, and nested child events remain unaffected.
+        static void TestOneshotBurstCoalescingAndSameFrameDedup()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/Music"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":2,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":96000,""rate"":48000,""channels"":1,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/MagicSound"",""snapshot"":-1,""length"":96000,""bus"":4,""maxInstances"":3,""cooldown"":0,""oneshot"":true,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/ArrowFallDown"",""snapshot"":-1,""length"":31200,""bus"":4,""maxInstances"":5,""cooldown"":0.0001,""oneshot"":true,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":31200,""async"":false,""volume"":0}]},
+                    {""path"":""event:/EnvOneShot"",""snapshot"":-1,""length"":48000,""bus"":3,""maxInstances"":4,""cooldown"":0,""oneshot"":true,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[] { new UnityEngine.AudioClip { samples = 96000, frequency = 48000 } };
+            SetupPool(16, data, clips);
+
+            // Part A: 10 simultaneous same-frame MagicSound (cooldown=0, maxInstances=3, oneshot=true) spawns
+            // coalesce to 1 live instance with 1 voice (0 steals, 0 wasted Play() calls!).
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodRuntime.Update();
+            var magics = new FmodInstance[10];
+            for (int i = 0; i < 10; i++)
+            {
+                magics[i] = new FmodInstance();
+                magics[i].Reset(FmodRuntime.Events[0]);
+                magics[i].Start();
+            }
+            FmodRuntime.LateTick();
+            Assert(FmodRuntime.Events[0].Playing.Count == 1 && FmodRuntime.BusyVoices == 1,
+                "10 same-frame MagicSound spawns must coalesce to 1 voice, got playing=" +
+                FmodRuntime.Events[0].Playing.Count + " busy=" + FmodRuntime.BusyVoices);
+
+            // Part B: Rapid 20 ms back-to-back ArrowFallDown (cooldown=0.0001, maxInstances=5) spawns while
+            // activeLive == 1 < maxInstances are coalesced within OneshotBurstCoalesceWindow (50 ms), then
+            // allowed cleanly at 60 ms.
+            UnityEngine.Time.frameCount = 5;
+            UnityEngine.AudioSettings.dspTime = 0.20;
+            FmodRuntime.Update();
+            var a0 = new FmodInstance(); a0.Reset(FmodRuntime.Events[1]); a0.Start();
+            FmodRuntime.LateTick();
+            Assert(a0.State == FmodInstance.PLAYING && FmodRuntime.Events[1].Playing.Count == 1, "first ArrowFallDown plays");
+
+            UnityEngine.Time.frameCount = 6;
+            UnityEngine.AudioSettings.dspTime = 0.22; // +20 ms < 50 ms
+            FmodRuntime.Update();
+            var a1 = new FmodInstance(); a1.Reset(FmodRuntime.Events[1]); a1.Start();
+            FmodRuntime.LateTick();
+            Assert(a1.State == FmodInstance.STOPPED && FmodRuntime.Events[1].Playing.Count == 1,
+                "20 ms rapid ArrowFallDown retrigger coalesced before saturating maxInstances");
+
+            UnityEngine.Time.frameCount = 9;
+            UnityEngine.AudioSettings.dspTime = 0.26; // +60 ms >= 50 ms
+            FmodRuntime.Update();
+            var a2 = new FmodInstance(); a2.Reset(FmodRuntime.Events[1]); a2.Start();
+            FmodRuntime.LateTick();
+            Assert(a2.State == FmodInstance.PLAYING && FmodRuntime.Events[1].Playing.Count == 2,
+                "60 ms ArrowFallDown retrigger allowed cleanly");
+
+            // Part C: Environment bus oneshot is NOT coalesced by the SFX burst window.
+            UnityEngine.Time.frameCount = 20;
+            UnityEngine.AudioSettings.dspTime = 1.00;
+            FmodRuntime.Update();
+            var e0 = new FmodInstance(); e0.Reset(FmodRuntime.Events[2]); e0.Start();
+            var e1 = new FmodInstance(); e1.Reset(FmodRuntime.Events[2]); e1.Start();
+            FmodRuntime.LateTick();
+            Assert(FmodRuntime.Events[2].Playing.Count == 2,
+                "Environment bus oneshot must not be coalesced by SFX burst window, got " + FmodRuntime.Events[2].Playing.Count);
+        }
+
         static int Main()
         {
             try
@@ -3557,6 +3643,7 @@ namespace RubFmod
                 TestStandbyListenerMovePromotePauseFadeAndTrim();
                 TestStandbyBusResumeMuteTrimPausedFadeAndJitter();
                 TestHysteresisSilentNoAmbienceStealAndShortOneshotFuturePlacement();
+                TestOneshotBurstCoalescingAndSameFrameDedup();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }

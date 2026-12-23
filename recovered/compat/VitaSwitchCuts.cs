@@ -258,6 +258,148 @@ namespace RubCompat
             }
             if (s_FireBaked) BakeFire(scene.name);
             if (s_FireCrop) CropFireSprites(scene.name);
+            if (s_FireBatch) GroupSameOrderFireSprites(scene.name);
+        }
+
+        // Groups sibling fire SpriteRenderers that share the exact same parent, sortingLayerID, and
+        // sortingOrder (such as GhostLevel's AllFire/Fire_1 18 foreground flames at Near/20 interleaving
+        // Fire, Fire 1, and Fire 2) into consecutive unoccupied sortingOrder slots per sharedMaterial so
+        // Radical batches each material into a single draw call instead of breaking batches on every switch.
+        struct FireGroupKey : IEquatable<FireGroupKey>
+        {
+            public int ParentId;
+            public int LayerId;
+            public int Order;
+
+            public bool Equals(FireGroupKey other)
+            {
+                return ParentId == other.ParentId && LayerId == other.LayerId && Order == other.Order;
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is FireGroupKey && Equals((FireGroupKey)obj);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = ParentId;
+                    h = (h * 397) ^ LayerId;
+                    h = (h * 397) ^ Order;
+                    return h;
+                }
+            }
+        }
+
+        struct LayerOrderKey : IEquatable<LayerOrderKey>
+        {
+            public int LayerId;
+            public int Order;
+
+            public bool Equals(LayerOrderKey other)
+            {
+                return LayerId == other.LayerId && Order == other.Order;
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is LayerOrderKey && Equals((LayerOrderKey)obj);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked { return (LayerId * 397) ^ Order; }
+            }
+        }
+
+        static void GroupSameOrderFireSprites(string sceneName)
+        {
+            Renderer[] allRenderers = UnityEngine.Object.FindObjectsByType<Renderer>(
+                FindObjectsInactive.Include, FindObjectsSortMode.None);
+            if (allRenderers == null || allRenderers.Length == 0) return;
+
+            var occupied = new HashSet<LayerOrderKey>();
+            var groups = new Dictionary<FireGroupKey, List<SpriteRenderer>>();
+
+            for (int i = 0; i < allRenderers.Length; i++)
+            {
+                Renderer r = allRenderers[i];
+                if (r == null) continue;
+                int layerId = r.sortingLayerID;
+                int order = r.sortingOrder;
+                occupied.Add(new LayerOrderKey { LayerId = layerId, Order = order });
+
+                SpriteRenderer sr = r as SpriteRenderer;
+                if (sr == null) continue;
+                if (!IsFireShaderMaterial(sr.sharedMaterial)) continue;
+                Transform parent = sr.transform.parent;
+                if (parent == null) continue;
+                // Skip dynamic Y-sorted fires or externally sorted sprites.
+                if (sr.GetComponent<SortOrderSetter>() != null ||
+                    sr.GetComponent<SetSortOrderByAnotherSpriteRenderer>() != null)
+                    continue;
+
+                var gkey = new FireGroupKey { ParentId = parent.GetInstanceID(), LayerId = layerId, Order = order };
+                List<SpriteRenderer> list;
+                if (!groups.TryGetValue(gkey, out list))
+                {
+                    list = new List<SpriteRenderer>(8);
+                    groups[gkey] = list;
+                }
+                list.Add(sr);
+            }
+
+            int groupedSprites = 0;
+            int groupedBuckets = 0;
+            var matOrder = new List<Material>(4);
+            foreach (KeyValuePair<FireGroupKey, List<SpriteRenderer>> kv in groups)
+            {
+                List<SpriteRenderer> list = kv.Value;
+                if (list.Count < 4) continue;
+                matOrder.Clear();
+                for (int i = 0; i < list.Count; i++)
+                {
+                    Material m = list[i].sharedMaterial;
+                    if (m != null && !matOrder.Contains(m))
+                        matOrder.Add(m);
+                }
+                if (matOrder.Count < 2) continue;
+
+                // Ensure consecutive slots [order + 1 .. order + matOrder.Count - 1] in this sortingLayer
+                // are completely unoccupied by any other renderer in the scene so draw order relative to
+                // all non-sibling renderers is strictly unchanged.
+                int baseOrder = kv.Key.Order;
+                int layerId = kv.Key.LayerId;
+                bool slotsFree = true;
+                for (int k = 1; k < matOrder.Count; k++)
+                {
+                    if (occupied.Contains(new LayerOrderKey { LayerId = layerId, Order = baseOrder + k }))
+                    {
+                        slotsFree = false;
+                        break;
+                    }
+                }
+                if (!slotsFree) continue;
+
+                for (int k = 1; k < matOrder.Count; k++)
+                    occupied.Add(new LayerOrderKey { LayerId = layerId, Order = baseOrder + k });
+
+                for (int i = 0; i < list.Count; i++)
+                {
+                    SpriteRenderer sr = list[i];
+                    int idx = matOrder.IndexOf(sr.sharedMaterial);
+                    if (idx > 0)
+                        sr.sortingOrder = baseOrder + idx;
+                }
+                groupedSprites += list.Count;
+                groupedBuckets++;
+            }
+
+            if (groupedSprites > 0)
+                Debug.Log("RubCompat.VitaSwitchCuts: " + sceneName + ": grouped " + groupedSprites +
+                          " same-order fire sprites across " + groupedBuckets + " bucket(s)");
         }
 
         static void EnsureFirePropIds()
