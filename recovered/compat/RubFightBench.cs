@@ -13,10 +13,15 @@
 //   RUBINITE_BENCH_WARMUP=<sec>              Warmup settle seconds after each toggle (default: 3)
 //   RUBINITE_BENCH_QUIT=<1|0>                Quit cleanly via Application.Quit(0) when done (default: 1)
 //   RUBINITE_BENCH_PHASES=<sec>[:<trans>[:<cap>]]  Phase-complete mode (RubFightPhases.cs; replaces the A/B windows): every
-//                                            phase of the boss gets a <sec> s segment (game time, default 30), each
-//                                            behind a transition segment of at least <trans> s (default 5) that
-//                                            ends once the phase's trigger is in and the player can move again (at
-//                                            most <cap> s, default 90). "1" takes the defaults.
+//                                            phase of the boss gets a <sec> s segment (game time, default 30; accepts
+//                                            comma-separated per-phase durations such as 110,30:5:90), each behind a
+//                                            transition segment of at least <trans> s (default 5) that ends once the
+//                                            phase's trigger is in and the player can move again (at most <cap> s,
+//                                            default 90). "1" takes the defaults.
+//   RUBINITE_BENCH_GHOST_BOW=<1|0>           Phase mode (default 0): in GhostLevel Phase 1, extends p1 (up to +90 s)
+//                                            until Ghost possesses a Bow puppet and spawns its FireWall, then runs
+//                                            at least 15 s of Bow Puppet combat so FireWall + BowAttack1 are always
+//                                            covered without affecting existing 30:5 comparisons.
 //   RUBINITE_BENCH_DEATH=<sec>               Phase mode: after the last phase, a death segment (kind=death) of at most
 //                                            <sec> game seconds (default 30; 0: none): the boss is killed through its
 //                                            own Hurt and the bot walks up and presses Triangle for its execution, so
@@ -173,6 +178,13 @@ namespace RubCompat
         // Phase-complete mode (RUBINITE_BENCH_PHASES)
         bool phaseMode;
         float phaseSeconds = 30f, transSeconds = 5f, transCap = 90f;
+        float[] phaseSecondsPerPhase;
+        bool ghostBowMode;
+        bool ghostBowPuppetActive;
+        bool ghostBowFireWallActive;
+        bool ghostBowFireWallSeen;
+        float ghostBowFireWallSeenAt = -1f;
+        int ghostBowFireWallCount;
         FightPhaseDriver phases;
         int phaseIdx = -1;          // the phase being entered or run
         bool phaseTransition;       // in phase phaseIdx's transition segment (else its phase segment)
@@ -249,9 +261,34 @@ namespace RubCompat
                 abCut = "phases";
                 string[] parts = ph.Split(':');
                 float v;
-                if (parts.Length >= 1 && parts[0] != "1" && float.TryParse(parts[0], NumberStyles.Float, Inv, out v) && v >= 5f) phaseSeconds = v;
+                if (parts.Length >= 1 && parts[0] != "1")
+                {
+                    if (parts[0].IndexOf(',') >= 0)
+                    {
+                        string[] durs = parts[0].Split(',');
+                        var parsedDurs = new List<float>();
+                        for (int di = 0; di < durs.Length; di++)
+                        {
+                            float dv;
+                            if (float.TryParse(durs[di].Trim(), NumberStyles.Float, Inv, out dv) && dv >= 5f)
+                                parsedDurs.Add(dv);
+                        }
+                        if (parsedDurs.Count > 0)
+                        {
+                            phaseSecondsPerPhase = parsedDurs.ToArray();
+                            phaseSeconds = phaseSecondsPerPhase[0];
+                        }
+                    }
+                    else if (float.TryParse(parts[0], NumberStyles.Float, Inv, out v) && v >= 5f)
+                    {
+                        phaseSeconds = v;
+                    }
+                }
                 if (parts.Length >= 2 && float.TryParse(parts[1], NumberStyles.Float, Inv, out v) && v >= 0f) transSeconds = v;
                 if (parts.Length >= 3 && float.TryParse(parts[2], NumberStyles.Float, Inv, out v) && v >= transSeconds) transCap = v;
+                string gbow = VitaPerf.ReadEnv("RUBINITE_BENCH_GHOST_BOW", "RADICAL_GAME_BENCH_GHOST_BOW");
+                ghostBowMode = !string.IsNullOrEmpty(gbow) && gbow != "0" &&
+                               !string.Equals(gbow, "false", StringComparison.OrdinalIgnoreCase);
                 abOrder = new[] { true };
                 fullKit = (VitaPerf.ReadEnv("RUBINITE_BENCH_KIT", "RADICAL_GAME_BENCH_KIT") ?? "full").Trim().ToLowerInvariant() != "basic";
                 string ds = VitaPerf.ReadEnv("RUBINITE_BENCH_DEATH", "RADICAL_GAME_BENCH_DEATH");
@@ -261,7 +298,8 @@ namespace RubCompat
                 Debug.Log("RUB_BENCH_FIGHT init scene=" + targetScene + " phases phase=" + phaseSeconds.ToString("F0", Inv) +
                           "s transition=" + transSeconds.ToString("F0", Inv) + "s cap=" + transCap.ToString("F0", Inv) +
                           "s quit=" + (quitWhenDone ? "1" : "0") + " kit=" + (fullKit ? "full" : "basic") +
-                          " talismans=" + (fullKit ? kit.Talismans : "none") + " attacks=" + (coverAttacks ? "cover" : "natural"));
+                          " talismans=" + (fullKit ? kit.Talismans : "none") + " attacks=" + (coverAttacks ? "cover" : "natural") +
+                          (ghostBowMode ? " ghost_bow=1" : ""));
                 return;
             }
 
@@ -857,6 +895,7 @@ namespace RubCompat
             if (target == null && player != null && !sensorWarped && nowSec - sceneLoadedAt > 1.5f)
                 WarpToSensor(player);
             TrackPriestWindSwirls(boss, player);
+            TrackGhostBowPuppet(boss);
             bool inFight = player != null && target != null && target.gameObject.activeInHierarchy && !target.isDead;
             if (inFight && fullKit)
             {
@@ -908,6 +947,11 @@ namespace RubCompat
             prereqDone = false;
             windSwirlsActive = false;
             inhalationEvadeFrames = 0;
+            ghostBowPuppetActive = false;
+            ghostBowFireWallActive = false;
+            ghostBowFireWallSeen = false;
+            ghostBowFireWallSeenAt = -1f;
+            ghostBowFireWallCount = 0;
             if (!transition) cover.BeginPhase();
             if (transition)
                 Debug.Log("RUB_BENCH_PHASE enter p" + (idx + 1) + "/" + phases.Count + " " + phases.Label(idx) + " at f=" + Time.frameCount +
@@ -940,12 +984,23 @@ namespace RubCompat
             }
             // A fight with one phase (PlagueLevel: its shadows and lunges come from timers and dice, not HP) runs it twice
             // as long, so its slower attacks come round.
-            float targetDur = phases.Count == 1 ? phaseSeconds * 2f : phaseSeconds;
+            float baseDur = phaseSeconds;
+            if (phaseSecondsPerPhase != null && phaseSecondsPerPhase.Length > 0)
+                baseDur = phaseSecondsPerPhase[phaseIdx < phaseSecondsPerPhase.Length ? phaseIdx : phaseSecondsPerPhase.Length - 1];
+            float targetDur = phases.Count == 1 ? baseDur * 2f : baseDur;
             if (phaseSegGame < targetDur) return;
             // Don't cut CultLevel's phase short while Priest's Inhalation (16.3 s) -> WindSwirlsAttack (8.6 s) is running.
             var priest = boss as PriestCore;
             if (priest != null && phaseSegGame < targetDur + 25f && IsPriestWindSwirlBusy(priest))
                 return;
+            // Opt-in RUBINITE_BENCH_GHOST_BOW=1: extend GhostLevel p1 (up to +90 s) until Ghost possesses a Bow
+            // puppet and spawns FireWall, then run 15 s of Bow Puppet combat so FireWall + BowAttack1 are covered.
+            var ghost = boss as GhostCore;
+            if (ghostBowMode && ghost != null && phaseIdx == 0 && phaseSegGame < targetDur + 90f)
+            {
+                if (!ghostBowFireWallSeen || phaseSegGame - ghostBowFireWallSeenAt < 15f)
+                    return;
+            }
             FinishPhaseSegment(boss);
             if (phaseIdx + 1 < phases.Count)
             {
@@ -1279,6 +1334,44 @@ namespace RubCompat
             if (priest.WindSwirls_Left != null && priest.WindSwirls_Left.activeInHierarchy) return true;
             if (priest.WindSwirls_Right != null && priest.WindSwirls_Right.activeInHierarchy) return true;
             return false;
+        }
+
+        void TrackGhostBowPuppet(EnemyCoreBase boss)
+        {
+            var ghost = boss as GhostCore;
+            if (ghost == null) return;
+            GhostPuppetCore cur = ghost.currentPupet;
+            bool isBow = cur != null && cur.gameObject.activeInHierarchy && !cur.isDead &&
+                         cur.puppetType == GhostPuppetCore.PuppetType.Bow;
+            if (isBow && !ghostBowPuppetActive)
+            {
+                ghostBowPuppetActive = true;
+                Debug.Log("RUB_BENCH_FIGHT Ghost BowPuppet active phase=" + (phaseMode ? ("p" + (phaseIdx + 1)) : ("seg" + (segIndex + 1))) +
+                          " game_s=" + phaseSegGame.ToString("F1", Inv) + " f=" + Time.frameCount);
+            }
+            else if (!isBow && ghostBowPuppetActive)
+            {
+                ghostBowPuppetActive = false;
+            }
+
+            bool hasFireWall = isBow && cur.fireWallForBowPuppet != null && cur.fireWallForBowPuppet.gameObject.activeInHierarchy;
+            if (hasFireWall && !ghostBowFireWallActive)
+            {
+                ghostBowFireWallActive = true;
+                ghostBowFireWallCount++;
+                if (!ghostBowFireWallSeen)
+                {
+                    ghostBowFireWallSeen = true;
+                    ghostBowFireWallSeenAt = phaseSegGame;
+                }
+                Debug.Log("RUB_BENCH_FIGHT Ghost BowPuppet FireWall active count=" + ghostBowFireWallCount +
+                          " phase=" + (phaseMode ? ("p" + (phaseIdx + 1)) : ("seg" + (segIndex + 1))) +
+                          " game_s=" + phaseSegGame.ToString("F1", Inv) + " f=" + Time.frameCount);
+            }
+            else if (!hasFireWall && ghostBowFireWallActive)
+            {
+                ghostBowFireWallActive = false;
+            }
         }
 
         void TrackPriestWindSwirls(EnemyCoreBase boss, PlayerCore player)

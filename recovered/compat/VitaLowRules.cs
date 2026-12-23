@@ -1047,5 +1047,15 @@ namespace RubCompat
                 return 0;
             return (camMask & ovMask) & ~OverlayCullForbiddenMask;
         }
+
+        // O(1) clean-prefab cache eligibility for universal Object.Instantiate late-spawn scanning:
+        // - Always cache prefabs with 0 ParticleSystems (regardless of parent: bullets, UI, hitboxes).
+        // - Cache prefabs with non-cuttable ParticleSystems only when instantiated without a parent so
+        //   parent-dependent ancestorPath rules can never diverge on a later spawn under a different parent.
+        public static bool ShouldCacheCleanPrefab(int originalInstanceId, int particleSystemCount, bool anyCut, bool hasParent)
+        {
+            if (originalInstanceId == 0 || anyCut) return false;
+            return particleSystemCount == 0 || !hasParent;
+        }
     }
 }

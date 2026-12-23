@@ -350,6 +350,14 @@ namespace RubCompat
         {
             public float LastDistY;
             public bool HasDistY;
+            public bool CanvasSearched;
+            public Canvas WorldCanvas;
+        }
+
+        sealed class BossUiCanvasCache
+        {
+            public bool CanvasSearched;
+            public Canvas WorldCanvas;
         }
 
         public static void HandleFocusItemSetAlpha(
@@ -358,7 +366,8 @@ namespace RubCompat
             SwitchFocusBarThrottle focusBarThrottle,
             ref float alpha,
             float iconOriginAlpha,
-            float countIconOriginAlpha)
+            float countIconOriginAlpha,
+            ref object cacheObj)
         {
             if (!self.hideRing)
             {
@@ -380,6 +389,30 @@ namespace RubCompat
 
             bool wantDec = alpha > 0.5f;
             if (self.Dec_PaintParticle.activeSelf != wantDec) self.Dec_PaintParticle.SetActive(wantDec);
+
+            var c = cacheObj as FocusItemCache;
+            if (c == null)
+            {
+                c = new FocusItemCache();
+                cacheObj = c;
+            }
+            if (!c.CanvasSearched)
+            {
+                c.CanvasSearched = true;
+                Canvas found = self.GetComponentInChildren<Canvas>(true);
+                if (!ReferenceEquals(found, null) && (bool)found && found.renderMode == RenderMode.WorldSpace)
+                {
+                    c.WorldCanvas = found;
+                    VitaScriptCuts.TryFreezeCanvasScaler(found);
+                }
+            }
+            if (!ReferenceEquals(c.WorldCanvas, null) && (bool)c.WorldCanvas)
+            {
+                bool finishActive = !ReferenceEquals(self.finish, null) && (bool)self.finish && self.finish.activeSelf;
+                bool wantCanvas = ShouldFocusItemCanvasBeEnabled(alpha, self.focusFillAmount, (int)self.RingState, finishActive);
+                if (c.WorldCanvas.enabled != wantCanvas)
+                    c.WorldCanvas.enabled = wantCanvas;
+            }
 
             bool hasThrottle = focusBarThrottle != null;
             ImageColorSetter[] setters = self.ImageColorSetters;
@@ -422,6 +455,57 @@ namespace RubCompat
             {
                 cc.a = countA;
                 countSr.color = cc;
+            }
+        }
+
+        // ImageColorSetter.LateUpdate(): compares against the Image's CURRENT color before writing so
+        // unchanged UI graphics on WorldSpace Canvases do not dirty Canvas meshes every frame.
+        public static void HandleImageColorSetterLateUpdate(ImageColorSetter self, Image image)
+        {
+            if (ReferenceEquals(image, null) || !(bool)image) return;
+            Color src = self.color;
+            float wantA = src.a * self.alpha;
+            Color cur = image.color;
+            if (ShouldWriteImageColor(cur.r, cur.g, cur.b, cur.a, src.r, src.g, src.b, wantA))
+            {
+                image.color = new Color(src.r, src.g, src.b, wantA);
+            }
+        }
+
+        // BossUI.Update(): sleeps inactive WorldSpace BossUI Canvases (alwaysHide or animator-faded alpha <= 0)
+        // and freezes late-spawned WorldSpace CanvasScalers while keeping visible world-space HP bars untouched.
+        public static void HandleBossUIUpdateCanvas(
+            BossUI self,
+            Animator animator,
+            bool alwaysHide,
+            float alpha,
+            float hideSpeed,
+            ref object cacheObj)
+        {
+            var c = cacheObj as BossUiCanvasCache;
+            if (c == null)
+            {
+                c = new BossUiCanvasCache();
+                cacheObj = c;
+            }
+            if (!c.CanvasSearched)
+            {
+                c.CanvasSearched = true;
+                Canvas found = self.GetComponentInParent<Canvas>();
+                if (ReferenceEquals(found, null) || !(bool)found)
+                    found = self.GetComponentInChildren<Canvas>(true);
+                if (!ReferenceEquals(found, null) && (bool)found && found.renderMode == RenderMode.WorldSpace)
+                {
+                    c.WorldCanvas = found;
+                    VitaScriptCuts.TryFreezeCanvasScaler(found);
+                }
+            }
+            if (!ReferenceEquals(c.WorldCanvas, null) && (bool)c.WorldCanvas)
+            {
+                bool hasAnim = !ReferenceEquals(animator, null) && (bool)animator;
+                bool want = ShouldWorldBossUiCanvasBeEnabled(true, alwaysHide, hasAnim, alpha, hideSpeed);
+                if (c.WorldCanvas.enabled != want)
+                    c.WorldCanvas.enabled = want;
             }
         }
 

@@ -527,6 +527,86 @@ static class AttackTriggerCullDriver
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("ATTACK_TRIGGER_CULL_PROD_OK", r2.stdout)
 
+    def test_production_world_canvas_sleep_and_image_color_setter(self):
+        """Compiles and executes production VitaBossCanvasRules.cs (C# 5 /warnaserror+) to verify:
+        (a) FocusItem WorldSpace Canvas sleeps iff alpha <= 0, focusFillAmount <= 0, and finish is inactive,
+        (b) WorldSpace BossUI Canvas stays enabled for animator-less visible world HP bars (Ghost_Puppet corpses)
+            while sleeping when alwaysHide or animator-faded to alpha <= 0 (and wakes immediately when hideSpeed > 0),
+        (c) ImageColorSetter writes only when current RGBA differs from target RGBA.
+        """
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        driver = r"""
+using System;
+using RubCompat;
+
+static class WorldCanvasRulesDriver
+{
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    public static int Main()
+    {
+        // (a) FocusItem WorldSpace Canvas sleep rules.
+        Assert(!VitaBossScriptCuts.ShouldFocusItemCanvasBeEnabled(0f, 0f, 0, false),
+            "idle FocusItem (alpha=0, fill=0, ringState=Idle, finish=false) sleeps");
+        Assert(!VitaBossScriptCuts.ShouldFocusItemCanvasBeEnabled(1f, 0f, 0, false),
+            "idle FocusItem with alpha=1 (Ghost_Puppet corpse, FocusBar_Idle disables Bar_States) sleeps");
+        Assert(!VitaBossScriptCuts.ShouldFocusItemCanvasBeEnabled(0f, 0.2f, 1, false),
+            "fully faded-out FocusItem (alpha=0, finish=false) sleeps");
+        Assert(VitaBossScriptCuts.ShouldFocusItemCanvasBeEnabled(0.01f, 0f, 1, false),
+            "active Increase FocusItem (alpha>0, ringState=Increase) stays enabled immediately");
+        Assert(VitaBossScriptCuts.ShouldFocusItemCanvasBeEnabled(0.5f, 0.2f, 0, false),
+            "filling FocusItem (alpha>0, fill>0) stays enabled");
+        Assert(VitaBossScriptCuts.ShouldFocusItemCanvasBeEnabled(0f, 0f, 0, true),
+            "Finish-active FocusItem stays enabled even at alpha=0 and ringState=Idle");
+
+        // (b) WorldSpace BossUI Canvas sleep rules.
+        Assert(VitaBossScriptCuts.ShouldWorldBossUiCanvasBeEnabled(false, true, true, 0f, 0f),
+            "non-WorldSpace HUD BossUI is never disabled by world-space sleep");
+        Assert(VitaBossScriptCuts.ShouldWorldBossUiCanvasBeEnabled(true, false, false, 0f, 0f),
+            "animator-less WorldSpace BossUI (e.g. Ghost_Puppet corpse HP bar with alpha=0) MUST stay enabled");
+        Assert(!VitaBossScriptCuts.ShouldWorldBossUiCanvasBeEnabled(true, true, false, 0f, 0f),
+            "alwaysHide WorldSpace BossUI sleeps");
+        Assert(!VitaBossScriptCuts.ShouldWorldBossUiCanvasBeEnabled(true, false, true, 0f, 0f),
+            "animator-faded WorldSpace BossUI at alpha=0, hideSpeed=0 sleeps");
+        Assert(!VitaBossScriptCuts.ShouldWorldBossUiCanvasBeEnabled(true, false, true, 0f, -1f),
+            "animator-faded WorldSpace BossUI at alpha=0, hideSpeed<0 sleeps");
+        Assert(VitaBossScriptCuts.ShouldWorldBossUiCanvasBeEnabled(true, false, true, 0f, 1f),
+            "animator WorldSpace BossUI waking up (hideSpeed>0) enables immediately");
+        Assert(VitaBossScriptCuts.ShouldWorldBossUiCanvasBeEnabled(true, false, true, 0.5f, -1f),
+            "animator WorldSpace BossUI still fading out (alpha>0) stays enabled");
+
+        // (c) ImageColorSetter current-value compare.
+        Assert(!VitaBossScriptCuts.ShouldWriteImageColor(1f, 0.5f, 0.25f, 0.8f, 1f, 0.5f, 0.25f, 0.8f),
+            "identical RGBA skips write");
+        Assert(VitaBossScriptCuts.ShouldWriteImageColor(1f, 0.5f, 0.25f, 0.8f, 1f, 0.5f, 0.25f, 0.0f),
+            "alpha change writes");
+        Assert(VitaBossScriptCuts.ShouldWriteImageColor(1f, 0.5f, 0.25f, 0.8f, 0.9f, 0.5f, 0.25f, 0.8f),
+            "RGB change writes");
+
+        Console.WriteLine("WORLD_CANVAS_RULES_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "driver.cs"
+            exe = Path(td) / "driver.exe"
+            cs.write_text(driver, encoding="utf-8")
+            prod_cs = REPO / "recovered" / "compat" / "VitaBossCanvasRules.cs"
+            r = subprocess.run(
+                [str(csc), "/nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"/out:{exe}", str(prod_cs), str(cs)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("WORLD_CANVAS_RULES_OK", r2.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

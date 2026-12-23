@@ -1,14 +1,19 @@
-// PS Vita Low-preset cosmetic pruning & ParkCosmeticScripts Cecil pass (C# 5 + Mono.Cecil 0.10.0-beta6).
+// PS Vita Low-preset cosmetic pruning, ParkCosmeticScripts, & universal Object.Instantiate Cecil pass
+// (C# 5 + Mono.Cecil 0.10.0-beta6).
 // Adapted from xob0t/rubinite-vita (MIT, (c) 2026 xob0t):
 //   - tools/downgrade/rewriter/Perf8.cs (ParkCosmeticScripts: EyeMoveController, MoveOnWaterFX)
 //   - tools/downgrade/compat/Low.cs     (Low-preset cosmetic renderer, camera & particle pruning)
 //
-// Runs on Assembly-CSharp.dll (8 sites, idempotent):
-//   1. ApplicationCore.Awake    -> RubCompat.VitaLowCuts.Install()
-//   2. EyeMoveController.Update -> if (RubCompat.VitaLowCuts.ParkCosmetic(this)) return;
-//   3. MoveOnWaterFX.Update     -> if (RubCompat.VitaLowCuts.ParkCosmetic(this)) return;
-//   4-7. ObjectPooler.SpawnFromPool (both overloads, 2 Instantiate sites each) -> OnLateSpawn(go) when s_Active
-//   8. BasicEnemyCore.Awake     -> OnLateSpawn(this.gameObject) when s_Active
+// Dispatches by types present in `module` (all idempotent):
+//   - Assembly-CSharp.dll (49 sites):
+//       1. ApplicationCore.Awake    -> RubCompat.VitaLowCuts.Install()
+//       2. EyeMoveController.Update -> if (RubCompat.VitaLowCuts.ParkCosmetic(this)) return;
+//       3. MoveOnWaterFX.Update     -> if (RubCompat.VitaLowCuts.ParkCosmetic(this)) return;
+//       4-49. All 46 UnityEngine.Object.Instantiate calls -> RubCompat.VitaLowCuts.Instantiate(...)
+//   - Assembly-CSharp-firstpass.dll (5 sites):
+//       All 5 UnityEngine.Object.Instantiate calls -> RubCompat.VitaLowCuts.Instantiate(...)
+//   - PugTool.dll (1 site):
+//       All 1 UnityEngine.Object.Instantiate calls -> RubCompat.VitaLowCuts.Instantiate(...)
 
 using System;
 using System.Collections.Generic;
@@ -29,7 +34,10 @@ static class VitaLowCuts
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
-        if (module.GetType("ApplicationCore") == null)
+        bool isMain = module.GetType("ApplicationCore") != null;
+        bool isFirstpass = module.GetType("_2dxFX_GrassFXManager") != null || module.GetType("DemoShooting") != null;
+        bool isPugTool = module.GetType("PugTool.Unity.Singleton.SingletonPrefab`1") != null;
+        if (!isMain && !isFirstpass && !isPugTool)
         {
             errors.Add("VitaLowCuts: unexpected module " + module.Name);
             return 0;
@@ -38,135 +46,137 @@ static class VitaLowCuts
         TypeReference compatTypeRef = PassHelpers.FindOrMakeCompatType(module, "VitaLowCuts");
 
         int sites = 0;
-        sites += PassHelpers.PatchApplicationCoreInstall(module, compatTypeRef, "VitaLowCuts", "VITALOW: ApplicationCore.Awake -> Install()", log, errors);
-        sites += PatchParkCosmeticScripts(module, compatTypeRef, log, errors);
-        sites += PatchLateSpawns(module, compatTypeRef, log, errors);
+        if (isMain)
+        {
+            sites += PassHelpers.PatchApplicationCoreInstall(module, compatTypeRef, "VitaLowCuts", "VITALOW: ApplicationCore.Awake -> Install()", log, errors);
+            sites += PatchParkCosmeticScripts(module, compatTypeRef, log, errors);
+            sites += PatchAllInstantiateCalls(module, compatTypeRef, 46, log, errors);
+        }
+        else if (isFirstpass)
+        {
+            sites += PatchAllInstantiateCalls(module, compatTypeRef, 5, log, errors);
+        }
+        else if (isPugTool)
+        {
+            sites += PatchAllInstantiateCalls(module, compatTypeRef, 1, log, errors);
+        }
         return sites;
     }
 
     static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
     static MethodReference MakeCompat(TypeReference compatTypeRef, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, ret, ptypes); }
-    static FieldReference MakeCompatBool(ModuleDefinition module, TypeReference compat, string name) { return PassHelpers.MakeCompatBool(module, compat, name); }
     static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
     static TypeReference FindCoreType(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
 
-    static int PatchLateSpawns(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    static bool IsSupportedInstantiateSignature(MethodReference elem)
     {
-        TypeReference goRef = FindCoreType(module, "UnityEngine", "GameObject");
-        if (goRef == null) { errors.Add("VitaLowCuts: UnityEngine.GameObject ref not found"); return 0; }
-        FieldReference activeFlag = MakeCompatBool(module, compat, "s_Active");
-        MethodReference onLateSpawn = MakeCompat(compat, "OnLateSpawn", module.TypeSystem.Void, goRef);
-        int sites = 0;
+        int n = elem.Parameters.Count;
+        if (n < 1 || n > 4) return false;
+        if (n == 1) return true;
+        string p1 = elem.Parameters[1].ParameterType.FullName;
+        if (n == 2) return p1 == "UnityEngine.Transform";
+        string p2 = elem.Parameters[2].ParameterType.FullName;
+        if (n == 3)
+            return (p1 == "UnityEngine.Transform" && p2 == "System.Boolean") ||
+                   (p1 == "UnityEngine.Vector3" && p2 == "UnityEngine.Quaternion");
+        string p3 = elem.Parameters[3].ParameterType.FullName;
+        return p1 == "UnityEngine.Vector3" && p2 == "UnityEngine.Quaternion" && p3 == "UnityEngine.Transform";
+    }
 
-        // 1. ObjectPooler.SpawnFromPool (both overloads): hook every fresh Object.Instantiate<GameObject> site
-        //    so mid-fight pool creations and overflow expansions (e.g., extra FireOnGround/RandomDownArrow)
-        //    get Vita low particle cuts applied immediately (0 overhead on queue reuse or when s_Active is false).
-        TypeDefinition pooler = module.GetType("ObjectPooler");
-        if (pooler == null)
+    static MethodReference MakeInstantiateWrapperRef(
+        ModuleDefinition module,
+        TypeReference compat,
+        MethodReference origCall,
+        Dictionary<string, MethodReference> cache)
+    {
+        var gim = origCall as GenericInstanceMethod;
+        MethodReference elem = gim != null ? gim.ElementMethod : origCall;
+        if (!IsSupportedInstantiateSignature(elem)) return null;
+
+        string key = (gim != null ? "G:" : "N:") + elem.FullName;
+        MethodReference wrapperElem;
+        if (!cache.TryGetValue(key, out wrapperElem))
         {
-            errors.Add("VitaLowCuts: ObjectPooler not found");
-        }
-        else
-        {
-            List<MethodDefinition> spawns = pooler.Methods
-                .Where(m => m.Name == "SpawnFromPool" && !m.IsStatic && m.HasBody)
-                .ToList();
-            if (spawns.Count != 2)
+            if (gim != null)
             {
-                errors.Add("VitaLowCuts: expected 2 ObjectPooler.SpawnFromPool overloads, found " + spawns.Count);
+                wrapperElem = new MethodReference("Instantiate", module.TypeSystem.Void, compat) { HasThis = false };
+                var gp = new GenericParameter("T", wrapperElem);
+                wrapperElem.GenericParameters.Add(gp);
+                wrapperElem.ReturnType = gp;
+                wrapperElem.Parameters.Add(new ParameterDefinition(gp));
+                for (int i = 1; i < elem.Parameters.Count; i++)
+                    wrapperElem.Parameters.Add(new ParameterDefinition(elem.Parameters[i].ParameterType));
             }
             else
             {
-                foreach (MethodDefinition m in spawns)
+                wrapperElem = new MethodReference("Instantiate", elem.ReturnType, compat) { HasThis = false };
+                for (int i = 0; i < elem.Parameters.Count; i++)
+                    wrapperElem.Parameters.Add(new ParameterDefinition(elem.Parameters[i].ParameterType));
+            }
+            cache[key] = wrapperElem;
+        }
+
+        if (gim != null)
+        {
+            var inst = new GenericInstanceMethod(wrapperElem);
+            inst.GenericArguments.Add(gim.GenericArguments[0]);
+            return inst;
+        }
+        return wrapperElem;
+    }
+
+    static int PatchAllInstantiateCalls(
+        ModuleDefinition module,
+        TypeReference compat,
+        int expectedSites,
+        List<string> log,
+        List<string> errors)
+    {
+        var cache = new Dictionary<string, MethodReference>();
+        int patched = 0;
+        int alreadyPatched = 0;
+
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
+        {
+            foreach (MethodDefinition method in type.Methods)
+            {
+                if (!method.HasBody) continue;
+                foreach (Instruction ins in method.Body.Instructions)
                 {
-                    if (HasCallTo(m, "OnLateSpawn")) continue;
-                    PassHelpers.ExpandShortBranches(m.Body);
-                    var targets = new List<Instruction>();
-                    foreach (Instruction ins in m.Body.Instructions)
+                    if (ins.OpCode != OpCodes.Call) continue;
+                    var mr = ins.Operand as MethodReference;
+                    if (mr == null || mr.Name != "Instantiate" || mr.DeclaringType == null) continue;
+                    if (mr.DeclaringType.FullName == CompatType)
                     {
-                        var mr = ins.Operand as MethodReference;
-                        if (ins.OpCode == OpCodes.Call && mr != null &&
-                            mr.Name == "Instantiate" && mr.DeclaringType != null &&
-                            mr.DeclaringType.FullName == "UnityEngine.Object" &&
-                            ins.Next != null && (ins.Next.OpCode == OpCodes.Stloc_1 || ins.Next.OpCode == OpCodes.Stloc_S || ins.Next.OpCode == OpCodes.Stloc))
-                        {
-                            targets.Add(ins.Next);
-                        }
-                    }
-                    if (targets.Count != 2)
-                    {
-                        errors.Add("VitaLowCuts: expected 2 Instantiate sites in " + m.FullName + ", found " + targets.Count);
+                        alreadyPatched++;
                         continue;
                     }
-                    ILProcessor il = m.Body.GetILProcessor();
-                    foreach (Instruction st in targets)
+                    if (mr.DeclaringType.FullName != "UnityEngine.Object") continue;
+
+                    MethodReference wrapper = MakeInstantiateWrapperRef(module, compat, mr, cache);
+                    if (wrapper == null)
                     {
-                        Instruction after = st.Next;
-                        VariableDefinition v = st.OpCode == OpCodes.Stloc_1
-                            ? m.Body.Variables[1]
-                            : (VariableDefinition)st.Operand;
-                        Instruction i1 = il.Create(OpCodes.Ldsfld, activeFlag);
-                        Instruction i2 = il.Create(OpCodes.Brfalse, after);
-                        Instruction i3 = il.Create(OpCodes.Ldloc, v);
-                        Instruction i4 = il.Create(OpCodes.Call, onLateSpawn);
-                        il.InsertAfter(st, i1);
-                        il.InsertAfter(i1, i2);
-                        il.InsertAfter(i2, i3);
-                        il.InsertAfter(i3, i4);
-                        sites++;
+                        errors.Add("VitaLowCuts: unsupported Object.Instantiate overload " + mr.FullName + " in " + method.FullName);
+                        continue;
                     }
-                    log.Add("VITALOW: " + m.FullName + " -> OnLateSpawn (2 Instantiate sites)");
+                    ins.Operand = wrapper;
+                    patched++;
                 }
             }
         }
 
-        // 2. BasicEnemyCore.Awake: scan dynamically instantiated enemies (e.g., Ghost_Puppet Variant(Clone)).
-        TypeDefinition enemy = module.GetType("BasicEnemyCore");
-        MethodDefinition enemyAwake = enemy == null ? null : enemy.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.IsStatic && !m.HasParameters && m.HasBody);
-        if (enemyAwake == null)
+        if (patched > 0)
         {
-            errors.Add("VitaLowCuts: BasicEnemyCore.Awake not found");
-        }
-        else if (!HasCallTo(enemyAwake, "OnLateSpawn"))
-        {
-            MethodReference getGo = null;
-            foreach (TypeDefinition t in module.Types)
-            {
-                foreach (MethodDefinition m in t.Methods)
-                {
-                    if (!m.HasBody) continue;
-                    foreach (Instruction ins in m.Body.Instructions)
-                    {
-                        var mr = ins.Operand as MethodReference;
-                        if (mr != null && mr.FullName == "UnityEngine.GameObject UnityEngine.Component::get_gameObject()")
-                        {
-                            getGo = mr;
-                            break;
-                        }
-                    }
-                    if (getGo != null) break;
-                }
-                if (getGo != null) break;
-            }
-            if (getGo == null)
-            {
-                errors.Add("VitaLowCuts: Component.get_gameObject() ref not found");
-            }
+            if (patched + alreadyPatched != expectedSites)
+                errors.Add("VitaLowCuts: expected " + expectedSites + " Object.Instantiate sites in " + module.Name + ", found " + (patched + alreadyPatched));
             else
-            {
-                Instruction first = enemyAwake.Body.Instructions[0];
-                Prepend(enemyAwake,
-                    Instruction.Create(OpCodes.Ldsfld, activeFlag),
-                    Instruction.Create(OpCodes.Brfalse, first),
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Call, getGo),
-                    Instruction.Create(OpCodes.Call, onLateSpawn));
-                log.Add("VITALOW: BasicEnemyCore.Awake -> OnLateSpawn");
-                sites++;
-            }
+                log.Add("VITALOW: " + module.Name + " -> redirected " + patched + " Object.Instantiate site(s) to VitaLowCuts.Instantiate");
         }
-
-        return sites;
+        else if (alreadyPatched != expectedSites)
+        {
+            errors.Add("VitaLowCuts: expected " + expectedSites + " Object.Instantiate sites in " + module.Name + ", found " + alreadyPatched + " already patched");
+        }
+        return patched;
     }
 
     static int PatchParkCosmeticScripts(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)

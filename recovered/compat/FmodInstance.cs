@@ -344,7 +344,11 @@ namespace RubFmod
 
         static bool UseStandbyCap(FmodEvent ev)
         {
-            if (ev == null || ev.Data == null || ev.IsMusic || ev.Data.oneshot || ev.Data.maxInstances <= 1) return false;
+            if (ev == null || ev.Data == null || ev.IsMusic || ev.Data.oneshot) return false;
+            bool eligibleMax = ev.Data.maxInstances > 1 ||
+                               (ev.Data.maxInstances == 0 && FmodRuntime.BurstCoalesceEnabled &&
+                                ev.Data.placements != null && ev.Data.placements.Length >= FmodRuntime.HeavyPlacementThreshold);
+            if (!eligibleMax) return false;
             if (ev.Clips == null && FmodRuntime.Data != null) FmodRuntime.EventClips(ev);
             return ev.Streams;
         }
@@ -837,6 +841,7 @@ namespace RubFmod
         static bool ShouldCoalesceBurstOneshot(FmodEvent ev, FmodInstance incoming, double now, float incomingGain)
         {
             if (ev == null) return false;
+            double window = FmodRuntime.OneshotBurstWindowFor(ev);
             bool incomingAudible = incomingGain > MinAudibleGain;
             for (int i = 0; i < ev.Playing.Count; i++)
             {
@@ -844,7 +849,7 @@ namespace RubFmod
                 if (other == null || other == incoming || other.standby || other.pendingStart ||
                     other.stopping || other.State != PLAYING)
                     continue;
-                if (now - other.startDsp >= FmodRuntime.OneshotBurstCoalesceWindow)
+                if (now - other.startDsp >= window)
                     continue;
                 if (!other.HasActiveOrUpcomingBurstAudio(now))
                     continue;
@@ -1367,7 +1372,9 @@ namespace RubFmod
                                     out estGain, out preAudible, out fadingOut);
                 if (preAudible <= MinAudibleGain) continue;
                 int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, fadingOut);
-                if (FmodRuntime.CanAllocate(stream, tier, estGain, true)) return true;
+                if (!FmodRuntime.ShouldShedByOpenBudget(now, tier, Event.IsPlayerFeedback, true, voices.Count) &&
+                    FmodRuntime.CanAllocate(stream, tier, estGain, true))
+                    return true;
             }
             if (!anyMissing) needsRevive = false;
             return false;
@@ -2687,9 +2694,15 @@ namespace RubFmod
                 return;
             }
             int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, fadingOut);
-            FmodVoice voice = FmodRuntime.Allocate(stream, tier, requestGain, reviving);
+            bool shedByBudget;
+            FmodVoice voice = FmodRuntime.Allocate(stream, tier, requestGain, reviving, Event.IsPlayerFeedback, voices.Count, out shedByBudget);
             if (voice == null)
             {
+                if (shedByBudget && !IsMusic && !IsEnvironment && !Event.IsPlayerFeedback && Event.Data.oneshot && !stream)
+                {
+                    placementState[placement].MidTailStolen = true;
+                    return;
+                }
                 if (IsRevivable(placement)) needsRevive = true;
                 return;
             }

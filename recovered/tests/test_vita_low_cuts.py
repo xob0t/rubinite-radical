@@ -924,6 +924,14 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("aim", out aimCfg), "Parse aim");
         Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(aimCfg, "game", false, false), "Opt-in aim retains periodic camera check");
 
+        // Universal Object.Instantiate O(1) clean-prefab cache rules.
+        Assert(!VitaLowCuts.ShouldCacheCleanPrefab(0, 0, false, false), "origId==0 never cached");
+        Assert(!VitaLowCuts.ShouldCacheCleanPrefab(42, 3, true, false), "cuttable prefab never cached as clean");
+        Assert(VitaLowCuts.ShouldCacheCleanPrefab(42, 0, false, false), "0-PS root prefab cached as clean");
+        Assert(VitaLowCuts.ShouldCacheCleanPrefab(42, 0, false, true), "0-PS parented prefab cached as clean");
+        Assert(VitaLowCuts.ShouldCacheCleanPrefab(42, 2, false, false), "non-cuttable root PS prefab cached as clean");
+        Assert(!VitaLowCuts.ShouldCacheCleanPrefab(42, 2, false, true), "non-cuttable parented PS prefab not cached (parent path may vary)");
+
         Console.WriteLine("VITA_LOW_CUTS_UNIT_OK");
         return 0;
     }

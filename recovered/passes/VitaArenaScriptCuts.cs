@@ -1020,8 +1020,11 @@ static class VitaArenaScriptCuts
             FieldDefinition fAfterVal = bui.Fields.FirstOrDefault(f => f.Name == "afterValue");
             FieldDefinition fIndex = bui.Fields.FirstOrDefault(f => f.Name == "index");
             FieldDefinition fAnim = bui.Fields.FirstOrDefault(f => f.Name == "animator");
+            FieldDefinition fAlpha = bui.Fields.FirstOrDefault(f => f.Name == "alpha");
+            FieldDefinition fHideSpeed = bui.Fields.FirstOrDefault(f => f.Name == "hideSpeed");
             if (upd == null || fAlwaysHide == null || fSpeed == null || fAddSpeed == null ||
-                fLastVal == null || fAfterVal == null || fIndex == null || fAnim == null)
+                fLastVal == null || fAfterVal == null || fIndex == null || fAnim == null ||
+                fAlpha == null || fHideSpeed == null)
             {
                 errors.Add("VitaArenaScriptCuts: BossUI missing expected members");
             }
@@ -1047,6 +1050,7 @@ static class VitaArenaScriptCuts
                 }
                 else
                 {
+                    FieldDefinition canvasCache = EnsureNonSerializedField(bui, "_rubBossUiCanvasCache", module.TypeSystem.Object, false);
                     MethodReference fn = MakeCompat(compat, "TryBossUiHpUpdate", module.TypeSystem.Boolean,
                         bui,
                         module.TypeSystem.Boolean,
@@ -1054,7 +1058,11 @@ static class VitaArenaScriptCuts
                         module.TypeSystem.Single,
                         new ByReferenceType(module.TypeSystem.Single),
                         new ByReferenceType(module.TypeSystem.Single),
-                        module.TypeSystem.Int32);
+                        module.TypeSystem.Int32,
+                        fAnim.FieldType,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Single,
+                        new ByReferenceType(module.TypeSystem.Object));
                     Instruction first = upd.Body.Instructions[0];
                     Prepend(upd,
                         Instruction.Create(OpCodes.Ldsfld, flag),
@@ -1066,6 +1074,10 @@ static class VitaArenaScriptCuts
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLastVal),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fAfterVal),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fIndex),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fAnim),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fAlpha),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fHideSpeed),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, canvasCache),
                         Instruction.Create(OpCodes.Call, fn),
                         Instruction.Create(OpCodes.Brtrue, animTail));
                     sites++;
