@@ -18,6 +18,7 @@ namespace RubCompat
         const int TargetPlayer = 2;
         const int TargetBurnableEnemy = 4;
         const int TargetAllEnemies = 8;
+        const int TargetPoisonableEnemy = 16;
         const float BoundsSafetyMargin = 0.5f;
 
         // Conservative floor of layers inhabited by dynamically spawned TriggerableItem prefabs
@@ -37,6 +38,7 @@ namespace RubCompat
             public bool LavaAnimChecked;
             public CombustionTrigger Combustion;
             public AttackTrigger Attack;
+            public PoisonTrigger Poison;
             public bool StaticChecked;
             public bool IsStatic;
             public Transform ColTr;
@@ -63,6 +65,7 @@ namespace RubCompat
         static int s_DynamicTriggerableLayerMask;
         static readonly List<EnemyColEntry> s_Nestlings = new List<EnemyColEntry>(2);
         static readonly List<EnemyColEntry> s_BurnEnemies = new List<EnemyColEntry>(8);
+        static readonly List<EnemyColEntry> s_PoisonEnemies = new List<EnemyColEntry>(8);
         static readonly List<HurtColEntry> s_EnemyHurts = new List<HurtColEntry>(16);
 
         static PlayerCore s_PlayerHurtColsOwner;
@@ -78,6 +81,7 @@ namespace RubCompat
             s_PlayerHurtColsOwner = null;
             s_Nestlings.Clear();
             s_BurnEnemies.Clear();
+            s_PoisonEnemies.Clear();
             s_EnemyHurts.Clear();
         }
 
@@ -155,8 +159,7 @@ namespace RubCompat
             {
                 if (ReferenceEquals(s_EnemyHurts[i].Hurt, hurt))
                 {
-                    if (s_EnemyHurts[i].Colliders == null || s_EnemyHurts[i].Colliders.Length == 0)
-                        s_EnemyHurts[i].Colliders = hurt.GetComponentsInChildren<Collider2D>(true);
+                    s_EnemyHurts[i].Colliders = hurt.GetComponentsInChildren<Collider2D>(true);
                     found = true;
                     break;
                 }
@@ -173,35 +176,26 @@ namespace RubCompat
             if (enemy != null) TrackEnemy(enemy);
         }
 
+        static void TrackEnemyInList(List<EnemyColEntry> list, EnemyCoreBase enemy)
+        {
+            Collider2D[] cols = enemy.GetComponentsInChildren<Collider2D>(true);
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (ReferenceEquals(list[i].Enemy, enemy))
+                {
+                    list[i].Colliders = cols;
+                    return;
+                }
+            }
+            list.Add(new EnemyColEntry { Enemy = enemy, Colliders = cols });
+        }
+
         public static void TrackEnemy(EnemyCoreBase enemy)
         {
             if (enemy == null) return;
-            if (enemy is NestlingCore)
-            {
-                bool found = false;
-                for (int i = 0; i < s_Nestlings.Count; i++)
-                    if (s_Nestlings[i].Enemy == enemy) { found = true; break; }
-                if (!found)
-                {
-                    s_Nestlings.Add(new EnemyColEntry {
-                        Enemy = enemy,
-                        Colliders = enemy.GetComponentsInChildren<Collider2D>(true)
-                    });
-                }
-            }
-            if (enemy.combustion_Debuff != null)
-            {
-                bool found = false;
-                for (int i = 0; i < s_BurnEnemies.Count; i++)
-                    if (s_BurnEnemies[i].Enemy == enemy) { found = true; break; }
-                if (!found)
-                {
-                    s_BurnEnemies.Add(new EnemyColEntry {
-                        Enemy = enemy,
-                        Colliders = enemy.GetComponentsInChildren<Collider2D>(true)
-                    });
-                }
-            }
+            if (enemy is NestlingCore) TrackEnemyInList(s_Nestlings, enemy);
+            if (enemy.combustion_Debuff != null) TrackEnemyInList(s_BurnEnemies, enemy);
+            if (enemy.poison_Debuff != null) TrackEnemyInList(s_PoisonEnemies, enemy);
         }
 
         public static void RegisterLavaTrigger(
@@ -273,6 +267,31 @@ namespace RubCompat
             {
                 c.KnownDelegate = after;
                 c.Attack = at;
+            }
+            else
+            {
+                c.OnlyKnown = false;
+            }
+        }
+
+        public static void RegisterPoisonTrigger(
+            PoisonTrigger pt,
+            ColliderTrigger trig,
+            UnityAction<Collider2D> prev,
+            UnityAction<Collider2D> after,
+            ref object cacheObj)
+        {
+            if (trig == null) return;
+            var c = cacheObj as TrigCache;
+            if (c == null)
+            {
+                c = new TrigCache();
+                cacheObj = c;
+            }
+            if (c.OnlyKnown && c.Poison == null && (prev == null || ReferenceEquals(prev, c.KnownDelegate)))
+            {
+                c.KnownDelegate = after;
+                c.Poison = pt;
             }
             else
             {
@@ -456,16 +475,24 @@ namespace RubCompat
                 else if (ut == TeamType.Player) mask |= TargetAllEnemies;
                 else mask |= (TargetPlayer | TargetAllEnemies);
             }
+            bool hasLivePoison = false;
+            if (c.Poison != null)
+            {
+                hasLivePoison = true;
+                TeamType pt = c.Poison.teamType;
+                if (pt == TeamType.Enemy) mask |= TargetPlayer;
+                else if (pt == TeamType.Player) mask |= TargetPoisonableEnemy;
+            }
             if (mask == 0)
             {
                 if (result != null && result.Count > 0) result.Clear();
                 return true;
             }
 
-            // Non-AttackTrigger dynamic rigidbodies keep the conservative Physics2D path.
-            // Live AttackTriggers always read synced live col.bounds directly, so parent Rigidbodies
-            // (e.g., Ghost_Puppet melee hitboxes) are safe to pre-cull.
-            if (!c.IsStatic && !hasLiveAttack) return false;
+            // Non-Attack/PoisonTrigger dynamic rigidbodies keep the conservative Physics2D path.
+            // Live AttackTriggers and PoisonTriggers always read synced live col.bounds directly, so
+            // parent Rigidbodies or animated colliders (PoisonWater/PoisonSmoke) are safe to pre-cull.
+            if (!c.IsStatic && !hasLiveAttack && !hasLivePoison) return false;
 
             if (c.Lava != null && !c.LavaAnimChecked)
             {
@@ -473,10 +500,9 @@ namespace RubCompat
                 c.LavaAnim = c.Lava.GetComponentInChildren<Animator>(true);
             }
 
-            // Live AttackTriggers may have Animator-resized BoxCollider2Ds (RandomDownArrow), animated
-            // transforms (Ghost_Puppet sword/halberd), or PolygonCollider2Ds (FireWall), so read live
-            // col.bounds directly (1 synced AABB read vs full Box2D OverlapCollider narrowphase).
-            bool dynamicBounds = hasLiveAttack || (c.LavaAnim != null && c.LavaAnim.enabled);
+            // Live AttackTriggers / PoisonTriggers may have Animator-resized or moving colliders,
+            // so read live col.bounds directly (1 synced AABB read vs full Box2D OverlapCollider narrowphase).
+            bool dynamicBounds = hasLiveAttack || hasLivePoison || (c.LavaAnim != null && c.LavaAnim.enabled);
             if (!c.HasBounds || dynamicBounds)
             {
                 Bounds b = col.bounds;
@@ -514,6 +540,10 @@ namespace RubCompat
 
             if ((mask & TargetBurnableEnemy) != 0 &&
                 OverlapsLiveEnemyList(s_BurnEnemies, triggerLayerMask, c.MinX, c.MaxX, c.MinY, c.MaxY))
+                return false;
+
+            if ((mask & TargetPoisonableEnemy) != 0 &&
+                OverlapsLiveEnemyList(s_PoisonEnemies, triggerLayerMask, c.MinX, c.MaxX, c.MinY, c.MaxY))
                 return false;
 
             if ((mask & TargetAllEnemies) != 0 &&

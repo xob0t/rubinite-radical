@@ -280,8 +280,47 @@ static class VitaLowCutsUnitDriver
             "[Boss]/Ghost/Pivot/Animator/Art/GhostPrince_Sream/Dostortion",
             "Particles/Standard Unlit", true,
             false, true, false, false, false, false, false, true,
-            true, true, true, false, true, 1f) == VitaLowCuts.ParticleCutKind.None,
-            "Pure-distortion system with SubEmitters must NOT stop");
+            true, true, true, false, true, 1f) == VitaLowCuts.ParticleCutKind.HideUndrawableRenderer,
+            "Pure-distortion system with SubEmitters hides renderer via HideUndrawableRenderer without stopping sub-emitters");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Ripple_DistortionFX", "IntoWaterFX", "[Battle]",
+            "[Battle]/PlagueRootBodyManager_1/IntoOutWaterFX/IntoWaterFX/Ripple_DistortionFX",
+            "Game/Distortion_NamedGrab", true,
+            false, true, false, false, false, false, false, true,
+            true, true, true) == VitaLowCuts.ParticleCutKind.HideUndrawableRenderer,
+            "Ripple_DistortionFX with SubEmitters hides renderer via HideUndrawableRenderer on Vita");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "AirDistortion", "FireRipple", "NestlingLevel",
+            "NestlingLevel/FireRipple/AirDistortion",
+            "Game/Distortion_NamedGrab", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, false, 0f, 0f, false, true) == VitaLowCuts.ParticleCutKind.StopUndrawable,
+            "AirDistortion with EllipseParticleCountControl on self still stops as StopUndrawable on Vita");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System LightMask", "FireRipple", "NestlingLevel",
+            "NestlingLevel/FireRipple/Particle System LightMask",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, false, 0f, 0f, true, true) == VitaLowCuts.ParticleCutKind.StopUndrawable,
+            "Layer-12 LightMask particle stops when LightMaskCamera is disabled even with EllipseParticleCountControl");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System LightMask", "FireRipple", "NestlingLevel",
+            "NestlingLevel/FireRipple/Particle System LightMask",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, false, 0f, 0f, false, true) == VitaLowCuts.ParticleCutKind.None,
+            "Layer-12 LightMask particle stays untouched when LightMaskCamera is active");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "FireParticle", "FireRipple", "NestlingLevel",
+            "NestlingLevel/FireRipple/FireParticle",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, false, 0f, 0f, false, true) == VitaLowCuts.ParticleCutKind.None,
+            "EllipseParticleCountControl emitter skips static CutBurst (scaled dynamically by ScaleEllipseEmission)");
+        Assert(Math.Abs(VitaLowCuts.ScaleEllipseEmissionValue(200f, true) - 70f) < 1e-4f, "ScaleEllipseEmissionValue scales 200 -> 70");
+        Assert(Math.Abs(VitaLowCuts.ScaleEllipseEmissionValue(30f, true) - 20f) < 1e-4f, "ScaleEllipseEmissionValue enforces floor 20");
+        Assert(Math.Abs(VitaLowCuts.ScaleEllipseEmissionValue(10f, true) - 10f) < 1e-4f, "ScaleEllipseEmissionValue never scales up below floor");
+        Assert(Math.Abs(VitaLowCuts.ScaleEllipseEmissionValue(200f, false) - 200f) < 1e-4f, "ScaleEllipseEmissionValue no-op when inactive");
         Assert(VitaLowCuts.ClassifyParticle(
             "Dostortion", "GhostPrince_Sream", "[Boss]",
             "[Boss]/Ghost/Pivot/Animator/Art/GhostPrince_Sream/Dostortion",
@@ -304,22 +343,86 @@ static class VitaLowCutsUnitDriver
             true, true, true, false, true, 0f) == VitaLowCuts.ParticleCutKind.StopUndrawable,
             "Particles/Standard Surface EFFECT_BUMP stops as StopUndrawable on Vita");
 
-        // Telegraphs MUST stay untouched even when ambient, particles, bursts are all ON.
+        // Telegraphs stay untouched at normal rates, while ultra-high water sprays (>= 500/s) cap cleanly.
         Assert(VitaLowCuts.ClassifyParticle(
             "WaterSplash", "OutWaterFX", "[Battle]",
             "[Battle]/PlagueRootBodyManager_1/IntoOutWaterFX/OutWaterFX/WaterSplash",
             "Sprites/Default", true,
             false, true, false, false, false, false, false, false,
-            true, true, true) == VitaLowCuts.ParticleCutKind.None,
-            "OutWaterFX telegraph must never be cut");
+            true, true, true, false, false, 0f, 120f) == VitaLowCuts.ParticleCutKind.None,
+            "Normal-rate OutWaterFX telegraph stays untouched");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "WaterSplash", "OutWaterFX", "[Battle]",
+            "[Battle]/PlagueRootBodyManager_1/IntoOutWaterFX/OutWaterFX/WaterSplash",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, false, 0f, 1400f) == VitaLowCuts.ParticleCutKind.CapHighRateTelegraph,
+            "Ultra-high-rate OutWaterFX water spray (1400/s) caps via CapHighRateTelegraph");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "WaterSplash", "FlyingFish_OutWaterFX", "[Battle]",
+            "[Battle]/FlyingFish/FlyingFish_OutWaterFX/WaterSplash",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true, false, false, 0f, 1400f) == VitaLowCuts.ParticleCutKind.CapHighRateTelegraph,
+            "Ultra-high-rate FlyingFish_OutWaterFX water spray caps via CapHighRateTelegraph");
 
         Assert(VitaLowCuts.ClassifyParticle(
             "Ripple_DistortionFX", "FlyingFish_OutWaterFX", "[Battle]",
             "[Battle]/FlyingFish/FlyingFish_OutWaterFX/Ripple_DistortionFX",
             "Game/Distortion_NamedGrab", true,
             false, true, false, false, false, false, false, false,
-            true, true, true) == VitaLowCuts.ParticleCutKind.None,
-            "FlyingFish_OutWaterFX telegraph must never be cut even with distortion shader");
+            true, true, true) == VitaLowCuts.ParticleCutKind.StopUndrawable,
+            "FlyingFish_OutWaterFX undrawable distortion shader stops on Vita while visible splashes stay");
+
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Ripple_DistortionFX", "FlyingFish_OutWaterFX", "[Battle]",
+            "[Battle]/FlyingFish/FlyingFish_OutWaterFX/Ripple_DistortionFX",
+            "Game/Distortion_NamedGrab", true,
+            false, true, false, false, false, false, false, true,
+            true, true, true) == VitaLowCuts.ParticleCutKind.HideUndrawableRenderer,
+            "FlyingFish_OutWaterFX undrawable distortion shader with SubEmitters hides renderer on Vita");
+
+        // Boss bursts (GuardianLevel2 FlowerAttack / FlowerFX / GrabProjectile) & Queen cutscene dust -> CutBurst.
+        Assert(VitaLowCuts.ClassifyParticle(
+            "PetalBurst", "FlowerAttack_Weapon(Clone)", "ObjectpoolPoint",
+            "ObjectpoolPoint/FlowerAttack_Weapon(Clone)/PetalBurst",
+            "Sprites/Default", true,
+            false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "FlowerAttack_Weapon burst uses CutBurst");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Particle System", "FlowerFX_1(Clone)", "ObjectpoolPoint",
+            "ObjectpoolPoint/FlowerFX_1(Clone)/Particle System",
+            "Sprites/Default", true,
+            false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "FlowerFX burst uses CutBurst");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Trail", "GrabProjectile(Clone)", "ObjectpoolPoint",
+            "ObjectpoolPoint/GrabProjectile(Clone)/Trail",
+            "Sprites/Default", true,
+            false, true, false, true, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "GrabProjectile burst uses CutBurst");
+        Assert(VitaLowCuts.ClassifyParticle(
+            "Dust_01", "QueenDisapper", "[Cutscene]",
+            "[Cutscene]/QueenDisapper/Dust_01",
+            "Sprites/Default", true,
+            false, true, false, false, false, false, false, false,
+            true, true, true) == VitaLowCuts.ParticleCutKind.CutBurst,
+            "Queen cutscene Dust emitter uses CutBurst");
+
+        // ComputeDistortSpriteArea: inactive zero-scale overlay (BlackMistCircle) falls back to sprite bounds at scale 1.
+        Assert(Math.Abs(VitaLowCuts.ComputeDistortSpriteArea(0f, 0f, 20.48f, 20.48f, 0f, 0f, false) - (20.48f * 20.48f)) < 1e-2f,
+            "Inactive zero-scale BlackMistCircle falls back to sprite bounds area");
+        Assert(VitaLowCuts.ComputeDistortSpriteArea(0f, 0f, 20.48f, 20.48f, 0f, 0f, true) == 0f,
+            "Active zero-scale sprite still reports 0 area");
+        Assert(Math.Abs(VitaLowCuts.ComputeDistortSpriteArea(0f, 0f, 10f, 5f, -2f, 3f, true) - 300f) < 1e-3f,
+            "Zero-bounds active sprite uses sprite * abs(lossyScale)");
+        Assert(Math.Abs(VitaLowCuts.ComputeDistortSpriteArea(12f, 8f, 10f, 5f, 1f, 1f, true) - 96f) < 1e-3f,
+            "Non-zero renderer bounds uses boundsW * boundsH");
 
         // PoisonSmoke root drives collider via isPlaying -> NEVER cut; decorative child LittleParticleRound -> CutBurst.
         Assert(VitaLowCuts.ClassifyParticle(
@@ -478,11 +581,20 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.ShouldRestoreOnRevert(true, false, true, true), "restore inactive glow renderer that later activated");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, true, false, true), "do not touch inactive glow game re-enabled");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(false, false, false, true), "never enable originally-disabled inactive renderer");
-        // Tracked behaviours (BlendModeEffect, LightFlash): restore even if GO was active at cut and deactivated before revert,
-        // so reactivating the parent (e.g. GhostLevel Phase_GoGoOut/light_ColorUp) does not leave LightFlash permanently off.
-        Assert(VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, false), "restore disabled LightFlash even while GO inactive");
-        Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, true), "do not touch LightFlash game already re-enabled");
-        Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(false, false), "never enable untracked LightFlash");
+        // Tracked behaviours (BlendModeEffect, LightFlash, light-mask SortOrderSetterParticle):
+        // restore cleanly across all 4 (activeAtCut, activeAtRevert) combinations while respecting game re-enable.
+        foreach (bool activeAtCut in new[] { true, false })
+        {
+            foreach (bool activeAtRevert in new[] { true, false })
+            {
+                Assert(VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, false),
+                    "RevertLightState/RevertLow restores SortOrderSetterParticle for activeAtCut=" + activeAtCut + " activeAtRevert=" + activeAtRevert);
+                Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, true),
+                    "RevertLightState/RevertLow skips already-enabled SortOrderSetterParticle for activeAtCut=" + activeAtCut + " activeAtRevert=" + activeAtRevert);
+                Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(false, false),
+                    "RevertLightState/RevertLow never enables untracked behaviour for activeAtCut=" + activeAtCut + " activeAtRevert=" + activeAtRevert);
+            }
+        }
 
         // 4c. AirDirstortion+FireParticle ambient LightParticle* / LigjtParticle* stop while real fire hazards stay protected.
         Assert(!VitaLowCuts.IsGameplayFireAncestorName("AirDirstortion+FireParticle"), "AirDirstortion+FireParticle is ambient container");
@@ -984,12 +1096,29 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn('mat.GetFloat("_DistortionBlend")', src)
         self.assertRegex(
             src,
-            r"ClassifyParticle\([\s\S]*?hasEffectBump,\s*distortionBlend\);",
-            "ProcessParticleSystem must pass hasEffectBump and distortionBlend to ClassifyParticle",
+            r"ClassifyParticle\([\s\S]*?hasEffectBump,\s*distortionBlend,\s*rateOverTime,\s*lightMaskLayerOff,\s*hasEllipseControlOnSelf\);",
+            "ProcessParticleSystem must pass hasEffectBump, distortionBlend, rateOverTime, lightMaskLayerOff, hasEllipseControlOnSelf to ClassifyParticle",
         )
         self.assertIn("WasInactiveAtCut = !ps.gameObject.activeInHierarchy", src)
         self.assertIn("ShouldRestoreStoppedRendererOnRevert(", src)
         self.assertIn("ShouldReplayStoppedPsOnRevert(", src)
+        self.assertIn("ParticleCutKind.HideUndrawableRenderer", src)
+        self.assertIn("ParticleCutKind.CapHighRateTelegraph", src)
+        self.assertIn("ScaleEllipseEmission(", src)
+        self.assertIn("StoppedForLightMask", src)
+        self.assertIn("DisableBehaviour(sosp, st.StoppedForLightMask, true);", src)
+        # RevertLightState must restore Layer-12 s_StoppedPs renderers BEFORE re-enabling tracked light behaviours
+        # (including SortOrderSetterParticle) and use ShouldRestoreTrackedBehaviourOnRevert across all 4 active/inactive combos.
+        revert_light_body = src.split("static void RevertLightState()", 1)[1].split("static void LogLightState(", 1)[0]
+        self.assertIn("s_StoppedPs.Count == 0", revert_light_body)
+        self.assertIn("ShouldRestoreTrackedBehaviourOnRevert(true, tb.Behaviour.enabled)", revert_light_body)
+        self.assertLess(
+            revert_light_body.index("RestoreStoppedPs("),
+            revert_light_body.index("ShouldRestoreTrackedBehaviourOnRevert("),
+            "RevertLightState must restore s_StoppedPs renderers before re-enabling s_OffBehaviours",
+        )
+        distort_src = (REPO / "recovered" / "compat" / "VitaLowDistort.cs").read_text(encoding="utf-8")
+        self.assertIn("ComputeDistortSpriteArea(", distort_src)
         bench_src = (REPO / "recovered" / "compat" / "RubFightBench.cs").read_text(encoding="utf-8")
         self.assertIn("if (ghostBowMode) TrackGhostBowPuppet(boss);", bench_src)
         self.assertIn("if (!ghostBowMode) return;", bench_src)

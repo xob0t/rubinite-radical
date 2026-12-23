@@ -337,6 +337,11 @@ public class CombustionTrigger : MonoBehaviour
     public TeamType teamType;
 }
 
+public class PoisonTrigger : MonoBehaviour
+{
+    public TeamType teamType;
+}
+
 public class AttackTrigger : MonoBehaviour
 {
     public float atk = 1f;
@@ -349,6 +354,7 @@ public class TriggerableItem : MonoBehaviour { }
 public class EnemyCoreBase : MonoBehaviour
 {
     public object combustion_Debuff;
+    public object poison_Debuff;
 }
 
 public class NestlingCore : EnemyCoreBase { }
@@ -508,6 +514,59 @@ static class AttackTriggerCullDriver
         Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(fireTrig, cb, fireCol, res, ref fireCache),
             "(c2) dynamic Layer-6 TriggerableItem via TrackTriggerableItem immediately disables Layer-6 fire pre-cull");
 
+        // (d) PoisonTrigger spatial AABB pre-cull (Enemy team -> player body/foot; Player team -> poisonable enemies):
+        //     live bounds update each frame so moving/growing poison clouds never miss!
+        var pWaterGo = new GameObject(0);
+        var pWaterTrig = pWaterGo.AddComponent<ColliderTrigger>();
+        pWaterTrig.layerMask = new LayerMask { value = (1 << 6) | (1 << 14) };
+        var pWaterCol = pWaterGo.AddComponent<Collider2D>();
+        pWaterCol.bounds = Box(40f, 0f, 1.0f);
+        var pWater = pWaterGo.AddComponent<PoisonTrigger>();
+        pWater.teamType = TeamType.Enemy;
+        object pWaterCache = null;
+        VitaArenaScriptCuts.RegisterPoisonTrigger(pWater, pWaterTrig, null, cb, ref pWaterCache);
+
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(pWaterTrig, cb, pWaterCol, res, ref pWaterCache),
+            "(d1) Enemy PoisonTrigger skipped when Ruby is far away");
+        // Move Ruby into poison cloud -> MUST NOT skip!
+        footCol.bounds = Box(40.2f, 0f, 0.4f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(pWaterTrig, cb, pWaterCol, res, ref pWaterCache),
+            "(d2) Enemy PoisonTrigger fires when Ruby enters");
+        footCol.bounds = Box(0f, 0f, 0.4f);
+        // Move/expand poison cloud onto Ruby -> MUST NOT skip!
+        pWaterCol.bounds = Box(0f, 0f, 1.0f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(pWaterTrig, cb, pWaterCol, res, ref pWaterCache),
+            "(d3) Enemy PoisonTrigger uses live collider bounds when moved/resized");
+
+        // Player-team PoisonTrigger checks poison_Debuff-bearing enemies.
+        enemy1Core.poison_Debuff = new object();
+        VitaArenaScriptCuts.ResetColliderTriggerState();
+        var pSmokeGo = new GameObject(0);
+        var pSmokeTrig = pSmokeGo.AddComponent<ColliderTrigger>();
+        pSmokeTrig.layerMask = new LayerMask { value = (1 << 14) };
+        var pSmokeCol = pSmokeGo.AddComponent<Collider2D>();
+        pSmokeCol.bounds = Box(50f, 0f, 1.0f);
+        var pSmoke = pSmokeGo.AddComponent<PoisonTrigger>();
+        pSmoke.teamType = TeamType.Player;
+        object pSmokeCache = null;
+        VitaArenaScriptCuts.RegisterPoisonTrigger(pSmoke, pSmokeTrig, null, cb, ref pSmokeCache);
+
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(pSmokeTrig, cb, pSmokeCol, res, ref pSmokeCache),
+            "(d4) Player PoisonTrigger skipped when poisonable enemy is far away");
+        // (d4b) Attaching a second Layer-14 collider to an ALREADY-TRACKED poisonable enemy inside the poison
+        //       bounds and calling TrackEnemyHurtTrigger MUST refresh cached colliders and NOT skip!
+        var secondCol = enemy1Go.AddComponent<Collider2D>();
+        secondCol.bounds = Box(50.2f, 0f, 0.5f);
+        VitaArenaScriptCuts.TrackEnemyHurtTrigger(enemy1Hurt);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(pSmokeTrig, cb, pSmokeCol, res, ref pSmokeCache),
+            "(d4b) newly attached collider on already-tracked poisonable enemy MUST NOT be skipped");
+        secondCol.bounds = Box(100f, 100f, 0.5f);
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(pSmokeTrig, cb, pSmokeCol, res, ref pSmokeCache),
+            "(d4c) skipped again once second collider moves away");
+        enemy1Col.bounds = Box(50.3f, 0f, 0.5f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(pSmokeTrig, cb, pSmokeCol, res, ref pSmokeCache),
+            "(d5) Player PoisonTrigger fires when poisonable enemy enters");
+
         Console.WriteLine("ATTACK_TRIGGER_CULL_PROD_OK");
         return 0;
     }
@@ -606,6 +665,112 @@ static class WorldCanvasRulesDriver
             r2 = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("WORLD_CANVAS_RULES_OK", r2.stdout)
+
+    def test_bezier_sync_detects_same_frame_point_movement(self):
+        """Regression: querying an unlocked clean BezierCurve, moving point 2 in the SAME frame,
+        and querying again in the SAME frame MUST mark the curve dirty immediately."""
+        src = ARENA.read_text(encoding="utf-8")
+        sync_body = handler_body(src, "SyncCurvePointsIfClean")
+        self.assertNotIn("SyncFrame", sync_body, "SyncCurvePointsIfClean must not skip same-frame movement checks")
+        self.assertNotIn("SyncFrame", class_body(src, "BezierCurveCache"))
+
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        # Extract and execute the exact SyncCurvePointsIfClean + TryBezierGetPointAt dirty-sync contract.
+        m_sync = re.search(r"(public static void SyncCurvePointsIfClean\(.*?\n        \})", src, re.S)
+        self.assertIsNotNone(m_sync)
+        driver = r"""
+using System;
+using UnityEngine;
+
+namespace UnityEngine
+{
+    public struct Vector3
+    {
+        public float x, y, z;
+        public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+    }
+    public class Transform
+    {
+        public Vector3 position;
+    }
+    public class MonoBehaviour
+    {
+        public bool enabled = true;
+        public Transform transform = new Transform();
+    }
+}
+
+public class BezierPoint : MonoBehaviour { }
+
+public class BezierCurve : MonoBehaviour
+{
+    public bool dirty;
+    public void SetDirty() { dirty = true; }
+}
+
+static class FrameClock { public static int Count = 42; }
+
+static class BezierSyncHarness
+{
+    sealed class BezierCurveCache
+    {
+        public Transform CurveTr;
+        public int Frame = -1;
+        public bool PointsTracked;
+        public BezierPoint[] TrackedPoints;
+        public Transform[] PointTrs;
+        public Vector3[] LastPointPos;
+    }
+
+    static bool Vec3Exact(Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
+    """ + m_sync.group(1) + r"""
+
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    public static int Main()
+    {
+        var curve = new BezierCurve { dirty = false };
+        var p0 = new BezierPoint(); p0.transform.position = new Vector3(0f, 0f, 0f);
+        var p1 = new BezierPoint(); p1.transform.position = new Vector3(1f, 0f, 0f);
+        var pts = new[] { p0, p1 };
+        object cache = null;
+
+        // First query at frame 42 on a clean unlocked curve: captures baseline positions, stays clean.
+        FrameClock.Count = 42;
+        SyncCurvePointsIfClean(curve, pts, false, ref cache);
+        Assert(!curve.dirty, "initial clean query keeps curve clean");
+
+        // Move second point X=1 -> X=2 in the SAME frame (frame 42), then query again in frame 42!
+        p1.transform.position = new Vector3(2f, 0f, 0f);
+        SyncCurvePointsIfClean(curve, pts, false, ref cache);
+        Assert(curve.dirty, "moving point 2 in the SAME frame MUST mark curve dirty immediately");
+
+        // After curve recomputes lengths (dirty = false), querying again without movement stays clean.
+        curve.dirty = false;
+        SyncCurvePointsIfClean(curve, pts, false, ref cache);
+        Assert(!curve.dirty, "unchanged positions stay clean");
+
+        Console.WriteLine("BEZIER_SAME_FRAME_SYNC_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "bz.cs"
+            exe = Path(td) / "bz.exe"
+            cs.write_text(driver, encoding="utf-8")
+            r = subprocess.run([str(csc), "/nologo", "/langversion:5", "/warnaserror+", f"/out:{exe}", str(cs)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("BEZIER_SAME_FRAME_SYNC_OK", r2.stdout)
 
 
 if __name__ == "__main__":

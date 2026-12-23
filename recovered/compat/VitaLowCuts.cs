@@ -216,6 +216,8 @@ namespace RubCompat
             public bool OrigEmissionEnabled;
             public bool OrigPlayOnAwake;
             public bool ModifiedStopState;
+            public bool RendererOnly;
+            public bool StoppedForLightMask;
             public ParticleSystemStopAction OrigStopAction;
             public Renderer Renderer;
         }
@@ -367,7 +369,8 @@ namespace RubCompat
             if (!VitaSwitchCuts.LowForceLightMaskOff &&
                 s_FlatMasks.Count == 0 &&
                 s_OffCameras.Count == 0 &&
-                s_OffBehaviours.Count == 0)
+                s_OffBehaviours.Count == 0 &&
+                s_StoppedPs.Count == 0)
                 return;
 
             VitaSwitchCuts.LowForceLightMaskOff = false;
@@ -386,11 +389,22 @@ namespace RubCompat
                 s_OffCameras.RemoveAt(i);
             }
 
+            // Restore Layer-12 particle renderers BEFORE re-enabling tracked light behaviours
+            // (e.g. SortOrderSetterParticle) so OnEnable() -> Set() sees psr.enabled == true.
+            for (int i = s_StoppedPs.Count - 1; i >= 0; i--)
+            {
+                StoppedPs s = s_StoppedPs[i];
+                if (!s.StoppedForLightMask) continue;
+                RestoreStoppedPs(s);
+                s_StoppedPsIds.Remove(s.Id);
+                s_StoppedPs.RemoveAt(i);
+            }
+
             for (int i = s_OffBehaviours.Count - 1; i >= 0; i--)
             {
                 TrackedBehaviour tb = s_OffBehaviours[i];
                 if (!tb.IsLight) continue;
-                if (tb.Behaviour != null && ShouldRestoreOnRevert(true, tb.Behaviour.enabled, tb.Behaviour.gameObject.activeInHierarchy, tb.WasInactive))
+                if (tb.Behaviour != null && ShouldRestoreTrackedBehaviourOnRevert(true, tb.Behaviour.enabled))
                     tb.Behaviour.enabled = true;
                 s_OffBehaviourIds.Remove(tb.Id);
                 s_OffBehaviours.RemoveAt(i);
@@ -785,7 +799,7 @@ namespace RubCompat
                 PrepareMaskWaveScan();
             if (s_Config.MeshParticles)
                 ScanAllMeshParticles();
-            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
+            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts || VitaSwitchCuts.LowForceLightMaskOff;
             if (!needRend && !needPs)
             {
                 double camMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -1212,7 +1226,7 @@ namespace RubCompat
         public static void OnLateSpawnObject(UnityEngine.Object original, UnityEngine.Object clone)
         {
             if (!s_Active || ReferenceEquals(clone, null)) return;
-            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
+            bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts || VitaSwitchCuts.LowForceLightMaskOff;
             if (!needPs) return;
 
             int origId = !ReferenceEquals(original, null) ? original.GetInstanceID() : 0;
@@ -1265,32 +1279,39 @@ namespace RubCompat
             return c;
         }
 
+        // Called from Cecil-patched EllipseParticleCountControl.SetEmission() on Vita Low.
+        public static float ScaleEllipseEmission(float rawEmission)
+        {
+            return ScaleEllipseEmissionValue(rawEmission, s_Active && s_Config.Bursts);
+        }
+
         static bool ProcessParticleSystem(ParticleSystem ps)
         {
             if (ps == null) return false;
             int id = ps.GetInstanceID();
             if (s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)) return true;
 
-            string psName = ps.name;
-            if (CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles, s_Config.Bursts))
-                return false;
+            int layer = ps.gameObject.layer;
+            if (layer == 5) return false;
 
-            if (ps.gameObject.layer == 5) return false;
+            bool lightMaskLayerOff = (layer == 12) && VitaSwitchCuts.LowForceLightMaskOff;
+            string psName = ps.name;
+            if (!lightMaskLayerOff && CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles, s_Config.Bursts))
+                return false;
 
             Transform self = ps.transform;
             string parentName = self.parent != null ? self.parent.name : "";
             string rootName;
             string ancestorPath = BuildPathScratch(self, out rootName);
 
-            if (IsTelegraphParticlePath(psName, parentName, ancestorPath))
-                return false;
-
             bool hasExcludedName = false;
             bool hasFireAncestor = false;
             bool isUiOrCanvas = false;
-            bool hasGameplayScript = false;
+            bool hasHardGameplayScript = false;
+            bool hasCombustionAncestor = false;
             bool hasPoisonSmoke = false;
             bool hasActorOrCollider = false;
+            bool hasEllipseControlOnSelf = self.GetComponent<EllipseParticleCountControl>() != null;
 
             for (Transform t = self; t != null; t = t.parent)
             {
@@ -1300,13 +1321,12 @@ namespace RubCompat
                 if (t.GetComponent<Canvas>() != null) { isUiOrCanvas = true; break; }
                 if (t.GetComponent<DoThingMatchParticle>() != null ||
                     t.GetComponent<SoundMatchParticle>() != null ||
-                    t.GetComponent<Combustion_Debuff>() != null ||
-                    t.GetComponent<EllipseParticleCountControl>() != null ||
                     t.GetComponent<ParticleLimiter>() != null)
                 {
-                    hasGameplayScript = true;
+                    hasHardGameplayScript = true;
                     break;
                 }
+                if (t.GetComponent<Combustion_Debuff>() != null) hasCombustionAncestor = true;
                 if (t.GetComponent<PoisonSmoke>() != null) hasPoisonSmoke = true;
                 if (!hasActorOrCollider &&
                     (t.GetComponent<Collider2D>() != null ||
@@ -1319,7 +1339,7 @@ namespace RubCompat
                 }
             }
 
-            if (isUiOrCanvas || hasGameplayScript) return false;
+            if (isUiOrCanvas || hasHardGameplayScript) return false;
 
             ParticleSystemRenderer psr = ps.GetComponent<ParticleSystemRenderer>();
             Material mat = psr != null ? psr.sharedMaterial : null;
@@ -1334,9 +1354,15 @@ namespace RubCompat
                 if (hasEffectBump)
                     distortionBlend = mat.HasProperty("_DistortionBlend") ? mat.GetFloat("_DistortionBlend") : 0.5f;
             }
+            bool isUndrawableMat = s_IsVita && IsUndrawableVitaParticleMaterial(shaderName, hasEffectBump, distortionBlend);
+            bool hasGameplayScript = hasCombustionAncestor && !isUndrawableMat;
+            if (hasGameplayScript) return false;
+
             ParticleSystem.MainModule main = ps.main;
+            ParticleSystem.EmissionModule emission = ps.emission;
             bool hasNonNoneStopAction = main.stopAction != ParticleSystemStopAction.None;
             bool hasSubEmitters = ps.subEmitters.enabled;
+            float rateOverTime = emission.rateOverTimeMultiplier;
 
             // Check child Collider2D only when a candidate could be classified as StopAmbient or CutDecorative.
             if (!hasActorOrCollider && !hasExcludedName && !hasPoisonSmoke &&
@@ -1367,11 +1393,30 @@ namespace RubCompat
                 s_Config.Bursts,
                 s_Config.AimUi || s_Config.Aim,
                 hasEffectBump,
-                distortionBlend);
+                distortionBlend,
+                rateOverTime,
+                lightMaskLayerOff,
+                hasEllipseControlOnSelf);
 
             if (kind == ParticleCutKind.None) return false;
 
-            ParticleSystem.EmissionModule emission = ps.emission;
+            if (kind == ParticleCutKind.HideUndrawableRenderer)
+            {
+                if (psr == null || !psr.enabled) return false;
+                var hide = new StoppedPs
+                {
+                    Ps = ps,
+                    Id = id,
+                    WasInactiveAtCut = !ps.gameObject.activeInHierarchy,
+                    RendererOnly = true,
+                    Renderer = psr,
+                };
+                psr.enabled = false;
+                s_StoppedPs.Add(hide);
+                s_StoppedPsIds.Add(id);
+                return true;
+            }
+
             if (kind == ParticleCutKind.StopAmbient || kind == ParticleCutKind.StopUndrawable)
             {
                 var st = new StoppedPs
@@ -1384,6 +1429,7 @@ namespace RubCompat
                     OrigPlayOnAwake = main.playOnAwake,
                     OrigStopAction = main.stopAction,
                     ModifiedStopState = false,
+                    StoppedForLightMask = (kind == ParticleCutKind.StopUndrawable && lightMaskLayerOff),
                     Renderer = (psr != null && psr.enabled) ? psr : null,
                 };
                 emission.enabled = false;
@@ -1402,9 +1448,30 @@ namespace RubCompat
                 }
                 if (st.Renderer != null) st.Renderer.enabled = false;
                 SortOrderSetterParticle sosp = ps.GetComponent<SortOrderSetterParticle>();
-                if (sosp != null) DisableBehaviour(sosp, false, true);
+                if (sosp != null) DisableBehaviour(sosp, st.StoppedForLightMask, true);
                 s_StoppedPs.Add(st);
                 s_StoppedPsIds.Add(id);
+                return true;
+            }
+
+            if (kind == ParticleCutKind.CapHighRateTelegraph)
+            {
+                ParticleSystem.NoiseModule tNoise = ps.noise;
+                var tCut = new CutPs
+                {
+                    Ps = ps,
+                    Id = id,
+                    Max = main.maxParticles,
+                    Rate = emission.rateOverTimeMultiplier,
+                    Distance = emission.rateOverDistanceMultiplier,
+                    Noise = tNoise.enabled,
+                    OrigBursts = null,
+                };
+                main.maxParticles = Mathf.Max(1, Mathf.Min(tCut.Max, HighRateTelegraphMaxParticles));
+                emission.rateOverTimeMultiplier = tCut.Rate * HighRateTelegraphScale;
+                if (tCut.Noise) tNoise.enabled = false;
+                s_CutPs.Add(tCut);
+                s_CutPsIds.Add(id);
                 return true;
             }
 
@@ -1917,6 +1984,25 @@ namespace RubCompat
             if (removed) RefreshCameraKeepWork();
         }
 
+        static void RestoreStoppedPs(StoppedPs s)
+        {
+            if (s.Renderer != null && ShouldRestoreStoppedRendererOnRevert(
+                    true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy, s.WasInactiveAtCut))
+                s.Renderer.enabled = true;
+            if (s.RendererOnly || s.Ps == null) return;
+            ParticleSystem.EmissionModule emission = s.Ps.emission;
+            emission.enabled = s.OrigEmissionEnabled;
+            if (s.ModifiedStopState)
+            {
+                ParticleSystem.MainModule main = s.Ps.main;
+                main.playOnAwake = s.OrigPlayOnAwake;
+                main.stopAction = s.OrigStopAction;
+            }
+            if (ShouldReplayStoppedPsOnRevert(
+                    s.WasPlaying, s.WasInactiveAtCut, s.ModifiedStopState && s.OrigPlayOnAwake, s.Ps.gameObject.activeInHierarchy))
+                s.Ps.Play(false);
+        }
+
         static void RevertLow()
         {
             s_Active = false;
@@ -1938,26 +2024,7 @@ namespace RubCompat
             // SortOrderSetterParticle) so synchronous OnEnable() -> Set() sees psr.enabled == true
             // and computes the sortingOrder immediately for OnlySetOnStart emitters.
             for (int i = 0; i < s_StoppedPs.Count; i++)
-            {
-                StoppedPs s = s_StoppedPs[i];
-                if (s.Renderer != null && ShouldRestoreStoppedRendererOnRevert(
-                        true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy, s.WasInactiveAtCut))
-                    s.Renderer.enabled = true;
-                if (s.Ps != null)
-                {
-                    ParticleSystem.EmissionModule emission = s.Ps.emission;
-                    emission.enabled = s.OrigEmissionEnabled;
-                    if (s.ModifiedStopState)
-                    {
-                        ParticleSystem.MainModule main = s.Ps.main;
-                        main.playOnAwake = s.OrigPlayOnAwake;
-                        main.stopAction = s.OrigStopAction;
-                    }
-                    if (ShouldReplayStoppedPsOnRevert(
-                            s.WasPlaying, s.WasInactiveAtCut, s.ModifiedStopState && s.OrigPlayOnAwake, s.Ps.gameObject.activeInHierarchy))
-                        s.Ps.Play(false);
-                }
-            }
+                RestoreStoppedPs(s_StoppedPs[i]);
             s_StoppedPs.Clear();
             s_StoppedPsIds.Clear();
 

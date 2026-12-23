@@ -100,7 +100,7 @@ static class PassTestDriver
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
             if (vrSites != 1) throw new Exception("Expected 1 VitaRenderCuts site on Assembly-CSharp, got " + vrSites);
             int vlSites = RunPass("VitaLowCuts(Assembly-CSharp)", mod, VitaLowCuts.Run);
-            if (vlSites != 49) throw new Exception("Expected 49 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
+            if (vlSites != 50) throw new Exception("Expected 50 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 9) throw new Exception("Expected 9 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             if (RunPass("VitaQuality(Assembly-CSharp, again)", mod, VitaQuality.Run) != 0)
@@ -200,7 +200,7 @@ static class PassTestDriver
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
             if (vbSites != 34) throw new Exception("Expected 34 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
             int vaSites = RunPass("VitaArenaScriptCuts(Assembly-CSharp)", mod, VitaArenaScriptCuts.Run);
-            if (vaSites != 49) throw new Exception("Expected 49 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
+            if (vaSites != 56) throw new Exception("Expected 56 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
             // Verify EyeMoveController.Update still runs VitaLowCuts.ParkCosmetic BEFORE VitaBossScriptCuts.s_EyeMove,
             // and ParkCosmetic's brfalse jumps to s_EyeMove (not over it).
             {
@@ -402,13 +402,48 @@ static class PassTestDriver
                     buiUpd.Body.Instructions[1].OpCode != OpCodes.Brfalse ||
                     !buiUpd.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "TryBossUiHpUpdate"))
                     throw new Exception("BossUI.Update missing s_PlayerHud-guarded TryBossUiHpUpdate");
-                // 2. AttackTrigger.Awake -> RegisterAttackTrigger, EnemyHurtTrigger.Awake -> TrackEnemyHurtTrigger.
+                // 2. AttackTrigger.Awake -> RegisterAttackTrigger, PoisonTrigger.Awake -> RegisterPoisonTrigger, EnemyHurtTrigger.Awake -> TrackEnemyHurtTrigger.
                 MethodDefinition atkAwake = check.GetType("AttackTrigger").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
                 if (!atkAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "RegisterAttackTrigger"))
                     throw new Exception("AttackTrigger.Awake missing VitaArenaScriptCuts.RegisterAttackTrigger call");
+                MethodDefinition poiAwake = check.GetType("PoisonTrigger").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
+                if (!poiAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "RegisterPoisonTrigger"))
+                    throw new Exception("PoisonTrigger.Awake missing VitaArenaScriptCuts.RegisterPoisonTrigger call");
                 MethodDefinition ehtAwake = check.GetType("EnemyHurtTrigger").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
                 if (!ehtAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "TrackEnemyHurtTrigger"))
                     throw new Exception("EnemyHurtTrigger.Awake missing VitaArenaScriptCuts.TrackEnemyHurtTrigger call");
+                // 2b. EllipseParticleCountControl.SetEmission -> s_Active-guarded ScaleEllipseEmission.
+                MethodDefinition epccSet = check.GetType("EllipseParticleCountControl").Methods.Single(m => m.Name == "SetEmission" && m.Parameters.Count == 1);
+                {
+                    var ins = epccSet.Body.Instructions;
+                    int fldIdx = -1, callIdx = -1;
+                    for (int idx = 0; idx < ins.Count; idx++)
+                    {
+                        var fr = ins[idx].Operand as FieldReference;
+                        if (fldIdx < 0 && ins[idx].OpCode == OpCodes.Ldsfld && fr != null && fr.Name == "s_Active") fldIdx = idx;
+                        var mr = ins[idx].Operand as MethodReference;
+                        if (callIdx < 0 && ins[idx].OpCode == OpCodes.Call && mr != null && mr.Name == "ScaleEllipseEmission") callIdx = idx;
+                    }
+                    if (fldIdx < 0 || callIdx < 0 || fldIdx >= callIdx || ins[fldIdx + 1].OpCode != OpCodes.Brfalse)
+                        throw new Exception("EllipseParticleCountControl.SetEmission must guard ScaleEllipseEmission with ldsfld s_Active + brfalse");
+                }
+                // 2c. USprite + SetUSpriteByAnotherSpriteRenderer zero-overhead s_USprite fast-path guards.
+                TypeDefinition uspCheck = check.GetType("USprite");
+                foreach (string mname in new[] { "set_sprite", "UpdateVertex", "UpdateMeshAndUV", "UpdateVertexColor", "LateUpdate" })
+                {
+                    MethodDefinition mm = uspCheck.Methods.Single(m => m.Name == mname);
+                    var ins = mm.Body.Instructions;
+                    var fr = ins[0].Operand as FieldReference;
+                    if (ins[0].OpCode != OpCodes.Ldsfld || fr == null || fr.Name != "s_USprite" || ins[1].OpCode != OpCodes.Brfalse)
+                        throw new Exception("USprite." + mname + " must start with ldsfld s_USprite + brfalse fast-path guard");
+                }
+                {
+                    MethodDefinition subLate = check.GetType("SetUSpriteByAnotherSpriteRenderer").Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
+                    var ins = subLate.Body.Instructions;
+                    var fr = ins[0].Operand as FieldReference;
+                    if (ins[0].OpCode != OpCodes.Ldsfld || fr == null || fr.Name != "s_USprite" || ins[1].OpCode != OpCodes.Brfalse)
+                        throw new Exception("SetUSpriteByAnotherSpriteRenderer.LateUpdate must start with ldsfld s_USprite + brfalse fast-path guard");
+                }
                 // 3. PooledObjectReturnByTime.Update -> HandlePooledReturnByTimeUpdate (guarded by s_AnimCtrl).
                 MethodDefinition prtUpd = check.GetType("PooledObjectReturnByTime").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
                 var prtFr = prtUpd.Body.Instructions[0].Operand as FieldReference;
@@ -703,7 +738,7 @@ static class PassTestDriver
             int vscFpSites = RunPass("VitaStaticCosmetics(firstpass)", mod, VitaStaticCosmetics.Run);
             if (vscFpSites != 1) throw new Exception("Expected 1 VitaStaticCosmetics site on firstpass, got " + vscFpSites);
             int vaFpSites = RunPass("VitaArenaScriptCuts(firstpass)", mod, VitaArenaScriptCuts.Run);
-            if (vaFpSites != 39) throw new Exception("Expected 39 VitaArenaScriptCuts sites on firstpass, got " + vaFpSites);
+            if (vaFpSites != 41) throw new Exception("Expected 41 VitaArenaScriptCuts sites on firstpass, got " + vaFpSites);
             int vcbFpSites = RunPass("VitaChainBones(firstpass)", mod, VitaChainBones.Run);
             if (vcbFpSites != 1) throw new Exception("Expected 1 VitaChainBones site on firstpass, got " + vcbFpSites);
             string fpOut = Path.Combine(outDir, "Assembly-CSharp-firstpass.dll");
@@ -726,6 +761,20 @@ static class PassTestDriver
                 throw new Exception("VitaStaticCosmetics on firstpass must be idempotent");
             if (RunPass("VitaArenaScriptCuts(firstpass, again)", fpCheck, VitaArenaScriptCuts.Run) != 0)
                 throw new Exception("VitaArenaScriptCuts on firstpass must be idempotent");
+            {
+                MethodDefinition bpUpd = fpCheck.GetType("BezierPoint").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
+                var bpIns = bpUpd.Body.Instructions;
+                var bpFr = bpIns[0].Operand as FieldReference;
+                if (bpIns[0].OpCode != OpCodes.Ldsfld || bpFr == null || bpFr.Name != "s_AroundPoint" || bpIns[1].OpCode != OpCodes.Brfalse ||
+                    !bpIns.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "HandleBezierPointUpdate"))
+                    throw new Exception("BezierPoint.Update must start with ldsfld s_AroundPoint + brfalse and call HandleBezierPointUpdate");
+                MethodDefinition bcEns = fpCheck.GetType("BezierCurve").Methods.Single(m => m.Name == "EnsureLengthsCalculated" && !m.HasParameters);
+                var bcIns = bcEns.Body.Instructions;
+                var bcFr = bcIns[0].Operand as FieldReference;
+                if (bcIns[0].OpCode != OpCodes.Ldsfld || bcFr == null || bcFr.Name != "s_AroundPoint" || bcIns[1].OpCode != OpCodes.Brfalse ||
+                    !bcIns.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "SyncCurvePointsIfClean"))
+                    throw new Exception("BezierCurve.EnsureLengthsCalculated must start with ldsfld s_AroundPoint + brfalse and call SyncCurvePointsIfClean");
+            }
             if (RunPass("VitaChainBones(firstpass, again)", fpCheck, VitaChainBones.Run) != 0)
                 throw new Exception("VitaChainBones on firstpass must be idempotent");
             {

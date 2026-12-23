@@ -50,6 +50,7 @@ static class VitaLowCuts
         {
             sites += PassHelpers.PatchApplicationCoreInstall(module, compatTypeRef, "VitaLowCuts", "VITALOW: ApplicationCore.Awake -> Install()", log, errors);
             sites += PatchParkCosmeticScripts(module, compatTypeRef, log, errors);
+            sites += PatchEllipseParticleCountControl(module, compatTypeRef, log, errors);
             sites += PatchAllInstantiateCalls(module, compatTypeRef, 46, log, errors);
         }
         else if (isFirstpass)
@@ -209,5 +210,45 @@ static class VitaLowCuts
             n++;
         }
         return n;
+    }
+
+    // Scales EllipseParticleCountControl.SetEmission() emission rate dynamically on Vita Low
+    // (ldsfld s_Active guard -> zero overhead on PC default; instant revert on A/B toggle).
+    static int PatchEllipseParticleCountControl(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        TypeDefinition t = module.GetType("EllipseParticleCountControl");
+        if (t == null) { errors.Add("VitaLowCuts: EllipseParticleCountControl not found"); return 0; }
+        MethodDefinition setEm = t.Methods.FirstOrDefault(m =>
+            m.Name == "SetEmission" && m.Parameters.Count == 1 && !m.IsStatic && m.HasBody);
+        if (setEm == null) { errors.Add("VitaLowCuts: EllipseParticleCountControl.SetEmission not found"); return 0; }
+        if (HasCallTo(setEm, "ScaleEllipseEmission")) return 0;
+
+        Instruction setConst = null;
+        foreach (Instruction ins in setEm.Body.Instructions)
+        {
+            var mr = ins.Operand as MethodReference;
+            if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) && mr != null &&
+                mr.Name == "set_constant" && mr.DeclaringType != null &&
+                mr.DeclaringType.Name == "MinMaxCurve")
+            {
+                setConst = ins;
+                break;
+            }
+        }
+        if (setConst == null)
+        {
+            errors.Add("VitaLowCuts: EllipseParticleCountControl.SetEmission missing MinMaxCurve.set_constant");
+            return 0;
+        }
+
+        FieldReference activeFlag = PassHelpers.MakeCompatBool(module, compat, "s_Active");
+        MethodReference scaleFn = MakeCompat(compat, "ScaleEllipseEmission", module.TypeSystem.Single, module.TypeSystem.Single);
+        PassHelpers.ExpandShortBranches(setEm.Body);
+        ILProcessor il = setEm.Body.GetILProcessor();
+        il.InsertBefore(setConst, il.Create(OpCodes.Ldsfld, activeFlag));
+        il.InsertBefore(setConst, il.Create(OpCodes.Brfalse, setConst));
+        il.InsertBefore(setConst, il.Create(OpCodes.Call, scaleFn));
+        log.Add("VITALOW: EllipseParticleCountControl.SetEmission -> ScaleEllipseEmission");
+        return 1;
     }
 }

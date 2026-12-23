@@ -220,6 +220,13 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("CinemachineCullingMask(", src)
         self.assertIn("s_GameOverMainCam", src)
         self.assertIn("!effectCamera.isActiveAndEnabled", src)
+        self.assertIn("PrepareSceneForLoad(", src)
+        self.assertNotIn("ClampRingThetaScale", src)
+        ss_src = (REPO / "recovered" / "compat" / "VitaStaticSprites.cs").read_text(encoding="utf-8")
+        self.assertIn("VitaSwitchCuts.PrepareSceneForLoad(scene);", ss_src)
+        self.assertIn("c is ParallaxObject", ss_src)
+        self.assertIn("AllowParentMove", ss_src)
+        self.assertIn("RelToParent", ss_src)
         csc = find_csc()
         if csc is None:
             self.skipTest("csc not found")

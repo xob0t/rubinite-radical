@@ -487,7 +487,7 @@ static class VitaSwitchCuts
                                                          x.ReturnType.FullName == "System.Single" && !x.IsStatic);
         if (tolerance == null || m == null)
         {
-            errors.Add("VitaSwitchCuts: EllipsePolygonCollider.rebuildTolerance or EffectiveTolerance() not found");
+            errors.Add("VitaSwitchCuts: EllipsePolygonCollider.rebuildTolerance or EffectiveTolerance not found");
             return 0;
         }
         if (HasCallTo(m, CompatType, "RingTolerance")) return 0;

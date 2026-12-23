@@ -74,6 +74,7 @@ namespace RubCompat
             public GameObject Go;
             public int Id;
             public Matrix4x4 L2W;
+            public Matrix4x4 RelToParent;
             public Sprite Sprite;
             public Color Color;
             public bool FlipX, FlipY;
@@ -90,6 +91,7 @@ namespace RubCompat
             public Mesh Mesh;
             public Transform Parent;
             public Matrix4x4 ParentL2W;
+            public bool AllowParentMove;
             public int Next;
             public bool Dead;
             public string Name;
@@ -97,13 +99,14 @@ namespace RubCompat
 
         struct Key : IEquatable<Key>
         {
-            public int Root, Layer, SortingLayer, SortingOrder, Mat, Tex;
+            public int Root, ParallaxParent, Layer, SortingLayer, SortingOrder, Mat, Tex;
             public float Z;
 
             public bool Equals(Key o)
             {
-                return Root == o.Root && Layer == o.Layer && SortingLayer == o.SortingLayer &&
-                       SortingOrder == o.SortingOrder && Mat == o.Mat && Tex == o.Tex && Z == o.Z;
+                return Root == o.Root && ParallaxParent == o.ParallaxParent && Layer == o.Layer &&
+                       SortingLayer == o.SortingLayer && SortingOrder == o.SortingOrder &&
+                       Mat == o.Mat && Tex == o.Tex && Z == o.Z;
             }
 
             public override bool Equals(object o) { return o is Key && Equals((Key)o); }
@@ -111,6 +114,7 @@ namespace RubCompat
             public override int GetHashCode()
             {
                 int h = Root;
+                h = h * 31 + ParallaxParent;
                 h = h * 31 + Layer;
                 h = h * 31 + SortingLayer;
                 h = h * 31 + SortingOrder;
@@ -152,10 +156,16 @@ namespace RubCompat
         }
 
         // In the scene's load frame (after its Awake and OnEnable), so the merge's cost hides behind the load.
+        // Ensure VitaSwitchCuts fire bake/crop/batch runs BEFORE merging so cropped/reordered fire sprites
+        // are merged directly instead of reverting on the next frame.
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase)) return;
-            try { MergeScenes(); }
+            try
+            {
+                VitaSwitchCuts.PrepareSceneForLoad(scene);
+                MergeScenes();
+            }
             catch (Exception e) { Debug.Log("RUB_STATIC_SPRITES merge failed: " + e); }
             s_SweepPending = s_Groups.Count > 0;
             s_SettledNow = !s_SweepPending;
@@ -197,7 +207,7 @@ namespace RubCompat
                 while (s_SweepIndex < total && why == null)
                 {
                     int i = s_SweepIndex++;
-                    why = i < g.Members.Count ? Changed(g.Members[i]) : WatchedDraws(g.Watched[i - g.Members.Count]);
+                    why = i < g.Members.Count ? Changed(g, g.Members[i]) : WatchedDraws(g.Watched[i - g.Members.Count]);
                     if ((s_SweepIndex & 7) == 0 && Stopwatch.GetTimestamp() - t0 > budget) break;
                 }
                 if (why != null) Revert(g, why + " (settle sweep)");
@@ -218,6 +228,7 @@ namespace RubCompat
         // ------------------------------------------------------------------ eligibility
 
         static readonly Dictionary<int, bool> s_StaticNode = new Dictionary<int, bool>();
+        static readonly Dictionary<int, bool> s_NodeHasParallax = new Dictionary<int, bool>();
         static readonly List<Component> s_Comps = new List<Component>();
         static readonly Dictionary<string, int> s_Rejects = new Dictionary<string, int>();
 
@@ -229,14 +240,18 @@ namespace RubCompat
         }
 
         // Whether nothing on this object can move, recolour or reorder a sprite on it or below it.
-        static bool NodeIsStatic(Transform t, bool self, out string why)
+        // On ancestors (!self), ParallaxObject is allowed because it only translates its own transform
+        // rigidly; sprites sharing the same ParallaxObject ancestor merge into a mesh parented under it.
+        static bool NodeIsStatic(Transform t, bool self, out bool hasParallax, out string why)
         {
             why = null;
+            hasParallax = false;
             int id = t.GetInstanceID();
             bool cached;
             if (!self && s_StaticNode.TryGetValue(id, out cached))
             {
                 if (!cached) why = "ancestor";
+                else s_NodeHasParallax.TryGetValue(id, out hasParallax);
                 return cached;
             }
             t.GetComponents(s_Comps);
@@ -248,18 +263,24 @@ namespace RubCompat
                 if (c is Transform) continue;
                 if (c is Collider2D && !(c is CompositeCollider2D)) continue;
                 if (c is SpriteRenderer) continue;  // draws, moves nothing
+                if (!self && c is ParallaxObject) { hasParallax = true; continue; }
                 ok = false;
                 why = c.GetType().Name;
             }
             s_Comps.Clear();
-            if (!self) s_StaticNode[id] = ok;
+            if (!self)
+            {
+                s_StaticNode[id] = ok;
+                if (ok && hasParallax) s_NodeHasParallax[id] = true;
+            }
             return ok;
         }
 
         static readonly Dictionary<int, bool> s_SceneOk = new Dictionary<int, bool>();
 
-        static bool IsCandidate(SpriteRenderer sr)
+        static bool IsCandidate(SpriteRenderer sr, out int parallaxParentId)
         {
+            parallaxParentId = 0;
             if (!sr.enabled) return false;
             if (sr.sprite == null) { Reject("no sprite"); return false; }
             if (sr.drawMode != SpriteDrawMode.Simple) { Reject("draw mode"); return false; }
@@ -279,19 +300,22 @@ namespace RubCompat
             }
             if (!sceneOk) { Reject("scene"); return false; }
             string why;
+            bool nodeParallax;
             Transform t = sr.transform;
-            if (!NodeIsStatic(t, true, out why)) { Reject("self " + why); return false; }
+            if (!NodeIsStatic(t, true, out nodeParallax, out why)) { Reject("self " + why); return false; }
             for (Transform p = t.parent; p != null; p = p.parent)
             {
-                if (!NodeIsStatic(p, false, out why)) { Reject("above " + why); return false; }
+                if (!NodeIsStatic(p, false, out nodeParallax, out why)) { Reject("above " + why); return false; }
+                if (nodeParallax && parallaxParentId == 0) parallaxParentId = p.GetInstanceID();
             }
             return true;
         }
 
-        static Key KeyOf(SpriteRenderer sr)
+        static Key KeyOf(SpriteRenderer sr, int parallaxParentId)
         {
             Key k;
             k.Root = sr.transform.root.GetInstanceID();
+            k.ParallaxParent = parallaxParentId;
             k.Layer = sr.gameObject.layer;
             k.SortingLayer = sr.sortingLayerID;
             k.SortingOrder = sr.sortingOrder;
@@ -324,6 +348,7 @@ namespace RubCompat
             for (int i = s_Groups.Count - 1; i >= 0; i--)
                 if (s_Groups[i].Dead || s_Groups[i].Host == null) DropGroup(i);
             s_StaticNode.Clear();
+            s_NodeHasParallax.Clear();
             s_SceneOk.Clear();
             s_Rejects.Clear();
             s_PendingHide.Clear();
@@ -342,14 +367,18 @@ namespace RubCompat
                 counts[bk] = n + 1;
             }
             var candidateIds = new Dictionary<int, SpriteRenderer>();
+            var candidateParallax = new Dictionary<int, int>();
             var worth = new Dictionary<long, int>();
             for (int i = 0; i < active.Length; i++)
             {
                 SpriteRenderer sr = active[i];
                 if (sr == null || !sr.enabled) continue;
                 long bk = BucketOf(sr);
-                if (counts[bk] < s_MinWorth || VitaLowCuts.WillHide(sr) || !IsCandidate(sr)) continue;
-                candidateIds[sr.GetInstanceID()] = sr;
+                int parId;
+                if (counts[bk] < s_MinWorth || VitaLowCuts.WillHide(sr) || !IsCandidate(sr, out parId)) continue;
+                int id = sr.GetInstanceID();
+                candidateIds[id] = sr;
+                if (parId != 0) candidateParallax[id] = parId;
                 int n;
                 worth.TryGetValue(bk, out n);
                 worth[bk] = n + 1;
@@ -396,8 +425,10 @@ namespace RubCompat
                     }
                     else if (sr != null && candidateIds.TryGetValue(r.GetInstanceID(), out cand))
                     {
+                        int parId;
+                        candidateParallax.TryGetValue(r.GetInstanceID(), out parId);
                         e.Candidate = sr;
-                        e.Key = KeyOf(sr);
+                        e.Key = KeyOf(sr, parId);
                     }
                     list.Add(e);
                 }
@@ -447,6 +478,7 @@ namespace RubCompat
                       ((tCands - t0) * f).ToString("F1") + ", scan " + ((tScan - tCands) * f).ToString("F1") +
                       ", plan and meshes " + ((tEnd - tScan) * f).ToString("F1") + "); not static: " + sb);
             s_StaticNode.Clear();
+            s_NodeHasParallax.Clear();
         }
 
         sealed class Plan
@@ -469,6 +501,16 @@ namespace RubCompat
             const float Pad = 0.01f;
             return a.min.x <= b.max.x + Pad && b.min.x <= a.max.x + Pad && a.min.y <= b.max.y + Pad &&
                    b.min.y <= a.max.y + Pad;
+        }
+
+        // Two candidates in different parallax frames can drift relative to each other as the camera pans,
+        // so conservatively treat them as overlapping for draw-order safety.
+        static bool MayOverlap(BucketEntry a, BucketEntry b, Func<int, Bounds> B, int ia, int ib)
+        {
+            if (a.Key.ParallaxParent != b.Key.ParallaxParent &&
+                (a.Key.ParallaxParent != 0 || b.Key.ParallaxParent != 0))
+                return true;
+            return Overlap(B(ia), B(ib));
         }
 
         // Which candidates of one (sorting layer, order) bucket become meshes, made in what order, so that nothing
@@ -544,7 +586,7 @@ namespace RubCompat
                         {
                             int m = g.Members[k];
                             if (list[m].Order >= list[i].Order) break;
-                            if (Overlap(B(m), B(i))) { g.Out = true; changed = true; break; }
+                            if (MayOverlap(list[m], list[i], B, m, i)) { g.Out = true; changed = true; break; }
                         }
                     }
                 }
@@ -571,7 +613,7 @@ namespace RubCompat
                             {
                                 int mb = early.Members[b];
                                 if (list[mb].Order <= list[ma].Order) break;
-                                if (Overlap(B(ma), B(mb)))
+                                if (MayOverlap(list[ma], list[mb], B, ma, mb))
                                 {
                                     Plan drop = early.Members.Count < later.Members.Count ? early : later;
                                     drop.Out = true;
@@ -608,7 +650,7 @@ namespace RubCompat
             {
                 var members = new List<SpriteRenderer>(keep[pi].Members.Count);
                 for (int k = 0; k < keep[pi].Members.Count; k++) members.Add(list[keep[pi].Members[k]].Candidate);
-                Group g = MakeGroup(members);
+                Group g = MakeGroup(members, keep[pi].Key.ParallaxParent != 0);
                 if (g == null)
                 {
                     for (int j = 0; j < made.Count; j++) Revert(made[j], "a group of its bucket couldn't be made");
@@ -640,7 +682,7 @@ namespace RubCompat
             return null;
         }
 
-        static Group MakeGroup(List<SpriteRenderer> sprites)
+        static Group MakeGroup(List<SpriteRenderer> sprites, bool allowParentMove)
         {
             SpriteRenderer first = sprites[0];
             Transform parent = first.transform.parent;
@@ -664,7 +706,8 @@ namespace RubCompat
                 if (v == null || uv == null || tri == null || v.Length != uv.Length) return null;
                 if (s_Verts.Count + v.Length > 65000) return null;
                 Transform t = sr.transform;
-                Matrix4x4 m = toParent * t.localToWorldMatrix;
+                Matrix4x4 l2w = t.localToWorldMatrix;
+                Matrix4x4 m = toParent * l2w;
                 float fx = sr.flipX ? -1f : 1f, fy = sr.flipY ? -1f : 1f;
                 Color32 c = sr.color;
                 int baseIndex = s_Verts.Count;
@@ -681,7 +724,8 @@ namespace RubCompat
                 mb.T = t;
                 mb.Go = sr.gameObject;
                 mb.Id = sr.GetInstanceID();
-                mb.L2W = t.localToWorldMatrix;
+                mb.L2W = l2w;
+                mb.RelToParent = m;
                 mb.Sprite = sp;
                 mb.Color = sr.color;
                 mb.FlipX = sr.flipX;
@@ -724,10 +768,11 @@ namespace RubCompat
             g.Mesh = mesh;
             g.Parent = parent;
             g.ParentL2W = parent.localToWorldMatrix;
+            g.AllowParentMove = allowParentMove;
             g.Name = parent.name + "/" + first.sharedMaterial.name + "/" + first.sprite.texture.name;
             Debug.Log("RUB_STATIC_SPRITES group " + g.Name + ": " + g.Members.Count + " sprites, " + s_Verts.Count +
                       " vertices, sorting " + first.sortingLayerID + "/" + first.sortingOrder + ", layer " +
-                      first.gameObject.layer + ", mesh id " + host.GetInstanceID());
+                      first.gameObject.layer + (allowParentMove ? ", parallax" : "") + ", mesh id " + host.GetInstanceID());
             return g;
         }
 
@@ -753,7 +798,7 @@ namespace RubCompat
                 for (int k = 0; k < take && why == null; k++)
                 {
                     if (g.Next >= g.Members.Count) g.Next = 0;
-                    why = Changed(g.Members[g.Next]);
+                    why = Changed(g, g.Members[g.Next]);
                     g.Next++;
                     budget--;
                 }
@@ -776,12 +821,40 @@ namespace RubCompat
             s_Groups.RemoveAt(index);
         }
 
-        static string Changed(Member m)
+        static bool MatricesNear(ref Matrix4x4 a, ref Matrix4x4 b, float eps)
+        {
+            return Math.Abs(a.m00 - b.m00) <= eps && Math.Abs(a.m01 - b.m01) <= eps &&
+                   Math.Abs(a.m02 - b.m02) <= eps && Math.Abs(a.m03 - b.m03) <= eps &&
+                   Math.Abs(a.m10 - b.m10) <= eps && Math.Abs(a.m11 - b.m11) <= eps &&
+                   Math.Abs(a.m12 - b.m12) <= eps && Math.Abs(a.m13 - b.m13) <= eps &&
+                   Math.Abs(a.m20 - b.m20) <= eps && Math.Abs(a.m21 - b.m21) <= eps &&
+                   Math.Abs(a.m22 - b.m22) <= eps && Math.Abs(a.m23 - b.m23) <= eps &&
+                   Math.Abs(a.m30 - b.m30) <= eps && Math.Abs(a.m31 - b.m31) <= eps &&
+                   Math.Abs(a.m32 - b.m32) <= eps && Math.Abs(a.m33 - b.m33) <= eps;
+        }
+
+        static string Changed(Group g, Member m)
         {
             if (m.R == null || m.Go == null) return "destroyed";
             if (m.R.enabled) return "renderer turned on";
             if (!m.Go.activeInHierarchy) return "turned off";
-            if (m.T.localToWorldMatrix != m.L2W) return "moved";
+            if (g.AllowParentMove)
+            {
+                if (g.Parent == null) return "parent destroyed";
+                if (g.Parent.localToWorldMatrix == g.ParentL2W)
+                {
+                    if (m.T.localToWorldMatrix != m.L2W) return "moved";
+                }
+                else
+                {
+                    Matrix4x4 curRel = g.Parent.worldToLocalMatrix * m.T.localToWorldMatrix;
+                    if (!MatricesNear(ref curRel, ref m.RelToParent, 1e-3f)) return "moved";
+                }
+            }
+            else
+            {
+                if (m.T.localToWorldMatrix != m.L2W) return "moved";
+            }
             if (!ReferenceEquals(m.R.sprite, m.Sprite)) return "sprite";
             if (m.R.color != m.Color) return "colour";
             if (m.R.flipX != m.FlipX || m.R.flipY != m.FlipY) return "flip";

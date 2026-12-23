@@ -23,6 +23,49 @@ namespace RubCompat
             CutBurst = 4,
             CapSingle = 5,
             CapShortBurnt = 6,
+            CapHighRateTelegraph = 7,
+            HideUndrawableRenderer = 8,
+        }
+
+        // Ultra-high-rate telegraphs (e.g. OutWaterFX / FlyingFish_OutWaterFX at rT=1400, cap=1000)
+        // stay dense and unmistakable while cutting ~70-75% of particle CPU & vertex buffer writes.
+        public const float HighRateTelegraphThreshold = 500f;
+        public const float HighRateTelegraphScale = 0.30f;
+        public const int HighRateTelegraphMaxParticles = 200;
+
+        // Dynamic EllipseParticleCountControl emission scaling on Vita Low: keeps small talisman rings
+        // (<= 20/s) untouched while scaling large boss fire rings (FireRipple / FlameCircle) cleanly.
+        public const float EllipseEmissionScale = 0.35f;
+        public const float EllipseEmissionFloor = 20f;
+
+        public static float ScaleEllipseEmissionValue(float rawEmission, bool active)
+        {
+            if (!active || rawEmission <= EllipseEmissionFloor) return rawEmission;
+            float scaled = rawEmission * EllipseEmissionScale;
+            return scaled < EllipseEmissionFloor ? EllipseEmissionFloor : scaled;
+        }
+
+        // Effective world-space sprite area for static-distort eligibility. Inactive animated overlays
+        // (e.g. BlackMistCircle starting at localScale (0, 0, 0) before its Animator scales it up)
+        // fall back to unscaled sprite bounds when inactive so genuinely huge sprites (>= 10% view at 1x)
+        // are still caught while active zero-scale sprites and small inactive sprites remain untouched.
+        public static float ComputeDistortSpriteArea(
+            float boundsW, float boundsH,
+            float spriteW, float spriteH,
+            float lossyScaleX, float lossyScaleY,
+            bool activeInHierarchy)
+        {
+            float area = boundsW * boundsH;
+            if (area > 0f) return area;
+            if (spriteW <= 0f || spriteH <= 0f) return 0f;
+            float sx = Math.Abs(lossyScaleX);
+            float sy = Math.Abs(lossyScaleY);
+            if (!activeInHierarchy && (sx < 1e-4f || sy < 1e-4f))
+            {
+                if (sx < 1e-4f) sx = 1f;
+                if (sy < 1e-4f) sy = 1f;
+            }
+            return Math.Abs(spriteW * sx * spriteH * sy);
         }
 
         public struct PresetConfig
@@ -495,7 +538,17 @@ namespace RubCompat
                 ContainsCI(ancestorPath, "FeatherFX") ||
                 ContainsCI(ancestorPath, "InhalationFX") ||
                 ContainsCI(ancestorPath, "PlagueBird_JumpDownAttack_Particle") ||
-                ContainsCI(ancestorPath, "Eyestree_RootPoke"))
+                ContainsCI(ancestorPath, "Eyestree_RootPoke") ||
+                ContainsCI(ancestorPath, "FlowerAttack") ||
+                ContainsCI(ancestorPath, "FlowerFX") ||
+                ContainsCI(ancestorPath, "GrabProjectile") ||
+                ContainsCI(ancestorPath, "FallingAttackFX") ||
+                ContainsCI(ancestorPath, "FireRipple"))
+                return true;
+
+            // Cutscene grounded dust bursts (e.g. [Cutscene]/QueenDisapper/.../Dust_Grounded*):
+            // CutBurst preserves stopAction/duration while trimming particle density & NoiseModule.
+            if (ContainsCI(ancestorPath, "[Cutscene]") && ContainsCI(psName, "Dust"))
                 return true;
 
             return false;
@@ -521,20 +574,40 @@ namespace RubCompat
             bool wantBursts,
             bool aimMaskDisabled = false,
             bool hasEffectBump = false,
-            float distortionBlend = 0f)
+            float distortionBlend = 0f,
+            float rateOverTime = 0f,
+            bool lightMaskLayerOff = false,
+            bool hasEllipseControlOnSelf = false)
         {
             if (isUiOrCanvas || hasGameplayScriptComponent)
                 return ParticleCutKind.None;
 
-            if (IsTelegraphParticlePath(psName, parentName, ancestorPath))
-                return ParticleCutKind.None;
+            // 1. Undrawable GrabPass distortion shaders/materials on Vita draw 0 pixels (even under
+            // telegraph containers like OutWaterFX/Ripple_DistortionFX, where visible sibling splashes stay).
+            // EllipseParticleCountControl does not block stopping an undrawable emitter; if sub-emitters
+            // depend on this system (e.g. Ripple_DistortionFX -> Ripple_Line), disable only its renderer.
+            if (wantAmbient && !hasPoisonSmoke &&
+                isVitaTarget && IsUndrawableVitaParticleMaterial(shaderName, hasEffectBump, distortionBlend))
+            {
+                return hasSubEmitters ? ParticleCutKind.HideUndrawableRenderer : ParticleCutKind.StopUndrawable;
+            }
 
-            // 1. Undrawable GrabPass distortion shaders/materials on Vita (and AimingMask particles when MaskCamera is disabled)
-            // draw 0 pixels; stop their simulation if no sub-emitters/PoisonSmoke.
-            if (wantAmbient && !hasSubEmitters && !hasPoisonSmoke &&
-                ((isVitaTarget && IsUndrawableVitaParticleMaterial(shaderName, hasEffectBump, distortionBlend)) ||
-                 (aimMaskDisabled && IsAimMaskParticlePath(psName, ancestorPath))))
+            if (IsTelegraphParticlePath(psName, parentName, ancestorPath))
+            {
+                if (wantBursts && !hasPoisonSmoke && !hasEllipseControlOnSelf && rateOverTime >= HighRateTelegraphThreshold)
+                    return ParticleCutKind.CapHighRateTelegraph;
+                return ParticleCutKind.None;
+            }
+
+            // 1b. Particles drawn solely into a disabled camera (AimingMask or Layer-12 LightMaskCamera off).
+            if (!hasSubEmitters && !hasPoisonSmoke &&
+                ((wantAmbient && aimMaskDisabled && IsAimMaskParticlePath(psName, ancestorPath)) ||
+                 lightMaskLayerOff))
                 return ParticleCutKind.StopUndrawable;
+
+            // Systems directly controlled by EllipseParticleCountControl are dynamically scaled in SetEmission().
+            if (hasEllipseControlOnSelf)
+                return ParticleCutKind.None;
 
             // 2. Purely cosmetic environment/ambient emitters (stopped cleanly; stopAction saved & cleared before Stop()).
             if (wantAmbient && !hasExcludedAncestorName && !hasExcludedActorOrCollider &&

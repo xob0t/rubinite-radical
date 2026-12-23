@@ -80,10 +80,40 @@ namespace UnityEngine
         public Transform transform = new Transform();
     }
 
-    public class Texture2D : Object
+    public class Texture2D : Texture
     {
         public int width, height;
         public Texture2D(int w, int h) { width = w; height = h; }
+    }
+
+    public class Texture : Object { }
+
+    public struct Color
+    {
+        public float r, g, b, a;
+        public Color(float r, float g, float b, float a) { this.r = r; this.g = g; this.b = b; this.a = a; }
+        public static Color white { get { return new Color(1f, 1f, 1f, 1f); } }
+    }
+
+    public static class Shader
+    {
+        static int s_Next = 1;
+        public static int PropertyToID(string name) { return name == "_MainTex" ? 42 : ++s_Next; }
+    }
+
+    public class MaterialPropertyBlock
+    {
+        public Texture lastTex;
+        public int setTexCalls;
+        public void SetTexture(int id, Texture t) { lastTex = t; setTexCalls++; }
+    }
+
+    public class MeshRenderer : Component
+    {
+        public int getPropCalls;
+        public int setPropCalls;
+        public void GetPropertyBlock(MaterialPropertyBlock b) { getPropCalls++; }
+        public void SetPropertyBlock(MaterialPropertyBlock b) { setPropCalls++; }
     }
 
     public class Sprite : Object
@@ -99,26 +129,36 @@ namespace UnityEngine
         public Vector3[] lastVerticesRef;
         public Vector2[] lastUVsRef;
         public int[] lastTrianglesRef;
+        public Color[] lastColorsRef;
         public Vector3[] verticesCopy;
         public Vector2[] uvsCopy;
         public int[] trianglesCopy;
+        public Color[] colorsCopy;
+        public int verticesSetCalls;
+        public int uvSetCalls;
+        public int colorsSetCalls;
         public int recalculateBoundsCalls;
         public int recalculateNormalsCalls;
 
         public Vector3[] vertices
         {
             get { return verticesCopy; }
-            set { lastVerticesRef = value; verticesCopy = value == null ? null : (Vector3[])value.Clone(); }
+            set { verticesSetCalls++; lastVerticesRef = value; verticesCopy = value == null ? null : (Vector3[])value.Clone(); }
         }
         public Vector2[] uv
         {
             get { return uvsCopy; }
-            set { lastUVsRef = value; uvsCopy = value == null ? null : (Vector2[])value.Clone(); }
+            set { uvSetCalls++; lastUVsRef = value; uvsCopy = value == null ? null : (Vector2[])value.Clone(); }
         }
         public int[] triangles
         {
             get { return trianglesCopy; }
             set { lastTrianglesRef = value; trianglesCopy = value == null ? null : (int[])value.Clone(); }
+        }
+        public Color[] colors
+        {
+            get { return colorsCopy; }
+            set { colorsSetCalls++; lastColorsRef = value; colorsCopy = value == null ? null : (Color[])value.Clone(); }
         }
         public void RecalculateBounds() { recalculateBoundsCalls++; }
         public void RecalculateNormals() { recalculateNormalsCalls++; }
@@ -401,6 +441,105 @@ static class GeomDriver
                 Assert(!float.IsNaN(mesh.verticesCopy[i].x) && !float.IsInfinity(mesh.verticesCopy[i].x), "Zero rect vertex NaN");
                 Assert(!float.IsNaN(mesh.uvsCopy[i].x) && !float.IsInfinity(mesh.uvsCopy[i].x), "Zero tex UV NaN");
             }
+        }
+
+        // 5. Write-on-change cached helpers (zero redundant Mesh.SetArray / Color[4] / MPB uploads).
+        {
+            var r1 = new Rect(0f, 0f, 64f, 64f);
+            var r2 = new Rect(64f, 0f, 64f, 64f);
+            var tex1 = new Texture2D(128, 64);
+            var tex2 = new Texture2D(128, 64);
+            var sp1 = new Sprite { texture = tex1, rect = r1, textureRect = r1, textureRectOffset = Vector2.zero };
+            var sp2 = new Sprite { texture = tex1, rect = r2, textureRect = r2, textureRectOffset = Vector2.zero };
+            var go = new Component();
+            var mf = new MeshFilter();
+            var mr = new MeshRenderer();
+            var mpb = new MaterialPropertyBlock();
+            object cache = null;
+
+            Mesh m = USpriteAtlasFix.UpdateMeshAndUVCached(go, sp1, null, mf, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cache);
+            Assert(m != null && m.verticesSetCalls == 1 && m.uvSetCalls == 1, "first UpdateMeshAndUVCached uploads once");
+            // Identical call -> 0 Mesh uploads!
+            USpriteAtlasFix.UpdateMeshAndUVCached(go, sp1, m, mf, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cache);
+            Assert(m.verticesSetCalls == 1 && m.uvSetCalls == 1, "unchanged UpdateMeshAndUVCached skips upload");
+            USpriteAtlasFix.UpdateVertexCached(go, sp1, m, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cache);
+            Assert(m.verticesSetCalls == 1, "unchanged UpdateVertexCached skips upload");
+            // Skew change -> vertex upload only (no UV upload).
+            USpriteAtlasFix.UpdateVertexCached(go, sp1, m, new Vector2(0.5f, 0.5f), 0.5f, 0f, false, 1f, ref cache);
+            Assert(m.verticesSetCalls == 2 && m.uvSetCalls == 1, "skew change uploads vertices");
+            // Pivot change -> vertex upload.
+            USpriteAtlasFix.UpdateVertexCached(go, sp1, m, new Vector2(0.25f, 0.5f), 0.5f, 0f, false, 1f, ref cache);
+            Assert(m.verticesSetCalls == 3, "pivot change uploads vertices");
+            // Rotation change with rotatePersp=true -> vertex upload.
+            go.transform.localEulerAngles = new Vector3(10f, 20f, 0f);
+            USpriteAtlasFix.UpdateVertexCached(go, sp1, m, new Vector2(0.25f, 0.5f), 0.5f, 0f, true, 1f, ref cache);
+            Assert(m.verticesSetCalls == 4, "rotatePersp change uploads vertices");
+            // Same-size sprite change -> uploads UVs only (skips redundant vertex upload!).
+            USpriteAtlasFix.UpdateMeshAndUVCached(go, sp2, m, mf, new Vector2(0.25f, 0.5f), 0.5f, 0f, true, 1f, ref cache);
+            Assert(m.verticesSetCalls == 4 && m.uvSetCalls == 2, "same-size sprite change uploads UVs only");
+            // Different-size sprite change -> uploads both vertices and UVs.
+            var r3 = new Rect(0f, 0f, 32f, 48f);
+            var sp3 = new Sprite { texture = tex1, rect = r3, textureRect = r3, textureRectOffset = Vector2.zero };
+            USpriteAtlasFix.UpdateMeshAndUVCached(go, sp3, m, mf, new Vector2(0.25f, 0.5f), 0.5f, 0f, true, 1f, ref cache);
+            Assert(m.verticesSetCalls == 5 && m.uvSetCalls == 3, "different-size sprite change uploads vertices and UVs");
+
+            // Vertex colors: zero-alloc static Color[4] reuse & write-on-change gating.
+            var c1 = new Color(1f, 0.5f, 0.25f, 0.8f);
+            var c2 = new Color(1f, 0.5f, 0.25f, 0.4f);
+            Assert(!USpriteAtlasFix.HasAppliedColor(cache, m, c1), "color not yet applied");
+            USpriteAtlasFix.UpdateVertexColorCached(m, c1, ref cache);
+            Assert(m.colorsSetCalls == 1 && USpriteAtlasFix.HasAppliedColor(cache, m, c1), "first color applied");
+            var colRef = m.lastColorsRef;
+            USpriteAtlasFix.UpdateVertexColorCached(m, c1, ref cache);
+            Assert(m.colorsSetCalls == 1, "identical color skipped");
+            USpriteAtlasFix.UpdateVertexColorCached(m, c2, ref cache);
+            Assert(m.colorsSetCalls == 2 && ReferenceEquals(colRef, m.lastColorsRef), "new color reuses static Color[4]");
+
+            // ApplyMainTexIfChanged: skips unchanged texture, updates on texture change.
+            USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex1, ref cache);
+            Assert(mr.setPropCalls == 1 && ReferenceEquals(mpb.lastTex, tex1), "first MainTex written");
+            USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex1, ref cache);
+            Assert(mr.setPropCalls == 1, "unchanged MainTex skipped");
+            USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex2, ref cache);
+            Assert(mr.setPropCalls == 2 && ReferenceEquals(mpb.lastTex, tex2), "changed MainTex written");
+
+            // Regression: sp1 (cached) -> sp2 (uncached) -> sp1 (cached) on the SAME mesh MUST re-upload sp1!
+            var meshUnc = new Mesh();
+            var mfUnc = new MeshFilter();
+            object cacheUnc = null;
+            var rA = new Rect(0f, 0f, 64f, 64f);
+            var rB = new Rect(64f, 0f, 32f, 48f);
+            var spA = new Sprite { texture = tex1, rect = rA, textureRect = rA, textureRectOffset = Vector2.zero };
+            var spB = new Sprite { texture = tex1, rect = rB, textureRect = rB, textureRectOffset = Vector2.zero };
+            USpriteAtlasFix.UpdateMeshAndUVCached(go, spA, meshUnc, mfUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cacheUnc);
+            USpriteAtlasFix.UpdateVertexColorCached(meshUnc, c1, ref cacheUnc);
+            USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex1, ref cacheUnc);
+            int vBefore = meshUnc.verticesSetCalls;
+            int uvBefore = meshUnc.uvSetCalls;
+            int colBefore = meshUnc.colorsSetCalls;
+            int mpbBefore = mr.setPropCalls;
+            // External uncached write overwrites meshUnc with spB!
+            USpriteAtlasFix.UpdateMeshAndUV(go, spB, meshUnc, mfUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f);
+            Assert(Near(meshUnc.uvsCopy[2].x, 64f / 128f, 1e-6f), "uncached write applied spB UVs");
+            Assert(!USpriteAtlasFix.HasAppliedColor(cacheUnc, meshUnc, c1), "uncached write invalidates HasAppliedColor");
+            // Cached write back to spA must NOT think spA is still on meshUnc!
+            USpriteAtlasFix.UpdateMeshAndUVCached(go, spA, meshUnc, mfUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cacheUnc);
+            Assert(meshUnc.verticesSetCalls == vBefore + 2 && meshUnc.uvSetCalls == uvBefore + 2,
+                "cached spA after uncached spB must re-upload both vertices and UVs");
+            Assert(Near(meshUnc.uvsCopy[2].x, 0f, 1e-6f) && Near(meshUnc.uvsCopy[0].x, 64f / 128f, 1e-6f),
+                "meshUnc UVs restored to spA after uncached spB");
+            Assert(USpriteAtlasFix.UpdateVertexColorCached(meshUnc, c1, ref cacheUnc) && meshUnc.colorsSetCalls == colBefore + 1,
+                "cached color re-uploads after uncached invalidation");
+            Assert(USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex1, ref cacheUnc) && mr.setPropCalls == mpbBefore + 1,
+                "cached MainTex re-uploads after uncached invalidation");
+            Assert(!USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex1, ref cacheUnc) && mr.setPropCalls == mpbBefore + 1,
+                "repeated cached MainTex skips after re-upload");
+            // Same regression for UpdateVertexCached after uncached UpdateVertex:
+            int vBefore2 = meshUnc.verticesSetCalls;
+            USpriteAtlasFix.UpdateVertex(go, spB, meshUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f);
+            Assert(USpriteAtlasFix.UpdateVertexCached(go, spA, meshUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cacheUnc),
+                "UpdateVertexCached re-uploads spA after uncached UpdateVertex(spB)");
+            Assert(meshUnc.verticesSetCalls == vBefore2 + 2, "UpdateVertexCached restored spA vertices");
         }
 
         Console.WriteLine("USPRITE_ATLAS_FIX_GEOM_OK");
