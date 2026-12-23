@@ -6,14 +6,17 @@ Closes the blind spots that previously required manual PS Vita playtesting:
                       directly-shown RenderTextures & CDRAM, pooled prefab traps, timelines,
                       and SpriteShapes).
   2. --suite icalls : Static Unity icall-gap allowlist checker comparing compiled dn2cpp
-                      generated C++ against Radical's runtime/ icall registry (tracking
-                      #ifdef __vita__ / #ifndef __vita__ / RADICAL_PHYSICS3D / RADICAL_NAVMESH)
-                      and tools/icall_allowlist.json. Fails loudly on ANY new unreviewed stub
-                      or ANY PC-only (#ifndef __vita__) icall hit.
-  3. --suite perf   : Rolling-window (1-second / 50-frame) Performance & Audio Telemetry Sweeper.
-                      Runs configurable Rubinite routes headlessly on PC in Vita-emulated mode
-                      (960x544, RUBINITE_LOW_PRESET=on, RADICAL_GAME_POSTFX=vita,
-                      RUBINITE_FMOD_BURST_COALESCE=1, RADICAL_PROFILE=1, RADICAL_GPU_COST=1,
+                      generated C++ against Radical's runtime/ icall registry via Radical's
+                      macro-aware tools/audit_icalls.py (tracking #ifdef __vita__ /
+                      #ifndef __vita__ / RADICAL_PHYSICS3D / RADICAL_NAVMESH) and
+                      tools/icall_allowlist.json. Fails loudly on ANY new unreviewed stub,
+                      ANY PC-only (#ifndef __vita__) icall hit, or ANY missing radical#935
+                      P0/P1 sentinel icall.
+  3. --suite perf   : Rolling-window (1-second real-time / stride-1) Performance & Audio
+                      Telemetry Sweeper. Runs configurable Rubinite routes headlessly on PC
+                      in full Vita-emulated mode (960x544, VitaQuality + VitaSwitchCuts +
+                      VitaRenderCuts + VitaLowCuts + RADICAL_GAME_POSTFX=vita +
+                      RUBINITE_FMOD_BURST_COALESCE=1 + RADICAL_PROFILE=1 + RADICAL_GPU_COST=1 +
                       RUBINITE_FMOD_TRACE=1, at Windows Idle priority), OR scores a real-Vita
                       --screen off run folder (--vita-log <dir>) with the exact same engine.
   4. --suite visual : Vita-Mode Visual Diff Suite comparing Vita-emulated (960x544) PNGs
@@ -21,9 +24,10 @@ Closes the blind spots that previously required manual PS Vita playtesting:
                         - Mean/p99 absolute RGB diff & local windowed SSIM
                         - Worst-region bounding box crop (localized UI/geometry regressions)
                         - Laplacian edge-sharpness ratio (half-res blurred/pixelated masks)
-                        - Unexpected opaque black-box / dark-quad delta detector (EFFECT_BUMP)
-                      Outputs a single compact PNG contact sheet (Reference | Vita-Mode |
-                      4x Amplified Diff) containing ONLY flagged frames + JSON & Markdown.
+                        - Pixel-exact, grid-alignment-independent opaque black-box detector
+                      Requires complete, unambiguous PNG coverage and outputs a single compact
+                      PNG contact sheet (Reference | Vita-Mode | 4x Amplified Diff) containing
+                      ONLY flagged frames + JSON & Markdown.
 
 Usage:
     python -I tools/preflight_sweep.py --suite static,icalls --out-dir work/preflight
@@ -41,6 +45,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -53,13 +58,16 @@ VALID_SUITES = ("static", "icalls", "perf", "visual")
 DEFAULT_ALLOWLIST = HERE / "icall_allowlist.json"
 VITA_RESOLUTION = (960, 544)
 
-# Standard Rubinite target scales for RADICAL_GPU_COST (matches radical/tools/gate/games.json).
+# Current Rubinite Vita target scales for RADICAL_GPU_COST:
+# - CharacterMask stays native 960x544 (PR #222)
+# - SliceScreenLightMaskTexture (LightMaskRendererCamera) is capped to 480x272 (PR #225)
 RUBINITE_GPU_COST_TARGET_SCALE = (
     "LightMaskCamera=240x136,"
+    "LightMaskRendererCamera=480x272,"
     "ShadowInWaterMaskCamera=120x68,"
     "ShadowInPlatformMaskCamera=120x68,"
     "PoisonGroundMaskCamera=120x68,"
-    "CharacterMaskCamera=480x272"
+    "CharacterMaskCamera=960x544"
 )
 
 # Default RubTrace allowlist fallback when a calls file does not declare RADICAL_TEST_CALLS_ALLOW.
@@ -203,7 +211,7 @@ ROUTE_PRESETS = {
     "full": list(ROUTE_CATALOG.keys()),
 }
 
-# Sentinel P0/P1 icalls implemented in radical#935 (must NEVER regress into stubbed state).
+# Sentinel P0/P1 icalls implemented in radical#935 (must NEVER regress, even if custom allowlisted).
 RADICAL_935_SENTINEL_ICALLS = (
     "UnityEngine.JsonUtility::FromJsonInternal_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.Object,System.Type)",
     "UnityEngine.JsonUtility::ToJsonInternal_Injected(System.Object,System.Boolean,UnityEngine.Bindings.ManagedSpanWrapper&)",
@@ -222,6 +230,7 @@ RADICAL_935_SENTINEL_ICALLS = (
     "UnityEngine.Mesh::GetLodCount_Injected(System.IntPtr)",
     "UnityEngine.Mesh::GetTrianglesImpl_Injected(System.IntPtr,System.Int32,System.Boolean,System.Int32,UnityEngine.Bindings.BlittableArrayWrapper&)",
 )
+RADICAL_935_SENTINEL_SET = frozenset(RADICAL_935_SENTINEL_ICALLS)
 
 DEFAULT_PERF_THRESHOLDS = {
     "device_draws_p90": 450.0,
@@ -243,6 +252,7 @@ DEFAULT_PERF_THRESHOLDS = {
     "decode_cache_evictions": 0,
     "runtime_errors": 0,
     "shader_compile_misses": 0,
+    "gpu_default_weight_frames": 0,
 }
 
 DEFAULT_VISUAL_THRESHOLDS = {
@@ -273,6 +283,12 @@ def quantile(values: list[float], q: float) -> float:
         return 0.0
     s = sorted(values)
     return float(s[int(q * (len(s) - 1) + 0.5)])
+
+
+def _fmt_opt(val, fmt: str = "{:.2f}") -> str:
+    if val is None:
+        return "n/a"
+    return fmt.format(val)
 
 
 def _load_module_by_path(name: str, path: Path):
@@ -340,340 +356,8 @@ def run_static_suite(
 
 
 # ====================================================================================================
-# Suite 2: --suite icalls (Static Unity icall-gap allowlist & #ifdef __vita__ parity checker)
+# Suite 2: --suite icalls (Macro-aware Unity icall-gap allowlist & #ifdef __vita__ parity checker)
 # ====================================================================================================
-
-_RESOLVE_NEEDLE = b'dn2cpp_radical_resolve_icall("'
-_CPP_SUFFIXES = frozenset({".cpp", ".h", ".hpp"})
-_PHYSICS3D_FILES = frozenset({
-    "runtime/bindings/character_joint.cpp",
-    "runtime/bindings/rigidbody.cpp",
-    "runtime/bindings/physics3d.cpp",
-    "runtime/bindings/physics3d_queries.cpp",
-})
-_NAVMESH_FILES = frozenset({
-    "runtime/navigation/bindings.cpp",
-    "runtime/bindings/navmesh_agent.cpp",
-})
-_UNESCAPE = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'"}
-_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_ICALL_REG_TOKEN_RE = re.compile(
-    r"\bRADICAL_ICALL\s*\("
-    r"|\bRADICAL_DIRECT_[A-Z0-9_]+\s*\("
-    r"|\b\w*Registration\b"
-)
-
-
-def _short_icall(icall: str) -> str:
-    lp = icall.find("(")
-    return icall[:lp] if lp != -1 else icall
-
-
-def _base_icall_key(icall: str) -> tuple[str, str]:
-    sn = _short_icall(icall)
-    if "::" not in sn:
-        return (sn, "")
-    cls, meth = sn.split("::", 1)
-    if meth.endswith("_Injected"):
-        meth = meth[: -len("_Injected")]
-    return (cls, meth)
-
-
-def _is_registered(icall: str, reg: dict[str, str]) -> bool:
-    return icall in reg or _short_icall(icall) in reg
-
-
-def _reg_source(icall: str, reg: dict[str, str]) -> str:
-    return reg.get(icall) or reg.get(_short_icall(icall), "")
-
-
-def _unescape_c_str(s: str) -> str:
-    out: list[str] = []
-    i = 0
-    n = len(s)
-    while i < n:
-        if s[i] == "\\" and i + 1 < n:
-            i += 1
-            out.append(_UNESCAPE.get(s[i], s[i]))
-        else:
-            out.append(s[i])
-        i += 1
-    return "".join(out)
-
-
-def _parse_c_string_at(text: str, i: int) -> tuple[str | None, int]:
-    n = len(text)
-    parts: list[str] = []
-    while i < n:
-        while i < n and text[i].isspace():
-            i += 1
-        if i >= n or text[i] != '"':
-            break
-        i += 1
-        buf: list[str] = []
-        while i < n and text[i] != '"':
-            if text[i] == "\\" and i + 1 < n:
-                i += 1
-                buf.append(_UNESCAPE.get(text[i], text[i]))
-            else:
-                buf.append(text[i])
-            i += 1
-        if i < n and text[i] == '"':
-            i += 1
-        parts.append("".join(buf))
-    return ("".join(parts) if parts else None), i
-
-
-def _strip_cpp_comments(src: str) -> str:
-    src = src.replace("\r\n", "\n").replace("\r", "\n")
-    src = re.sub(r"\\\n", "", src)
-    out: list[str] = []
-    i = 0
-    n = len(src)
-    while i < n:
-        ch = src[i]
-        if ch in ('"', "'"):
-            q = ch
-            start = i
-            i += 1
-            while i < n and src[i] != q:
-                i += 2 if (src[i] == "\\" and i + 1 < n) else 1
-            if i < n:
-                i += 1
-            out.append(src[start:i])
-        elif ch == "/" and i + 1 < n and src[i + 1] == "/":
-            nl = src.find("\n", i + 2)
-            if nl == -1:
-                break
-            i = nl
-        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
-            end = src.find("*/", i + 2)
-            if end == -1:
-                break
-            out.append(" ")
-            i = end + 2
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
-
-
-def _eval_cpp_cond(expr: str, defines: set[str]) -> bool:
-    s = expr.strip()
-    if not s:
-        return False
-    s = re.sub(
-        r"\bdefined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)",
-        lambda m: " 1 " if m.group(1) in defines else " 0 ",
-        s,
-    )
-    s = re.sub(
-        r"\bdefined\s+([A-Za-z_][A-Za-z0-9_]*)",
-        lambda m: " 1 " if m.group(1) in defines else " 0 ",
-        s,
-    )
-    s = _IDENT_RE.sub(lambda m: "1" if m.group(0) in defines else "0", s)
-    s = re.sub(r"\b(\d+)[uUlL]+\b", r"\1", s)
-    s = s.replace("&&", " and ").replace("||", " or ")
-    s = re.sub(r"!(?!=)", " not ", s)
-    safe = re.sub(r"\b(?:and|or|not)\b", "", s)
-    if re.search(r"[^0-9xXa-fA-F()+\-*/%<>=!&|^~\s]", safe):
-        return False
-    try:
-        return bool(eval(s, {"__builtins__": {}}, {}))
-    except Exception:
-        return False
-
-
-def _filter_cpp_conditionals(src: str, initial_defines: set[str]) -> str:
-    """Evaluate #ifdef/#ifndef/#if/#elif/#else/#endif blocks cleanly for standalone fixtures."""
-    defines = set(initial_defines)
-    stack: list[tuple[bool, bool, bool]] = []
-    kept: list[str] = []
-
-    def is_active() -> bool:
-        return all(item[1] for item in stack)
-
-    for line in _strip_cpp_comments(src).split("\n"):
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
-            m = re.match(r"#\s*([a-z]+)\b(.*)$", stripped)
-            if m:
-                kw, rest = m.group(1), m.group(2)
-                if kw == "ifdef":
-                    parent = is_active()
-                    ident = rest.strip().split()[0] if rest.strip() else ""
-                    cond = parent and (ident in defines)
-                    stack.append((parent, cond, cond))
-                elif kw == "ifndef":
-                    parent = is_active()
-                    ident = rest.strip().split()[0] if rest.strip() else ""
-                    cond = parent and (ident not in defines)
-                    stack.append((parent, cond, cond))
-                elif kw == "if":
-                    parent = is_active()
-                    cond = parent and _eval_cpp_cond(rest, defines)
-                    stack.append((parent, cond, cond))
-                elif kw == "elif" and stack:
-                    parent, _, taken = stack.pop()
-                    cond = parent and (not taken) and _eval_cpp_cond(rest, defines)
-                    stack.append((parent, cond, taken or cond))
-                elif kw == "else" and stack:
-                    parent, _, taken = stack.pop()
-                    stack.append((parent, parent and (not taken), True))
-                elif kw == "endif" and stack:
-                    stack.pop()
-                elif is_active():
-                    if kw == "define":
-                        dm = _IDENT_RE.match(rest.lstrip())
-                        if dm:
-                            defines.add(dm.group(0))
-                    elif kw == "undef":
-                        um = _IDENT_RE.match(rest.lstrip())
-                        if um:
-                            defines.discard(um.group(0))
-            continue
-        if is_active():
-            kept.append(line)
-    return "\n".join(kept)
-
-
-def _extract_registered_builtin(
-    radical_root: Path,
-    *,
-    vita: bool,
-    physics3d: bool,
-    navmesh: bool,
-) -> dict[str, str]:
-    """Self-contained fallback scanner for Radical runtime/ icall bindings."""
-    runtime_dir = radical_root / "runtime"
-    if not runtime_dir.is_dir():
-        raise ValueError(f"radical root has no runtime/ directory: {radical_root}")
-    defines: set[str] = set()
-    if vita:
-        defines.add("__vita__")
-    if physics3d:
-        defines.add("RADICAL_PHYSICS3D")
-    if navmesh:
-        defines.add("RADICAL_NAVMESH")
-
-    icalls: dict[str, str] = {}
-    for p in sorted(runtime_dir.rglob("*.cpp")):
-        rel = p.relative_to(radical_root).as_posix()
-        if rel == "runtime/scripting/icalls.cpp" or rel.startswith("runtime/dn2cpp/"):
-            continue
-        if rel in _PHYSICS3D_FILES and not physics3d:
-            continue
-        if rel in _NAVMESH_FILES and vita and not navmesh:
-            continue
-        raw = p.read_bytes()
-        if b"RADICAL_ICALL" not in raw and b"RADICAL_DIRECT_" not in raw and b"Registration" not in raw:
-            continue
-        active_src = _filter_cpp_conditionals(raw.decode("utf-8", errors="replace"), defines)
-        n = len(active_src)
-        for m in _ICALL_REG_TOKEN_RE.finditer(active_src):
-            tok = m.group(0)
-            i = m.end()
-            if tok.startswith("RADICAL_ICALL") or tok.startswith("RADICAL_DIRECT_"):
-                name, _ = _parse_c_string_at(active_src, i)
-                if name and "::" in name:
-                    icalls[name] = rel
-            else:
-                while i < n and active_src[i].isspace():
-                    i += 1
-                if i < n and active_src[i] == "<":
-                    depth = 0
-                    while i < n:
-                        if active_src[i] == "<":
-                            depth += 1
-                        elif active_src[i] == ">":
-                            depth -= 1
-                            if depth == 0:
-                                i += 1
-                                break
-                        i += 1
-                while i < n and active_src[i].isspace():
-                    i += 1
-                if i < n and (active_src[i].isalpha() or active_src[i] == "_"):
-                    while i < n and (active_src[i].isalnum() or active_src[i] == "_"):
-                        i += 1
-                    while i < n and active_src[i].isspace():
-                        i += 1
-                if i < n and active_src[i] == "(":
-                    name, _ = _parse_c_string_at(active_src, i + 1)
-                    if name and "::" in name:
-                        icalls[name] = rel
-    return icalls
-
-
-def extract_dn2cpp_icalls(cpp_dir: Path) -> tuple[dict[str, dict], int]:
-    """Scan generated dn2cpp C++ files for dn2cpp_radical_resolve_icall(\"...\") entries."""
-    if not cpp_dir.is_dir():
-        raise ValueError(f"--cpp-dir is not a directory: {cpp_dir}")
-    files = sorted(
-        p for p in cpp_dir.rglob("*") if p.is_file() and p.suffix.lower() in _CPP_SUFFIXES
-    )
-    if not files:
-        raise ValueError(f"no .cpp/.h/.hpp files found under --cpp-dir: {cpp_dir}")
-
-    counts: dict[str, int] = collections.defaultdict(int)
-    file_map: dict[str, set[str]] = collections.defaultdict(set)
-    nlen = len(_RESOLVE_NEEDLE)
-    for p in files:
-        data = p.read_bytes()
-        if _RESOLVE_NEEDLE not in data:
-            continue
-        rel = p.relative_to(cpp_dir).as_posix()
-        pos = 0
-        dlen = len(data)
-        while True:
-            idx = data.find(_RESOLVE_NEEDLE, pos)
-            if idx == -1:
-                break
-            start = idx + nlen
-            end = start
-            while end < dlen:
-                q = data.find(b'"', end)
-                if q == -1:
-                    end = -1
-                    break
-                bs = 0
-                k = q - 1
-                while k >= start and data[k] == 0x5C:
-                    bs += 1
-                    k -= 1
-                if bs % 2 == 0:
-                    end = q
-                    break
-                end = q + 1
-            if end == -1:
-                break
-            raw = data[start:end].decode("utf-8", errors="replace")
-            if "\\" in raw:
-                raw = _unescape_c_str(raw)
-            if raw:
-                counts[raw] += 1
-                file_map[raw].add(rel)
-            pos = end + 1
-
-    refs = {
-        ic: {"occurrences": counts[ic], "files": sorted(file_map[ic])}
-        for ic in sorted(counts)
-    }
-    return refs, len(files)
-
-
-def extract_icall_list_file(list_path: Path) -> tuple[dict[str, dict], int]:
-    """Read newline-separated icall signatures from a plain text file (# comments supported)."""
-    if not list_path.is_file():
-        raise ValueError(f"--icall-list file not found: {list_path}")
-    counts: dict[str, int] = collections.defaultdict(int)
-    for raw in list_path.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if line:
-            counts[line] += 1
-    refs = {ic: {"occurrences": counts[ic], "files": [list_path.name]} for ic in sorted(counts)}
-    return refs, 1
 
 
 def load_icall_allowlist(path: Path) -> dict:
@@ -689,44 +373,17 @@ def load_icall_allowlist(path: Path) -> dict:
     return data
 
 
-def _extract_radical_registries(
-    radical_root: Path,
-    *,
-    physics3d: bool,
-    navmesh: bool,
-    backend: str = "auto",
-) -> tuple[dict[str, str], dict[str, str], dict[str, str], str]:
-    """Extract (pc_reg, vita_reg, all_features_reg, backend_used) from radical_root/runtime."""
+def _load_radical_audit_icalls(radical_root: Path):
+    """Load Radical's macro-aware tools/audit_icalls.py; fail closed if unavailable."""
+    if not (radical_root / "runtime").is_dir():
+        raise ValueError(f"--radical has no runtime/ directory: {radical_root}")
     upstream = radical_root / "tools" / "audit_icalls.py"
-    if upstream.is_file() and backend != "builtin":
-        ai = _load_module_by_path("radical_audit_icalls", upstream)
-        pc_reg, vita_reg, used = ai.extract_registered_icalls(
-            radical_root, physics3d=physics3d, navmesh=navmesh, backend=backend
+    if not upstream.is_file():
+        raise ValueError(
+            f"missing Radical macro-aware icall auditor: {upstream} "
+            "(fail-closed: refusing lossy regex fallback)"
         )
-        if not physics3d or not navmesh:
-            all_pc, all_vita, _ = ai.extract_registered_icalls(
-                radical_root, physics3d=True, navmesh=True, backend=backend
-            )
-            all_reg = dict(all_pc)
-            all_reg.update(all_vita)
-        else:
-            all_reg = dict(pc_reg)
-            all_reg.update(vita_reg)
-        return pc_reg, vita_reg, all_reg, f"radical/audit_icalls:{used}"
-
-    pc_reg = _extract_registered_builtin(
-        radical_root, vita=False, physics3d=physics3d, navmesh=navmesh
-    )
-    vita_reg = _extract_registered_builtin(
-        radical_root, vita=True, physics3d=physics3d, navmesh=navmesh
-    )
-    all_reg = _extract_registered_builtin(
-        radical_root, vita=False, physics3d=True, navmesh=True
-    )
-    all_reg.update(
-        _extract_registered_builtin(radical_root, vita=True, physics3d=True, navmesh=True)
-    )
-    return pc_reg, vita_reg, all_reg, "builtin"
+    return _load_module_by_path("radical_audit_icalls", upstream)
 
 
 def resolve_default_cpp_dir(repo_root: Path = REPO) -> Path | None:
@@ -752,10 +409,9 @@ def run_icalls_suite(
     navmesh: bool | None = None,
     backend: str = "auto",
 ) -> dict:
-    """Audit dn2cpp-referenced Unity icalls against Radical's PC/Vita registry and allowlist."""
+    """Audit dn2cpp-referenced Unity icalls against Radical's macro-aware PC/Vita registry and allowlist."""
     t0 = time.perf_counter()
-    if not (radical_root / "runtime").is_dir():
-        raise ValueError(f"--radical has no runtime/ directory: {radical_root}")
+    ai = _load_radical_audit_icalls(radical_root)
 
     allowlist = load_icall_allowlist(allowlist_path)
     build_flags = allowlist.get("build_flags", {})
@@ -766,28 +422,37 @@ def run_icalls_suite(
     if cpp_dir is not None and icall_list is not None:
         raise ValueError("pass only one of --cpp-dir or --icall-list")
     if icall_list is not None:
-        refs, source_files = extract_icall_list_file(icall_list)
+        refs, source_files = ai.extract_list_icalls(icall_list)
         source_desc = str(icall_list)
     else:
         if cpp_dir is None:
             raise ValueError(
                 "no dn2cpp cpp/ directory found; build dn2cpp or pass --cpp-dir / --icall-list"
             )
-        refs, source_files = extract_dn2cpp_icalls(cpp_dir)
+        refs, source_files = ai.extract_cpp_icalls(cpp_dir)
         source_desc = str(cpp_dir)
 
     if not refs:
         raise ValueError(f"0 icall references extracted from {source_desc} (fail-closed)")
 
-    pc_reg, vita_reg, all_reg, backend_used = _extract_radical_registries(
+    pc_reg, vita_reg, used_backend = ai.extract_registered_icalls(
         radical_root, physics3d=use_p3d, navmesh=use_nav, backend=backend
     )
+    if not use_p3d or not use_nav:
+        all_pc, all_vita, _ = ai.extract_registered_icalls(
+            radical_root, physics3d=True, navmesh=True, backend=backend
+        )
+        all_reg = dict(all_pc)
+        all_reg.update(all_vita)
+    else:
+        all_reg = dict(pc_reg)
+        all_reg.update(vita_reg)
 
     by_base: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     for ic in pc_reg:
-        by_base[_base_icall_key(ic)].add(ic)
+        by_base[ai.base_key(ic)].add(ic)
     for ic in vita_reg:
-        by_base[_base_icall_key(ic)].add(ic)
+        by_base[ai.base_key(ic)].add(ic)
 
     implemented_both: list[str] = []
     implemented_vita_only: list[str] = []
@@ -798,8 +463,8 @@ def run_icalls_suite(
 
     for ic in sorted(refs):
         meta = refs[ic]
-        in_pc = _is_registered(ic, pc_reg)
-        in_vita = _is_registered(ic, vita_reg)
+        in_pc = ai.is_implemented(ic, pc_reg)
+        in_vita = ai.is_implemented(ic, vita_reg)
         if in_pc and in_vita:
             implemented_both.append(ic)
             continue
@@ -807,7 +472,7 @@ def run_icalls_suite(
             # PC-only (#ifndef __vita__) icall hit -> ALWAYS a hard failure!
             pc_only_vita_gaps.append({
                 "icall": ic,
-                "pc_file": _reg_source(ic, pc_reg),
+                "pc_file": ai.registered_source(ic, pc_reg),
                 "occurrences": meta["occurrences"],
                 "files": meta["files"],
             })
@@ -817,8 +482,8 @@ def run_icalls_suite(
             continue
 
         # Not implemented under active build flags. Classify cause & check allowlist.
-        in_all = _is_registered(ic, all_reg)
-        related = sorted(by_base.get(_base_icall_key(ic), set()))
+        in_all = ai.is_implemented(ic, all_reg)
+        related = sorted(by_base.get(ai.base_key(ic), set()))
         if in_all:
             kind = "feature_guarded_off"
         elif related:
@@ -836,24 +501,27 @@ def run_icalls_suite(
         if related:
             entry["related"] = related[:4]
         if in_all:
-            entry["feature_file"] = _reg_source(ic, all_reg)
+            entry["feature_file"] = ai.registered_source(ic, all_reg)
             feature_guarded_off.append(entry)
 
-        if allow_meta is None:
+        # Sentinel P0/P1 icalls implemented in radical#935 can NEVER be allowlisted away.
+        if allow_meta is None or ic in RADICAL_935_SENTINEL_SET:
             unreviewed_stubs.append(entry)
         else:
             entry["tier"] = allow_meta.get("tier", "Reviewed")
             entry["group"] = allow_meta.get("group", "Reviewed")
             allowlisted_stubs.append(entry)
 
-    # Check if any allowlisted entries have since been implemented on both PC & Vita.
     implemented_set = set(implemented_both)
     stale_allowlist = sorted(ic for ic in allow_entries if ic in implemented_set)
 
-    # Sentinel verification for P0/P1 icalls implemented in radical#935.
+    # Mandatory enforcement of ALL 16 radical#935 P0/P1 sentinel icalls against Radical's registry!
+    sentinel_implemented = [
+        ic for ic in RADICAL_935_SENTINEL_ICALLS
+        if ai.is_implemented(ic, pc_reg) and ai.is_implemented(ic, vita_reg)
+    ]
+    sentinel_missing = [ic for ic in RADICAL_935_SENTINEL_ICALLS if ic not in sentinel_implemented]
     sentinel_referenced = [ic for ic in RADICAL_935_SENTINEL_ICALLS if ic in refs]
-    sentinel_implemented = [ic for ic in sentinel_referenced if ic in implemented_set]
-    sentinel_missing = [ic for ic in sentinel_referenced if ic not in implemented_set]
 
     errors: list[str] = []
     warnings: list[str] = []
@@ -861,6 +529,11 @@ def run_icalls_suite(
         errors.append(
             f"{len(pc_only_vita_gaps)} PC-only (#ifndef __vita__) icall(s) referenced by game "
             f"(first: {pc_only_vita_gaps[0]['icall']})"
+        )
+    if sentinel_missing:
+        errors.append(
+            f"{len(sentinel_missing)}/{len(RADICAL_935_SENTINEL_ICALLS)} mandatory radical#935 P0/P1 "
+            f"sentinel icall(s) missing from PC+Vita registry (first: {sentinel_missing[0]})"
         )
     if unreviewed_stubs:
         errors.append(
@@ -886,7 +559,7 @@ def run_icalls_suite(
             "allowlist": str(allowlist_path),
             "physics3d": use_p3d,
             "navmesh": use_nav,
-            "backend": backend_used,
+            "backend": f"radical/audit_icalls:{used_backend}",
         },
         "summary": {
             "referenced_total": len(refs),
@@ -899,6 +572,7 @@ def run_icalls_suite(
             "stale_allowlist_now_implemented": len(stale_allowlist),
             "registered_pc": len(pc_reg),
             "registered_vita": len(vita_reg),
+            "radical_935_sentinels_total": len(RADICAL_935_SENTINEL_ICALLS),
             "radical_935_sentinels_referenced": len(sentinel_referenced),
             "radical_935_sentinels_implemented": len(sentinel_implemented),
             "radical_935_sentinels_missing": len(sentinel_missing),
@@ -918,13 +592,18 @@ def run_icalls_suite(
 # Suite 3: --suite perf (Rolling-Window Performance & Audio Telemetry Sweeper)
 # ====================================================================================================
 
+_RADICAL_LOG_RECOGNIZED_RE = re.compile(
+    r"^(?:[IWEF]\s+[A-Za-z0-9_.-]+\s+|\[[IWEF]\])|\bRUB_[A-Z0-9_]+\b|\bRADICAL_[A-Z0-9_]+\b"
+)
 _FMOD_EV_RE = re.compile(r"RUB_FMOD_EV\s+f=(\d+)\s+(.*)$")
+_FMOD_PLAYING_SILENTLY_RE = re.compile(r"playing silently", re.IGNORECASE)
 _DECODE_CACHE_RE = re.compile(r"decoded once:.*?(\d+)\s+let go", re.IGNORECASE)
 _DECODE_EVICT_ALT_RE = re.compile(r"decode_cache[^\n]*?evict\w*[\s:=]+(\d+)", re.IGNORECASE)
 _PROFILE_FRAME_HDR_RE = re.compile(r"\bprofile\s+frame\s+(\d+):\s+([0-9.]+)\s+ms\s+of\s+work")
 _PROFILE_COUNTER_ROW_RE = re.compile(
     r"^\s*(?:[IWD]\s+profile\s+)?([0-9.]+)\s+ms\s+self\s+([0-9.]+)\s+ms\s+total\s+(\d+)\s+calls\s+(.+?)\s*$"
 )
+_PROFILE_WINDOW_HDR_RE = re.compile(r"^#\s*frames\s+(\d+)-(\d+):\s+(\d+)\s+frames\b")
 _LOG_ERROR_PREFIX_RE = re.compile(r"^(?:[EF]\s+\S+|\[[EF]\])")
 _MANAGED_EXCEPTION_RE = re.compile(
     r"(?:Unhandled\s+exception|NullReferenceException|MissingReferenceException|"
@@ -932,16 +611,19 @@ _MANAGED_EXCEPTION_RE = re.compile(
     r"DivideByZeroException|StackOverflowException|ExecutionEngineException|"
     r"TypeInitializationException|TargetInvocationException|KeyNotFoundException)"
 )
-_SHADER_MISS_RE = re.compile(
-    r"shader cache miss\s*\(|\b[1-9]\d*\s+compiled at run time\b",
+_SHADER_MISS_WARN_RE = re.compile(r"shader cache miss\s*\(", re.IGNORECASE)
+_SHADER_SUMMARY_RE = re.compile(
+    r"(\d+)\s+compiled at run time(?:\s*\((\d+)\s+misses?\))?",
     re.IGNORECASE,
 )
 _TEST_CALLS_ALLOW_RE = re.compile(r'RADICAL_TEST_CALLS_ALLOW\s*=\s*"([^"]+)"')
 _ROUTE_END_RE = re.compile(r"^\s*frame\s+(\d+)\s+end\b")
 
+_REQUIRED_FRAMES_COLS = frozenset({"frame", "work_ms"})
+
 
 def parse_frames_tsv(path: Path) -> list[dict[str, float]]:
-    """Parse frames.tsv into a list of float dicts (skipping truncated final crash row if any)."""
+    """Strictly parse frames.tsv; fail closed on missing columns, malformed rows, or NaN/Inf."""
     if not path.is_file():
         raise ValueError(f"frames.tsv not found: {path}")
     rows: list[dict[str, float]] = []
@@ -950,71 +632,121 @@ def parse_frames_tsv(path: Path) -> list[dict[str, float]]:
         header = next(reader, None)
         if not header or header == [""]:
             raise ValueError(f"frames.tsv has no header (empty): {path}")
-        for values in reader:
-            if not values or len(values) != len(header):
+        missing_cols = sorted(_REQUIRED_FRAMES_COLS - set(header))
+        if missing_cols:
+            raise ValueError(
+                f"frames.tsv missing required column(s) {', '.join(missing_cols)}: {path}"
+            )
+        ncols = len(header)
+        for lineno, values in enumerate(reader, 2):
+            if not values:
                 continue
-            try:
-                rows.append({k: float(v) for k, v in zip(header, values)})
-            except ValueError:
-                continue
+            if len(values) != ncols:
+                raise ValueError(
+                    f"frames.tsv:{lineno}: malformed row ({len(values)} cols, expected {ncols}): {path}"
+                )
+            rec: dict[str, float] = {}
+            for k, v in zip(header, values):
+                try:
+                    fv = float(v)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"frames.tsv:{lineno}: non-numeric value {v!r} in column {k!r}: {path}"
+                    ) from exc
+                if not math.isfinite(fv):
+                    raise ValueError(
+                        f"frames.tsv:{lineno}: non-finite value {v!r} in column {k!r}: {path}"
+                    )
+                rec[k] = fv
+            rows.append(rec)
     if not rows:
         raise ValueError(f"frames.tsv has no valid frame rows: {path}")
     return rows
 
 
-def parse_gpu_cost_tsv(path: Path) -> dict[int, dict]:
-    """Parse gpu-cost.tsv keyed by frame number."""
+def parse_gpu_cost_tsv(path: Path, *, required: bool = False) -> dict[int, dict] | None:
+    """Parse gpu-cost.tsv keyed by frame number; fail closed if required & missing or corrupt."""
     if not path.is_file():
-        return {}
+        if required:
+            raise ValueError(f"expected gpu-cost.tsv not found (RADICAL_GPU_COST=1 was active): {path}")
+        return None
     out: dict[int, dict] = {}
     with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
         reader = csv.DictReader(fh, delimiter="\t")
-        if not reader.fieldnames or "frame" not in reader.fieldnames:
-            return {}
-        for row in reader:
+        if not reader.fieldnames or "frame" not in reader.fieldnames or "est_ms" not in reader.fieldnames:
+            raise ValueError(f"gpu-cost.tsv missing required columns ('frame', 'est_ms'): {path}")
+        for lineno, row in enumerate(reader, 2):
             try:
                 frame = int(float(row["frame"]))
-                est_ms = float(row.get("est_ms", 0.0) or 0.0)
+                est_ms = float(row["est_ms"])
                 draws = float(row.get("draws", 0.0) or 0.0)
                 mpx_default = float(row.get("mpx_default", 0.0) or 0.0)
-            except (TypeError, ValueError):
-                continue
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"gpu-cost.tsv:{lineno}: malformed numeric row: {path}") from exc
+            if not (math.isfinite(est_ms) and math.isfinite(draws) and math.isfinite(mpx_default)):
+                raise ValueError(f"gpu-cost.tsv:{lineno}: non-finite value in row: {path}")
             out[frame] = {
                 "est_ms": est_ms,
                 "draws": draws,
                 "mpx_default": mpx_default,
                 "top": (row.get("top") or "").strip(),
             }
+    if not out:
+        raise ValueError(f"gpu-cost.tsv has no frame rows: {path}")
     return out
 
 
-def parse_profile_tsv(path: Path) -> list[dict]:
-    """Parse RADICAL_PROFILE profile.tsv (name, calls, total_ms, self_ms)."""
+def parse_profile_tsv(path: Path) -> dict | None:
+    """Parse profile-window.tsv or profile.tsv, extracting optional '# frames A-B: N frames' header."""
     if not path.is_file():
-        return []
+        return None
     rows: list[dict] = []
+    header_frames: int | None = None
+    frame_range: list[int] | None = None
+    header: list[str] | None = None
     with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-        header: list[str] | None = None
-        for raw in fh:
+        for lineno, raw in enumerate(fh, 1):
             line = raw.rstrip("\r\n")
-            if not line or line.startswith("#"):
+            if not line:
+                continue
+            if line.startswith("#"):
+                m = _PROFILE_WINDOW_HDR_RE.match(line)
+                if m:
+                    frame_range = [int(m.group(1)), int(m.group(2))]
+                    header_frames = int(m.group(3))
+                    if header_frames <= 0:
+                        raise ValueError(f"{path}:{lineno}: invalid included frame count {header_frames}")
                 continue
             parts = line.split("\t")
             if header is None:
+                if len(parts) < 4 or parts[:4] != ["name", "calls", "total_ms", "self_ms"]:
+                    raise ValueError(f"{path}:{lineno}: unexpected profile TSV header: {parts}")
                 header = parts
                 continue
             if len(parts) < 4:
-                continue
+                raise ValueError(f"{path}:{lineno}: malformed profile TSV row: {line!r}")
             try:
-                rows.append({
-                    "name": parts[0],
-                    "calls": int(parts[1]),
-                    "total_ms": float(parts[2]),
-                    "self_ms": float(parts[3]),
-                })
-            except ValueError:
-                continue
-    return rows
+                calls = int(parts[1])
+                total_ms = float(parts[2])
+                self_ms = float(parts[3])
+            except ValueError as exc:
+                raise ValueError(f"{path}:{lineno}: non-numeric profile TSV row: {line!r}") from exc
+            if not (math.isfinite(total_ms) and math.isfinite(self_ms)):
+                raise ValueError(f"{path}:{lineno}: non-finite profile TSV value: {line!r}")
+            rows.append({
+                "name": parts[0],
+                "calls": calls,
+                "total_ms": total_ms,
+                "self_ms": self_ms,
+            })
+    if header is None:
+        raise ValueError(f"profile TSV is empty or missing header: {path}")
+    return {
+        "path": str(path),
+        "rows": rows,
+        "header_frames": header_frames,
+        "frame_range": frame_range,
+    }
 
 
 def _classify_profile_counter(name: str) -> str | None:
@@ -1038,11 +770,15 @@ def _classify_profile_counter(name: str) -> str | None:
 
 
 def parse_radical_log_telemetry(path: Path) -> dict:
-    """Extract per-frame FMOD events, slow-frame profile counters, decode evictions, errors, and shader misses."""
+    """Strictly parse radical.log; fail closed on missing, empty, or unrecognizable logs."""
+    if not path.is_file():
+        raise ValueError(f"radical.log not found: {path}")
+
     res = {
         "fmod_steals_by_frame": collections.defaultdict(int),
         "fmod_revives_by_frame": collections.defaultdict(int),
         "fmod_drops_by_frame": collections.defaultdict(int),
+        "fmod_silent_lines": [],
         "decode_cache_evictions": 0,
         "profile_by_frame": collections.defaultdict(
             lambda: {
@@ -1054,18 +790,23 @@ def parse_radical_log_telemetry(path: Path) -> dict:
             }
         ),
         "runtime_errors": [],
-        "shader_compile_misses": [],
+        "shader_compile_miss_warnings": [],
+        "shader_compile_miss_summary": 0,
+        "shader_compile_miss_summary_lines": [],
     }
-    if not path.is_file():
-        return res
 
+    non_empty_lines = 0
+    recognized_lines = 0
     cur_profile_frame: int | None = None
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for lineno, raw in enumerate(fh, 1):
             line = raw.rstrip("\r\n")
-            if not line:
+            if not line.strip():
                 cur_profile_frame = None
                 continue
+            non_empty_lines += 1
+            if _RADICAL_LOG_RECOGNIZED_RE.search(line):
+                recognized_lines += 1
 
             # FMOD trace events (RUBINITE_FMOD_TRACE=1)
             fm = _FMOD_EV_RE.search(line)
@@ -1078,6 +819,10 @@ def parse_radical_log_telemetry(path: Path) -> dict:
                     res["fmod_revives_by_frame"][fr] += 1
                 elif body.startswith("voice dropped"):
                     res["fmod_drops_by_frame"][fr] += 1
+
+            # FMOD silent fallback diagnostic ("RUB_FMOD no event data ...: playing silently")
+            if _FMOD_PLAYING_SILENTLY_RE.search(line):
+                res["fmod_silent_lines"].append({"line": lineno, "text": line[:240]})
 
             # Decode cache evictions
             dm = _DECODE_CACHE_RE.search(line)
@@ -1114,15 +859,72 @@ def parse_radical_log_telemetry(path: Path) -> dict:
 
             # Runtime E/F errors and managed exceptions
             if _LOG_ERROR_PREFIX_RE.match(line) or _MANAGED_EXCEPTION_RE.search(line):
-                # Ignore benign info/debug lines that merely mention an exception class name in metadata
                 if not line.startswith("I icalls") and not line.startswith("W icalls"):
                     res["runtime_errors"].append({"line": lineno, "text": line[:240]})
 
-            # Shader compile misses (GXM / shader-cache.bin misses)
-            if _SHADER_MISS_RE.search(line):
-                res["shader_compile_misses"].append({"line": lineno, "text": line[:240]})
+            # Shader compile misses: separate warning lines from cumulative shacccg summary lines
+            if _SHADER_MISS_WARN_RE.search(line):
+                res["shader_compile_miss_warnings"].append({"line": lineno, "text": line[:240]})
+            else:
+                sm = _SHADER_SUMMARY_RE.search(line)
+                if sm:
+                    compiled_cnt = int(sm.group(1))
+                    misses_cnt = int(sm.group(2)) if sm.group(2) is not None else 0
+                    # Benign ONLY when BOTH compiled == 0 and misses == 0!
+                    if compiled_cnt > 0 or misses_cnt > 0:
+                        reported = max(compiled_cnt, misses_cnt)
+                        res["shader_compile_miss_summary"] = max(
+                            res["shader_compile_miss_summary"], reported
+                        )
+                        res["shader_compile_miss_summary_lines"].append(
+                            {"line": lineno, "compiled": compiled_cnt, "misses": misses_cnt, "text": line[:240]}
+                        )
 
+    if non_empty_lines == 0:
+        raise ValueError(f"radical.log is empty: {path}")
+    if recognized_lines == 0:
+        raise ValueError(
+            f"radical.log contains no recognizable Radical log lines ({non_empty_lines} line(s)): {path}"
+        )
     return res
+
+
+def _compute_profile_rates(prof_data: dict | None, fallback_frames: int) -> tuple[dict[str, float | None], str, int | None]:
+    """Compute per-frame hot icall/subsystem rates from profile-window.tsv or profile.tsv."""
+    if prof_data is None:
+        return (
+            {
+                "overlap_collider_per_f": None,
+                "property_block_per_f": None,
+                "property_to_id_per_f": None,
+                "particles_ms_per_f": None,
+                "animators_ms_per_f": None,
+            },
+            "unavailable",
+            None,
+        )
+    denom = prof_data["header_frames"] if prof_data["header_frames"] is not None else max(1, fallback_frames)
+    rates: dict[str, float | None] = {
+        "overlap_collider_per_f": 0.0,
+        "property_block_per_f": 0.0,
+        "property_to_id_per_f": 0.0,
+        "particles_ms_per_f": 0.0,
+        "animators_ms_per_f": 0.0,
+    }
+    for pr in prof_data["rows"]:
+        bucket = _classify_profile_counter(pr["name"])
+        if bucket == "overlap_collider":
+            rates["overlap_collider_per_f"] += pr["calls"] / denom
+        elif bucket == "property_block":
+            rates["property_block_per_f"] += pr["calls"] / denom
+        elif bucket == "property_to_id":
+            rates["property_to_id_per_f"] += pr["calls"] / denom
+        elif bucket == "particles":
+            rates["particles_ms_per_f"] += pr["self_ms"] / denom
+        elif bucket == "animators":
+            rates["animators_ms_per_f"] += pr["self_ms"] / denom
+    src = Path(prof_data["path"]).name
+    return rates, src, denom
 
 
 def evaluate_perf_run(
@@ -1130,165 +932,238 @@ def evaluate_perf_run(
     *,
     label: str | None = None,
     window_frames: int = 50,
-    window_step: int = 10,
+    window_seconds: float = 1.0,
+    window_step: int = 1,
     warmup_frames: int = 10,
     fps: float = 50.0,
     thresholds: dict | None = None,
     is_vita_log: bool | None = None,
     expect_shader_cache: bool = False,
 ) -> dict:
-    """Evaluate a PC Vita-emulated OR real PS Vita run folder using 1-second rolling windows."""
+    """Evaluate a PC Vita-emulated OR real PS Vita run folder using stride-1 rolling 1s windows."""
     if not run_dir.is_dir():
         raise ValueError(f"perf run directory not found: {run_dir}")
     if window_frames <= 0:
         raise ValueError(f"--window-frames must be positive, got {window_frames}")
+    if window_step <= 0:
+        raise ValueError(f"--window-step must be positive, got {window_step}")
 
     # Support passing either <work> or <work>/run
     base_dir = run_dir / "run" if (run_dir / "run" / "frames.tsv").is_file() else run_dir
     frames_path = base_dir / "frames.tsv"
     log_path = base_dir / "radical.log"
     gpu_cost_path = base_dir / "gpu-cost.tsv"
-    profile_tsv_path = base_dir / "profile.tsv"
+    prof_win_path = base_dir / "profile-window.tsv"
+    prof_all_path = base_dir / "profile.tsv"
 
     rows = parse_frames_tsv(frames_path)
-    gpu_cost = parse_gpu_cost_tsv(gpu_cost_path)
-    profile_rows = parse_profile_tsv(profile_tsv_path)
     log_tel = parse_radical_log_telemetry(log_path)
+    gpu_cost = parse_gpu_cost_tsv(gpu_cost_path, required=expect_shader_cache)
+    prof_win_data = parse_profile_tsv(prof_win_path)
+    prof_all_data = parse_profile_tsv(prof_all_path)
 
     th = dict(DEFAULT_PERF_THRESHOLDS)
     if thresholds:
         th.update(thresholds)
 
     # Auto-detect real Vita console logs from Vita-only columns in frames.tsv.
+    first_keys = set(rows[0].keys())
     if is_vita_log is None:
-        first_keys = set(rows[0].keys())
         is_vita_log = bool({"disp_missed", "cdram_used_mib", "gpu_wait_ms"} & first_keys)
 
     work_ms_p90_limit = float(th["work_ms_p90"] if is_vita_log else th["pc_work_ms_p90"])
 
-    # Skip initial startup warmup only when the run has enough frames beyond warmup + 1 window.
-    eff_warmup = warmup_frames if len(rows) > (warmup_frames + window_frames) else 0
-    eval_rows = [r for r in rows if int(r["frame"]) >= eff_warmup]
-    if not eval_rows:
-        eval_rows = rows
+    # Fail closed on insufficient frame coverage (never shrink a 1-row file into a passing 1-frame window).
+    eval_rows = [r for r in rows if int(r["frame"]) >= warmup_frames]
+    if len(eval_rows) < window_frames:
+        raise ValueError(
+            f"insufficient frame coverage in {frames_path}: "
+            f"{len(eval_rows)} frame(s) after warmup={warmup_frames} (total={len(rows)}), "
+            f"need at least window_frames={window_frames}"
+        )
 
-    # Build sliding windows of length `window_frames` (always covering the final tail window).
+    if expect_shader_cache and gpu_cost is not None:
+        covered = sum(1 for r in eval_rows if int(r["frame"]) in gpu_cost)
+        if covered < max(1, len(eval_rows) // 2):
+            raise ValueError(
+                f"incomplete gpu-cost.tsv coverage: {covered}/{len(eval_rows)} eval frames present in {gpu_cost_path}"
+            )
+
     n = len(eval_rows)
-    eff_win = min(window_frames, n)
-    step = max(1, min(window_step, eff_win))
-    starts = list(range(0, max(1, n - eff_win + 1), step))
-    last_start = max(0, n - eff_win)
-    if starts[-1] != last_start:
-        starts.append(last_start)
+    frame_ids = [int(r["frame"]) for r in eval_rows]
+    has_frame_ms = "frame_ms" in first_keys
+    # Cumulative elapsed milliseconds from actual frame_ms (console/variable dt) or fixed dt.
+    cum_ms = [0.0] * (n + 1)
+    default_dt = 1000.0 / max(fps, 1.0)
+    for idx, r in enumerate(eval_rows):
+        dt = float(r["frame_ms"]) if has_frame_ms else default_dt
+        if dt <= 0.0:
+            dt = default_dt
+        cum_ms[idx + 1] = cum_ms[idx] + dt
+
+    # Build stride-1 rolling windows:
+    # - When frame_ms exists (real Vita / wall-clock run), each window spans >= window_seconds real seconds
+    #   (e.g. ~60 frames at 60 fps -> 1.0s), catching 6 steals in 1 real second cleanly!
+    # - When frame_ms is absent (fixed-dt PC), each window spans window_frames frames.
+    win_spans: list[tuple[int, int, float]] = []
+    if has_frame_ms:
+        target_ms = window_seconds * 1000.0
+        j = 0
+        for i in range(0, n, window_step):
+            if j < i + 1:
+                j = i + 1
+            while j < n and (cum_ms[j] - cum_ms[i]) < target_ms:
+                j += 1
+            dur_ms = cum_ms[j] - cum_ms[i]
+            if dur_ms < target_ms * 0.90 and i > 0:
+                break
+            win_spans.append((i, j, max(dur_ms / 1000.0, 1e-6)))
+        if not win_spans:
+            win_spans.append((0, n, max((cum_ms[n] - cum_ms[0]) / 1000.0, 1e-6)))
+    else:
+        for i in range(0, n - window_frames + 1, window_step):
+            j = i + window_frames
+            win_spans.append((i, j, max((cum_ms[j] - cum_ms[i]) / 1000.0, 1e-6)))
+        last_i = n - window_frames
+        if win_spans[-1][0] != last_i:
+            win_spans.append((last_i, n, max((cum_ms[n] - cum_ms[last_i]) / 1000.0, 1e-6)))
 
     fmod_steals = log_tel["fmod_steals_by_frame"]
     fmod_revives = log_tel["fmod_revives_by_frame"]
     fmod_drops = log_tel["fmod_drops_by_frame"]
     prof_by_frame = log_tel["profile_by_frame"]
 
-    draw_col = "device_draws" if "device_draws" in eval_rows[0] else (
-        "draw_mesh" if "draw_mesh" in eval_rows[0] else None
+    draw_col = "device_draws" if "device_draws" in first_keys else (
+        "draw_mesh" if "draw_mesh" in first_keys else None
     )
-    has_gpu_cost = bool(gpu_cost)
-    has_disp = "disp_missed" in eval_rows[0]
+    has_gpu_cost = gpu_cost is not None and bool(gpu_cost)
+    has_disp = "disp_missed" in first_keys
+    has_au_gaps = "au_out_gaps" in first_keys
+
+    # Prefix sums for O(1) per-window audio/display aggregation even at stride=1!
+    p_steals = [0] * (n + 1)
+    p_revives = [0] * (n + 1)
+    p_drops = [0] * (n + 1)
+    p_au_gaps = [0] * (n + 1)
+    p_disp = [0] * (n + 1)
+    draws_arr = [float(r[draw_col]) for r in eval_rows] if draw_col else None
+    work_arr = [float(r["work_ms"]) for r in eval_rows]
+    est_arr = [gpu_cost[f]["est_ms"] if (has_gpu_cost and f in gpu_cost) else None for f in frame_ids]
+
+    for idx, f in enumerate(frame_ids):
+        # Include any events between previous eval frame and this frame (handles skipped frame numbers cleanly).
+        prev_f = frame_ids[idx - 1] + 1 if idx > 0 else f
+        st_c = rev_c = drp_c = 0
+        for ff in range(prev_f, f + 1):
+            st_c += fmod_steals.get(ff, 0)
+            rev_c += fmod_revives.get(ff, 0)
+            drp_c += fmod_drops.get(ff, 0)
+        p_steals[idx + 1] = p_steals[idx] + st_c
+        p_revives[idx + 1] = p_revives[idx] + rev_c
+        p_drops[idx + 1] = p_drops[idx] + drp_c
+        p_au_gaps[idx + 1] = p_au_gaps[idx] + (int(eval_rows[idx]["au_out_gaps"]) if has_au_gaps else 0)
+        p_disp[idx + 1] = p_disp[idx] + (int(eval_rows[idx]["disp_missed"]) if has_disp else 0)
 
     red_flag_windows: list[dict] = []
-    worst_summary = {
-        "device_draws_p90": 0.0,
-        "device_draws_max": 0.0,
-        "gpu_est_ms_p90": 0.0,
-        "gpu_est_ms_max": 0.0,
+    worst_summary: dict[str, float | int | None] = {
+        "device_draws_p90": 0.0 if draw_col else None,
+        "device_draws_max": 0.0 if draw_col else None,
+        "gpu_est_ms_p90": 0.0 if has_gpu_cost else None,
+        "gpu_est_ms_max": 0.0 if has_gpu_cost else None,
         "work_ms_p90": 0.0,
         "work_ms_max": 0.0,
         "fmod_steals_per_sec": 0.0,
         "fmod_revives_per_sec": 0.0,
         "fmod_drops_window_max": 0,
-        "au_out_gaps_window_max": 0,
-        "disp_missed_window_max": 0,
-        "overlap_collider_per_f": 0.0,
-        "property_block_per_f": 0.0,
-        "property_to_id_per_f": 0.0,
-        "particles_ms_per_f": 0.0,
-        "animators_ms_per_f": 0.0,
+        "au_out_gaps_window_max": 0 if has_au_gaps else None,
+        "disp_missed_window_max": 0 if has_disp else None,
+        "overlap_collider_per_f": None,
+        "property_block_per_f": None,
+        "property_to_id_per_f": None,
+        "particles_ms_per_f": None,
+        "animators_ms_per_f": None,
     }
 
-    for s_idx in starts:
-        w = eval_rows[s_idx : s_idx + eff_win]
-        f_lo = int(w[0]["frame"])
-        f_hi = int(w[-1]["frame"])
-        frame_ids = [int(r["frame"]) for r in w]
-        w_sec = max(len(w) / fps, 1e-6)
+    for i, j, w_sec in win_spans:
+        f_lo = frame_ids[i]
+        f_hi = frame_ids[j - 1]
+        draws_p90: float | None = None
+        draws_max: float | None = None
+        if draws_arr is not None:
+            dv = draws_arr[i:j]
+            draws_p90 = quantile(dv, 0.90)
+            draws_max = max(dv)
+            worst_summary["device_draws_p90"] = max(float(worst_summary["device_draws_p90"]), draws_p90)
+            worst_summary["device_draws_max"] = max(float(worst_summary["device_draws_max"]), draws_max)
 
-        draws_vals = [float(r.get(draw_col, 0.0)) for r in w] if draw_col else [0.0]
-        draws_p90 = quantile(draws_vals, 0.90)
-        draws_max = max(draws_vals)
+        wv = work_arr[i:j]
+        work_p90 = quantile(wv, 0.90)
+        work_max = max(wv)
+        worst_summary["work_ms_p90"] = max(float(worst_summary["work_ms_p90"]), work_p90)
+        worst_summary["work_ms_max"] = max(float(worst_summary["work_ms_max"]), work_max)
 
-        work_vals = [float(r.get("work_ms", 0.0)) for r in w]
-        work_p90 = quantile(work_vals, 0.90)
-        work_max = max(work_vals)
+        au_gaps = (p_au_gaps[j] - p_au_gaps[i]) if has_au_gaps else None
+        if au_gaps is not None:
+            worst_summary["au_out_gaps_window_max"] = max(int(worst_summary["au_out_gaps_window_max"]), au_gaps)
 
-        au_gaps = int(sum(r.get("au_out_gaps", 0.0) for r in w))
-        disp_missed = int(sum(r.get("disp_missed", 0.0) for r in w)) if has_disp else 0
+        disp_missed = (p_disp[j] - p_disp[i]) if has_disp else None
+        if disp_missed is not None:
+            worst_summary["disp_missed_window_max"] = max(int(worst_summary["disp_missed_window_max"]), disp_missed)
 
-        # GPU cost metrics over frames present in gpu-cost.tsv
-        est_vals = [gpu_cost[f]["est_ms"] for f in frame_ids if f in gpu_cost]
-        est_p90 = quantile(est_vals, 0.90) if est_vals else 0.0
-        est_max = max(est_vals) if est_vals else 0.0
+        est_p90: float | None = None
+        est_max: float | None = None
         est_top = ""
-        if est_vals:
-            worst_f = max((f for f in frame_ids if f in gpu_cost), key=lambda f: gpu_cost[f]["est_ms"])
-            est_top = gpu_cost[worst_f].get("top", "")
+        if has_gpu_cost:
+            ev = [x for x in est_arr[i:j] if x is not None]
+            if ev:
+                est_p90 = quantile(ev, 0.90)
+                est_max = max(ev)
+                worst_summary["gpu_est_ms_p90"] = max(float(worst_summary["gpu_est_ms_p90"]), est_p90)
+                worst_summary["gpu_est_ms_max"] = max(float(worst_summary["gpu_est_ms_max"]), est_max)
+                worst_f = max((f for f in frame_ids[i:j] if f in gpu_cost), key=lambda f: gpu_cost[f]["est_ms"])
+                est_top = gpu_cost[worst_f].get("top", "")
 
-        # Audio telemetry over [f_lo..f_hi]
-        steals_cnt = sum(fmod_steals.get(f, 0) for f in range(f_lo, f_hi + 1))
-        revives_cnt = sum(fmod_revives.get(f, 0) for f in range(f_lo, f_hi + 1))
-        drops_cnt = sum(fmod_drops.get(f, 0) for f in range(f_lo, f_hi + 1))
+        steals_cnt = p_steals[j] - p_steals[i]
+        revives_cnt = p_revives[j] - p_revives[i]
+        drops_cnt = p_drops[j] - p_drops[i]
         steals_per_s = steals_cnt / w_sec
         revives_per_s = revives_cnt / w_sec
+        worst_summary["fmod_steals_per_sec"] = max(float(worst_summary["fmod_steals_per_sec"]), steals_per_s)
+        worst_summary["fmod_revives_per_sec"] = max(float(worst_summary["fmod_revives_per_sec"]), revives_per_s)
+        worst_summary["fmod_drops_window_max"] = max(int(worst_summary["fmod_drops_window_max"]), drops_cnt)
 
-        # Per-frame profile breakdowns inside this window (if any slow frames logged in window)
-        ov_vals = [prof_by_frame[f]["overlap_collider_calls"] for f in frame_ids if f in prof_by_frame]
-        pb_vals = [prof_by_frame[f]["property_block_calls"] for f in frame_ids if f in prof_by_frame]
-        pt_vals = [prof_by_frame[f]["property_to_id_calls"] for f in frame_ids if f in prof_by_frame]
-        pa_vals = [prof_by_frame[f]["particles_ms"] for f in frame_ids if f in prof_by_frame]
-        an_vals = [prof_by_frame[f]["animators_ms"] for f in frame_ids if f in prof_by_frame]
-
-        ov_max = float(max(ov_vals, default=0))
-        pb_max = float(max(pb_vals, default=0))
-        pt_max = float(max(pt_vals, default=0))
-        pa_max = float(max(pa_vals, default=0.0))
-        an_max = float(max(an_vals, default=0.0))
-
-        # Update worst-window high-water marks
-        worst_summary["device_draws_p90"] = max(worst_summary["device_draws_p90"], draws_p90)
-        worst_summary["device_draws_max"] = max(worst_summary["device_draws_max"], draws_max)
-        worst_summary["gpu_est_ms_p90"] = max(worst_summary["gpu_est_ms_p90"], est_p90)
-        worst_summary["gpu_est_ms_max"] = max(worst_summary["gpu_est_ms_max"], est_max)
-        worst_summary["work_ms_p90"] = max(worst_summary["work_ms_p90"], work_p90)
-        worst_summary["work_ms_max"] = max(worst_summary["work_ms_max"], work_max)
-        worst_summary["fmod_steals_per_sec"] = max(worst_summary["fmod_steals_per_sec"], steals_per_s)
-        worst_summary["fmod_revives_per_sec"] = max(worst_summary["fmod_revives_per_sec"], revives_per_s)
-        worst_summary["fmod_drops_window_max"] = max(worst_summary["fmod_drops_window_max"], drops_cnt)
-        worst_summary["au_out_gaps_window_max"] = max(worst_summary["au_out_gaps_window_max"], au_gaps)
-        worst_summary["disp_missed_window_max"] = max(worst_summary["disp_missed_window_max"], disp_missed)
-        worst_summary["overlap_collider_per_f"] = max(worst_summary["overlap_collider_per_f"], ov_max)
-        worst_summary["property_block_per_f"] = max(worst_summary["property_block_per_f"], pb_max)
-        worst_summary["property_to_id_per_f"] = max(worst_summary["property_to_id_per_f"], pt_max)
-        worst_summary["particles_ms_per_f"] = max(worst_summary["particles_ms_per_f"], pa_max)
-        worst_summary["animators_ms_per_f"] = max(worst_summary["animators_ms_per_f"], an_max)
+        # Per-frame slow-frame profile breakdowns inside this window
+        ov_max = pb_max = pt_max = pa_max = an_max = None
+        if prof_by_frame:
+            sampled = [prof_by_frame[f] for f in frame_ids[i:j] if f in prof_by_frame]
+            if sampled:
+                ov_max = float(max(s["overlap_collider_calls"] for s in sampled))
+                pb_max = float(max(s["property_block_calls"] for s in sampled))
+                pt_max = float(max(s["property_to_id_calls"] for s in sampled))
+                pa_max = float(max(s["particles_ms"] for s in sampled))
+                an_max = float(max(s["animators_ms"] for s in sampled))
+                for key, val in (
+                    ("overlap_collider_per_f", ov_max),
+                    ("property_block_per_f", pb_max),
+                    ("property_to_id_per_f", pt_max),
+                    ("particles_ms_per_f", pa_max),
+                    ("animators_ms_per_f", an_max),
+                ):
+                    cur = worst_summary[key]
+                    worst_summary[key] = val if cur is None else max(float(cur), val)
 
         reasons: list[str] = []
-        if draw_col and draws_p90 > th["device_draws_p90"]:
+        if draws_p90 is not None and draws_p90 > th["device_draws_p90"]:
             reasons.append(f"device_draws_p90={draws_p90:.0f}>{th['device_draws_p90']:.0f}")
-        if draw_col and draws_max > th["device_draws_max"]:
+        if draws_max is not None and draws_max > th["device_draws_max"]:
             reasons.append(f"device_draws_max={draws_max:.0f}>{th['device_draws_max']:.0f}")
-        if has_gpu_cost and est_p90 > th["gpu_est_ms_p90"]:
+        if est_p90 is not None and est_p90 > th["gpu_est_ms_p90"]:
             reasons.append(f"gpu_est_ms_p90={est_p90:.2f}>{th['gpu_est_ms_p90']:.1f}")
-        if has_gpu_cost and est_max > th["gpu_est_ms_max"]:
+        if est_max is not None and est_max > th["gpu_est_ms_max"]:
             reasons.append(f"gpu_est_ms_max={est_max:.2f}>{th['gpu_est_ms_max']:.1f}")
         if work_p90 > work_ms_p90_limit:
             reasons.append(f"work_ms_p90={work_p90:.2f}>{work_ms_p90_limit:.2f}")
-        if is_vita_log and has_disp and disp_missed > th["vita_disp_missed_per_window"]:
+        if is_vita_log and disp_missed is not None and disp_missed > th["vita_disp_missed_per_window"]:
             reasons.append(f"disp_missed={disp_missed}>{int(th['vita_disp_missed_per_window'])}")
         if steals_per_s > th["fmod_steals_per_sec"]:
             reasons.append(f"fmod_steals/s={steals_per_s:.1f}>{th['fmod_steals_per_sec']:.1f}")
@@ -1296,27 +1171,28 @@ def evaluate_perf_run(
             reasons.append(f"fmod_revives/s={revives_per_s:.1f}>{th['fmod_revives_per_sec']:.1f}")
         if drops_cnt > th["fmod_drops_per_window"]:
             reasons.append(f"fmod_drops={drops_cnt}>{int(th['fmod_drops_per_window'])}")
-        if au_gaps > th["au_out_gaps_per_window"]:
+        if au_gaps is not None and au_gaps > th["au_out_gaps_per_window"]:
             reasons.append(f"au_out_gaps={au_gaps}>{int(th['au_out_gaps_per_window'])}")
-        if ov_max > th["overlap_collider_per_frame"]:
+        if ov_max is not None and ov_max > th["overlap_collider_per_frame"]:
             reasons.append(f"OverlapCollider/f={ov_max:.0f}>{th['overlap_collider_per_frame']:.0f}")
-        if pb_max > th["property_block_per_frame"]:
+        if pb_max is not None and pb_max > th["property_block_per_frame"]:
             reasons.append(f"PropertyBlock/f={pb_max:.0f}>{th['property_block_per_frame']:.0f}")
-        if pt_max > th["property_to_id_per_frame"]:
+        if pt_max is not None and pt_max > th["property_to_id_per_frame"]:
             reasons.append(f"PropertyToID/f={pt_max:.0f}>{th['property_to_id_per_frame']:.0f}")
-        if pa_max > th["particles_ms_per_frame"]:
+        if pa_max is not None and pa_max > th["particles_ms_per_frame"]:
             reasons.append(f"particles_ms/f={pa_max:.2f}>{th['particles_ms_per_frame']:.1f}")
-        if an_max > th["animators_ms_per_frame"]:
+        if an_max is not None and an_max > th["animators_ms_per_frame"]:
             reasons.append(f"animators_ms/f={an_max:.2f}>{th['animators_ms_per_frame']:.1f}")
 
         if reasons:
-            win_rec = {
+            win_rec: dict = {
                 "frames": [f_lo, f_hi],
+                "duration_s": round(w_sec, 3),
                 "reasons": reasons,
-                "device_draws_p90": round(draws_p90, 1),
-                "device_draws_max": round(draws_max, 1),
-                "gpu_est_ms_p90": round(est_p90, 2),
-                "gpu_est_ms_max": round(est_max, 2),
+                "device_draws_p90": round(draws_p90, 1) if draws_p90 is not None else None,
+                "device_draws_max": round(draws_max, 1) if draws_max is not None else None,
+                "gpu_est_ms_p90": round(est_p90, 2) if est_p90 is not None else None,
+                "gpu_est_ms_max": round(est_max, 2) if est_max is not None else None,
                 "work_ms_p90": round(work_p90, 2),
                 "fmod_steals_per_sec": round(steals_per_s, 2),
                 "fmod_revives_per_sec": round(revives_per_s, 2),
@@ -1325,57 +1201,53 @@ def evaluate_perf_run(
             }
             if est_top:
                 win_rec["gpu_top"] = est_top
-            if has_disp:
+            if disp_missed is not None:
                 win_rec["disp_missed"] = disp_missed
             red_flag_windows.append(win_rec)
 
-    # Run-level hot icall/subsystem averages from profile.tsv (catches steady-state bloat too)
-    total_frames = max(1, len(rows))
-    prof_rates = {
-        "overlap_collider_per_f": 0.0,
-        "property_block_per_f": 0.0,
-        "property_to_id_per_f": 0.0,
-        "particles_ms_per_f": 0.0,
-        "animators_ms_per_f": 0.0,
-    }
-    for pr in profile_rows:
-        bucket = _classify_profile_counter(pr["name"])
-        if bucket == "overlap_collider":
-            prof_rates["overlap_collider_per_f"] += pr["calls"] / total_frames
-        elif bucket == "property_block":
-            prof_rates["property_block_per_f"] += pr["calls"] / total_frames
-        elif bucket == "property_to_id":
-            prof_rates["property_to_id_per_f"] += pr["calls"] / total_frames
-        elif bucket == "particles":
-            prof_rates["particles_ms_per_f"] += pr["self_ms"] / total_frames
-        elif bucket == "animators":
-            prof_rates["animators_ms_per_f"] += pr["self_ms"] / total_frames
+    # Evaluate profile-window.tsv (with exact header included-frame count) and/or profile.tsv
+    prof_sources: list[tuple[dict[str, float | None], str, int | None]] = []
+    if prof_win_data is not None:
+        prof_sources.append(_compute_profile_rates(prof_win_data, len(eval_rows)))
+    if prof_all_data is not None:
+        prof_sources.append(_compute_profile_rates(prof_all_data, len(rows)))
+    if not prof_sources:
+        primary_rates, primary_src, primary_denom = _compute_profile_rates(None, len(rows))
+    else:
+        primary_rates, primary_src, primary_denom = prof_sources[0]
 
     run_errors: list[str] = []
-    if prof_rates["overlap_collider_per_f"] > th["overlap_collider_per_frame"]:
+    for rates, src_name, _ in prof_sources:
+        if rates["overlap_collider_per_f"] is not None and rates["overlap_collider_per_f"] > th["overlap_collider_per_frame"]:
+            run_errors.append(
+                f"{src_name} OverlapCollider/f={rates['overlap_collider_per_f']:.1f}"
+                f">{th['overlap_collider_per_frame']:.0f}"
+            )
+        if rates["property_block_per_f"] is not None and rates["property_block_per_f"] > th["property_block_per_frame"]:
+            run_errors.append(
+                f"{src_name} PropertyBlock/f={rates['property_block_per_f']:.1f}"
+                f">{th['property_block_per_frame']:.0f}"
+            )
+        if rates["property_to_id_per_f"] is not None and rates["property_to_id_per_f"] > th["property_to_id_per_frame"]:
+            run_errors.append(
+                f"{src_name} PropertyToID/f={rates['property_to_id_per_f']:.1f}"
+                f">{th['property_to_id_per_frame']:.0f}"
+            )
+        if rates["particles_ms_per_f"] is not None and rates["particles_ms_per_f"] > th["particles_ms_per_frame"]:
+            run_errors.append(
+                f"{src_name} particles_ms/f={rates['particles_ms_per_f']:.2f}"
+                f">{th['particles_ms_per_frame']:.1f}"
+            )
+        if rates["animators_ms_per_f"] is not None and rates["animators_ms_per_f"] > th["animators_ms_per_frame"]:
+            run_errors.append(
+                f"{src_name} animators_ms/f={rates['animators_ms_per_f']:.2f}"
+                f">{th['animators_ms_per_frame']:.1f}"
+            )
+
+    if log_tel["fmod_silent_lines"]:
         run_errors.append(
-            f"profile.tsv OverlapCollider/f={prof_rates['overlap_collider_per_f']:.1f}"
-            f">{th['overlap_collider_per_frame']:.0f}"
-        )
-    if prof_rates["property_block_per_f"] > th["property_block_per_frame"]:
-        run_errors.append(
-            f"profile.tsv PropertyBlock/f={prof_rates['property_block_per_f']:.1f}"
-            f">{th['property_block_per_frame']:.0f}"
-        )
-    if prof_rates["property_to_id_per_f"] > th["property_to_id_per_frame"]:
-        run_errors.append(
-            f"profile.tsv PropertyToID/f={prof_rates['property_to_id_per_f']:.1f}"
-            f">{th['property_to_id_per_frame']:.0f}"
-        )
-    if prof_rates["particles_ms_per_f"] > th["particles_ms_per_frame"]:
-        run_errors.append(
-            f"profile.tsv particles_ms/f={prof_rates['particles_ms_per_f']:.2f}"
-            f">{th['particles_ms_per_frame']:.1f}"
-        )
-    if prof_rates["animators_ms_per_f"] > th["animators_ms_per_frame"]:
-        run_errors.append(
-            f"profile.tsv animators_ms/f={prof_rates['animators_ms_per_f']:.2f}"
-            f">{th['animators_ms_per_frame']:.1f}"
+            f"FMOD playing silently diagnostic ({len(log_tel['fmod_silent_lines'])}x, "
+            f"first: {log_tel['fmod_silent_lines'][0]['text']})"
         )
 
     decode_evictions = int(log_tel["decode_cache_evictions"])
@@ -1390,49 +1262,55 @@ def evaluate_perf_run(
             f"{err_count} runtime E/F or exception line(s) (first: {log_tel['runtime_errors'][0]['text']})"
         )
 
-    shader_miss_count = len(log_tel["shader_compile_misses"])
-    gpu_default_miss_frames = (
-        sum(1 for v in gpu_cost.values() if v.get("mpx_default", 0.0) > 0.0)
-        if expect_shader_cache and has_gpu_cost
-        else 0
-    )
-    total_shader_misses = shader_miss_count + (1 if gpu_default_miss_frames > 0 else 0)
-    if total_shader_misses > th["shader_compile_misses"]:
+    # Shader compile miss accounting (never double-count warning lines + cumulative shacccg summary).
+    shader_warn_cnt = len(log_tel["shader_compile_miss_warnings"])
+    shader_sum_cnt = int(log_tel["shader_compile_miss_summary"])
+    shader_compile_misses = max(shader_warn_cnt, shader_sum_cnt)
+    if shader_compile_misses > th["shader_compile_misses"]:
         detail = (
-            log_tel["shader_compile_misses"][0]["text"]
-            if shader_miss_count
-            else f"{gpu_default_miss_frames} frame(s) with uncached shader-cache.bin programs (mpx_default>0)"
+            log_tel["shader_compile_miss_warnings"][0]["text"]
+            if shader_warn_cnt
+            else log_tel["shader_compile_miss_summary_lines"][0]["text"]
         )
-        run_errors.append(f"shader compile/cache misses={total_shader_misses} ({detail})")
+        run_errors.append(f"shader compile misses={shader_compile_misses} ({detail})")
+
+    # Separate GPU default-weight fallback metric (distinct from shader compile misses).
+    gpu_default_weight_frames: int | None = (
+        sum(1 for v in gpu_cost.values() if v.get("mpx_default", 0.0) > 0.0)
+        if (expect_shader_cache and has_gpu_cost)
+        else None
+    )
+    if gpu_default_weight_frames is not None and gpu_default_weight_frames > th["gpu_default_weight_frames"]:
+        run_errors.append(
+            f"gpu-cost default-weight fallback on {gpu_default_weight_frames} frame(s) "
+            "(mpx_default>0 with shader-cache.bin active)"
+        )
 
     if red_flag_windows:
         run_errors.append(
-            f"{len(red_flag_windows)}/{len(starts)} rolling {eff_win}-frame window(s) exceeded thresholds "
-            f"(worst f{red_flag_windows[0]['frames'][0]}-{red_flag_windows[0]['frames'][1]}: "
+            f"{len(red_flag_windows)}/{len(win_spans)} rolling 1s window(s) exceeded thresholds "
+            f"(first f{red_flag_windows[0]['frames'][0]}-{red_flag_windows[0]['frames'][1]}: "
             f"{', '.join(red_flag_windows[0]['reasons'][:3])})"
         )
 
-    # Whole-run averages are reported for context ONLY — verdict is always driven by rolling windows + run errors.
     whole_run = {
         "frames": len(rows),
         "eval_frames": len(eval_rows),
-        "windows_evaluated": len(starts),
-        "mean_work_ms": round(sum(r.get("work_ms", 0.0) for r in eval_rows) / len(eval_rows), 2),
-        "mean_device_draws": round(
-            (sum(r.get(draw_col, 0.0) for r in eval_rows) / len(eval_rows)) if draw_col else 0.0,
-            1,
-        ),
-        "mean_gpu_est_ms": round(
-            (sum(v["est_ms"] for v in gpu_cost.values()) / len(gpu_cost)) if gpu_cost else 0.0,
-            2,
-        ),
-        "total_au_out_gaps": int(sum(r.get("au_out_gaps", 0.0) for r in eval_rows)),
+        "windows_evaluated": len(win_spans),
+        "mean_work_ms": round(sum(work_arr) / len(work_arr), 2),
+        "mean_device_draws": round(sum(draws_arr) / len(draws_arr), 1) if draws_arr is not None else None,
+        "mean_gpu_est_ms": round(sum(v["est_ms"] for v in gpu_cost.values()) / len(gpu_cost), 2) if has_gpu_cost else None,
+        "total_au_out_gaps": int(p_au_gaps[n]) if has_au_gaps else None,
         "total_fmod_steals": int(sum(fmod_steals.values())),
         "total_fmod_revives": int(sum(fmod_revives.values())),
         "total_fmod_drops": int(sum(fmod_drops.values())),
+        "fmod_playing_silently": len(log_tel["fmod_silent_lines"]),
         "decode_cache_evictions": decode_evictions,
         "runtime_error_count": err_count,
-        "shader_compile_miss_count": shader_miss_count,
+        "shader_compile_miss_count": shader_compile_misses,
+        "shader_compile_miss_warnings": shader_warn_cnt,
+        "shader_compile_miss_summary": shader_sum_cnt,
+        "gpu_default_weight_frames": gpu_default_weight_frames,
     }
 
     return {
@@ -1442,12 +1320,19 @@ def evaluate_perf_run(
         "status": "FAIL" if run_errors else "PASS",
         "errors": run_errors,
         "whole_run": whole_run,
-        "worst_window": {k: round(v, 2) if isinstance(v, float) else v for k, v in worst_summary.items()},
-        "profile_tsv_rates": {k: round(v, 2) for k, v in prof_rates.items()},
+        "worst_window": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in worst_summary.items()},
+        "profile_source": primary_src,
+        "profile_frames": primary_denom,
+        "profile_tsv_rates": {
+            k: (round(v, 2) if isinstance(v, float) else v) for k, v in primary_rates.items()
+        },
         "red_flag_windows": red_flag_windows[:50],
         "red_flag_window_count": len(red_flag_windows),
         "runtime_errors": log_tel["runtime_errors"][:20],
-        "shader_compile_misses": log_tel["shader_compile_misses"][:20],
+        "shader_compile_misses": (
+            log_tel["shader_compile_miss_warnings"][:20]
+            or log_tel["shader_compile_miss_summary_lines"][:20]
+        ),
     }
 
 
@@ -1492,7 +1377,6 @@ def resolve_route_spec(name: str, repo_root: Path = REPO) -> dict:
         spec["calls_path"] = (repo_root / spec["calls"]) if spec.get("calls") else None
         return spec
 
-    # Allow arbitrary route stem under tools/reference-capture/routes/
     rdir = repo_root / "tools" / "reference-capture" / "routes"
     inp = rdir / f"{name}.txt"
     if not inp.is_file():
@@ -1522,7 +1406,7 @@ def build_vita_emulated_env(
     bench_phases: str = "15:5",
     work_dir: Path | None = None,
 ) -> tuple[dict[str, str], bool]:
-    """Construct clean child environment for headless PC runs (Vita-emulated or PC-default)."""
+    """Construct clean child environment for headless PC runs (full Vita-emulated or PC-default)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RADICAL_", "RUBINITE_"))}
     env.update({
         "RADICAL_WINDOW": "hidden",
@@ -1531,7 +1415,6 @@ def build_vita_emulated_env(
         "RADICAL_SYSTEM_LANGUAGE": "English",
     })
 
-    # Staged Rubinite runtime assets
     staged = {
         "RUBINITE_FMOD_EVENTS": repo_root / "work" / "fmod" / "events.json",
         "RUBINITE_SPRITESKIN": repo_root / "work" / "spriteskin",
@@ -1545,13 +1428,39 @@ def build_vita_emulated_env(
     gpu_cost_enabled = False
     if vita_emulated:
         env.update({
+            # Display & VitaQuality (recovered/compat/VitaQuality.cs:137-146)
             "RADICAL_FIXED_DISPLAY": f"{VITA_RESOLUTION[0]}x{VITA_RESOLUTION[1]}",
+            "RUBINITE_GRAPHIC_QUALITY": "low",
+            "RUBINITE_PC_SETTINGS": "0",
+            "RUBINITE_RT_CAP": "1",
+            "RUBINITE_RT_HALF": "1",
+            "RUBINITE_RT_SHOWN": "1",
+            "RUBINITE_UI_PIXEL_SNAP": "1",
+            # Low preset & Vita PostFX (VitaLowCuts.cs, PostFx.cs)
             "RUBINITE_LOW_PRESET": "on",
             "RADICAL_GAME_POSTFX": "vita",
+            # Switch / Fire / Render / Static / Arena cuts (VitaSwitchCuts.cs, VitaRenderCuts.cs, etc.)
+            "RUBINITE_LIGHTMASK_EVERY": "2",
+            "RUBINITE_LIGHTMASK_SNAP": "1",
+            "RUBINITE_FOCUS_THROTTLE": "1",
+            "RUBINITE_IDLE_SLEEP": "1",
+            "RUBINITE_ANIM_HALFRATE": "1",
+            "RUBINITE_CAUSTIC_DISABLE": "1",
+            "RUBINITE_CROPPED_QUAD": "1",
+            "RUBINITE_FIRE_BAKED": "1",
+            "RUBINITE_FIRE_CROP": "1",
+            "RUBINITE_FIRE_BATCH": "1",
+            "RUBINITE_RING_TOLERANCE": "1",
+            "RUBINITE_GAMEOVER_SINGLE_RENDER": "1",
+            "RUBINITE_GRASS_SHARE": "static",
+            "RUBINITE_STATIC_SPRITES": "1",
+            "RUBINITE_STATIC_COSMETICS": "1",
+            "RUBINITE_ARENA_SCRIPTS": "1",
+            # Audio & Profiling Telemetry
             "RUBINITE_FMOD_BURST_COALESCE": "1",
+            "RUBINITE_FMOD_TRACE": "1",
             "RADICAL_PROFILE": "1",
             "RADICAL_PROFILE_SLOW_MS": "10",
-            "RUBINITE_FMOD_TRACE": "1",
         })
         cg_manifest = repo_root / "recovered" / "cg" / "cg-programs.txt"
         if cg_manifest.is_file():
@@ -1655,7 +1564,7 @@ def run_perf_suite(
     schemas_dir: Path | None = None,
     shader_cache: Path | None = None,
     window_frames: int = 50,
-    window_step: int = 10,
+    window_step: int = 1,
     warmup_frames: int = 10,
     max_frames: int | None = None,
     timeout: int = 1800,
@@ -1806,11 +1715,9 @@ def _compute_worst_region(pixel_diff) -> tuple[list[int], float, float]:
                 best_mean = m
                 best_box = [x0, y0, x1, y1]
 
-    # Expand slightly around the worst tile to capture the tight bounding box of the contiguous bug.
     bx0, by0, bx1, by1 = best_box
-    pad_x, pad_y = tile_w, tile_h
-    sx0, sy0 = max(0, bx0 - pad_x), max(0, by0 - pad_y)
-    sx1, sy1 = min(w, bx1 + pad_x), min(h, by1 + pad_y)
+    sx0, sy0 = max(0, bx0 - tile_w), max(0, by0 - tile_h)
+    sx1, sy1 = min(w, bx1 + tile_w), min(h, by1 + tile_h)
     sub = pixel_diff[sy0:sy1, sx0:sx1]
     hot_thresh = max(20.0, best_mean * 0.5)
     ys, xs = np.where(sub >= hot_thresh)
@@ -1823,11 +1730,7 @@ def _compute_worst_region(pixel_diff) -> tuple[list[int], float, float]:
 
 
 def _compute_laplacian_sharpness(y_ref, y_cand) -> tuple[float, float, float]:
-    """Compute discrete 2D Laplacian edge-sharpness ratio (cand / ref).
-
-    Explicitly catches half-resolution blurred or 2x pixelated silhouettes (e.g. 480x272 CharacterMask):
-    both bilinear blur and 2x nearest-neighbor upsampling lose odd-pixel high-frequency Laplacian energy.
-    """
+    """Compute discrete 2D Laplacian edge-sharpness ratio (cand / ref)."""
     import numpy as np  # type: ignore
 
     if y_ref.shape[0] < 3 or y_ref.shape[1] < 3:
@@ -1847,7 +1750,6 @@ def _compute_laplacian_sharpness(y_ref, y_cand) -> tuple[float, float, float]:
         + y_cand[1:-1, 2:]
     )
 
-    # Measure energy on reference edge pixels so large flat backgrounds don't dilute the signal.
     ref_abs = np.abs(lap_ref)
     edge_mask = ref_abs >= 12.0
     if int(edge_mask.sum()) >= 32:
@@ -1863,7 +1765,11 @@ def _compute_laplacian_sharpness(y_ref, y_cand) -> tuple[float, float, float]:
 
 
 def _detect_unexpected_black_box(y_ref, y_cand) -> dict:
-    """Detect contiguous unexpected opaque black-box / dark-quad deltas (e.g. EFFECT_BUMP)."""
+    """Pixel-exact, grid-alignment-independent connected-component detector for unexpected opaque black boxes.
+
+    Uses scanline run-length union-find on dark-delta pixels so a 16x16 black square at (36, 36)
+    reports the exact same 256 px area and 1.000 fill ratio as one at (32, 32).
+    """
     import numpy as np  # type: ignore
 
     h, w = y_ref.shape
@@ -1878,61 +1784,88 @@ def _detect_unexpected_black_box(y_ref, y_cand) -> dict:
             "black_delta_fraction": round(frac, 5),
         }
 
-    # Group pixels into coarse cells (4x4 for small images, 8x8 for full 960x544) for fast connected components.
-    cell = 8 if min(h, w) >= 256 else 4
-    gh = (h + cell - 1) // cell
-    gw = (w + cell - 1) // cell
-    padded = np.zeros((gh * cell, gw * cell), dtype=np.uint8)
-    padded[:h, :w] = new_black.astype(np.uint8)
-    cell_counts = padded.reshape(gh, cell, gw, cell).sum(axis=(1, 3))
-    cell_thresh = max(1, int(math.ceil(0.60 * cell * cell)))
-    solid_cells = cell_counts >= cell_thresh
+    # Scanline run-length extraction + union-find (4-connectivity, exact at every pixel coordinate).
+    parent: list[int] = []
+    comp_area: list[int] = []
+    comp_bbox: list[list[int]] = []  # [x0, y0, x1, y1]
 
-    visited = np.zeros((gh, gw), dtype=bool)
+    def find(u: int) -> int:
+        while parent[u] != u:
+            parent[u] = parent[parent[u]]
+            u = parent[u]
+        return u
+
+    def union(a: int, b: int) -> int:
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            return ra
+        if comp_area[ra] < comp_area[rb]:
+            ra, rb = rb, ra
+        parent[rb] = ra
+        comp_area[ra] += comp_area[rb]
+        ba, bb = comp_bbox[ra], comp_bbox[rb]
+        if bb[0] < ba[0]:
+            ba[0] = bb[0]
+        if bb[1] < ba[1]:
+            ba[1] = bb[1]
+        if bb[2] > ba[2]:
+            ba[2] = bb[2]
+        if bb[3] > ba[3]:
+            ba[3] = bb[3]
+        return ra
+
+    row_has = new_black.any(axis=1)
+    prev_runs: list[tuple[int, int, int]] = []  # (x0, x1, comp_id)
+    prev_y = -2
+
+    for y in np.flatnonzero(row_has):
+        yi = int(y)
+        row = new_black[yi]
+        # Extract contiguous [x0, x1) runs in this row
+        padded = np.empty(w + 2, dtype=np.int8)
+        padded[0] = 0
+        padded[1 : w + 1] = row
+        padded[w + 1] = 0
+        diffs = np.diff(padded)
+        starts = np.flatnonzero(diffs == 1)
+        ends = np.flatnonzero(diffs == -1)
+
+        cur_runs: list[tuple[int, int, int]] = []
+        p_idx = 0
+        p_len = len(prev_runs) if prev_y == yi - 1 else 0
+
+        for sx, ex in zip(starts, ends):
+            x0, x1 = int(sx), int(ex)
+            cid = len(parent)
+            parent.append(cid)
+            comp_area.append(x1 - x0)
+            comp_bbox.append([x0, yi, x1, yi + 1])
+
+            if p_len:
+                while p_idx < p_len and prev_runs[p_idx][1] <= x0:
+                    p_idx += 1
+                k = p_idx
+                while k < p_len and prev_runs[k][0] < x1:
+                    cid = union(cid, prev_runs[k][2])
+                    k += 1
+            cur_runs.append((x0, x1, cid))
+
+        prev_runs = cur_runs
+        prev_y = yi
+
     best_area = 0
     best_bbox: list[int] | None = None
     best_fill = 0.0
-
-    for gy in range(gh):
-        for gx in range(gw):
-            if not solid_cells[gy, gx] or visited[gy, gx]:
-                continue
-            q = collections.deque([(gy, gx)])
-            visited[gy, gx] = True
-            min_y, max_y, min_x, max_x = gy, gy, gx, gx
-            comp_px = 0
-            while q:
-                cy, cx = q.popleft()
-                comp_px += int(cell_counts[cy, cx])
-                if cy < min_y:
-                    min_y = cy
-                if cy > max_y:
-                    max_y = cy
-                if cx < min_x:
-                    min_x = cx
-                if cx > max_x:
-                    max_x = cx
-                for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
-                    if 0 <= ny < gh and 0 <= nx < gw and solid_cells[ny, nx] and not visited[ny, nx]:
-                        visited[ny, nx] = True
-                        q.append((ny, nx))
-
-            x0, y0 = min_x * cell, min_y * cell
-            x1, y1 = min(w, (max_x + 1) * cell), min(h, (max_y + 1) * cell)
-            # Tighten to exact pixel bounds inside the component box
-            sub = new_black[y0:y1, x0:x1]
-            ys, xs = np.where(sub)
-            if ys.size == 0:
-                continue
-            tx0, ty0 = int(x0 + xs.min()), int(y0 + ys.min())
-            tx1, ty1 = int(x0 + xs.max()) + 1, int(y0 + ys.max()) + 1
-            exact_area = int(new_black[ty0:ty1, tx0:tx1].sum())
-            box_area = max(1, (tx1 - tx0) * (ty1 - ty0))
-            fill = float(exact_area) / float(box_area)
-            if exact_area > best_area:
-                best_area = exact_area
-                best_bbox = [tx0, ty0, tx1, ty1]
-                best_fill = fill
+    for idx in range(len(parent)):
+        if parent[idx] != idx:
+            continue
+        area = comp_area[idx]
+        if area > best_area:
+            box = comp_bbox[idx]
+            box_area = max(1, (box[2] - box[0]) * (box[3] - box[1]))
+            best_area = area
+            best_bbox = box
+            best_fill = float(area) / float(box_area)
 
     return {
         "area_px": best_area,
@@ -2069,7 +2002,6 @@ def build_contact_sheet(
         diff_4x = np.clip(np.abs(cand_arr - ref_arr) * 4.0, 0.0, 255.0).astype(np.uint8)
         diff_img = Image.fromarray(diff_4x, mode="RGB")
 
-        # Draw bounding-box overlays onto Vita-mode panel before thumbnail resize
         overlay = cand_img.copy()
         ov_draw = ImageDraw.Draw(overlay)
         m = item["metrics"]
@@ -2102,49 +2034,75 @@ def build_contact_sheet(
     return out_path
 
 
-_SHOT_FRAME_RE = re.compile(r"shot-(\d+)", re.IGNORECASE)
+_SHOT_FRAME_RE = re.compile(r"^shot-(\d+)(?:-backbuffer)?\.png$", re.IGNORECASE)
 
 
-def discover_visual_pairs(ref_dir: Path, vita_dir: Path) -> list[tuple[Path, Path, str]]:
-    """Pair reference and Vita-mode PNGs by exact relative name, basename, or shot-<frame> number."""
+def discover_visual_pairs(ref_dir: Path, vita_dir: Path) -> tuple[list[tuple[Path, Path, str]], list[str], list[str]]:
+    """Pair reference and Vita-mode PNGs unambiguously and report missing/extra coverage.
+
+    Matches by exact relative POSIX path. Only when BOTH directories are flat (no nested subdirs)
+    and no exact relative match exists for a shot, allows 1-to-1 matching on canonical
+    `shot-<frame>.png` <-> `shot-<frame>-backbuffer.png` within the same flat directory.
+    Never performs cross-route basename/frame-number fallback.
+    """
     if not ref_dir.is_dir():
         raise ValueError(f"--ref-dir is not a directory: {ref_dir}")
     if not vita_dir.is_dir():
         raise ValueError(f"--vita-dir is not a directory: {vita_dir}")
 
-    ref_pngs = sorted(ref_dir.rglob("*.png"))
-    vita_pngs = sorted(vita_dir.rglob("*.png"))
+    ref_pngs = sorted(p for p in ref_dir.rglob("*.png") if "rt-" not in p.name.lower())
+    vita_pngs = sorted(p for p in vita_dir.rglob("*.png") if "rt-" not in p.name.lower())
     if not ref_pngs:
         raise ValueError(f"no .png files found under --ref-dir: {ref_dir}")
     if not vita_pngs:
         raise ValueError(f"no .png files found under --vita-dir: {vita_dir}")
 
     ref_by_rel = {p.relative_to(ref_dir).as_posix(): p for p in ref_pngs}
-    ref_by_name = {p.name: p for p in ref_pngs}
-    ref_by_shot: dict[str, Path] = {}
-    for p in ref_pngs:
-        m = _SHOT_FRAME_RE.search(p.name)
-        if m and "rt-" not in p.name.lower():
-            ref_by_shot.setdefault(m.group(1), p)
+    vita_by_rel = {p.relative_to(vita_dir).as_posix(): p for p in vita_pngs}
+
+    both_flat = all("/" not in k for k in ref_by_rel) and all("/" not in k for k in vita_by_rel)
+    vita_by_shot: dict[str, list[tuple[str, Path]]] = collections.defaultdict(list)
+    if both_flat:
+        for rel, vp in vita_by_rel.items():
+            m = _SHOT_FRAME_RE.match(vp.name)
+            if m:
+                vita_by_shot[m.group(1)].append((rel, vp))
 
     pairs: list[tuple[Path, Path, str]] = []
-    for vp in vita_pngs:
-        if "rt-" in vp.name.lower():
+    matched_vita_rels: set[str] = set()
+    missing_candidates: list[str] = []
+
+    for r_rel, rp in sorted(ref_by_rel.items()):
+        if r_rel in vita_by_rel:
+            vp = vita_by_rel[r_rel]
+            pairs.append((rp, vp, Path(r_rel).with_suffix("").as_posix()))
+            matched_vita_rels.add(r_rel)
             continue
-        rel = vp.relative_to(vita_dir).as_posix()
-        rp = ref_by_rel.get(rel) or ref_by_name.get(vp.name)
-        if rp is None:
-            m = _SHOT_FRAME_RE.search(vp.name)
+
+        # Only allow shot-<N>.png <-> shot-<N>-backbuffer.png within flat single-route dirs when unambiguous (1:1).
+        if both_flat:
+            m = _SHOT_FRAME_RE.match(rp.name)
             if m:
-                rp = ref_by_shot.get(m.group(1))
-        if rp is not None:
-            pairs.append((rp, vp, Path(rel).with_suffix("").as_posix()))
+                cands = vita_by_shot.get(m.group(1), [])
+                if len(cands) > 1:
+                    raise ValueError(
+                        f"ambiguous shot-{m.group(1)} match in --vita-dir: {[c[0] for c in cands]}"
+                    )
+                if len(cands) == 1 and cands[0][0] not in matched_vita_rels:
+                    v_rel, vp = cands[0]
+                    pairs.append((rp, vp, Path(r_rel).with_suffix("").as_posix()))
+                    matched_vita_rels.add(v_rel)
+                    continue
+
+        missing_candidates.append(r_rel)
+
+    extra_candidates = sorted(k for k in vita_by_rel if k not in matched_vita_rels)
 
     if not pairs:
         raise ValueError(
-            f"0 matched PNG pairs between --ref-dir ({ref_dir}) and --vita-dir ({vita_dir})"
+            f"0 unambiguous matched PNG pairs between --ref-dir ({ref_dir}) and --vita-dir ({vita_dir})"
         )
-    return pairs
+    return pairs, missing_candidates, extra_candidates
 
 
 def run_visual_suite(
@@ -2164,18 +2122,19 @@ def run_visual_suite(
     thresholds: dict | None = None,
     target_size: tuple[int, int] | None = VITA_RESOLUTION,
 ) -> dict:
-    """Run all 4 visual diff detectors and emit a compact contact sheet for flagged frames."""
+    """Run all 4 visual diff detectors with strict coverage validation and flagged-only contact sheet."""
     t0 = time.perf_counter()
     pairs: list[tuple[Path, Path, str]] = []
+    missing_candidates: list[str] = []
+    extra_candidates: list[str] = []
 
     if explicit_pairs:
         pairs.extend(explicit_pairs)
     elif ref_dir is not None or vita_dir is not None:
         if ref_dir is None or vita_dir is None:
             raise ValueError("--ref-dir and --vita-dir must be provided together")
-        pairs.extend(discover_visual_pairs(ref_dir, vita_dir))
+        pairs, missing_candidates, extra_candidates = discover_visual_pairs(ref_dir, vita_dir)
     else:
-        # Live dual-capture mode: run each selected route in PC-default and Vita-emulated modes.
         route_names = routes or ["eyes-tree-1500"]
         if out_dir is None:
             raise ValueError("--out-dir is required for live visual capture (or pass --ref-dir & --vita-dir)")
@@ -2193,6 +2152,12 @@ def run_visual_suite(
             ref_shots = ref_work / "shots"
             vita_shots = vita_work / "shots"
 
+            # Clean/isolate shot output dirs before capture so stale PNGs can never masquerade as fresh!
+            for sdir in (ref_shots, vita_shots):
+                if sdir.exists():
+                    shutil.rmtree(sdir)
+                sdir.mkdir(parents=True, exist_ok=True)
+
             ref_env, _ = build_vita_emulated_env(
                 repo_root, spec, vita_emulated=False, shots=shots, probe_dir=ref_shots, work_dir=ref_work
             )
@@ -2209,10 +2174,20 @@ def run_visual_suite(
                 raise RuntimeError(
                     f"live visual capture failed for route {rname} (pc_ref rc={rc_ref}, vita_emu rc={rc_vita})"
                 )
-            for rp, vp, lbl in discover_visual_pairs(ref_shots, vita_shots):
-                pairs.append((rp, vp, f"{rname}/{lbl}"))
 
-    if not pairs:
+            # Verify every requested shot frame was freshly written on BOTH sides!
+            for s in shots:
+                expected_name = f"shot-{s}-backbuffer.png"
+                rp = ref_shots / expected_name
+                vp = vita_shots / expected_name
+                if not rp.is_file() or rp.stat().st_size == 0:
+                    raise RuntimeError(f"live visual capture missing fresh PC reference shot: {rp}")
+                if not vp.is_file() or vp.stat().st_size == 0:
+                    missing_candidates.append(f"{rname}/{expected_name}")
+                    continue
+                pairs.append((rp, vp, f"{rname}/shot-{s}"))
+
+    if not pairs and not missing_candidates:
         raise ValueError("0 image pairs to compare in --suite visual")
 
     results = [
@@ -2227,18 +2202,26 @@ def run_visual_suite(
         )
 
     errors = [f"[{r['label']}] {', '.join(r['reasons'])}" for r in flagged]
+    for mrel in missing_candidates:
+        errors.append(f"missing Vita-mode candidate PNG for reference: {mrel}")
+    warnings = [f"unmatched extra Vita-mode PNG: {erel}" for erel in extra_candidates]
+
     return {
         "suite": "visual",
-        "status": "FAIL" if flagged else "PASS",
+        "status": "FAIL" if errors else "PASS",
         "elapsed_seconds": round(time.perf_counter() - t0, 3),
         "errors": errors,
-        "warnings": [],
+        "warnings": warnings,
         "summary": {
             "pairs_compared": len(results),
             "flagged_count": len(flagged),
             "passed_count": len(results) - len(flagged),
+            "missing_candidate_count": len(missing_candidates),
+            "extra_candidate_count": len(extra_candidates),
             "contact_sheet": str(sheet_path) if sheet_path else None,
         },
+        "missing_candidates": missing_candidates,
+        "extra_candidates": extra_candidates,
         "frames": results,
     }
 
@@ -2293,11 +2276,10 @@ def format_preflight_markdown(report: dict) -> str:
             f"Allowlisted stubs: **{sm['allowlisted_stubs']}** "
             f"(feature-guarded off: {sm['feature_guarded_off']})"
         )
-        if sm["radical_935_sentinels_referenced"]:
-            lines.append(
-                f"- `radical#935` P0/P1 sentinels implemented: "
-                f"**{sm['radical_935_sentinels_implemented']}/{sm['radical_935_sentinels_referenced']}**"
-            )
+        lines.append(
+            f"- `radical#935` P0/P1 sentinels implemented: "
+            f"**{sm['radical_935_sentinels_implemented']}/{sm['radical_935_sentinels_total']}**"
+        )
         if ic["pc_only_vita_gaps"]:
             lines.append("### PC-Only (`#ifndef __vita__`) Vita Parity Failures")
             for gap in ic["pc_only_vita_gaps"][:25]:
@@ -2307,8 +2289,10 @@ def format_preflight_markdown(report: dict) -> str:
             for st_item in ic["unreviewed_stubs"][:25]:
                 lines.append(f"- `[{st_item['kind']}]` `{st_item['icall']}` ({st_item['occurrences']}x)")
         if ic["stale_allowlist"]:
-            lines.append(f"- Allowlisted icalls now implemented ({len(ic['stale_allowlist'])}): " +
-                         ", ".join(f"`{x}`" for x in ic["stale_allowlist"][:8]))
+            lines.append(
+                f"- Allowlisted icalls now implemented ({len(ic['stale_allowlist'])}): "
+                + ", ".join(f"`{x}`" for x in ic["stale_allowlist"][:8])
+            )
         lines.append("")
 
     if "perf" in report["suites"]:
@@ -2322,19 +2306,20 @@ def format_preflight_markdown(report: dict) -> str:
         lines.append("")
         lines.append(
             "| Run | Mode | Status | Worst 1s `draws` p90/max | Worst 1s `est_ms` p90/max | "
-            "Worst 1s `work_ms` p90 | FMOD steals/revives/drops | `au_out_gaps` | Red-flag windows |"
+            "Worst 1s `work_ms` p90 | FMOD steals/revives/drops | `au_out_gaps` | Profile | Red-flag windows |"
         )
-        lines.append("|---|---|---|---:|---:|---:|---|---:|---:|")
+        lines.append("|---|---|---|---:|---:|---:|---|---:|---|---:|")
         for r in pf["runs"]:
             ww = r["worst_window"]
             wr = r["whole_run"]
+            draws_str = f"{_fmt_opt(ww['device_draws_p90'], '{:.0f}')} / {_fmt_opt(ww['device_draws_max'], '{:.0f}')}"
+            gpu_str = f"{_fmt_opt(ww['gpu_est_ms_p90'], '{:.1f}')} / {_fmt_opt(ww['gpu_est_ms_max'], '{:.1f}')}"
+            gaps_str = str(wr["total_au_out_gaps"]) if wr["total_au_out_gaps"] is not None else "n/a"
             lines.append(
                 f"| `{r['label']}` | {r['mode']} | **{r['status']}** | "
-                f"{ww['device_draws_p90']:.0f} / {ww['device_draws_max']:.0f} | "
-                f"{ww['gpu_est_ms_p90']:.1f} / {ww['gpu_est_ms_max']:.1f} | "
-                f"{ww['work_ms_p90']:.2f} | "
+                f"{draws_str} | {gpu_str} | {ww['work_ms_p90']:.2f} | "
                 f"{ww['fmod_steals_per_sec']:.1f}/s / {ww['fmod_revives_per_sec']:.1f}/s / {wr['total_fmod_drops']} | "
-                f"{wr['total_au_out_gaps']} | {r['red_flag_window_count']} |"
+                f"{gaps_str} | {r['profile_source']} | {r['red_flag_window_count']} |"
             )
         for r in pf["runs"]:
             for err in r["errors"][:10]:
@@ -2347,7 +2332,8 @@ def format_preflight_markdown(report: dict) -> str:
         lines.append("## 4. Vita-Mode Visual Diff Suite")
         lines.append(
             f"- Pairs compared: **{sm['pairs_compared']}** | "
-            f"Flagged: **{sm['flagged_count']}** | Passed: **{sm['passed_count']}**"
+            f"Flagged: **{sm['flagged_count']}** | Passed: **{sm['passed_count']}** | "
+            f"Missing candidates: **{sm['missing_candidate_count']}**"
         )
         if sm.get("contact_sheet"):
             lines.append(f"- Contact sheet (flagged frames only): `{sm['contact_sheet']}`")
@@ -2363,6 +2349,8 @@ def format_preflight_markdown(report: dict) -> str:
                 f"{m['mean_abs_rgb']:.2f} / {m['p99_abs_rgb']:.1f} | {m['worst_region_mean_diff']:.1f} | "
                 f"{m['laplacian_ratio']:.3f} | {bb_str} | {', '.join(f['reasons']) or '-'} |"
             )
+        for mrel in vi.get("missing_candidates", []):
+            lines.append(f"- **[MISSING]** `{mrel}` has no matching Vita-mode candidate PNG")
         lines.append("")
 
     return "\n".join(lines)
@@ -2372,14 +2360,15 @@ def _parse_suites_arg(raw: str) -> list[str]:
     tokens = [s.strip().lower() for s in raw.split(",") if s.strip()]
     if not tokens:
         raise ValueError(f"--suite must name at least one suite (valid: {', '.join(VALID_SUITES)}, all)")
-    if "all" in tokens:
-        return list(VALID_SUITES)
-    unknown = sorted(set(tokens) - set(VALID_SUITES))
+    # Validate EVERY token BEFORE expanding 'all' so '--suite all,typo' always exits 2!
+    allowed = set(VALID_SUITES) | {"all"}
+    unknown = sorted(set(tokens) - allowed)
     if unknown:
         raise ValueError(
             f"unknown --suite value(s): {', '.join(unknown)} (valid: {', '.join(VALID_SUITES)}, all)"
         )
-    # Preserve canonical order while deduplicating
+    if "all" in tokens:
+        return list(VALID_SUITES)
     return [s for s in VALID_SUITES if s in tokens]
 
 
@@ -2402,7 +2391,6 @@ def _parse_pair_specs(specs: list[str]) -> list[tuple[Path, Path, str]]:
         if "=" not in spec:
             raise ValueError(f"invalid --pair {spec!r}; expected <ref.png>=<vita.png>[:<label>]")
         left, right = spec.split("=", 1)
-        # Careful with Windows drive letters like C:\... on the right side
         label: str | None = None
         if ":" in right:
             head, tail = right.rsplit(":", 1)
@@ -2444,17 +2432,17 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--navmesh", action=argparse.BooleanOptionalAction, default=None, help="Override RADICAL_NAVMESH")
     ap.add_argument(
         "--icall-backend",
-        choices=("auto", "cpp", "python", "builtin"),
+        choices=("auto", "cpp", "python"),
         default="auto",
-        help="Preprocessor backend for Radical runtime/ icalls (default: auto)",
+        help="Preprocessor backend for Radical tools/audit_icalls.py (default: auto)",
     )
 
     # Perf suite options
     ap.add_argument("--routes", type=str, default=None, help="Comma-separated route names or presets (quick, bosses, full)")
     ap.add_argument("--vita-log", type=Path, action="append", default=None, help="Real Vita --screen off run folder to score")
     ap.add_argument("--shader-cache", type=Path, default=None, help="Path to Vita shader-cache.bin for RADICAL_GPU_COST=1")
-    ap.add_argument("--window-frames", type=int, default=50, help="Rolling window size in frames (default: 50 = 1s)")
-    ap.add_argument("--window-step", type=int, default=10, help="Rolling window slide step in frames (default: 10)")
+    ap.add_argument("--window-frames", type=int, default=50, help="Rolling window size in frames for fixed-dt runs (default: 50)")
+    ap.add_argument("--window-step", type=int, default=1, help="Rolling window slide step in frames (default: 1 = stride-1)")
     ap.add_argument("--warmup-frames", type=int, default=10, help="Initial frames skipped before rolling windows (default: 10)")
     ap.add_argument("--max-frames", type=int, default=None, help="Optional frame cap for live PC route runs")
     ap.add_argument("--timeout", type=int, default=1800, help="Per-route subprocess timeout in seconds (default: 1800)")
@@ -2508,7 +2496,6 @@ def main(argv: list[str] | None = None) -> int:
             if not static_sections:
                 raise ValueError("--static-sections must name at least one section")
 
-        # Determine what auto-discovery is actually needed (defer scripts/locate.py until needed!)
         need_live_pc_perf = ("perf" in suites) and not args.vita_log
         need_live_pc_visual = (
             ("visual" in suites) and not explicit_pairs and args.ref_dir is None and args.vita_dir is None
@@ -2516,16 +2503,19 @@ def main(argv: list[str] | None = None) -> int:
         need_game = ("static" in suites) or need_live_pc_perf or need_live_pc_visual
         need_radical = ("static" in suites) or ("icalls" in suites) or need_live_pc_perf or need_live_pc_visual
 
-        loc = None
         game_dir = args.game.resolve() if args.game is not None else None
         radical_root = args.radical.resolve() if args.radical is not None else None
 
         if (need_game and game_dir is None) or (need_radical and radical_root is None):
-            loc = _import_locate()
-            if need_game and game_dir is None:
-                game_dir = Path(loc.default_game()).resolve()
-            if need_radical and radical_root is None:
-                radical_root = Path(loc.LOCATOR.radical_root()).resolve()
+            try:
+                loc = _import_locate()
+                if need_game and game_dir is None:
+                    game_dir = Path(loc.default_game()).resolve()
+                if need_radical and radical_root is None:
+                    radical_root = Path(loc.LOCATOR.radical_root()).resolve()
+            except SystemExit as exc:
+                msg = str(exc.code) if exc.code not in (None, 0) else "auto-discovery failed"
+                raise ValueError(f"auto-discovery via scripts/locate.py failed: {msg}") from exc
 
         radical_exe = args.radical_exe.resolve() if args.radical_exe is not None else (
             (radical_root / "build" / "radical.exe") if radical_root is not None else None
