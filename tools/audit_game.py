@@ -59,8 +59,20 @@ CID_PARTICLE_SYSTEM_RENDERER = 199
 CID_SPRITE_RENDERER = 212
 CID_RECT_TRANSFORM = 224
 CID_PLAYABLE_DIRECTOR = 320
-CID_TILEMAP_RENDERER = 483
+CID_CANVAS = 223
+CID_TILEMAP_RENDERER = 483693784
 CID_SPRITE_SHAPE_RENDERER = 1971053207
+
+VALID_SECTIONS = ("messages", "materials", "rt", "prefabs", "timeline")
+
+# UI Graphic subclasses whose first serialized field (offset 0) is UnityEngine.UI.Graphic.m_Material (PPtr<Material>).
+TYPED_GRAPHIC_MATERIAL_CLASSES = {
+    "Image",
+    "RawImage",
+    "Text",
+    "TextMeshProUGUI",
+    "USpriteUGUI",
+}
 
 RENDERER_CIDS = {
     CID_MESH_RENDERER,
@@ -265,7 +277,7 @@ def parse_dotnet_assembly(path):
         mx = max((row_counts.get(t, 0) for t in tids), default=0)
         return 4 if mx >= limit else 2
 
-    # ECMA-335 row sizes for tables 0x00..0x1B (only need up to TypeSpec = 0x1B).
+    # ECMA-335 row sizes for tables 0x00..0x29 (up to NestedClass = 0x29).
     row_sizes = {
         0x00: 2 + str_sz + 3 * guid_sz,                                         # Module
         0x01: coded_sz("ResolutionScope") + 2 * str_sz,                         # TypeRef
@@ -295,11 +307,25 @@ def parse_dotnet_assembly(path):
         0x19: tbl_sz(0x02) + 2 * coded_sz("MethodDefOrRef"),                    # MethodImpl
         0x1A: str_sz,                                                           # ModuleRef
         0x1B: blob_sz,                                                          # TypeSpec
+        0x1C: 2 + coded_sz("MemberForwarded") + str_sz + tbl_sz(0x1A),          # ImplMap
+        0x1D: 4 + tbl_sz(0x04),                                                 # FieldRVA
+        0x1E: 8,                                                                # ENCLog
+        0x1F: 4,                                                                # ENCMap
+        0x20: 4 + 8 + 4 + blob_sz + 2 * str_sz,                                 # Assembly
+        0x21: 4,                                                                # AssemblyProcessor
+        0x22: 12,                                                               # AssemblyOS
+        0x23: 8 + 4 + blob_sz + 2 * str_sz + blob_sz,                           # AssemblyRef
+        0x24: 4 + tbl_sz(0x23),                                                 # AssemblyRefProcessor
+        0x25: 12 + tbl_sz(0x23),                                                # AssemblyRefOS
+        0x26: 4 + str_sz + blob_sz,                                             # File
+        0x27: 4 + 4 + 2 * str_sz + coded_sz("Implementation"),                  # ExportedType
+        0x28: 4 + 4 + str_sz + coded_sz("Implementation"),                      # ManifestResource
+        0x29: tbl_sz(0x02) + tbl_sz(0x02),                                      # NestedClass
     }
 
     table_offsets = {}
     cur = tp
-    for tid in range(0x1C):
+    for tid in range(0x2A):
         if tid in row_counts:
             table_offsets[tid] = cur
             cur += row_counts[tid] * row_sizes[tid]
@@ -351,9 +377,21 @@ def parse_dotnet_assembly(path):
             nm = read_str(read_u(o + 8, str_sz))
             method_defs.append((flags, nm))
 
+    # Parse NestedClass (0x29): nested TypeDef RID -> enclosing TypeDef RID
+    enclosing_by_rid = {}
+    if 0x29 in table_offsets:
+        td_sz = tbl_sz(0x02)
+        rsz = row_sizes[0x29]
+        base = table_offsets[0x29]
+        for i in range(row_counts[0x29]):
+            o = base + i * rsz
+            nested_rid = read_u(o, td_sz)
+            enclosing_rid = read_u(o + td_sz, td_sz)
+            enclosing_by_rid[nested_rid] = enclosing_rid
+
     # Parse TypeDef (0x02)
-    type_defs = [None]
     td_raw = []
+    raw_td_names = [None]
     if 0x02 in table_offsets:
         ext_sz = coded_sz("TypeDefOrRef")
         fld_sz = tbl_sz(0x04)
@@ -366,9 +404,34 @@ def parse_dotnet_assembly(path):
             ns = read_str(read_u(o + 4 + str_sz, str_sz))
             ext = read_u(o + 4 + 2 * str_sz, ext_sz)
             mlist = read_u(o + 4 + 2 * str_sz + ext_sz + fld_sz, mth_sz)
-            fn = full_name(ns, nm)
-            type_defs.append(fn)
-            td_raw.append((fn, ext, mlist))
+            raw_td_names.append((ns, nm))
+            td_raw.append((i + 1, ext, mlist))
+
+    # Build canonical TypeDef names preserving enclosing classes (Outer/Inner)
+    type_defs = [None] * len(raw_td_names)
+
+    def resolve_td_name(rid, seen=None):
+        if rid < 1 or rid >= len(raw_td_names):
+            return ""
+        if type_defs[rid] is not None:
+            return type_defs[rid]
+        if seen is None:
+            seen = set()
+        if rid in seen:
+            ns, nm = raw_td_names[rid]
+            return full_name(ns, nm)
+        seen.add(rid)
+        ns, nm = raw_td_names[rid]
+        enc = enclosing_by_rid.get(rid)
+        if enc:
+            res = f"{resolve_td_name(enc, seen)}/{nm}"
+        else:
+            res = full_name(ns, nm)
+        type_defs[rid] = res
+        return res
+
+    for rid in range(1, len(raw_td_names)):
+        resolve_td_name(rid)
 
     def resolve_tdor(val):
         if val == 0:
@@ -389,7 +452,8 @@ def parse_dotnet_assembly(path):
     bases = {}
     methods_by_type = {}
     total_methods = len(method_defs)
-    for idx, (fn, ext, mstart) in enumerate(td_raw):
+    for idx, (rid, ext, mstart) in enumerate(td_raw):
+        fn = type_defs[rid]
         if fn == "<Module>" or "<" in fn:
             continue
         bases[fn] = resolve_tdor(ext)
@@ -413,11 +477,24 @@ def parse_dotnet_assembly(path):
 # ====================================================================================================
 
 _C_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+# Match actual Radical Unity-message dispatch/lookup call sites and dispatch tables (not arbitrary log strings).
+_RADICAL_DISPATCH_CALL_RE = re.compile(
+    r'\b(?:'
+    r'find_message|find_method|il2cpp_class_get_method_from_name|'
+    r'send_message|send_physics_message|send_hierarchy_message|send_application_message|'
+    r'dispatch_camera_message|has_physics_message|managed::invoke|send'
+    r')\s*\([^;{}]*?"(Awake|Start|Update|FixedUpdate|LateUpdate|On[A-Z][A-Za-z0-9_]*)"'
+)
+_RADICAL_DISPATCH_TABLE_RE = re.compile(
+    r'(?:kDimensionMessages|kPhysicsMessageNames|kPhysicsMessages|kMsg|is_noop_uibehaviour_message|strcmp\s*\([^)]*,)\s*[^;{}]*'
+    r'|(?:static\s+)?(?:constexpr\s+)?const\s+char\*\s+(?:const\s+)?\w+\s*\[\s*[^\]]*\]\s*=\s*\{[^}]*\}',
+    re.S,
+)
 _RADICAL_MSG_LIT_RE = re.compile(r'"(Awake|Start|Update|FixedUpdate|LateUpdate|On[A-Z][A-Za-z0-9_]*)"')
 
 
 def collect_radical_dispatched_messages(radical_root):
-    """Scan `<radical>/runtime/**/*.{cpp,h}` (ignoring comments) for dispatched Unity message names."""
+    """Scan `<radical>/runtime/**/*.{cpp,h}` (ignoring comments) for dispatched Unity message registrations/tables."""
     runtime_dir = Path(radical_root) / "runtime"
     dispatched = {}
     if not runtime_dir.is_dir():
@@ -427,10 +504,22 @@ def collect_radical_dispatched_messages(radical_root):
             txt = p.read_text(encoding="utf-8", errors="ignore")
             stripped = _C_COMMENT_RE.sub("", txt)
             rel = p.relative_to(runtime_dir).as_posix()
-            for m in _RADICAL_MSG_LIT_RE.finditer(stripped):
+            for m in _RADICAL_DISPATCH_CALL_RE.finditer(stripped):
                 name = m.group(1)
                 if name in STANDARD_UNITY_CALLBACKS:
                     dispatched.setdefault(name, set()).add(rel)
+            for tm in _RADICAL_DISPATCH_TABLE_RE.finditer(stripped):
+                chunk = tm.group(0)
+                for lm in _RADICAL_MSG_LIT_RE.finditer(chunk):
+                    name = lm.group(1)
+                    if name in STANDARD_UNITY_CALLBACKS:
+                        dispatched.setdefault(name, set()).add(rel)
+            # Also capture ternary/conditional message selectors (e.g. will_render ? "OnWillRenderObject" : ...)
+            for m in re.finditer(r'(?:const\s+char\*\s+(?:name|kMsg)\s*=|kDimensionMessages[^=]*=)\s*[^;]+;', stripped):
+                for lm in _RADICAL_MSG_LIT_RE.finditer(m.group(0)):
+                    name = lm.group(1)
+                    if name in STANDARD_UNITY_CALLBACKS:
+                        dispatched.setdefault(name, set()).add(rel)
     return {k: sorted(v) for k, v in sorted(dispatched.items())}
 
 
@@ -486,7 +575,7 @@ def audit_monobehaviour_messages(managed_dir, radical_root, script_instance_coun
                 if m in STANDARD_UNITY_CALLBACKS and m not in EDITOR_ONLY_CALLBACKS:
                     inst_cnt = None
                     if script_instance_counts is not None:
-                        short = fn.rsplit(".", 1)[-1]
+                        short = fn.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
                         inst_cnt = script_instance_counts.get(fn, script_instance_counts.get(short, 0))
                     cb_map[m].append({"class": fn, "assembly": dll, "scene_instances": inst_cnt})
         return mb_count, cb_map
@@ -806,12 +895,13 @@ def _parse_sprite_shape_controller(body, fname, exts):
     world_space_uv = False
     adaptive_uv = True
     spline_detail = 16
-    if p + 16 <= len(body):
-        _fppu, _st, spline_detail = struct.unpack_from("<ffi", body, p)
-        p += 12
-        adaptive_uv = bool(body[p])
-        stretch_uv = bool(body[p + 1]) if p + 1 < len(body) else False
-        world_space_uv = bool(body[p + 2]) if p + 2 < len(body) else False
+    # Unity serializes each C# bool field in a MonoBehaviour 4-byte aligned:
+    # m_FillPixelPerUnit(4), m_StretchTiling(4), m_SplineDetail(4), m_AdaptiveUV(4), m_StretchUV(4), m_WorldSpaceUV(4).
+    if p + 24 <= len(body):
+        _fppu, _st, spline_detail, adap_i, stretch_i, world_i = struct.unpack_from("<ffiiii", body, p)
+        adaptive_uv = bool(adap_i & 0xFF)
+        stretch_uv = bool(stretch_i & 0xFF)
+        world_space_uv = bool(world_i & 0xFF)
     return {
         "is_open": is_open,
         "points": points,
@@ -911,15 +1001,35 @@ def _parse_track_asset_header(body, fname, exts):
 
 
 def _parse_fmod_event_playable(body):
-    """Parse FMODEventPlayable: detect whether EventReference has a non-zero 16-byte GUID or event path."""
-    has_path = b"event:/" in body or b"snapshot:/" in body
-    has_guid = False
-    event_len = 0.0
-    if len(body) >= 116:
-        event_len = struct.unpack_from("<f", body, 92)[0]
-        _ev_name, p = _read_aligned_str(body, 96)
-        if p + 16 <= len(body):
-            has_guid = any(b != 0 for b in body[p:p + 16])
+    """Parse variable-length FMODEventPlayable: Template (Guid, StopType, Parameters[], ParameterLinks[],
+    AutomatableSlots[16]) followed by EventLength, eventName, EventReference.Guid."""
+    end = len(body)
+    tmpl_guid = body[0:16] if end >= 16 else b""
+    p = 20  # Template.EventReference.Guid (16) + Template.StopType (4)
+    try:
+        if p + 4 <= end:
+            pcnt = struct.unpack_from("<i", body, p)[0]
+            p += 4
+            for _ in range(max(0, pcnt)):
+                _, p = _read_aligned_str(body, p)
+                p += 4  # float Value
+        if p + 4 <= end:
+            lcnt = struct.unpack_from("<i", body, p)[0]
+            p += 4
+            for _ in range(max(0, lcnt)):
+                _, p = _read_aligned_str(body, p)
+                p += 4  # int Slot
+        p += 64  # AutomatableSlots: 16 floats (Slot00..Slot15)
+        if p + 4 > end:
+            return {"has_path": False, "has_guid": any(b != 0 for b in tmpl_guid), "event_len": 0.0}
+        event_len = struct.unpack_from("<f", body, p)[0]
+        p += 4
+        ev_name, p = _read_aligned_str(body, p)
+        guid = body[p:p + 16] if p + 16 <= end else b""
+    except (struct.error, IndexError):
+        return {"has_path": b"event:/" in body or b"snapshot:/" in body, "has_guid": any(b != 0 for b in tmpl_guid), "event_len": 0.0}
+    has_guid = any(b != 0 for b in guid) or any(b != 0 for b in tmpl_guid)
+    has_path = bool(ev_name) or (b"event:/" in body or b"snapshot:/" in body)
     return {"has_path": has_path, "has_guid": has_guid, "event_len": event_len}
 
 
@@ -1178,6 +1288,8 @@ def load_game_assets(data_dir):
     other_renderer_mats = collections.defaultdict(set)  # mat_key -> set(file)
     ps_by_go = collections.defaultdict(int)
     animators_by_go = set()
+    canvas_gos = set()
+    comp_to_go = {}
     colliders_2d_by_go = collections.defaultdict(list)
     directors = []            # {key, file, go, enabled, asset, bindings}
 
@@ -1232,9 +1344,11 @@ def load_game_assets(data_dir):
                             cn = "?"
                             full_cn = "?"
                         script_instance_counts[full_cn] += 1
-                        script_instance_counts[cn] += 1
+                        if full_cn != cn:
+                            script_instance_counts[cn] += 1
                         if go:
                             mbs_by_go[go].append(((fname, pid), cn))
+                            comp_to_go[(fname, pid)] = go
                         mb_meta.append((pid, off, bsz, go, cn, full_cn))
                         if cn == "ColliderTrigger":
                             local_ct_pids.add(pid)
@@ -1254,6 +1368,8 @@ def load_game_assets(data_dir):
                             "active": active,
                             "comps": comps,
                         }
+                        for ck in comps:
+                            comp_to_go[ck] = (fname, pid)
                     elif cid in (CID_TRANSFORM, CID_RECT_TRANSFORM):
                         raw = mm[off:off + bsz]
                         go, kids, father = _parse_transform(raw, fname, exts)
@@ -1287,6 +1403,12 @@ def load_game_assets(data_dir):
                         go = _resolve_pptr(fname, exts, *struct.unpack_from("<iq", mm, off))
                         if go:
                             animators_by_go.add(go)
+                            comp_to_go[(fname, pid)] = go
+                    elif cid == CID_CANVAS:
+                        go = _resolve_pptr(fname, exts, *struct.unpack_from("<iq", mm, off))
+                        if go:
+                            canvas_gos.add(go)
+                            comp_to_go[(fname, pid)] = go
                     elif cid in (CID_POLYGON_COLLIDER_2D, CID_EDGE_COLLIDER_2D):
                         go = _resolve_pptr(fname, exts, *struct.unpack_from("<iq", mm, off))
                         if go:
@@ -1307,17 +1429,19 @@ def load_game_assets(data_dir):
                 else:
                     ct_fid_map = {}
 
-                # Detailed parse of targeted MonoBehaviours + bulk vectorized PPtr scan for Material & ColliderTrigger refs
+                # Detailed parse of targeted MonoBehaviours + bulk vectorized PPtr scan for ColliderTrigger refs.
+                # Material refs come strictly from typed Renderer.m_Materials and typed UI Graphic.m_Material (offset 0)
+                # so ordinary ints in unrelated MonoBehaviours can never collide with Material path IDs.
                 TARGET_MB_CLASSES = {
                     "RawImage", "RenderTextureResizeWithScreen", "FireFXController", "StudioEventEmitter",
                     "ObjectPool", "ObjectPooler", "OnEnableSpawnFromObjectPool", "TimelineAsset",
                     "FMODEventPlayable", "SpriteShapeController", "SpriteShape",
-                }
+                } | TYPED_GRAPHIC_MATERIAL_CLASSES
                 mb_ranges = []
                 for idx, (pid, off, bsz, go, cn, full_cn) in enumerate(mb_meta):
                     nlen = struct.unpack_from("<i", mm, off + 28)[0]
                     fields_off = 32 + nlen + (-nlen) % 4 if (0 <= nlen <= bsz - 32) else 32
-                    if bsz - fields_off >= 12:
+                    if ct_fid_map and bsz - fields_off >= 12:
                         mb_ranges.append((off + fields_off, off + bsz, idx))
                     if cn not in TARGET_MB_CLASSES and not cn.endswith("Track"):
                         continue
@@ -1325,6 +1449,12 @@ def load_game_assets(data_dir):
                     mb_name, fields_off = _read_aligned_str(raw, 28)
                     body = raw[fields_off:]
                     body_len = len(body)
+
+                    if cn in TYPED_GRAPHIC_MATERIAL_CLASSES and body_len >= 12:
+                        mfid, mpid = struct.unpack_from("<iq", body, 0)
+                        mk = _resolve_pptr(fname, exts, mfid, mpid)
+                        if mk in mat_keys:
+                            material_mb_refs[mk].add(cn)
 
                     if cn == "RawImage" and rt_fid_map:
                         for rk in _scan_pptrs_against(raw, fields_off, fname, exts, rt_fid_map):
@@ -1387,20 +1517,16 @@ def load_game_assets(data_dir):
                         if parsed is not None:
                             sprite_shape_profiles[(fname, pid)] = parsed
 
-                if mb_ranges:
+                if mb_ranges and ct_fid_map:
                     mb_ranges.sort(key=lambda r: r[0])
-                    if mat_fid_map:
-                        for mb_idx, mk in _scan_file_pptrs_bulk(mm, mb_ranges, fname, exts, mat_fid_map):
-                            material_mb_refs[mk].add(mb_meta[mb_idx][4])
-                    if ct_fid_map:
-                        for mb_idx, (_, target_pid) in _scan_file_pptrs_bulk(mm, mb_ranges, fname, exts, ct_fid_map):
-                            cn = mb_meta[mb_idx][4]
-                            if cn == "ColliderTrigger":
-                                continue
-                            if target_pid in local_ct_pids:
-                                collider_trigger_refs[(fname, target_pid)].add(cn)
-                            elif target_pid in local_ct_gos:
-                                collider_trigger_refs[local_ct_gos[target_pid]].add(cn)
+                    for mb_idx, (_, target_pid) in _scan_file_pptrs_bulk(mm, mb_ranges, fname, exts, ct_fid_map):
+                        cn = mb_meta[mb_idx][4]
+                        if cn == "ColliderTrigger":
+                            continue
+                        if target_pid in local_ct_pids:
+                            collider_trigger_refs[(fname, target_pid)].add(cn)
+                        elif target_pid in local_ct_gos:
+                            collider_trigger_refs[local_ct_gos[target_pid]].add(cn)
             finally:
                 mm.close()
 
@@ -1464,6 +1590,8 @@ def load_game_assets(data_dir):
         "other_renderer_mats": other_renderer_mats,
         "ps_by_go": ps_by_go,
         "animators_by_go": animators_by_go,
+        "canvas_gos": canvas_gos,
+        "comp_to_go": comp_to_go,
         "colliders_2d_by_go": colliders_2d_by_go,
         "directors": directors,
         "script_instance_counts": script_instance_counts,
@@ -1541,6 +1669,42 @@ def parse_cg_manifest(cg_dir):
     return programs
 
 
+def _iter_builtin_calls(body):
+    """Yield `(arg0, arg1, arg2, ...)` for every `builtin(...)` call in `builtin_cg.cpp` with balanced parens."""
+    for m in re.finditer(r"\bbuiltin\s*\(", body):
+        i = m.end()
+        depth = 1
+        in_str = False
+        esc = False
+        args = []
+        start = i
+        while i < len(body) and depth > 0:
+            ch = body[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        args.append(body[start:i].strip())
+                        break
+                elif ch == "," and depth == 1:
+                    args.append(body[start:i].strip())
+                    start = i + 1
+            i += 1
+        if len(args) >= 3:
+            yield args
+
+
 def parse_radical_builtin_cg(radical_root):
     """Parse <radical>/runtime/render/builtin_cg.cpp for built-in shaders, allowed_keywords, and #ifdef keywords."""
     cpp = Path(radical_root) / "runtime" / "render" / "builtin_cg.cpp"
@@ -1574,19 +1738,23 @@ def parse_radical_builtin_cg(radical_root):
                 kws |= var_kws[tok]
         return kws
 
-    for m in re.finditer(r'builtin\(\s*"([^"]+)"\s*,\s*([^,]+),\s*([^,)]+)', body):
-        sh, vs_e, fs_e = m.group(1), m.group(2), m.group(3)
-        ent = builtins.setdefault(sh, {"allowed_keywords": None, "handled_keywords": set()})
-        ent["handled_keywords"] |= kws_from_expr(vs_e) | kws_from_expr(fs_e)
-
-    # Handle the Legacy Shaders/ + "" particle loop: builtin((p + "Particles/...").c_str(), ...)
-    for m in re.finditer(r'builtin\(\s*\(p\s*\+\s*"([^"]+)"\)\.c_str\(\)\s*,\s*([^,]+),\s*([^,)]+)', body):
-        suffix, vs_e, fs_e = m.group(1), m.group(2), m.group(3)
+    for args in _iter_builtin_calls(body):
+        sh_arg, vs_e, fs_e = args[0], args[1], args[2]
         kws = kws_from_expr(vs_e) | kws_from_expr(fs_e)
-        for prefix in ("Legacy Shaders/", ""):
-            sh = prefix + suffix
+        lit = re.fullmatch(r'"([^"]+)"', sh_arg)
+        if lit:
+            sh = lit.group(1)
             ent = builtins.setdefault(sh, {"allowed_keywords": None, "handled_keywords": set()})
             ent["handled_keywords"] |= kws
+        else:
+            # Handle the Legacy Shaders/ + "" particle loop: (p + "Particles/...").c_str()
+            lm = re.search(r'\(p\s*\+\s*"([^"]+)"\)\.c_str\(\)', sh_arg)
+            if lm:
+                suffix = lm.group(1)
+                for prefix in ("Legacy Shaders/", ""):
+                    sh = prefix + suffix
+                    ent = builtins.setdefault(sh, {"allowed_keywords": None, "handled_keywords": set()})
+                    ent["handled_keywords"] |= kws
 
     # Parse allowed_keywords = {"VIGNETTE", "FINALPASS"} attached to a variable (e.g. uber)
     for m in re.finditer(r'(\w+)\s*=\s*builtin\(\s*"([^"]+)"', body):
@@ -1838,7 +2006,9 @@ def audit_render_textures(assets, repo_root, cdram_warn_mib=2.0):
             for rz in resizers:
                 quality_applies = (not rz["ignore_gq"]) or rz["switch_only"]
                 q = vita_low_scale if quality_applies else 1.0
-                s = rz["extra_scale"]
+                # Shipped RenderTextureResizeWithScreen.get_EffectiveExtraScale() returns Full (1.0) off-Switch
+                # whenever switchOnly is true.
+                s = 1.0 if rz["switch_only"] else rz["extra_scale"]
                 # VitaQuality.MaskScale: only halves extraScale on High (q > 0.5); enforces ShownMinScale on shown RTs.
                 if is_shown and q > 0.0 and s * q < shown_min:
                     s = shown_min / q
@@ -1931,11 +2101,53 @@ def parse_fire_batch_conflict_guards(repo_root):
     return guards
 
 
+def parse_vita_low_gameplay_exclusions(repo_root):
+    """Parse gameplay-script exclusion class names from VitaLowCuts.ProcessParticleSystem()."""
+    p = Path(repo_root) / "recovered" / "compat" / "VitaLowCuts.cs"
+    default_excl = {
+        "DoThingMatchParticle", "SoundMatchParticle", "Combustion_Debuff",
+        "EllipseParticleCountControl", "ParticleLimiter",
+    }
+    if not p.is_file():
+        return default_excl
+    text = p.read_text(encoding="utf-8", errors="ignore")
+    m = re.search(r"if\s*\(([^;]+?)\)\s*\{\s*hasGameplayScript\s*=\s*true;", text, re.S)
+    if not m:
+        return default_excl
+    found = set(re.findall(r"GetComponent<([A-Za-z_][A-Za-z0-9_]*)>", m.group(1)))
+    return found or default_excl
+
+
+def _is_telegraph_particle_path(ps_name, parent_name, ancestor_path):
+    """Mirror VitaLowRules.IsTelegraphParticlePath (OutWaterFX not preceded by Into, Telegraph, Warning)."""
+    def has_out_water(txt):
+        if not txt:
+            return False
+        low = txt.lower()
+        idx = 0
+        while True:
+            idx = low.find("outwaterfx", idx)
+            if idx < 0:
+                return False
+            if idx < 4 or low[idx - 4:idx] != "into":
+                return True
+            idx += 10
+
+    for s in (ps_name, parent_name, ancestor_path):
+        if has_out_water(s):
+            return True
+    for s in (ps_name, ancestor_path):
+        if s and ("telegraph" in s.lower() or "warning" in s.lower()):
+            return True
+    return False
+
+
 def audit_prefabs_and_scene_traps(assets, repo_root):
     """Audit ColliderTrigger owners, particle/FMOD bursts, distortion particles, FireFXController conflicts, and sprite interleaving."""
     handled_ct_types = parse_handled_collider_trigger_owners(repo_root)
     fire_guards = parse_fire_batch_conflict_guards(repo_root)
     undrawable_shaders, pure_distort_thresh = parse_vita_low_rules(repo_root)
+    gameplay_ps_exclusions = parse_vita_low_gameplay_exclusions(repo_root)
 
     # Identify pooled prefab root GOs (from ObjectPool / ObjectPooler / OnEnableSpawnFromObjectPool)
     pooled_roots = set()
@@ -2032,42 +2244,8 @@ def audit_prefabs_and_scene_traps(assets, repo_root):
     heavy_fmod_prefabs.sort(key=lambda r: (-int(r["pooled"]), -r["studio_emitters"], r["prefab"]))
 
     # ---- 4c. Game/Distortion & EFFECT_BUMP ParticleSystemRenderers in pooled/dynamic prefabs ----
+    canvas_gos = assets.get("canvas_gos", set())
     distortion_particles = []
-    for pr in assets["particle_renderers"]:
-        for mk in pr["mats"]:
-            m = assets["materials"].get(mk)
-            if not m:
-                continue
-            sh = m["shader_name"]
-            vks = m["valid_keywords"]
-            is_dist = (sh in undrawable_shaders) or sh.startswith("Game/Distortion") or ("EFFECT_BUMP" in vks)
-            if not is_dist:
-                continue
-            root = assets["go_root"](pr["go"])
-            in_pool = root in pooled_roots
-            in_prefab = is_asset_prefab(pr["file_key"])
-            dblend = m["floats"].get("_DistortionBlend")
-            stopped_by_low = (
-                sh in undrawable_shaders
-                or (sh == "Particles/Standard Surface" and "EFFECT_BUMP" in vks)
-                or (sh == "Particles/Standard Unlit" and "EFFECT_BUMP" in vks and (dblend or 0.0) >= pure_distort_thresh)
-            )
-            distortion_particles.append({
-                "scope": "pooled-prefab" if in_pool else ("asset-prefab" if in_prefab else "scene"),
-                "scene_or_file": assets["scene_label"](pr["file_key"]),
-                "path": assets["go_path"](pr["go"]),
-                "material": m["name"],
-                "shader": sh,
-                "has_effect_bump": "EFFECT_BUMP" in vks,
-                "distortion_blend": round(dblend, 3) if dblend is not None else None,
-                "stopped_by_vita_low": stopped_by_low,
-            })
-
-    # ---- 4d. FireFXController external animation conflicts ----
-    dir_gos = {d["go"] for d in assets["directors"] if d["go"]}
-    sr_key_to_go = {sr["key"]: sr["go"] for sr in assets["sprite_renderers"]}
-    fire_conflicts = []
-    fire_uncovered = []
 
     def walk_ancestors(start_go):
         out = []
@@ -2078,6 +2256,72 @@ def audit_prefabs_and_scene_traps(assets, repo_root):
             out.append(cur)
             cur = assets["parent_go"].get(cur)
         return out
+
+    for pr in assets["particle_renderers"]:
+        for mk in pr["mats"]:
+            m = assets["materials"].get(mk)
+            if not m:
+                continue
+            sh = m["shader_name"]
+            vks = m["valid_keywords"]
+            is_dist = (sh in undrawable_shaders) or sh.startswith("Game/Distortion") or ("EFFECT_BUMP" in vks)
+            if not is_dist:
+                continue
+            go = pr["go"]
+            root = assets["go_root"](go)
+            in_pool = root in pooled_roots
+            in_prefab = is_asset_prefab(pr["file_key"])
+            dblend = m["floats"].get("_DistortionBlend")
+            shader_eligible = (
+                sh in undrawable_shaders
+                or (sh == "Particles/Standard Surface" and "EFFECT_BUMP" in vks)
+                or (sh == "Particles/Standard Unlit" and "EFFECT_BUMP" in vks and (dblend or 0.0) >= pure_distort_thresh)
+            )
+            # Mirror VitaLowCuts.ProcessParticleSystem static exclusion checks (UI/Canvas/gameplay scripts/PoisonSmoke/telegraphs).
+            exclusions = []
+            gobj = assets["gos"].get(go)
+            ps_name = gobj["name"] if gobj else ""
+            pgo = assets["parent_go"].get(go)
+            parent_name = assets["gos"].get(pgo, {}).get("name", "") if pgo else ""
+            anc_path = assets["go_path"](go)
+            if gobj and gobj.get("layer") == 5:
+                exclusions.append("ui-layer")
+            if _is_telegraph_particle_path(ps_name, parent_name, anc_path):
+                exclusions.append("telegraph-path")
+            for anc in walk_ancestors(go):
+                if anc in canvas_gos:
+                    exclusions.append("canvas-ancestor")
+                for _mbk, cn in assets["mbs_by_go"].get(anc, ()):
+                    if cn in gameplay_ps_exclusions:
+                        exclusions.append(f"gameplay-script:{cn}")
+                    elif cn == "PoisonSmoke":
+                        exclusions.append("poison-smoke")
+            exclusions = sorted(set(exclusions))
+            if not shader_eligible:
+                status = "not-eligible"
+            elif exclusions:
+                status = "excluded-by-vita-low"
+            else:
+                status = "stopped-by-vita-low"
+            distortion_particles.append({
+                "scope": "pooled-prefab" if in_pool else ("asset-prefab" if in_prefab else "scene"),
+                "scene_or_file": assets["scene_label"](pr["file_key"]),
+                "path": anc_path,
+                "material": m["name"],
+                "shader": sh,
+                "has_effect_bump": "EFFECT_BUMP" in vks,
+                "distortion_blend": round(dblend, 3) if dblend is not None else None,
+                "shader_eligible": shader_eligible,
+                "vita_low_exclusions": exclusions,
+                "vita_low_status": status,
+                "stopped_by_vita_low": status == "stopped-by-vita-low",
+            })
+
+    # ---- 4d. FireFXController external animation conflicts ----
+    dir_gos = {d["go"] for d in assets["directors"] if d["go"]}
+    sr_key_to_go = {sr["key"]: sr["go"] for sr in assets["sprite_renderers"]}
+    fire_conflicts = []
+    fire_uncovered = []
 
     for fc in assets["fire_controllers"]:
         ctrl_go = fc["go"]
@@ -2120,7 +2364,8 @@ def audit_prefabs_and_scene_traps(assets, repo_root):
                 fire_uncovered.append(rec)
 
     # ---- 4e. Same-layer multi-material interleaved sprite groups (>= 8 sprites, 2+ materials) ----
-    # Group active scene SpriteRenderers by (file_key, sortingLayerID, sortingOrder) in hierarchy DFS pre-order.
+    # Group scene SpriteRenderers by (file_key, sortingLayerID, sortingOrder) in hierarchy DFS pre-order,
+    # separating initially-active-in-hierarchy buckets from inactive-ancestor (potentially activated) buckets.
     dfs_order = {}
     dfs_idx = 0
     for gkey, g in assets["gos"].items():
@@ -2136,49 +2381,81 @@ def audit_prefabs_and_scene_traps(assets, repo_root):
                 if kids:
                     stack.extend(reversed(kids))
 
-    interleaved_groups = []
-    sr_by_file_layer = collections.defaultdict(list)
+    active_cache = {}
+
+    def is_active_in_hierarchy(go_key):
+        if not go_key:
+            return False
+        if go_key in active_cache:
+            return active_cache[go_key]
+        chain = []
+        cur = go_key
+        res = True
+        seen = set()
+        while cur and cur not in seen:
+            if cur in active_cache:
+                res = active_cache[cur]
+                break
+            seen.add(cur)
+            chain.append(cur)
+            g = assets["gos"].get(cur)
+            if g and not g.get("active", True):
+                res = False
+                break
+            cur = assets["parent_go"].get(cur)
+        for k in chain:
+            active_cache[k] = res
+        return res
+
+    sr_active_by_layer = collections.defaultdict(list)
+    sr_inactive_by_layer = collections.defaultdict(list)
     for sr in assets["sprite_renderers"]:
         if not sr["file_key"].startswith("level") or not sr["enabled"] or not sr["mats"]:
             continue
         g = assets["gos"].get(sr["go"])
-        if g and not g["active"]:
+        if g and not g.get("active", True):
             continue
-        sr_by_file_layer[(sr["file_key"], sr["slid"], sr["sord"])].append(sr)
+        bucket = (sr["file_key"], sr["slid"], sr["sord"])
+        if is_active_in_hierarchy(sr["go"]):
+            sr_active_by_layer[bucket].append(sr)
+        else:
+            sr_inactive_by_layer[bucket].append(sr)
 
-    for (fkey, slid, sord), srs in sorted(sr_by_file_layer.items()):
-        if len(srs) < 8:
-            continue
-        srs.sort(key=lambda s: dfs_order.get(s["go"], 1 << 30))
-        # Group by immediate parent or grandparent container so sibling batches like AllFire/Fire_1 stand out,
-        # AND check the whole sorting bucket for material interleaving.
-        mat_seq = [sr["mats"][0] for sr in srs]
-        uniq_mats = set(mat_seq)
-        if len(uniq_mats) < 2:
-            continue
-        transitions = sum(1 for a, b in zip(mat_seq, mat_seq[1:]) if a != b)
-        # Only report genuine interleaving (transitions >= len(uniq_mats), i.e., materials alternate rather than 1 block each)
-        if transitions < len(uniq_mats):
-            continue
-        # Find top parent container contributing to this interleaved bucket
-        parent_counts = collections.Counter(assets["parent_go"].get(sr["go"]) for sr in srs)
-        top_parent, top_cnt = parent_counts.most_common(1)[0]
-        mat_names = collections.Counter(
-            assets["materials"].get(mk, {}).get("name", "?") for mk in mat_seq
-        )
-        interleaved_groups.append({
-            "scene": assets["scene_label"](fkey),
-            "sorting_layer": assets["sorting_layers"].get(slid, str(slid)),
-            "sorting_order": sord,
-            "sprite_count": len(srs),
-            "distinct_materials": len(uniq_mats),
-            "material_transitions": transitions,
-            "top_container": assets["go_path"](top_parent) if top_parent else "<root>",
-            "top_container_sprites": top_cnt,
-            "materials": dict(mat_names.most_common(6)),
-        })
+    def collect_interleaved(by_layer):
+        groups = []
+        for (fkey, slid, sord), srs in sorted(by_layer.items()):
+            if len(srs) < 8:
+                continue
+            srs.sort(key=lambda s: dfs_order.get(s["go"], 1 << 30))
+            mat_seq = [sr["mats"][0] for sr in srs]
+            uniq_mats = set(mat_seq)
+            if len(uniq_mats) < 2:
+                continue
+            transitions = sum(1 for a, b in zip(mat_seq, mat_seq[1:]) if a != b)
+            # Only report genuine interleaving (transitions >= len(uniq_mats), i.e., materials alternate rather than 1 block each)
+            if transitions < len(uniq_mats):
+                continue
+            parent_counts = collections.Counter(assets["parent_go"].get(sr["go"]) for sr in srs)
+            top_parent, top_cnt = parent_counts.most_common(1)[0]
+            mat_names = collections.Counter(
+                assets["materials"].get(mk, {}).get("name", "?") for mk in mat_seq
+            )
+            groups.append({
+                "scene": assets["scene_label"](fkey),
+                "sorting_layer": assets["sorting_layers"].get(slid, str(slid)),
+                "sorting_order": sord,
+                "sprite_count": len(srs),
+                "distinct_materials": len(uniq_mats),
+                "material_transitions": transitions,
+                "top_container": assets["go_path"](top_parent) if top_parent else "<root>",
+                "top_container_sprites": top_cnt,
+                "materials": dict(mat_names.most_common(6)),
+            })
+        groups.sort(key=lambda r: (-r["material_transitions"], -r["sprite_count"]))
+        return groups
 
-    interleaved_groups.sort(key=lambda r: (-r["material_transitions"], -r["sprite_count"]))
+    interleaved_groups = collect_interleaved(sr_active_by_layer)
+    interleaved_groups_inactive = collect_interleaved(sr_inactive_by_layer)
 
     return {
         "collider_triggers": {
@@ -2192,6 +2469,7 @@ def audit_prefabs_and_scene_traps(assets, repo_root):
         "distortion_particles": {
             "total": len(distortion_particles),
             "in_pooled_or_asset_prefabs": [d for d in distortion_particles if d["scope"] != "scene"],
+            "excluded_by_vita_low": [d for d in distortion_particles if d["vita_low_status"] == "excluded-by-vita-low"],
             "not_stopped_by_vita_low": [d for d in distortion_particles if not d["stopped_by_vita_low"]],
         },
         "fire_fx_controllers": {
@@ -2201,6 +2479,7 @@ def audit_prefabs_and_scene_traps(assets, repo_root):
             "uncovered_conflicts": fire_uncovered,
         },
         "interleaved_sprite_groups": interleaved_groups,
+        "interleaved_sprite_groups_inactive": interleaved_groups_inactive,
     }
 
 
@@ -2271,7 +2550,8 @@ def _segments_intersect(a, b, c, d, eps=1e-6):
 def _has_self_intersection(poly, is_open):
     n = len(poly)
     seg_count = n - 1 if is_open else n
-    if seg_count < 4:
+    # An open 4-point polyline has 3 segments (segments 0 and 2 can cross); a closed polygon needs >= 4 segments.
+    if seg_count < (3 if is_open else 4):
         return False
     segs = [(poly[i], poly[(i + 1) % n]) for i in range(seg_count)]
     for i in range(seg_count):
@@ -2341,16 +2621,23 @@ def audit_timelines_and_spriteshapes(assets):
             if hdr["clip_count"] == 0:
                 fmod_tracks_summary["zero_clip_tracks"] += 1
 
-    # Check PlayableDirectors binding GameObjects with StudioEventEmitters
+    # Check PlayableDirectors binding GameObjects or Components (resolved to owning GO) with StudioEventEmitters,
+    # matching TimelineFmod.PreloadDirector (non-null ActivationTrack / AnimationTrack keys only).
+    comp_to_go = assets.get("comp_to_go", {})
     directors_with_emitters = []
     for d in assets["directors"]:
         emitter_targets = []
-        for _track_key, target_key in d["bindings"]:
-            if not target_key:
+        seen_target_gos = set()
+        for track_key, target_key in d["bindings"]:
+            if not track_key or not target_key:
                 continue
-            go = target_key if target_key in assets["gos"] else None
-            if not go:
+            tr = assets["track_assets"].get(track_key)
+            if tr is not None and tr["cls"] not in ("ActivationTrack", "AnimationTrack"):
                 continue
+            go = target_key if target_key in assets["gos"] else comp_to_go.get(target_key)
+            if not go or go in seen_target_gos:
+                continue
+            seen_target_gos.add(go)
             # Count StudioEventEmitters under bound GO
             cnt = 0
             stack = [go]
@@ -2468,16 +2755,27 @@ def audit_timelines_and_spriteshapes(assets):
 def run_audit(game_dir, radical_root, repo_root=REPO, sections=None):
     """Execute the full static audit and return a JSON-serializable report dict."""
     t0 = time.perf_counter()
+    if sections is not None:
+        unknown = sorted(set(sections) - set(VALID_SECTIONS))
+        if unknown:
+            raise ValueError(f"Unknown --sections value(s): {', '.join(unknown)} (valid: {', '.join(VALID_SECTIONS)})")
+        wanted = set(sections)
+    else:
+        wanted = set(VALID_SECTIONS)
+
     game_dir = Path(game_dir)
     data_dir = game_dir / "Rubinite_Data" if (game_dir / "Rubinite_Data").is_dir() else game_dir
     managed_dir = data_dir / "Managed"
-    wanted = set(sections) if sections else {"messages", "materials", "rt", "prefabs", "timeline"}
+    if not data_dir.is_dir():
+        raise FileNotFoundError(f"Game data directory not found: {data_dir}")
+    if "messages" in wanted and not managed_dir.is_dir():
+        raise FileNotFoundError(f"Managed assemblies directory not found: {managed_dir}")
 
-    assets = None
-    if wanted & {"messages", "materials", "rt", "prefabs", "timeline"}:
-        # Load assets once; even messages benefits from scene instance counts!
-        if data_dir.is_dir():
-            assets = load_game_assets(data_dir)
+    radical_root = Path(radical_root)
+    if (wanted & {"messages", "materials"}) and not (radical_root / "runtime").is_dir():
+        raise FileNotFoundError(f"Radical runtime directory not found: {radical_root / 'runtime'}")
+
+    assets = load_game_assets(data_dir)
 
     report = {
         "elapsed_seconds": 0.0,
@@ -2548,8 +2846,10 @@ def run_audit(game_dir, radical_root, repo_root=REPO, sections=None):
             )
         pooled_dist = [d for d in pf_res["distortion_particles"]["in_pooled_or_asset_prefabs"] if not d["stopped_by_vita_low"]]
         if pooled_dist:
+            excl_cnt = sum(1 for d in pooled_dist if d["vita_low_status"] == "excluded-by-vita-low")
             report["issues_summary"]["warnings"].append(
-                f"{len(pooled_dist)} pooled/prefab distortion particle renderer(s) not stopped by VitaLowRules"
+                f"{len(pooled_dist)} pooled/prefab distortion particle renderer(s) not stopped by VitaLowCuts "
+                f"({excl_cnt} excluded by gameplay-script/UI/PoisonSmoke/telegraph guards)"
             )
 
     if assets is not None and "timeline" in wanted:
@@ -2721,13 +3021,15 @@ def format_report_markdown(report):
         lines.append(
             f"### 4c. `Game/Distortion` & `EFFECT_BUMP` Particle Renderers "
             f"({dp['total']} total; {len(dp['in_pooled_or_asset_prefabs'])} in pooled/asset prefabs; "
-            f"{len(dp['not_stopped_by_vita_low'])} not stopped by `VitaLowRules`)"
+            f"{len(dp['excluded_by_vita_low'])} excluded by `VitaLowCuts` guards; "
+            f"{len(dp['not_stopped_by_vita_low'])} not stopped total)"
         )
-        for d in dp["in_pooled_or_asset_prefabs"][:20]:
+        for d in dp["in_pooled_or_asset_prefabs"][:25]:
+            excl_str = f", exclusions={d['vita_low_exclusions']}" if d.get("vita_low_exclusions") else ""
             lines.append(
                 f"- [{d['scope']}] `{d['scene_or_file']}:{d['path']}` -> `{d['material']}` (`{d['shader']}`, "
                 f"EFFECT_BUMP={d['has_effect_bump']}, _DistortionBlend={d['distortion_blend']}, "
-                f"vitaLowStopped={d['stopped_by_vita_low']})"
+                f"status={d.get('vita_low_status', 'stopped-by-vita-low' if d['stopped_by_vita_low'] else 'not-eligible')}{excl_str})"
             )
         lines.append("")
 
@@ -2745,11 +3047,27 @@ def format_report_markdown(report):
         lines.append("")
 
         ig = pf["interleaved_sprite_groups"]
-        lines.append(f"### 4e. Same-Layer Multi-Material Interleaved Sprite Groups (>= 8 sprites, {len(ig)} buckets)")
+        ig_inact = pf.get("interleaved_sprite_groups_inactive", [])
+        lines.append(
+            f"### 4e. Same-Layer Multi-Material Interleaved Sprite Groups (>= 8 sprites; "
+            f"{len(ig)} initially active, {len(ig_inact)} under inactive ancestors)"
+        )
         if ig:
+            lines.append("#### Initially Active in Hierarchy")
             lines.append("| Scene | Layer | Order | Sprites | Mats | Transitions | Top Container | Materials |")
             lines.append("|---|---|---:|---:|---:|---:|---|---|")
             for g in ig[:20]:
+                mstr = ", ".join(f"{k}({v})" for k, v in list(g["materials"].items())[:3])
+                lines.append(
+                    f"| `{g['scene']}` | `{g['sorting_layer']}` | {g['sorting_order']} | {g['sprite_count']} | "
+                    f"{g['distinct_materials']} | {g['material_transitions']} | `{g['top_container']}` | {mstr} |"
+                )
+        if ig_inact:
+            lines.append("")
+            lines.append("#### Under Inactive Ancestors (Potentially Activated Later)")
+            lines.append("| Scene | Layer | Order | Sprites | Mats | Transitions | Top Container | Materials |")
+            lines.append("|---|---|---:|---:|---:|---:|---|---|")
+            for g in ig_inact[:15]:
                 mstr = ", ".join(f"{k}({v})" for k, v in list(g["materials"].items())[:3])
                 lines.append(
                     f"| `{g['scene']}` | `{g['sorting_layer']}` | {g['sorting_order']} | {g['sprite_count']} | "
@@ -2812,7 +3130,11 @@ def format_report_markdown(report):
 
 
 def main(argv=None):
-    import locate
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--game", type=Path, default=None, help="Rubinite install folder (default: locate.default_game())")
@@ -2820,15 +3142,33 @@ def main(argv=None):
     ap.add_argument("--json", type=Path, default=None, help="Write full structured JSON report to this path")
     ap.add_argument("--out", type=Path, default=None, help="Also write human-readable Markdown report to this path")
     ap.add_argument("--sections", type=str, default=None,
-                    help="Comma-separated subset: messages,materials,rt,prefabs,timeline (default: all)")
+                    help=f"Comma-separated subset: {','.join(VALID_SECTIONS)} (default: all)")
     ap.add_argument("--check", action="store_true", help="Exit 1 if any high-severity error is found")
     a = ap.parse_args(argv)
 
-    game_dir = a.game.resolve() if a.game else locate.default_game()
-    radical_root = a.radical.resolve() if a.radical else locate.LOCATOR.radical_root()
     sections = [s.strip() for s in a.sections.split(",") if s.strip()] if a.sections else None
+    if sections is not None:
+        unknown = sorted(set(sections) - set(VALID_SECTIONS))
+        if unknown:
+            print(f"error: unknown --sections value(s): {', '.join(unknown)} (valid: {', '.join(VALID_SECTIONS)})",
+                  file=sys.stderr)
+            return 2
 
-    report = run_audit(game_dir, radical_root, repo_root=REPO, sections=sections)
+    # Defer scripts/locate.py import until needed so explicit --game + --radical rescues failed auto-discovery.
+    if a.game is None or a.radical is None:
+        import locate
+        game_dir = a.game.resolve() if a.game else locate.default_game()
+        radical_root = a.radical.resolve() if a.radical else locate.LOCATOR.radical_root()
+    else:
+        game_dir = a.game.resolve()
+        radical_root = a.radical.resolve()
+
+    try:
+        report = run_audit(game_dir, radical_root, repo_root=REPO, sections=sections)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     md = format_report_markdown(report)
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
