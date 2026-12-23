@@ -593,7 +593,14 @@ def run_icalls_suite(
 # ====================================================================================================
 
 _RADICAL_LOG_RECOGNIZED_RE = re.compile(
-    r"^(?:[IWEF]\s+[A-Za-z0-9_.-]+\s+|\[[IWEF]\])|\bRUB_[A-Z0-9_]+\b|\bRADICAL_[A-Z0-9_]+\b"
+    r"^(?:"
+    r"[IWEF]\s+(?:host|shader|shacccg|icalls|audio|profile|script|scene|progress|mem|player|"
+    r"render|physics|physics2d|anim|animator|input|gxm|d3d11|vk|runtime|assets|asset|save|"
+    r"tp|texture|gc|video|fmod|core|vita|crash|il2cpp|dn2cpp|debug|log)\s+"
+    r"|[IWEF]\s+[a-z0-9_.-]{2,14}\s{2,}"
+    r"|\[[IWEF]\]"
+    r")"
+    r"|\bRUB_[A-Z0-9_]+\b|\bRADICAL_[A-Z0-9_]+\b|\[frame \d+",
 )
 _FMOD_EV_RE = re.compile(r"RUB_FMOD_EV\s+f=(\d+)\s+(.*)$")
 _FMOD_PLAYING_SILENTLY_RE = re.compile(r"playing silently", re.IGNORECASE)
@@ -638,6 +645,7 @@ def parse_frames_tsv(path: Path) -> list[dict[str, float]]:
                 f"frames.tsv missing required column(s) {', '.join(missing_cols)}: {path}"
             )
         ncols = len(header)
+        prev_frame: int | None = None
         for lineno, values in enumerate(reader, 2):
             if not values:
                 continue
@@ -658,6 +666,18 @@ def parse_frames_tsv(path: Path) -> list[dict[str, float]]:
                         f"frames.tsv:{lineno}: non-finite value {v!r} in column {k!r}: {path}"
                     )
                 rec[k] = fv
+            fr_val = rec["frame"]
+            fr_int = int(fr_val)
+            if fr_val != fr_int:
+                raise ValueError(
+                    f"frames.tsv:{lineno}: non-integer frame index {fr_val!r}: {path}"
+                )
+            if prev_frame is not None and fr_int <= prev_frame:
+                raise ValueError(
+                    f"frames.tsv:{lineno}: non-increasing/duplicate frame index {fr_int} "
+                    f"(previous {prev_frame}): {path}"
+                )
+            prev_frame = fr_int
             rows.append(rec)
     if not rows:
         raise ValueError(f"frames.tsv has no valid frame rows: {path}")
@@ -696,7 +716,7 @@ def parse_gpu_cost_tsv(path: Path, *, required: bool = False) -> dict[int, dict]
     return out
 
 
-def parse_profile_tsv(path: Path) -> dict | None:
+def parse_profile_tsv(path: Path, *, require_window_header: bool = False) -> dict | None:
     """Parse profile-window.tsv or profile.tsv, extracting optional '# frames A-B: N frames' header."""
     if not path.is_file():
         return None
@@ -741,6 +761,10 @@ def parse_profile_tsv(path: Path) -> dict | None:
             })
     if header is None:
         raise ValueError(f"profile TSV is empty or missing header: {path}")
+    if require_window_header and header_frames is None:
+        raise ValueError(
+            f"{path}: missing required '# frames <first>-<last>: <N> frames' header"
+        )
     return {
         "path": str(path),
         "rows": rows,
@@ -757,6 +781,8 @@ def _classify_profile_counter(name: str) -> str | None:
         "HasPropertyBlock" in name
         or "GetPropertyBlock" in name
         or "SetPropertyBlock" in name
+        or "MaterialPropertyBlock::" in name
+        or "MaterialPropertyBlock." in name
     ):
         return "property_block"
     if "Shader::PropertyToID" in name or "Shader.PropertyToID" in name:
@@ -959,7 +985,7 @@ def evaluate_perf_run(
     rows = parse_frames_tsv(frames_path)
     log_tel = parse_radical_log_telemetry(log_path)
     gpu_cost = parse_gpu_cost_tsv(gpu_cost_path, required=expect_shader_cache)
-    prof_win_data = parse_profile_tsv(prof_win_path)
+    prof_win_data = parse_profile_tsv(prof_win_path, require_window_header=True)
     prof_all_data = parse_profile_tsv(prof_all_path)
 
     th = dict(DEFAULT_PERF_THRESHOLDS)
@@ -991,22 +1017,28 @@ def evaluate_perf_run(
 
     n = len(eval_rows)
     frame_ids = [int(r["frame"]) for r in eval_rows]
-    has_frame_ms = "frame_ms" in first_keys
-    # Cumulative elapsed milliseconds from actual frame_ms (console/variable dt) or fixed dt.
+    # Use wall-clock frame_ms ONLY on real-time Vita console logs. On fixed-dt headless PC runs
+    # (RADICAL_FIXED_DT=50), unpaced wall frame_ms is ~1-2ms while simulated game/audio time advances
+    # at 1/fps (20ms per frame), so use simulated fixed-dt timestamps there.
+    use_wall_frame_ms = bool(is_vita_log and ("frame_ms" in first_keys))
     cum_ms = [0.0] * (n + 1)
     default_dt = 1000.0 / max(fps, 1.0)
     for idx, r in enumerate(eval_rows):
-        dt = float(r["frame_ms"]) if has_frame_ms else default_dt
-        if dt <= 0.0:
-            dt = default_dt
+        if use_wall_frame_ms:
+            dt = float(r["frame_ms"])
+            if dt <= 0.0:
+                dt = default_dt
+        else:
+            delta_frames = (frame_ids[idx] - frame_ids[idx - 1]) if idx > 0 else 1
+            dt = max(1, delta_frames) * default_dt
         cum_ms[idx + 1] = cum_ms[idx] + dt
 
     # Build stride-1 rolling windows:
-    # - When frame_ms exists (real Vita / wall-clock run), each window spans >= window_seconds real seconds
+    # - On real-time Vita logs (use_wall_frame_ms), each window spans >= window_seconds real seconds
     #   (e.g. ~60 frames at 60 fps -> 1.0s), catching 6 steals in 1 real second cleanly!
-    # - When frame_ms is absent (fixed-dt PC), each window spans window_frames frames.
+    # - On fixed-dt PC runs, each window spans window_frames simulated frames (50 frames = 1.0s at 50 Hz).
     win_spans: list[tuple[int, int, float]] = []
-    if has_frame_ms:
+    if use_wall_frame_ms:
         target_ms = window_seconds * 1000.0
         j = 0
         for i in range(0, n, window_step):
@@ -1015,7 +1047,9 @@ def evaluate_perf_run(
             while j < n and (cum_ms[j] - cum_ms[i]) < target_ms:
                 j += 1
             dur_ms = cum_ms[j] - cum_ms[i]
-            if dur_ms < target_ms * 0.90 and i > 0:
+            if dur_ms < target_ms and i > 0:
+                # Include one trailing window (normalized by >= window_seconds below) so tail bursts aren't lost.
+                win_spans.append((i, j, max(dur_ms / 1000.0, 1e-6)))
                 break
             win_spans.append((i, j, max(dur_ms / 1000.0, 1e-6)))
         if not win_spans:
@@ -1126,8 +1160,11 @@ def evaluate_perf_run(
         steals_cnt = p_steals[j] - p_steals[i]
         revives_cnt = p_revives[j] - p_revives[i]
         drops_cnt = p_drops[j] - p_drops[i]
-        steals_per_s = steals_cnt / w_sec
-        revives_per_s = revives_cnt / w_sec
+        # Normalize rates against at least window_seconds (1.0s) so partial trailing windows
+        # never artificially inflate e.g. 5 steals in 0.90s into 5.55/s.
+        rate_denom = max(w_sec, window_seconds)
+        steals_per_s = steals_cnt / rate_denom
+        revives_per_s = revives_cnt / rate_denom
         worst_summary["fmod_steals_per_sec"] = max(float(worst_summary["fmod_steals_per_sec"]), steals_per_s)
         worst_summary["fmod_revives_per_sec"] = max(float(worst_summary["fmod_revives_per_sec"]), revives_per_s)
         worst_summary["fmod_drops_window_max"] = max(int(worst_summary["fmod_drops_window_max"]), drops_cnt)
@@ -1442,6 +1479,7 @@ def build_vita_emulated_env(
             # Switch / Fire / Render / Static / Arena cuts (VitaSwitchCuts.cs, VitaRenderCuts.cs, etc.)
             "RUBINITE_LIGHTMASK_EVERY": "2",
             "RUBINITE_LIGHTMASK_SNAP": "1",
+            "RUBINITE_MASK_THROTTLE": "switch",
             "RUBINITE_FOCUS_THROTTLE": "1",
             "RUBINITE_IDLE_SLEEP": "1",
             "RUBINITE_ANIM_HALFRATE": "1",
@@ -1596,14 +1634,30 @@ def run_perf_suite(
             raise ValueError(
                 "missing required PC runner paths (radical.exe, --game, --game-assembly, --schemas)"
             )
-        if shader_cache is None:
+        if shader_cache is not None:
+            if not shader_cache.is_file():
+                raise ValueError(f"--shader-cache file not found: {shader_cache}")
+        else:
             cand = repo_root / "work" / "recovered-build" / "armv7-dn2cpp" / "shader-cache.bin"
             shader_cache = cand if cand.is_file() else None
 
+        stale_telemetry_files = (
+            "frames.tsv",
+            "radical.log",
+            "gpu-cost.tsv",
+            "profile-window.tsv",
+            "profile.tsv",
+        )
         for rname in route_names:
             spec = resolve_route_spec(rname, repo_root=repo_root)
             frames = min(spec["frames"], max_frames) if max_frames else spec["frames"]
             rwork = out_dir / "perf_runs" / re.sub(r"[^A-Za-z0-9_.-]+", "_", rname)
+            # Clean stale telemetry files BEFORE launching so a no-output run can NEVER pass on stale files.
+            for base in (rwork, rwork / "run"):
+                for fname in stale_telemetry_files:
+                    fp = base / fname
+                    if fp.is_file():
+                        fp.unlink()
             env, gpu_cost_on = build_vita_emulated_env(
                 repo_root,
                 spec,
@@ -2070,32 +2124,40 @@ def discover_visual_pairs(ref_dir: Path, vita_dir: Path) -> tuple[list[tuple[Pat
 
     pairs: list[tuple[Path, Path, str]] = []
     matched_vita_rels: set[str] = set()
-    missing_candidates: list[str] = []
+    unmatched_refs: list[tuple[str, Path]] = []
 
+    # Pass 1: exact relative-path matches first (mark used_candidates so no candidate PNG is ever reused).
     for r_rel, rp in sorted(ref_by_rel.items()):
-        if r_rel in vita_by_rel:
+        if r_rel in vita_by_rel and r_rel not in matched_vita_rels:
             vp = vita_by_rel[r_rel]
             pairs.append((rp, vp, Path(r_rel).with_suffix("").as_posix()))
             matched_vita_rels.add(r_rel)
-            continue
+        else:
+            unmatched_refs.append((r_rel, rp))
 
-        # Only allow shot-<N>.png <-> shot-<N>-backbuffer.png within flat single-route dirs when unambiguous (1:1).
+    # Pass 2: only for flat single-route directories, allow unambiguous 1:1 shot-<N> fallback on UNUSED candidates.
+    missing_candidates: list[str] = []
+    for r_rel, rp in unmatched_refs:
         if both_flat:
             m = _SHOT_FRAME_RE.match(rp.name)
             if m:
-                cands = vita_by_shot.get(m.group(1), [])
-                if len(cands) > 1:
+                unused_cands = [
+                    (v_rel, vp)
+                    for v_rel, vp in vita_by_shot.get(m.group(1), [])
+                    if v_rel not in matched_vita_rels
+                ]
+                if len(unused_cands) > 1:
                     raise ValueError(
-                        f"ambiguous shot-{m.group(1)} match in --vita-dir: {[c[0] for c in cands]}"
+                        f"ambiguous shot-{m.group(1)} match in --vita-dir: {[c[0] for c in unused_cands]}"
                     )
-                if len(cands) == 1 and cands[0][0] not in matched_vita_rels:
-                    v_rel, vp = cands[0]
+                if len(unused_cands) == 1:
+                    v_rel, vp = unused_cands[0]
                     pairs.append((rp, vp, Path(r_rel).with_suffix("").as_posix()))
                     matched_vita_rels.add(v_rel)
                     continue
-
         missing_candidates.append(r_rel)
 
+    pairs.sort(key=lambda item: item[2])
     extra_candidates = sorted(k for k in vita_by_rel if k not in matched_vita_rels)
 
     if not pairs:

@@ -167,6 +167,39 @@ class TestRollingWindowPerfAndAudio(unittest.TestCase):
             self.assertEqual(res["profile_source"], "unavailable")
             self.assertIsNone(res["profile_tsv_rates"]["property_to_id_per_f"])
 
+            # 5 trailing steals in the last 0.90s at 60 fps MUST be normalized to 5.0/s (PASS, NOT 5/0.90 = 5.55/s!)
+            tail_dir = Path(tmp) / "vita_tail5"
+            tail_dir.mkdir()
+            _write_frames_tsv(tail_dir / "frames.tsv", rows)
+            tail_log = ["I host     startup ok"]
+            for fr in (128, 140, 152, 164, 176):
+                tail_log.append(
+                    f"I script   RUB_FMOD_EV f={fr} voice stolen from event:/SFX/Slash (t=3 0.1 < t=2 0.8)"
+                )
+            (tail_dir / "radical.log").write_text("\n".join(tail_log) + "\n", encoding="utf-8")
+            tail_res = ps.evaluate_perf_run(tail_dir, window_frames=50, warmup_frames=10)
+            self.assertEqual(tail_res["status"], "PASS")
+            self.assertLessEqual(tail_res["worst_window"]["fmod_steals_per_sec"], 5.0)
+
+            # Fixed-dt headless PC run with unpaced wall frame_ms (~1.5 ms) uses simulated 50 Hz time, NOT wall frame_ms!
+            pc_dir = Path(tmp) / "pc_fixed_dt"
+            pc_dir.mkdir()
+            pc_rows = [
+                {"frame": f, "work_ms": 1.4, "frame_ms": 1.5, "device_draws": 100, "au_out_gaps": 0}
+                for f in range(150)
+            ]
+            _write_frames_tsv(pc_dir / "frames.tsv", pc_rows)
+            pc_log = ["I host     startup ok"]
+            # 4 steals across 50 simulated frames (1.0s at 50 Hz) -> 4.0/s <= 5.0 (PASS, NOT 4/0.075s = 53.3/s!)
+            for fr in (50, 65, 80, 95):
+                pc_log.append(
+                    f"I script   RUB_FMOD_EV f={fr} voice stolen from event:/SFX/Slash (t=3 0.1 < t=2 0.8)"
+                )
+            (pc_dir / "radical.log").write_text("\n".join(pc_log) + "\n", encoding="utf-8")
+            pc_res = ps.evaluate_perf_run(pc_dir, window_frames=50, warmup_frames=10, is_vita_log=False)
+            self.assertEqual(pc_res["status"], "PASS")
+            self.assertAlmostEqual(pc_res["worst_window"]["fmod_steals_per_sec"], 4.0)
+
     def test_profile_window_tsv_uses_header_frame_count(self):
         """profile-window.tsv with 11,000 PropertyToID calls over 50 header frames (= 220/f > 100/f) MUST fail."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -188,6 +221,34 @@ class TestRollingWindowPerfAndAudio(unittest.TestCase):
             self.assertEqual(res["profile_frames"], 50)
             self.assertAlmostEqual(res["profile_tsv_rates"]["property_to_id_per_f"], 220.0)
             self.assertTrue(any("profile-window.tsv PropertyToID/f=220.0" in e for e in res["errors"]))
+
+            # MaterialPropertyBlock::SetFloatImpl_Injected at 400/f MUST trigger PropertyBlock/f breach!
+            mpb_dir = Path(tmp) / "prof_mpb"
+            mpb_dir.mkdir()
+            _write_frames_tsv(mpb_dir / "frames.tsv", rows[:120])
+            (mpb_dir / "radical.log").write_text("I host     startup ok\n", encoding="utf-8")
+            (mpb_dir / "profile-window.tsv").write_text(
+                "# frames 20-70: 50 frames, 200.000 ms of work; 0 frames left out as load stalls\n"
+                "name\tcalls\ttotal_ms\tself_ms\n"
+                "UnityEngine.MaterialPropertyBlock::SetFloatImpl_Injected(System.IntPtr,System.Int32,System.Single)\t20000\t35.0\t35.0\n",
+                encoding="utf-8",
+            )
+            mpb_res = ps.evaluate_perf_run(mpb_dir, window_frames=50, warmup_frames=10)
+            self.assertEqual(mpb_res["status"], "FAIL")
+            self.assertAlmostEqual(mpb_res["profile_tsv_rates"]["property_block_per_f"], 400.0)
+            self.assertTrue(any("PropertyBlock/f=400.0" in e for e in mpb_res["errors"]))
+
+            # Headerless profile-window.tsv MUST fail closed with exit 2 (never silently fall back to whole-run denominator!)
+            nohdr_dir = Path(tmp) / "prof_nohdr"
+            nohdr_dir.mkdir()
+            _write_frames_tsv(nohdr_dir / "frames.tsv", rows[:120])
+            (nohdr_dir / "radical.log").write_text("I host     startup ok\n", encoding="utf-8")
+            (nohdr_dir / "profile-window.tsv").write_text(
+                "name\tcalls\ttotal_ms\tself_ms\n"
+                "UnityEngine.Shader::PropertyToID(System.String)\t500\t2.0\t2.0\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(ps.main(["--suite", "perf", "--vita-log", str(nohdr_dir)]), 2)
 
     def test_shader_miss_accounting_playing_silently_and_gpu_fallback_distinct(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -264,12 +325,20 @@ class TestRollingWindowPerfAndAudio(unittest.TestCase):
             (d_emptylog / "radical.log").write_text("   \n\n", encoding="utf-8")
             self.assertEqual(ps.main(["--suite", "perf", "--vita-log", str(d_emptylog)]), 2)
 
-            # Unrecognizable garbage radical.log -> exit 2
-            d_garbagelog = root / "garbagelog"
-            d_garbagelog.mkdir()
-            _write_frames_tsv(d_garbagelog / "frames.tsv", good_rows)
-            (d_garbagelog / "radical.log").write_text("hello world not a radical log\n", encoding="utf-8")
-            self.assertEqual(ps.main(["--suite", "perf", "--vita-log", str(d_garbagelog)]), 2)
+            # Unrecognizable garbage radical.log (including 'I am garbage' starting with 'I ') -> exit 2
+            for idx, bad_text in enumerate(("hello world not a radical log\n", "I am garbage\n")):
+                d_garbagelog = root / f"garbagelog_{idx}"
+                d_garbagelog.mkdir()
+                _write_frames_tsv(d_garbagelog / "frames.tsv", good_rows)
+                (d_garbagelog / "radical.log").write_text(bad_text, encoding="utf-8")
+                self.assertEqual(ps.main(["--suite", "perf", "--vita-log", str(d_garbagelog)]), 2)
+
+            # 50 duplicate rows for frame 10 -> exit 2 (requires strictly increasing unique frame indices)
+            d_dup = root / "dup_frames"
+            d_dup.mkdir()
+            _write_frames_tsv(d_dup / "frames.tsv", [{"frame": 10, "work_ms": 5.0, "device_draws": 100}] * 50)
+            (d_dup / "radical.log").write_text("I host     ok\n", encoding="utf-8")
+            self.assertEqual(ps.main(["--suite", "perf", "--vita-log", str(d_dup)]), 2)
 
             # frames.tsv missing required 'frame' column -> exit 2 (no KeyError!)
             d_noframe = root / "noframe"
@@ -311,6 +380,45 @@ class TestRollingWindowPerfAndAudio(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ps.evaluate_perf_run(d_nogpu, expect_shader_cache=True)
 
+            # Stale perf outputs in run dir + mocked runner writing nothing MUST fail (never pass on stale files!)
+            out_stale = root / "out_stale"
+            stale_run = out_stale / "perf_runs" / "savemenu-open" / "run"
+            stale_run.mkdir(parents=True)
+            _write_frames_tsv(stale_run / "frames.tsv", good_rows)
+            (stale_run / "radical.log").write_text("I host     stale ok\n", encoding="utf-8")
+            fake_exe = root / "radical.exe"
+            fake_ga = root / "GameAssembly.dll"
+            fake_game = root / "game"
+            fake_schemas = root / "schemas"
+            fake_exe.write_bytes(b"MZ")
+            fake_ga.write_bytes(b"MZ")
+            fake_game.mkdir()
+            fake_schemas.mkdir()
+            with mock.patch.object(ps, "_run_radical_headless", return_value=0):
+                with self.assertRaises(ValueError):
+                    ps.run_perf_suite(
+                        routes=["savemenu-open"],
+                        out_dir=out_stale,
+                        radical_exe=fake_exe,
+                        game_dir=fake_game,
+                        game_assembly=fake_ga,
+                        schemas_dir=fake_schemas,
+                    )
+
+            # Explicit missing --shader-cache MUST fail with exit 2 (never silently disable GPU cost validation)
+            rc_missing_sc = ps.main([
+                "--suite", "perf",
+                "--routes", "savemenu-open",
+                "--out-dir", str(out_stale),
+                "--radical", str(root),
+                "--radical-exe", str(fake_exe),
+                "--game", str(fake_game),
+                "--game-assembly", str(fake_ga),
+                "--schemas", str(fake_schemas),
+                "--shader-cache", str(root / "nonexistent-shader-cache.bin"),
+            ])
+            self.assertEqual(rc_missing_sc, 2)
+
     def test_vita_emulated_env_sets_full_vita_graphics_and_current_rt_scales(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -333,6 +441,7 @@ class TestRollingWindowPerfAndAudio(unittest.TestCase):
                 ("RUBINITE_UI_PIXEL_SNAP", "1"),
                 ("RUBINITE_LOW_PRESET", "on"),
                 ("RADICAL_GAME_POSTFX", "vita"),
+                ("RUBINITE_MASK_THROTTLE", "switch"),
                 ("RUBINITE_FIRE_BATCH", "1"),
                 ("RUBINITE_FIRE_CROP", "1"),
                 ("RUBINITE_FMOD_BURST_COALESCE", "1"),
@@ -572,6 +681,21 @@ class TestVisualDiffDetectorsAndContactSheet(unittest.TestCase):
                 "--vita-dir", str(root / "vita_nested"),
             ])
             self.assertEqual(rc_cross, 2)
+
+            # Duplicate candidate reuse guard: ref has BOTH shot-100-backbuffer.png & shot-100.png,
+            # vita has ONLY shot-100.png -> shot-100.png must be matched ONCE and shot-100-backbuffer.png reported MISSING!
+            ref_dup = root / "ref_dup"
+            vita_dup = root / "vita_dup"
+            ref_dup.mkdir()
+            vita_dup.mkdir()
+            img.save(ref_dup / "shot-100-backbuffer.png")
+            img.save(ref_dup / "shot-100.png")
+            img.save(vita_dup / "shot-100.png")
+            dup_res = ps.run_visual_suite(ref_dir=ref_dup, vita_dir=vita_dup)
+            self.assertEqual(dup_res["status"], "FAIL")
+            self.assertEqual(dup_res["summary"]["pairs_compared"], 1)
+            self.assertEqual(dup_res["summary"]["missing_candidate_count"], 1)
+            self.assertEqual(dup_res["missing_candidates"], ["shot-100-backbuffer.png"])
 
 
 class TestFailClosedCli(unittest.TestCase):
