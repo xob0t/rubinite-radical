@@ -314,5 +314,19 @@ namespace RubCompat
             }
             return true;
         }
+
+        // Vita floor for EllipsePolygonCollider.ThetaScale: 1/12 (0.083333336f) yields a 12-gon
+        // (cachedSize = 13 vertices per loop, 26 total vs 52 at shipped 0.04f) with exact 2*pi closure
+        // on segment 12 and <= 3.4% radial sagitta error (< the 0.20-unit Switch rebuildTolerance),
+        // cutting PolygonCollider2D convex decomposition + Box2D fixtures ~4-5x while keeping ring
+        // radius and thickness identical.
+        public const float VitaMinRingThetaScale = 1f / 12f;
+
+        public static float ComputeEffectiveRingThetaScale(bool ringToleranceOn, float thetaScale)
+        {
+            if (!ringToleranceOn || thetaScale <= 0f || float.IsNaN(thetaScale) || float.IsInfinity(thetaScale))
+                return thetaScale;
+            return thetaScale < VitaMinRingThetaScale ? VitaMinRingThetaScale : thetaScale;
+        }
     }
 }

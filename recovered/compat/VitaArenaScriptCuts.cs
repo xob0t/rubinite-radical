@@ -41,6 +41,7 @@ namespace RubCompat
         public static bool s_CanvasIdle;
         public static bool s_Cinemachine;
         public static bool s_SleepTick;
+        public static bool s_USprite;
 
         static bool s_Installed;
         static bool s_IsVita;
@@ -87,10 +88,11 @@ namespace RubCompat
             s_Cinemachine = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_CINEMACHINE", "RADICAL_GAME_ARENA_CINEMACHINE"), master);
             s_SleepTick = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_SLEEP_TICK", "RADICAL_GAME_ARENA_SLEEP_TICK"), master);
             s_PropIdCache = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_PROP_ID", "RADICAL_GAME_ARENA_PROP_ID"), master);
+            s_USprite = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_USPRITE", "RADICAL_GAME_ARENA_USPRITE"), master);
 
             bool any = s_ColliderTrigger || s_AroundPoint || s_AnimCtrl || s_CameraSync ||
                        s_PlayerHud || s_Interact || s_LiquidFx || s_CanvasIdle ||
-                       s_Cinemachine || s_SleepTick || s_PropIdCache;
+                       s_Cinemachine || s_SleepTick || s_PropIdCache || s_USprite;
             if (!any) return;
 
             SceneManager.sceneLoaded += OnSceneLoaded;
@@ -107,7 +109,8 @@ namespace RubCompat
                 " canvas=" + (s_CanvasIdle ? "1" : "0") +
                 " cm=" + (s_Cinemachine ? "1" : "0") +
                 " sleep=" + (s_SleepTick ? "1" : "0") +
-                " propid=" + (s_PropIdCache ? "1" : "0"));
+                " propid=" + (s_PropIdCache ? "1" : "0") +
+                " usprite=" + (s_USprite ? "1" : "0"));
         }
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -281,6 +284,11 @@ namespace RubCompat
         {
             public Transform CurveTr;
             public int Frame = -1;
+            public int SyncFrame = -1;
+            public bool PointsTracked;
+            public BezierPoint[] TrackedPoints;
+            public Transform[] PointTrs;
+            public Vector3[] LastPointPos;
             public bool LastDirty;
             public Matrix4x4 Matrix;
             public int Count;
@@ -289,6 +297,105 @@ namespace RubCompat
             public Vector3[] GlobalH2;
             public bool[] HasH1;
             public bool[] HasH2;
+        }
+
+        // Parks BezierPoint after syncing once with its owning BezierCurve; SyncCurvePointsIfClean()
+        // detects any subsequent point movement on demand whenever the curve is actually queried
+        // (EnsureLengthsCalculated / TryBezierGetPointAt), cutting 208 BezierPoint.Update()/f -> 0/f
+        // in PlagueRootLevel while remaining 100% exact for dynamic/moving BezierPoints.
+        public static void HandleBezierPointUpdate(
+            BezierPoint self,
+            BezierCurve curve,
+            ref Vector3 lastPosition)
+        {
+            if (curve == null) return;
+            Vector3 pos = self.transform.position;
+            if (!curve.dirty && !Vec3Exact(pos, lastPosition))
+            {
+                curve.SetDirty();
+                lastPosition = pos;
+            }
+            else if (curve.dirty)
+            {
+                lastPosition = pos;
+            }
+            int count = curve.pointCount;
+            for (int i = 0; i < count; i++)
+            {
+                if (ReferenceEquals(curve[i], self))
+                {
+                    self.enabled = false;
+                    return;
+                }
+            }
+        }
+
+        public static void SyncCurvePointsIfClean(
+            BezierCurve curve,
+            BezierPoint[] points,
+            bool lockLength,
+            ref object cacheObj)
+        {
+            if (curve == null || lockLength || points == null || points.Length == 0) return;
+            var c = cacheObj as BezierCurveCache;
+            if (c == null)
+            {
+                c = new BezierCurveCache { CurveTr = curve.transform };
+                cacheObj = c;
+            }
+            else if (c.CurveTr == null)
+            {
+                c.CurveTr = curve.transform;
+            }
+
+            int n = points.Length;
+            bool dirty = curve.dirty;
+            int frame = FrameClock.Count;
+
+            if (!dirty && c.PointsTracked && c.SyncFrame == frame &&
+                c.TrackedPoints != null && c.TrackedPoints.Length == n)
+                return;
+
+            if (c.TrackedPoints == null || c.TrackedPoints.Length != n)
+            {
+                c.TrackedPoints = new BezierPoint[n];
+                c.PointTrs = new Transform[n];
+                c.LastPointPos = new Vector3[n];
+                c.PointsTracked = false;
+            }
+
+            bool moved = false;
+            for (int i = 0; i < n; i++)
+            {
+                BezierPoint bp = points[i];
+                if (bp == null) { c.PointsTracked = false; return; }
+                if (!ReferenceEquals(bp, c.TrackedPoints[i]) || c.PointTrs[i] == null)
+                {
+                    c.TrackedPoints[i] = bp;
+                    c.PointTrs[i] = bp.transform;
+                    Vector3 pos0 = c.PointTrs[i].position;
+                    if (c.PointsTracked) moved = true;
+                    c.LastPointPos[i] = pos0;
+                    continue;
+                }
+                Vector3 pos = c.PointTrs[i].position;
+                if (!c.PointsTracked)
+                {
+                    c.LastPointPos[i] = pos;
+                }
+                else if (!Vec3Exact(pos, c.LastPointPos[i]))
+                {
+                    c.LastPointPos[i] = pos;
+                    moved = true;
+                }
+            }
+            c.PointsTracked = true;
+            c.SyncFrame = frame;
+            if (!dirty && moved)
+            {
+                curve.SetDirty();
+                c.Frame = -1;
+            }
         }
 
         public static bool TryBezierGetPointAt(
@@ -304,6 +411,7 @@ namespace RubCompat
         {
             result = default(Vector3);
             if (points == null || points.Length == 0) return false;
+            SyncCurvePointsIfClean(curve, points, lockLength, ref cacheObj);
             bool dirty = curve.dirty;
             if (t > 0f && t < 1f)
             {
@@ -1506,6 +1614,333 @@ namespace RubCompat
             s_CmPhys = val;
             if (ReferenceEquals(brain, s_LastCmBrain) && ReferenceEquals(cam, s_LastCmCam))
                 s_CmLensValid = true;
+        }
+
+        // ============================================================
+        // 10. USprite & SetUSpriteByAnotherSpriteRenderer write-on-change
+        // ============================================================
+
+        static MeshRenderer EnsureUSpriteMr(USprite self, ref MeshRenderer mr, USpriteAtlasFix.USpriteCache c)
+        {
+            if (mr == null)
+            {
+                mr = self.GetComponent<MeshRenderer>();
+                if (mr != null) mr.hideFlags = HideFlags.HideInInspector;
+            }
+            c.CachedMr = mr;
+            return mr;
+        }
+
+        static MeshFilter EnsureUSpriteMf(USprite self, ref MeshFilter mf, USpriteAtlasFix.USpriteCache c)
+        {
+            if (mf == null)
+            {
+                mf = self.GetComponent<MeshFilter>();
+                if (mf != null) mf.hideFlags = HideFlags.HideInInspector;
+            }
+            c.CachedMf = mf;
+            return mf;
+        }
+
+        public static void HandleUSpriteSetSprite(
+            USprite self,
+            Sprite value,
+            ref Sprite mSprite,
+            ref Sprite prevSprite,
+            ref MaterialPropertyBlock mBlock,
+            ref MeshRenderer mMr,
+            ref MeshFilter mMf,
+            ref Mesh mMesh,
+            Vector2 pivot,
+            float skewX,
+            float skewY,
+            bool rotatePersp,
+            float perspRange,
+            Color mColor,
+            ref bool vertexDirty,
+            ref bool colorDirty,
+            ref object cacheObj)
+        {
+            if (mSprite == value && prevSprite == value) return;
+            mSprite = value;
+            prevSprite = value;
+            var c = cacheObj as USpriteAtlasFix.USpriteCache;
+            if (c == null)
+            {
+                c = new USpriteAtlasFix.USpriteCache();
+                cacheObj = c;
+            }
+            if (mSprite != null)
+            {
+                MeshRenderer mr = EnsureUSpriteMr(self, ref mMr, c);
+                USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mBlock, value.texture, ref cacheObj);
+            }
+            MeshFilter mf = EnsureUSpriteMf(self, ref mMf, c);
+            mMesh = USpriteAtlasFix.UpdateMeshAndUVCached(
+                self, mSprite, mMesh, mf, pivot, skewX, skewY, rotatePersp, perspRange, ref cacheObj);
+            vertexDirty = false;
+            if (!USpriteAtlasFix.HasAppliedColor(cacheObj, mMesh, mColor))
+                colorDirty = true;
+        }
+
+        public static void HandleUSpriteUpdateVertex(
+            USprite self,
+            Sprite sprite,
+            Mesh mesh,
+            Vector2 pivot,
+            float skewX,
+            float skewY,
+            bool rotatePersp,
+            float perspRange,
+            ref object cacheObj)
+        {
+            USpriteAtlasFix.UpdateVertexCached(
+                self, sprite, mesh, pivot, skewX, skewY, rotatePersp, perspRange, ref cacheObj);
+        }
+
+        public static Mesh HandleUSpriteUpdateMeshAndUV(
+            USprite self,
+            Sprite sprite,
+            Mesh mesh,
+            ref MeshFilter mMf,
+            Vector2 pivot,
+            float skewX,
+            float skewY,
+            bool rotatePersp,
+            float perspRange,
+            ref object cacheObj)
+        {
+            var c = cacheObj as USpriteAtlasFix.USpriteCache;
+            if (c == null)
+            {
+                c = new USpriteAtlasFix.USpriteCache();
+                cacheObj = c;
+            }
+            MeshFilter mf = EnsureUSpriteMf(self, ref mMf, c);
+            return USpriteAtlasFix.UpdateMeshAndUVCached(
+                self, sprite, mesh, mf, pivot, skewX, skewY, rotatePersp, perspRange, ref cacheObj);
+        }
+
+        public static void HandleUSpriteUpdateVertexColor(Mesh mesh, Color color, ref object cacheObj)
+        {
+            USpriteAtlasFix.UpdateVertexColorCached(mesh, color, ref cacheObj);
+        }
+
+        public static void HandleUSpriteLateUpdate(
+            USprite self,
+            ref Sprite mSprite,
+            ref Sprite prevSprite,
+            ref MaterialPropertyBlock mBlock,
+            ref MeshRenderer mMr,
+            ref MeshFilter mMf,
+            Material mMaterial,
+            Color mColor,
+            ref Color prevColor,
+            float mSkewX,
+            ref float prevSkewX,
+            float mSkewY,
+            ref float prevSkewY,
+            ref Vector2 mPivot,
+            ref Vector2 prevPivot,
+            bool mRotatePersp,
+            ref bool prevRotatePersp,
+            float mPerspRange,
+            ref float prevPerspRange,
+            ref Mesh mMesh,
+            ref bool vertexDirty,
+            ref bool colorDirty,
+            ref float mRotateX,
+            ref float mRotateY,
+            ref object cacheObj)
+        {
+            var c = cacheObj as USpriteAtlasFix.USpriteCache;
+            if (c == null)
+            {
+                c = new USpriteAtlasFix.USpriteCache();
+                cacheObj = c;
+            }
+            if (c.CachedTr == null) c.CachedTr = self.transform;
+
+            if (mSprite != prevSprite)
+            {
+                HandleUSpriteSetSprite(
+                    self, mSprite, ref mSprite, ref prevSprite, ref mBlock, ref mMr, ref mMf, ref mMesh,
+                    mPivot, mSkewX, mSkewY, mRotatePersp, mPerspRange, mColor,
+                    ref vertexDirty, ref colorDirty, ref cacheObj);
+            }
+
+            MeshRenderer mr = EnsureUSpriteMr(self, ref mMr, c);
+            if (mr != null && !ReferenceEquals(mr.sharedMaterial, mMaterial))
+                mr.sharedMaterial = mMaterial;
+
+            if (!mColor.Equals(prevColor))
+            {
+                prevColor = mColor;
+                colorDirty = true;
+            }
+
+            if (mSkewX >= -2f && mSkewX <= 2f && mSkewX != prevSkewX)
+            {
+                prevSkewX = mSkewX;
+                vertexDirty = true;
+            }
+            if (mSkewY >= -2f && mSkewY <= 2f && mSkewY != prevSkewY)
+            {
+                prevSkewY = mSkewY;
+                vertexDirty = true;
+            }
+
+            mPivot.x = Mathf.Clamp01(mPivot.x);
+            mPivot.y = Mathf.Clamp01(mPivot.y);
+            if (!mPivot.Equals(prevPivot))
+            {
+                prevPivot = mPivot;
+                vertexDirty = true;
+            }
+
+            if (mRotatePersp != prevRotatePersp)
+            {
+                prevRotatePersp = mRotatePersp;
+                vertexDirty = true;
+            }
+            if (mRotatePersp)
+            {
+                if (mPerspRange != prevPerspRange)
+                {
+                    prevPerspRange = mPerspRange;
+                    vertexDirty = true;
+                }
+                Vector3 euler = c.CachedTr.localEulerAngles;
+                if (euler.x != mRotateX || euler.y != mRotateY)
+                {
+                    mRotateX = euler.x;
+                    mRotateY = euler.y;
+                    vertexDirty = true;
+                }
+            }
+
+            if (vertexDirty)
+            {
+                USpriteAtlasFix.UpdateVertexCached(
+                    self, mSprite, mMesh, mPivot, mSkewX, mSkewY, mRotatePersp, mPerspRange, ref cacheObj);
+                vertexDirty = false;
+            }
+            if (colorDirty)
+            {
+                USpriteAtlasFix.UpdateVertexColorCached(mMesh, mColor, ref cacheObj);
+                colorDirty = false;
+            }
+        }
+
+        sealed class SetUSpriteCache
+        {
+            public Transform SelfTr;
+            public SpriteRenderer LastTarget;
+            public Transform TargetTr;
+            public PlayerCore LastPlayer;
+            public GameObject PlayerGo;
+            public Transform PlayerTr;
+        }
+
+        // Write-on-change replacement for SetUSpriteByAnotherSpriteRenderer.LateUpdate():
+        // sets localScale, pivot, and skewX BEFORE uSprite.sprite so sprite changes trigger a single
+        // mesh vertex upload instead of two, and skips unchanged Transform writes (comparing against
+        // live transform values).
+        public static void HandleSetUSpriteByAnotherLateUpdate(
+            SetUSpriteByAnotherSpriteRenderer self,
+            ref USprite uSprite,
+            bool isPlayer,
+            ref SpriteRenderer target,
+            Vector2 originScale,
+            ref Transform positionTarget,
+            float baseSkewX,
+            float originWidth,
+            ref object cacheObj)
+        {
+            if (uSprite == null)
+            {
+                uSprite = self.GetComponent<USprite>();
+                return;
+            }
+
+            var c = cacheObj as SetUSpriteCache;
+            if (c == null)
+            {
+                c = new SetUSpriteCache { SelfTr = self.transform };
+                cacheObj = c;
+            }
+            else if (c.SelfTr == null)
+            {
+                c.SelfTr = self.transform;
+            }
+
+            if (isPlayer)
+            {
+                GamePlayCore gp = GetGamePlayCore();
+                PlayerCore p = gp.player;
+                if (!ReferenceEquals(p, c.LastPlayer) || c.PlayerGo == null)
+                {
+                    c.LastPlayer = p;
+                    c.PlayerGo = p != null ? p.gameObject : null;
+                    c.PlayerTr = p != null ? p.transform : null;
+                }
+                if (c.PlayerGo.activeSelf)
+                {
+                    target = p.spriteRenderer;
+                    positionTarget = c.PlayerTr;
+                }
+                else if (gp.dummyPlayer != null)
+                {
+                    target = gp.dummyPlayer.spriteRenderer;
+                    positionTarget = gp.dummyPlayer.transform;
+                }
+                else
+                {
+                    uSprite.sprite = null;
+                    return;
+                }
+            }
+
+            Sprite sp = target.sprite;
+            if (sp == null)
+            {
+                uSprite.sprite = null;
+                return;
+            }
+
+            if (!ReferenceEquals(target, c.LastTarget) || c.TargetTr == null)
+            {
+                c.LastTarget = target;
+                c.TargetTr = target.transform;
+            }
+
+            Rect rect = sp.rect;
+            Vector2 spPivot = sp.pivot;
+            Vector2 normPivot = new Vector2(spPivot.x / rect.width, spPivot.y / rect.height);
+
+            Vector3 curScale = c.SelfTr.localScale;
+            float targetScaleX = originScale.x * c.TargetTr.lossyScale.x * (target.flipX ? -1f : 1f);
+            if (curScale.x != targetScaleX)
+            {
+                curScale.x = targetScaleX;
+                c.SelfTr.localScale = curScale;
+            }
+
+            float newSkewX = baseSkewX * originWidth / rect.width * (float)targetScaleX.CompareTo(0f);
+
+            // Set pivot & skewX BEFORE sprite so if sprite changed, UpdateMeshAndUVCached writes
+            // the final vertices once instead of writing with stale pivot/skew and re-uploading in USprite.LateUpdate.
+            uSprite.pivot = normPivot;
+            uSprite.skewX = newSkewX;
+            uSprite.sprite = sp;
+
+            Vector3 tPos = c.TargetTr.position;
+            Vector3 pPos = positionTarget.position;
+            float dx = (tPos.y - pPos.y) * Mathf.Abs(uSprite.skewX) * 0.5f + (tPos.x - pPos.x);
+            float dy = pPos.y - tPos.y;
+            Vector3 wantPos = new Vector3(pPos.x + dx, pPos.y + dy, pPos.z);
+            if (!Vec3Exact(c.SelfTr.position, wantPos))
+                c.SelfTr.position = wantPos;
         }
     }
 }

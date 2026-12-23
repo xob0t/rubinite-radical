@@ -153,18 +153,12 @@ namespace RubCompat
             bool mainDraws = (s_DistortCamMask & (1 << layer)) != 0;
             if (!mainDraws || layer == 5 || layer == 27) return;
             Bounds b = r.bounds;
-            float area = b.size.x * b.size.y;
-            if (area <= 0f)
-            {
-                SpriteRenderer sr = (SpriteRenderer)r;
-                Sprite sp = sr.sprite;
-                if (sp != null)
-                {
-                    Vector3 sb = sp.bounds.size;
-                    Vector3 ls = sr.transform.lossyScale;
-                    area = Mathf.Abs(sb.x * ls.x * sb.y * ls.y);
-                }
-            }
+            SpriteRenderer sr = (SpriteRenderer)r;
+            Sprite sp = sr.sprite;
+            Vector3 sb = sp != null ? sp.bounds.size : Vector3.zero;
+            Vector3 ls = sp != null ? sr.transform.lossyScale : Vector3.zero;
+            float area = ComputeDistortSpriteArea(
+                b.size.x, b.size.y, sb.x, sb.y, ls.x, ls.y, r.gameObject.activeInHierarchy);
             if (area <= 0f) return;
             string rootName;
             string path = BuildPathScratch(r.transform, out rootName);

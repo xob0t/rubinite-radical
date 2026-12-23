@@ -478,29 +478,48 @@ static class VitaSwitchCuts
     // EllipsePolygonCollider.EffectiveTolerance returns its rebuildTolerance only on the Switch (toleranceSwitchOnly,
     // with IsSwitchRuntime compiled to false on PC). Prepended: if RubCompat.VitaSwitchCuts.RingTolerance() (the
     // Vita, RUBINITE_RING_TOLERANCE), return rebuildTolerance, as the Switch build does while playing.
+    // Also prepends ClampRingThetaScale(ref this.ThetaScale) to EllipsePolygonCollider.Awake() before
+    // InitializeArray() so Vita uses a coarser 12-gon ring (<= 3.4% radial error, ~4-5x faster decomposition).
     static int PatchRingTolerance(ModuleDefinition module, TypeReference compatTypeRef, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("EllipsePolygonCollider");
         if (t == null) { errors.Add("VitaSwitchCuts: EllipsePolygonCollider not found"); return 0; }
         FieldDefinition tolerance = t.Fields.FirstOrDefault(f => f.Name == "rebuildTolerance" && f.FieldType.FullName == "System.Single");
+        FieldDefinition thetaScale = t.Fields.FirstOrDefault(f => f.Name == "ThetaScale" && f.FieldType.FullName == "System.Single");
         MethodDefinition m = t.Methods.FirstOrDefault(x => x.Name == "EffectiveTolerance" && !x.HasParameters && x.HasBody &&
                                                          x.ReturnType.FullName == "System.Single" && !x.IsStatic);
-        if (tolerance == null || m == null)
+        MethodDefinition awake = t.Methods.FirstOrDefault(x => x.Name == "Awake" && !x.HasParameters && x.HasBody && !x.IsStatic);
+        if (tolerance == null || thetaScale == null || m == null || awake == null)
         {
-            errors.Add("VitaSwitchCuts: EllipsePolygonCollider.rebuildTolerance or EffectiveTolerance() not found");
+            errors.Add("VitaSwitchCuts: EllipsePolygonCollider.rebuildTolerance/ThetaScale/EffectiveTolerance/Awake not found");
             return 0;
         }
-        if (HasCallTo(m, CompatType, "RingTolerance")) return 0;
-        MethodReference call = MakeCompatCall(module, compatTypeRef, "RingTolerance", module.TypeSystem.Boolean);
-        ILProcessor il = m.Body.GetILProcessor();
-        Instruction first = m.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Call, call));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, tolerance));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
-        log.Add("VITASWITCH: EllipsePolygonCollider.EffectiveTolerance -> RingTolerance()");
-        return 1;
+        int patched = 0;
+        if (!HasCallTo(m, CompatType, "RingTolerance"))
+        {
+            MethodReference call = MakeCompatCall(module, compatTypeRef, "RingTolerance", module.TypeSystem.Boolean);
+            ILProcessor il = m.Body.GetILProcessor();
+            Instruction first = m.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Call, call));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, tolerance));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            log.Add("VITASWITCH: EllipsePolygonCollider.EffectiveTolerance -> RingTolerance()");
+            patched++;
+        }
+        if (!HasCallTo(awake, CompatType, "ClampRingThetaScale"))
+        {
+            MethodReference clamp = MakeCompatCall(module, compatTypeRef, "ClampRingThetaScale", module.TypeSystem.Void,
+                new ByReferenceType(module.TypeSystem.Single));
+            Prepend(awake,
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldflda, thetaScale),
+                Instruction.Create(OpCodes.Call, clamp));
+            log.Add("VITASWITCH: EllipsePolygonCollider.Awake -> ClampRingThetaScale(ref ThetaScale)");
+            patched++;
+        }
+        return patched;
     }
 
     // Restores GameOverEffect.ApplySingleRender / RestoreSingleRender (compiled out by #if UNITY_SWITCH on PC)

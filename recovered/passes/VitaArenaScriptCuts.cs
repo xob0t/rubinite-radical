@@ -55,6 +55,7 @@ static class VitaArenaScriptCuts
             sites += PatchInteract(module, compat, log, errors);
             sites += PatchCanvasIdle(module, compat, log, errors);
             sites += PatchMainPropIdCache(module, compat, log, errors);
+            sites += PatchUSprite(module, compat, log, errors);
         }
         if (isFirstpass)
         {
@@ -349,6 +350,61 @@ static class VitaArenaScriptCuts
             }
         }
 
+        // PoisonTrigger.Awake: capture prev OnTrigger before body, register after body
+        TypeDefinition poisonType = module.GetType("PoisonTrigger");
+        FieldDefinition fPoisonTrig = poisonType == null ? null : poisonType.Fields.FirstOrDefault(f => f.Name == "colliderTrigger");
+        MethodDefinition poisonAwake = poisonType == null ? null : poisonType.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        if (poisonType == null || fPoisonTrig == null || poisonAwake == null)
+        {
+            errors.Add("VitaArenaScriptCuts: PoisonTrigger.Awake or colliderTrigger missing");
+        }
+        else if (!HasCallTo(poisonAwake, "RegisterPoisonTrigger"))
+        {
+            ExpandShortBranches(poisonAwake.Body);
+            poisonAwake.Body.InitLocals = true;
+            var prevLocal = new VariableDefinition(fOnTrigger.FieldType);
+            poisonAwake.Body.Variables.Add(prevLocal);
+            Instruction origFirst = poisonAwake.Body.Instructions[0];
+            ILProcessor il = poisonAwake.Body.GetILProcessor();
+            Instruction[] pre = new[] {
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, origFirst),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldfld, fPoisonTrig),
+                Instruction.Create(OpCodes.Brfalse, origFirst),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldfld, fPoisonTrig),
+                Instruction.Create(OpCodes.Ldfld, fOnTrigger),
+                Instruction.Create(OpCodes.Stloc, prevLocal),
+            };
+            for (int i = 0; i < pre.Length; i++) il.InsertBefore(origFirst, pre[i]);
+
+            MethodReference reg = MakeCompat(compat, "RegisterPoisonTrigger", module.TypeSystem.Void,
+                poisonType, trigType, fOnTrigger.FieldType, fOnTrigger.FieldType,
+                new ByReferenceType(module.TypeSystem.Object));
+            InsertBeforeAllRets(poisonAwake, () =>
+            {
+                Instruction nopEnd = Instruction.Create(OpCodes.Nop);
+                return new[] {
+                    Instruction.Create(OpCodes.Ldsfld, flag),
+                    Instruction.Create(OpCodes.Brfalse, nopEnd),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldfld, fPoisonTrig),
+                    Instruction.Create(OpCodes.Brfalse, nopEnd),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPoisonTrig),
+                    Instruction.Create(OpCodes.Ldloc, prevLocal),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPoisonTrig),
+                    Instruction.Create(OpCodes.Ldfld, fOnTrigger),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPoisonTrig),
+                    Instruction.Create(OpCodes.Ldflda, cacheField),
+                    Instruction.Create(OpCodes.Call, reg),
+                    nopEnd,
+                };
+            });
+            sites++;
+        }
+
         // EnemyHurtTrigger.Awake & OnEnable: track dynamically spawned and pooled/reactivated enemies
         // (e.g., Ghost_Puppet Variant(Clone) and pooled enemies re-enabled mid-frame).
         TypeDefinition ehtType = module.GetType("EnemyHurtTrigger");
@@ -495,7 +551,7 @@ static class VitaArenaScriptCuts
             sites++;
         }
 
-        if (sites > 0) log.Add("VITAARENASCRIPT: ColliderTrigger + NestlingLava + CombustionTrigger + AttackTrigger + PooledObjectReturnByTime (" + sites + ")");
+        if (sites > 0) log.Add("VITAARENASCRIPT: ColliderTrigger + NestlingLava + CombustionTrigger + AttackTrigger + PoisonTrigger + PooledObjectReturnByTime (" + sites + ")");
         return sites;
     }
 
@@ -1287,58 +1343,111 @@ static class VitaArenaScriptCuts
         MethodDefinition getPt = bc.Methods.FirstOrDefault(m =>
             m.Name == "GetPointAt" && m.Parameters.Count == 1 &&
             m.Parameters[0].ParameterType.FullName == "System.Single" && m.HasBody);
+        MethodDefinition ensureLen = bc.Methods.FirstOrDefault(m =>
+            m.Name == "EnsureLengthsCalculated" && !m.HasParameters && m.HasBody);
         FieldDefinition fPoints = bc.Fields.FirstOrDefault(f => f.Name == "points");
         FieldDefinition fSegs = bc.Fields.FirstOrDefault(f => f.Name == "_segmentLengths");
         FieldDefinition fLen = bc.Fields.FirstOrDefault(f => f.Name == "_length");
         FieldDefinition fClose = bc.Fields.FirstOrDefault(f => f.Name == "_close");
         FieldDefinition fLock = bc.Fields.FirstOrDefault(f => f.Name == "lockLength");
-        if (getPt == null || fPoints == null || fSegs == null || fLen == null || fClose == null || fLock == null)
+        if (getPt == null || ensureLen == null || fPoints == null || fSegs == null || fLen == null || fClose == null || fLock == null)
         {
             errors.Add("VitaArenaScriptCuts: BezierCurve missing expected members");
             return 0;
         }
-        if (HasCallTo(getPt, "TryBezierGetPointAt")) return 0;
 
         FieldDefinition cacheField = EnsureNonSerializedField(bc, "_rubBezierCache", module.TypeSystem.Object, false);
         FieldReference flag = MakeCompatBool(module, compat, "s_AroundPoint");
-        TypeReference vec3Type = getPt.ReturnType;
+        int sites = 0;
 
-        ExpandShortBranches(getPt.Body);
-        getPt.Body.InitLocals = true;
-        var outPos = new VariableDefinition(vec3Type);
-        getPt.Body.Variables.Add(outPos);
+        if (!HasCallTo(getPt, "TryBezierGetPointAt"))
+        {
+            TypeReference vec3Type = getPt.ReturnType;
+            ExpandShortBranches(getPt.Body);
+            getPt.Body.InitLocals = true;
+            var outPos = new VariableDefinition(vec3Type);
+            getPt.Body.Variables.Add(outPos);
 
-        MethodReference fn = MakeCompat(compat, "TryBezierGetPointAt", module.TypeSystem.Boolean,
-            bc,
-            module.TypeSystem.Single,
-            fPoints.FieldType,
-            fSegs.FieldType,
-            module.TypeSystem.Single,
-            module.TypeSystem.Boolean,
-            module.TypeSystem.Boolean,
-            new ByReferenceType(module.TypeSystem.Object),
-            new ByReferenceType(vec3Type));
+            MethodReference fn = MakeCompat(compat, "TryBezierGetPointAt", module.TypeSystem.Boolean,
+                bc,
+                module.TypeSystem.Single,
+                fPoints.FieldType,
+                fSegs.FieldType,
+                module.TypeSystem.Single,
+                module.TypeSystem.Boolean,
+                module.TypeSystem.Boolean,
+                new ByReferenceType(module.TypeSystem.Object),
+                new ByReferenceType(vec3Type));
 
-        Instruction first = getPt.Body.Instructions[0];
-        Prepend(getPt,
-            Instruction.Create(OpCodes.Ldsfld, flag),
-            Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Ldarg_0),
-            Instruction.Create(OpCodes.Ldarg_1),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPoints),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSegs),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fLen),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fClose),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fLock),
-            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
-            Instruction.Create(OpCodes.Ldloca, outPos),
-            Instruction.Create(OpCodes.Call, fn),
-            Instruction.Create(OpCodes.Brfalse, first),
-            Instruction.Create(OpCodes.Ldloc, outPos),
-            Instruction.Create(OpCodes.Ret));
+            Instruction first = getPt.Body.Instructions[0];
+            Prepend(getPt,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_1),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPoints),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSegs),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fLen),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fClose),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fLock),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Ldloca, outPos),
+                Instruction.Create(OpCodes.Call, fn),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldloc, outPos),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
 
-        log.Add("VITAARENASCRIPT: BezierCurve.GetPointAt -> TryBezierGetPointAt");
-        return 1;
+        // BezierCurve.EnsureLengthsCalculated: sync parked BezierPoint positions on demand before dirty check.
+        if (!HasCallTo(ensureLen, "SyncCurvePointsIfClean"))
+        {
+            MethodReference syncFn = MakeCompat(compat, "SyncCurvePointsIfClean", module.TypeSystem.Void,
+                bc,
+                fPoints.FieldType,
+                module.TypeSystem.Boolean,
+                new ByReferenceType(module.TypeSystem.Object));
+            Instruction first = ensureLen.Body.Instructions[0];
+            Prepend(ensureLen,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPoints),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fLock),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                Instruction.Create(OpCodes.Call, syncFn));
+            sites++;
+        }
+
+        // BezierPoint.Update: sync once and park when owned by curve.points (on-demand sync checks moved points).
+        TypeDefinition bp = module.GetType("BezierPoint");
+        MethodDefinition bpUpd = bp == null ? null : bp.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        FieldDefinition fBpCurve = bp == null ? null : bp.Fields.FirstOrDefault(f => f.Name == "_curve");
+        FieldDefinition fBpLastPos = bp == null ? null : bp.Fields.FirstOrDefault(f => f.Name == "lastPosition");
+        if (bp == null || bpUpd == null || fBpCurve == null || fBpLastPos == null)
+        {
+            errors.Add("VitaArenaScriptCuts: BezierPoint.Update/_curve/lastPosition missing");
+        }
+        else if (!HasCallTo(bpUpd, "HandleBezierPointUpdate"))
+        {
+            MethodReference bpFn = MakeCompat(compat, "HandleBezierPointUpdate", module.TypeSystem.Void,
+                bp,
+                fBpCurve.FieldType,
+                new ByReferenceType(fBpLastPos.FieldType));
+            Instruction first = bpUpd.Body.Instructions[0];
+            Prepend(bpUpd,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fBpCurve),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fBpLastPos),
+                Instruction.Create(OpCodes.Call, bpFn),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITAARENASCRIPT: BezierCurve + BezierPoint (" + sites + ")");
+        return sites;
     }
 
     static int PatchLiquidFx(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
@@ -1537,6 +1646,311 @@ static class VitaArenaScriptCuts
         }
 
         if (sites > 0) log.Add("VITAARENASCRIPT: main PropertyToID cache (" + sites + ")");
+        return sites;
+    }
+
+    // ------------------------------------------------------------ 9. USprite & SetUSpriteByAnotherSpriteRenderer
+
+    static int PatchUSprite(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
+    {
+        int sites = 0;
+        FieldReference flag = MakeCompatBool(module, compat, "s_USprite");
+
+        TypeDefinition us = module.GetType("USprite");
+        if (us == null)
+        {
+            errors.Add("VitaArenaScriptCuts: USprite not found");
+        }
+        else
+        {
+            MethodDefinition setSprite = us.Methods.FirstOrDefault(m => m.Name == "set_sprite" && m.Parameters.Count == 1 && m.HasBody);
+            MethodDefinition updVert = us.Methods.FirstOrDefault(m => m.Name == "UpdateVertex" && !m.HasParameters && m.HasBody);
+            MethodDefinition updMesh = us.Methods.FirstOrDefault(m => m.Name == "UpdateMeshAndUV" && !m.HasParameters && m.HasBody);
+            MethodDefinition updCol = us.Methods.FirstOrDefault(m => m.Name == "UpdateVertexColor" && !m.HasParameters && m.HasBody);
+            MethodDefinition late = us.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+
+            FieldDefinition fSprite = us.Fields.FirstOrDefault(f => f.Name == "m_Sprite");
+            FieldDefinition fPrevSprite = us.Fields.FirstOrDefault(f => f.Name == "__Sprite");
+            FieldDefinition fBlock = us.Fields.FirstOrDefault(f => f.Name == "m_Block");
+            FieldDefinition fMr = us.Fields.FirstOrDefault(f => f.Name == "m_MeshRenderer");
+            FieldDefinition fMf = us.Fields.FirstOrDefault(f => f.Name == "m_MeshFilter");
+            FieldDefinition fMat = us.Fields.FirstOrDefault(f => f.Name == "m_Material");
+            FieldDefinition fCol = us.Fields.FirstOrDefault(f => f.Name == "m_Color");
+            FieldDefinition fPrevCol = us.Fields.FirstOrDefault(f => f.Name == "__color");
+            FieldDefinition fSkewX = us.Fields.FirstOrDefault(f => f.Name == "m_skewX");
+            FieldDefinition fPrevSkewX = us.Fields.FirstOrDefault(f => f.Name == "__skiewX");
+            FieldDefinition fSkewY = us.Fields.FirstOrDefault(f => f.Name == "m_skewY");
+            FieldDefinition fPrevSkewY = us.Fields.FirstOrDefault(f => f.Name == "__skewY");
+            FieldDefinition fPivot = us.Fields.FirstOrDefault(f => f.Name == "m_Pivot");
+            FieldDefinition fPrevPivot = us.Fields.FirstOrDefault(f => f.Name == "__m_Pivot");
+            FieldDefinition fRotPersp = us.Fields.FirstOrDefault(f => f.Name == "m_RotatePerspective");
+            FieldDefinition fPrevRotPersp = us.Fields.FirstOrDefault(f => f.Name == "__RotatePerspective");
+            FieldDefinition fPerspRange = us.Fields.FirstOrDefault(f => f.Name == "m_PerspectiveRange");
+            FieldDefinition fPrevPerspRange = us.Fields.FirstOrDefault(f => f.Name == "__PerspectiveRange");
+            FieldDefinition fMesh = us.Fields.FirstOrDefault(f => f.Name == "m_Mesh");
+            FieldDefinition fVertDirty = us.Fields.FirstOrDefault(f => f.Name == "m_VertexIsDirty");
+            FieldDefinition fColDirty = us.Fields.FirstOrDefault(f => f.Name == "m_ColorIsDirty");
+            FieldDefinition fRotX = us.Fields.FirstOrDefault(f => f.Name == "m_RotateX");
+            FieldDefinition fRotY = us.Fields.FirstOrDefault(f => f.Name == "m_RotateY");
+
+            if (setSprite == null || updVert == null || updMesh == null || updCol == null || late == null ||
+                fSprite == null || fPrevSprite == null || fBlock == null || fMr == null || fMf == null ||
+                fMat == null || fCol == null || fPrevCol == null || fSkewX == null || fPrevSkewX == null ||
+                fSkewY == null || fPrevSkewY == null || fPivot == null || fPrevPivot == null ||
+                fRotPersp == null || fPrevRotPersp == null || fPerspRange == null || fPrevPerspRange == null ||
+                fMesh == null || fVertDirty == null || fColDirty == null || fRotX == null || fRotY == null)
+            {
+                errors.Add("VitaArenaScriptCuts: USprite missing expected members");
+            }
+            else
+            {
+                FieldDefinition cacheField = EnsureNonSerializedField(us, "_rubUSpriteCache", module.TypeSystem.Object, false);
+
+                if (!HasCallTo(setSprite, "HandleUSpriteSetSprite"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandleUSpriteSetSprite", module.TypeSystem.Void,
+                        us,
+                        fSprite.FieldType,
+                        new ByReferenceType(fSprite.FieldType),
+                        new ByReferenceType(fPrevSprite.FieldType),
+                        new ByReferenceType(fBlock.FieldType),
+                        new ByReferenceType(fMr.FieldType),
+                        new ByReferenceType(fMf.FieldType),
+                        new ByReferenceType(fMesh.FieldType),
+                        fPivot.FieldType,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Boolean,
+                        module.TypeSystem.Single,
+                        fCol.FieldType,
+                        new ByReferenceType(module.TypeSystem.Boolean),
+                        new ByReferenceType(module.TypeSystem.Boolean),
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = setSprite.Body.Instructions[0];
+                    Prepend(setSprite,
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_1),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fSprite),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrevSprite),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fBlock),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fMr),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fMf),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fMesh),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPivot),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewX),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewY),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fRotPersp),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPerspRange),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fCol),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fVertDirty),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fColDirty),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+
+                if (!HasCallTo(updVert, "HandleUSpriteUpdateVertex"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandleUSpriteUpdateVertex", module.TypeSystem.Void,
+                        us,
+                        fSprite.FieldType,
+                        fMesh.FieldType,
+                        fPivot.FieldType,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Boolean,
+                        module.TypeSystem.Single,
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = updVert.Body.Instructions[0];
+                    Prepend(updVert,
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSprite),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMesh),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPivot),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewX),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewY),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fRotPersp),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPerspRange),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+
+                if (!HasCallTo(updMesh, "HandleUSpriteUpdateMeshAndUV"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandleUSpriteUpdateMeshAndUV", fMesh.FieldType,
+                        us,
+                        fSprite.FieldType,
+                        fMesh.FieldType,
+                        new ByReferenceType(fMf.FieldType),
+                        fPivot.FieldType,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Single,
+                        module.TypeSystem.Boolean,
+                        module.TypeSystem.Single,
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = updMesh.Body.Instructions[0];
+                    Prepend(updMesh,
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0), // receiver for stfld m_Mesh
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSprite),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMesh),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fMf),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPivot),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewX),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewY),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fRotPersp),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPerspRange),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Stfld, fMesh),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+
+                if (!HasCallTo(updCol, "HandleUSpriteUpdateVertexColor"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandleUSpriteUpdateVertexColor", module.TypeSystem.Void,
+                        fMesh.FieldType,
+                        fCol.FieldType,
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = updCol.Body.Instructions[0];
+                    Prepend(updCol,
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMesh),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fCol),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+
+                if (!HasCallTo(late, "HandleUSpriteLateUpdate"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandleUSpriteLateUpdate", module.TypeSystem.Void,
+                        us,
+                        new ByReferenceType(fSprite.FieldType),
+                        new ByReferenceType(fPrevSprite.FieldType),
+                        new ByReferenceType(fBlock.FieldType),
+                        new ByReferenceType(fMr.FieldType),
+                        new ByReferenceType(fMf.FieldType),
+                        fMat.FieldType,
+                        fCol.FieldType,
+                        new ByReferenceType(fPrevCol.FieldType),
+                        module.TypeSystem.Single,
+                        new ByReferenceType(module.TypeSystem.Single),
+                        module.TypeSystem.Single,
+                        new ByReferenceType(module.TypeSystem.Single),
+                        new ByReferenceType(fPivot.FieldType),
+                        new ByReferenceType(fPrevPivot.FieldType),
+                        module.TypeSystem.Boolean,
+                        new ByReferenceType(module.TypeSystem.Boolean),
+                        module.TypeSystem.Single,
+                        new ByReferenceType(module.TypeSystem.Single),
+                        new ByReferenceType(fMesh.FieldType),
+                        new ByReferenceType(module.TypeSystem.Boolean),
+                        new ByReferenceType(module.TypeSystem.Boolean),
+                        new ByReferenceType(module.TypeSystem.Single),
+                        new ByReferenceType(module.TypeSystem.Single),
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = late.Body.Instructions[0];
+                    Prepend(late,
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fSprite),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrevSprite),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fBlock),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fMr),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fMf),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMat),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fCol),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrevCol),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewX),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrevSkewX),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewY),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrevSkewY),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPivot),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrevPivot),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fRotPersp),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrevRotPersp),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPerspRange),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPrevPerspRange),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fMesh),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fVertDirty),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fColDirty),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fRotX),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fRotY),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+            }
+        }
+
+        TypeDefinition sub = module.GetType("SetUSpriteByAnotherSpriteRenderer");
+        if (sub == null)
+        {
+            errors.Add("VitaArenaScriptCuts: SetUSpriteByAnotherSpriteRenderer not found");
+        }
+        else
+        {
+            MethodDefinition late = sub.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+            FieldDefinition fUs = sub.Fields.FirstOrDefault(f => f.Name == "uSprite");
+            FieldDefinition fIsPl = sub.Fields.FirstOrDefault(f => f.Name == "isPlayer");
+            FieldDefinition fTarget = sub.Fields.FirstOrDefault(f => f.Name == "target");
+            FieldDefinition fOrigScale = sub.Fields.FirstOrDefault(f => f.Name == "originScale");
+            FieldDefinition fPosTarget = sub.Fields.FirstOrDefault(f => f.Name == "positionTarget");
+            FieldDefinition fSkewX = sub.Fields.FirstOrDefault(f => f.Name == "skewX");
+            FieldDefinition fOrigW = sub.Fields.FirstOrDefault(f => f.Name == "originWidth");
+            if (late == null || fUs == null || fIsPl == null || fTarget == null ||
+                fOrigScale == null || fPosTarget == null || fSkewX == null || fOrigW == null)
+            {
+                errors.Add("VitaArenaScriptCuts: SetUSpriteByAnotherSpriteRenderer missing expected members");
+            }
+            else if (!HasCallTo(late, "HandleSetUSpriteByAnotherLateUpdate"))
+            {
+                FieldDefinition cacheField = EnsureNonSerializedField(sub, "_rubSetUSpriteCache", module.TypeSystem.Object, false);
+                MethodReference fn = MakeCompat(compat, "HandleSetUSpriteByAnotherLateUpdate", module.TypeSystem.Void,
+                    sub,
+                    new ByReferenceType(fUs.FieldType),
+                    module.TypeSystem.Boolean,
+                    new ByReferenceType(fTarget.FieldType),
+                    fOrigScale.FieldType,
+                    new ByReferenceType(fPosTarget.FieldType),
+                    module.TypeSystem.Single,
+                    module.TypeSystem.Single,
+                    new ByReferenceType(module.TypeSystem.Object));
+                Instruction first = late.Body.Instructions[0];
+                Prepend(late,
+                    Instruction.Create(OpCodes.Ldsfld, flag),
+                    Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fUs),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fIsPl),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fTarget),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fOrigScale),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPosTarget),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSkewX),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fOrigW),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+                    Instruction.Create(OpCodes.Call, fn),
+                    Instruction.Create(OpCodes.Ret));
+                sites++;
+            }
+        }
+
+        if (sites > 0) log.Add("VITAARENASCRIPT: USprite + SetUSpriteByAnotherSpriteRenderer (" + sites + ")");
         return sites;
     }
 

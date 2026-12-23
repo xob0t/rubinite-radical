@@ -337,6 +337,11 @@ public class CombustionTrigger : MonoBehaviour
     public TeamType teamType;
 }
 
+public class PoisonTrigger : MonoBehaviour
+{
+    public TeamType teamType;
+}
+
 public class AttackTrigger : MonoBehaviour
 {
     public float atk = 1f;
@@ -349,6 +354,7 @@ public class TriggerableItem : MonoBehaviour { }
 public class EnemyCoreBase : MonoBehaviour
 {
     public object combustion_Debuff;
+    public object poison_Debuff;
 }
 
 public class NestlingCore : EnemyCoreBase { }
@@ -507,6 +513,49 @@ static class AttackTriggerCullDriver
         VitaArenaScriptCuts.TrackTriggerableItem(lateL6);
         Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(fireTrig, cb, fireCol, res, ref fireCache),
             "(c2) dynamic Layer-6 TriggerableItem via TrackTriggerableItem immediately disables Layer-6 fire pre-cull");
+
+        // (d) PoisonTrigger spatial AABB pre-cull (Enemy team -> player body/foot; Player team -> poisonable enemies):
+        //     live bounds update each frame so moving/growing poison clouds never miss!
+        var pWaterGo = new GameObject(0);
+        var pWaterTrig = pWaterGo.AddComponent<ColliderTrigger>();
+        pWaterTrig.layerMask = new LayerMask { value = (1 << 6) | (1 << 14) };
+        var pWaterCol = pWaterGo.AddComponent<Collider2D>();
+        pWaterCol.bounds = Box(40f, 0f, 1.0f);
+        var pWater = pWaterGo.AddComponent<PoisonTrigger>();
+        pWater.teamType = TeamType.Enemy;
+        object pWaterCache = null;
+        VitaArenaScriptCuts.RegisterPoisonTrigger(pWater, pWaterTrig, null, cb, ref pWaterCache);
+
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(pWaterTrig, cb, pWaterCol, res, ref pWaterCache),
+            "(d1) Enemy PoisonTrigger skipped when Ruby is far away");
+        // Move Ruby into poison cloud -> MUST NOT skip!
+        footCol.bounds = Box(40.2f, 0f, 0.4f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(pWaterTrig, cb, pWaterCol, res, ref pWaterCache),
+            "(d2) Enemy PoisonTrigger fires when Ruby enters");
+        footCol.bounds = Box(0f, 0f, 0.4f);
+        // Move/expand poison cloud onto Ruby -> MUST NOT skip!
+        pWaterCol.bounds = Box(0f, 0f, 1.0f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(pWaterTrig, cb, pWaterCol, res, ref pWaterCache),
+            "(d3) Enemy PoisonTrigger uses live collider bounds when moved/resized");
+
+        // Player-team PoisonTrigger checks poison_Debuff-bearing enemies.
+        enemy1Core.poison_Debuff = new object();
+        VitaArenaScriptCuts.ResetColliderTriggerState();
+        var pSmokeGo = new GameObject(0);
+        var pSmokeTrig = pSmokeGo.AddComponent<ColliderTrigger>();
+        pSmokeTrig.layerMask = new LayerMask { value = (1 << 14) };
+        var pSmokeCol = pSmokeGo.AddComponent<Collider2D>();
+        pSmokeCol.bounds = Box(50f, 0f, 1.0f);
+        var pSmoke = pSmokeGo.AddComponent<PoisonTrigger>();
+        pSmoke.teamType = TeamType.Player;
+        object pSmokeCache = null;
+        VitaArenaScriptCuts.RegisterPoisonTrigger(pSmoke, pSmokeTrig, null, cb, ref pSmokeCache);
+
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(pSmokeTrig, cb, pSmokeCol, res, ref pSmokeCache),
+            "(d4) Player PoisonTrigger skipped when poisonable enemy is far away");
+        enemy1Col.bounds = Box(50.3f, 0f, 0.5f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(pSmokeTrig, cb, pSmokeCol, res, ref pSmokeCache),
+            "(d5) Player PoisonTrigger fires when poisonable enemy enters");
 
         Console.WriteLine("ATTACK_TRIGGER_CULL_PROD_OK");
         return 0;

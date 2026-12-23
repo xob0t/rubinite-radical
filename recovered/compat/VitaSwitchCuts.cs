@@ -166,6 +166,10 @@ namespace RubCompat
         static readonly VitaAbHarness s_Ab = new VitaAbHarness("RUB_SWITCH");
         static bool s_AbTogglingHalfRate;
         static bool s_RunnerSpawned;
+        // Deduplicates per-scene load preparation so VitaStaticSprites can invoke PrepareSceneForLoad
+        // before merging in the same sceneLoaded dispatch without double-running fire bake/crop/batch.
+        static int s_PreparedFrame = -1;
+        static readonly HashSet<int> s_PreparedSceneHandles = new HashSet<int>();
 
         static int ParseMaskMode(string raw, int fallback)
         {
@@ -243,8 +247,18 @@ namespace RubCompat
             EnsureInit();
         }
 
-        static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        internal static void PrepareSceneForLoad(Scene scene)
         {
+            EnsureInit();
+            int frame = Time.frameCount;
+            if (frame != s_PreparedFrame)
+            {
+                s_PreparedFrame = frame;
+                s_PreparedSceneHandles.Clear();
+            }
+            if (!s_PreparedSceneHandles.Add(scene.handle))
+                return;
+
             FrameClock.ClearMainCamera();
             s_FireTimeFrame = -1;
             s_LightMaskStates.Clear();
@@ -259,6 +273,11 @@ namespace RubCompat
             if (s_FireBaked) BakeFire(scene.name);
             if (s_FireCrop) CropFireSprites(scene.name);
             if (s_FireBatch) GroupSameOrderFireSprites(scene.name);
+        }
+
+        static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            PrepareSceneForLoad(scene);
         }
 
         // Groups sibling fire SpriteRenderers that share the exact same parent, sortingLayerID, and
@@ -825,6 +844,14 @@ namespace RubCompat
         {
             EnsureInit();
             return s_RingTolerance;
+        }
+
+        // Prepended to EllipsePolygonCollider.Awake() before InitializeArray() so the collider's
+        // pointsArray, dirty checks, and RebuildCollider all share the clamped Vita ThetaScale.
+        public static void ClampRingThetaScale(ref float thetaScale)
+        {
+            EnsureInit();
+            thetaScale = ComputeEffectiveRingThetaScale(s_RingTolerance, thetaScale);
         }
 
         // Called by SwitchParticleCroppedQuad.Awake (added by the pass; the component's code is compiled out of the PC
