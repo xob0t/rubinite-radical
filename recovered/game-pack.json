@@ -219,8 +219,10 @@
           "mscorlib.dll",
           "netstandard.dll",
           "System.dll",
-          "UnityEngine.CoreModule.dll"
-        ]
+          "UnityEngine.CoreModule.dll",
+          "RubCompat.dll"
+        ],
+        "unsafe": true
       }
     },
     {
