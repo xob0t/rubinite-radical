@@ -108,6 +108,7 @@ namespace RubFmod
         internal int StreamPlacements;
         internal int SampleRefs;
         internal int[] Clips;
+        internal int[] PlacementOrder;
         internal double LastStart = -1e9;
         internal double LastAudibilitySwapDsp = -1e9;
         internal readonly List<FmodInstance> Playing = new List<FmodInstance>();
@@ -126,6 +127,7 @@ namespace RubFmod
         internal int BusId;
         internal float BusInputScale = 1f;
         internal bool Stream;
+        internal bool EnvStream;
         internal bool Sync;
         internal bool Loop;
         internal bool NeedPlayingPoll;
@@ -163,9 +165,20 @@ namespace RubFmod
         internal static float VoiceHeadroom = 1f;
 
         internal static bool IsVita { get { return isVita; } }
-        internal static int MaxVoices { get { return isVita ? 28 : 32; } }
+        internal static int MaxVoices { get { return isVita ? 24 : 32; } }
         static int maxStreamsOverride;
-        internal static int MaxStreams { get { return maxStreamsOverride > 0 ? maxStreamsOverride : (isVita ? 8 : 12); } }
+        internal static int MaxStreams { get { return maxStreamsOverride > 0 ? maxStreamsOverride : (isVita ? 6 : 12); } }
+        // On Vita, cap concurrent streaming Vorbis decoders held by Environment ambience events to at most 2
+        // across all active Environment events (e.g., WindWind + FireCracking) so Core 2 is not saturated by
+        // background ambience streams while BGM tracks keep full headroom. Unlimited (0) on PC.
+        internal const int VitaMaxEnvStreams = 2;
+        static int maxEnvStreamsOverride = -1;
+        internal static int MaxEnvStreams { get { return maxEnvStreamsOverride >= 0 ? maxEnvStreamsOverride : (isVita ? VitaMaxEnvStreams : 0); } }
+        internal static int ActiveEnvStreams { get { return envStreams; } }
+        // On Vita, cap simultaneous active voices per single non-Music, non-PlayerFeedback, non-UI event instance
+        // so heavy multi-placement enemy events (e.g., 25-37 placement boss explosions) cannot burst 10-18 opens
+        // in a single frame. Unlimited on PC (gated on BurstCoalesceEnabled).
+        internal const int VitaMaxVoicesPerSfxInstance = 4;
 
         // Cooldown after a non-Music streaming voice is stolen before it may reopen its Vorbis stream.
         // Music (Tier 0/1) is never delayed. Tier 2 SFX/Cutscene uses 0.50 s; Tier 3 Environment uses 0.85 s.
@@ -191,8 +204,8 @@ namespace RubFmod
         // layered placements (#2..#N of an instance that already has a voice) are shed while primary
         // voices of fresh sounds still play up to HardBudget.
         internal const double VitaVoiceOpenWindow = 0.10;
-        internal const int VitaVoiceOpenSoftBudget = 10;
-        internal const int VitaVoiceOpenHardBudget = 16;
+        internal const int VitaVoiceOpenSoftBudget = 6;
+        internal const int VitaVoiceOpenHardBudget = 10;
         internal static bool BurstCoalesceEnabled;
         static readonly double[] recentSfxOpens = new double[VitaVoiceOpenHardBudget];
         static int recentSfxOpenCursor;
@@ -268,14 +281,16 @@ namespace RubFmod
         // Voice steal tiers (lower = higher protection from stealing / Mixer virtualization):
         //   0: Active Music (bus:/Music)
         //   1: Fading-out Music (bus:/Music crossfade or stop fade)
-        //   2: Active non-Music SFX / UI / Cutscene
-        //   3: Active Environment ambience (bus:/SFX/SFX_Environment)
-        //   4: Fading-out non-Music (crossfade tails or stopping SFX / ambience)
+        //   2: Active Player feedback / SkillHit / UI (bus:/SFX/.../Player, SkillHit, SFX_UIOnly)
+        //   3: Active non-Music SFX / Enemy / Talisman / Cutscene
+        //   4: Active Environment ambience (bus:/SFX/SFX_Environment)
+        //   5: Fading-out non-Music (crossfade tails or stopping SFX / ambience)
         internal const int TierMusicActive = 0;
         internal const int TierMusicFading = 1;
-        internal const int TierSfxActive = 2;
-        internal const int TierEnvActive = 3;
-        internal const int TierNonMusicFading = 4;
+        internal const int TierPlayerFeedbackActive = 2;
+        internal const int TierSfxActive = 3;
+        internal const int TierEnvActive = 4;
+        internal const int TierNonMusicFading = 5;
 
         internal static void ClassifyBus(FmodBus bus)
         {
@@ -304,8 +319,14 @@ namespace RubFmod
 
         internal static int ComputeStealTier(bool isMusic, bool isEnvironment, bool fadingOut)
         {
+            return ComputeStealTier(isMusic, isEnvironment, false, fadingOut);
+        }
+
+        internal static int ComputeStealTier(bool isMusic, bool isEnvironment, bool isPlayerFeedback, bool fadingOut)
+        {
             if (isMusic) return fadingOut ? TierMusicFading : TierMusicActive;
             if (fadingOut) return TierNonMusicFading;
+            if (isPlayerFeedback) return TierPlayerFeedbackActive;
             return isEnvironment ? TierEnvActive : TierSfxActive;
         }
 
@@ -316,7 +337,8 @@ namespace RubFmod
             {
                 case TierMusicActive: return 16;
                 case TierMusicFading: return 32;
-                case TierSfxActive: return 96;
+                case TierPlayerFeedbackActive: return 64;
+                case TierSfxActive: return 112;
                 case TierEnvActive: return 160;
                 default: return 224;
             }
@@ -339,6 +361,7 @@ namespace RubFmod
         internal static Vector3 ListenerPosition;
         internal static bool ListenerSet;
         static int streams;
+        static int envStreams;
         static GameObject host;
         static AudioListener ownListener;
         static int lastUpdateFrame = -1;
@@ -700,6 +723,9 @@ namespace RubFmod
             BurstCoalesceEnabled = !string.IsNullOrEmpty(burstRaw) ? RubCompat.VitaEnv.ParseBool(burstRaw, isVita) : isVita;
             string maxStreamsRaw = RubCompat.VitaEnv.Get("RUBINITE_FMOD_MAX_STREAMS", "RADICAL_GAME_FMOD_MAX_STREAMS");
             maxStreamsOverride = !string.IsNullOrEmpty(maxStreamsRaw) ? RubCompat.VitaEnv.ParseInt(maxStreamsRaw, 0, 1, 32) : 0;
+            string maxEnvStreamsRaw = RubCompat.VitaEnv.Get("RUBINITE_FMOD_MAX_ENV_STREAMS", "RADICAL_GAME_FMOD_MAX_ENV_STREAMS");
+            maxEnvStreamsOverride = !string.IsNullOrEmpty(maxEnvStreamsRaw) ? RubCompat.VitaEnv.ParseInt(maxEnvStreamsRaw, -1, 0, 32) : -1;
+            envStreams = 0;
             string json = LoadEventsJsonText();
             FmodData parsed;
             if (!string.IsNullOrEmpty(json))
@@ -747,7 +773,9 @@ namespace RubFmod
             ConfigureMixerBuses();
             UpdateBuses();
             Debug.Log("RUB_FMOD " + Data.events.Length + " events, " + Data.snapshots.Length + " snapshots, " +
-                      Data.clips.Length + " clips, " + MaxVoices + " voices, " + MaxStreams + " streams (zero-transcode FSB5, gain " +
+                      Data.clips.Length + " clips, " + MaxVoices + " voices, " + MaxStreams + " streams" +
+                      (MaxEnvStreams > 0 ? " (env<=" + MaxEnvStreams + ")" : "") +
+                      " (zero-transcode FSB5, gain " +
                       (AudioListener.volume / VoiceHeadroom).ToString("F2", System.Globalization.CultureInfo.InvariantCulture) +
                       "x, headroom " + VoiceHeadroom.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + "x)");
             return Data.events.Length > 0;
@@ -889,6 +917,7 @@ namespace RubFmod
             usedVoices.Clear();
             freeVoices.Clear();
             streams = 0;
+            envStreams = 0;
             ResetSfxOpenBudget();
             host = null;
             if (!Quitting) Debug.Log("RUB_FMOD voice pool destroyed: will recreate on next sound");
@@ -911,7 +940,78 @@ namespace RubFmod
             ev.Clips = found.ToArray();
             ev.StreamPlacements = streamPlacements;
             ev.Streams = streamPlacements > 0;
+            ev.PlacementOrder = BuildPlacementOrder(ev);
             return ev.Clips;
+        }
+
+        internal static int[] GetPlacementOrder(FmodEvent ev)
+        {
+            if (ev == null || ev.Data == null || ev.Data.placements == null || ev.Data.placements.Length <= 1)
+                return null;
+            if (ev.PlacementOrder == null)
+                ev.PlacementOrder = BuildPlacementOrder(ev);
+            return ev.PlacementOrder;
+        }
+
+        static float ComputePlacementStaticDb(FmodPlacementData pl)
+        {
+            if (pl == null || Data == null || Data.instruments == null ||
+                pl.instrument < 0 || pl.instrument >= Data.instruments.Length)
+                return float.NegativeInfinity;
+            FmodInstrumentData inst = Data.instruments[pl.instrument];
+            if (inst == null) return float.NegativeInfinity;
+            float leafDb = 0f;
+            if (inst.children != null && inst.children.Length > 0)
+            {
+                float best = float.NegativeInfinity;
+                for (int c = 0; c < inst.children.Length; c++)
+                {
+                    int ci = inst.children[c];
+                    if (ci >= 0 && ci < Data.instruments.Length && Data.instruments[ci] != null && Data.instruments[ci].volume > best)
+                        best = Data.instruments[ci].volume;
+                }
+                if (best > float.NegativeInfinity) leafDb = best;
+            }
+            float db = pl.volume + inst.volume + leafDb;
+            if (inst.clip >= 0 && Data.clips != null && inst.clip < Data.clips.Length && Data.clips[inst.clip].channels == 1)
+                db -= 3.0103f;
+            return db;
+        }
+
+        static int[] BuildPlacementOrder(FmodEvent ev)
+        {
+            if (ev == null || ev.Data == null || ev.Data.placements == null || ev.Data.placements.Length <= 1)
+                return null;
+            FmodPlacementData[] placements = ev.Data.placements;
+            int n = placements.Length;
+            int[] order = new int[n];
+            float[] dbs = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                order[i] = i;
+                dbs[i] = ComputePlacementStaticDb(placements[i]);
+            }
+            // Insertion sort: earlier start first; for simultaneous starts, louder static gain first;
+            // deterministic tie-breaker by original placement index.
+            for (int i = 1; i < n; i++)
+            {
+                int key = order[i];
+                int keyStart = placements[key].start;
+                float keyDb = dbs[key];
+                int j = i - 1;
+                while (j >= 0)
+                {
+                    int cur = order[j];
+                    int curStart = placements[cur].start;
+                    bool move = keyStart < curStart ||
+                                (keyStart == curStart && (keyDb > dbs[cur] || (keyDb == dbs[cur] && key < cur)));
+                    if (!move) break;
+                    order[j + 1] = cur;
+                    j--;
+                }
+                order[j + 1] = key;
+            }
+            return order;
         }
 
         internal static int EffectiveMaxActiveInstances(FmodEvent ev)
@@ -1193,11 +1293,11 @@ namespace RubFmod
         internal static FmodVoice Allocate(bool stream, int tier, float gain, bool reviving)
         {
             bool shed;
-            return Allocate(stream, tier, gain, reviving, false, 0, false, out shed);
+            return Allocate(stream, false, tier, gain, reviving, false, 0, false, out shed);
         }
 
         internal static FmodVoice Allocate(
-            bool stream, int tier, float gain, bool reviving, bool isPlayerFeedback, int ownerVoiceCount, bool firstAudibility, out bool shedByBudget)
+            bool stream, bool isEnvironment, int tier, float gain, bool reviving, bool isPlayerFeedback, int ownerVoiceCount, bool firstAudibility, out bool shedByBudget)
         {
             shedByBudget = false;
             if (Quitting) return null;
@@ -1210,8 +1310,12 @@ namespace RubFmod
                 return null;
             }
             if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) BuildPool();
+            bool envStream = stream && isEnvironment;
+            int envCap = MaxEnvStreams;
+            bool envStreamFull = envStream && envCap > 0 && envStreams >= envCap;
+            bool streamFull = stream && streams >= MaxStreams;
             FmodVoice voice = null;
-            if (!(stream && streams >= MaxStreams) && freeVoices.Count > 0)
+            if (!envStreamFull && !streamFull && freeVoices.Count > 0)
             {
                 voice = freeVoices[freeVoices.Count - 1];
                 freeVoices.RemoveAt(freeVoices.Count - 1);
@@ -1219,7 +1323,7 @@ namespace RubFmod
             else
             {
                 if (reviving && RevivalRequiresFreeSlot(stream, tier)) return null;
-                FmodVoice victim = FindVictim(stream);
+                FmodVoice victim = FindVictim(streamFull, envStreamFull);
                 if (!CanSteal(victim, tier, gain, reviving))
                 {
                     if (!reviving && FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice dropped (t=" + tier + " gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
@@ -1231,8 +1335,11 @@ namespace RubFmod
                 freeVoices.Remove(victim);
                 voice = victim;
             }
+            voice.Stream = stream;
+            voice.EnvStream = envStream;
             usedVoices.Add(voice);
             if (stream) streams++;
+            if (envStream) envStreams++;
             RecordSfxOpen(now, tier, isPlayerFeedback);
             return voice;
         }
@@ -1244,7 +1351,7 @@ namespace RubFmod
             return candidate.CompareVolume < current.CompareVolume;
         }
 
-        static FmodVoice FindVictim(bool stream)
+        static FmodVoice FindVictim(bool requireStream, bool requireEnvStream)
         {
             double now = AudioSettings.dspTime;
             FmodVoice victim = null;
@@ -1254,7 +1361,14 @@ namespace RubFmod
                 if (candidate.Owner != null &&
                     (candidate.Owner.IsFadingOut || (candidate.FadeOutEnd > 0 && now >= candidate.FadeOutStart)))
                     candidate.Owner.ApplyVoicePriority(candidate, true);
-                if (stream && streams >= MaxStreams && !candidate.Stream) continue;
+                if (requireEnvStream)
+                {
+                    if (!candidate.EnvStream) continue;
+                }
+                else if (requireStream && !candidate.Stream)
+                {
+                    continue;
+                }
                 if (IsMoreStealable(candidate, victim)) victim = candidate;
             }
             return victim;
@@ -1270,11 +1384,20 @@ namespace RubFmod
 
         internal static bool CanAllocate(bool stream, int tier, float gain, bool reviving)
         {
+            return CanAllocate(stream, false, tier, gain, reviving);
+        }
+
+        internal static bool CanAllocate(bool stream, bool isEnvironment, int tier, float gain, bool reviving)
+        {
             if (Quitting) return false;
-            if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) return true;
-            if (!(stream && streams >= MaxStreams) && freeVoices.Count > 0) return true;
+            bool envStream = stream && isEnvironment;
+            int envCap = MaxEnvStreams;
+            bool envStreamFull = envStream && envCap > 0 && envStreams >= envCap;
+            bool streamFull = stream && streams >= MaxStreams;
+            if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) return !envStreamFull;
+            if (!envStreamFull && !streamFull && freeVoices.Count > 0) return true;
             if (reviving && RevivalRequiresFreeSlot(stream, tier)) return false;
-            return CanSteal(FindVictim(stream), tier, gain, reviving);
+            return CanSteal(FindVictim(streamFull, envStreamFull), tier, gain, reviving);
         }
 
         internal static void Free(FmodVoice voice)
@@ -1297,6 +1420,9 @@ namespace RubFmod
             voice.StealTier = TierNonMusicFading;
             voice.SourcePriority = -1;
             if (voice.Stream) streams--;
+            if (voice.EnvStream) envStreams--;
+            voice.Stream = false;
+            voice.EnvStream = false;
             voice.Owner = null;
             freeVoices.Add(voice);
         }

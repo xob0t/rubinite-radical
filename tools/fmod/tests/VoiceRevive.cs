@@ -245,7 +245,10 @@ namespace RubFmod
             updating.Clear();
             standbyEvents.Clear();
             Field(typeof(FmodRuntime), "streams").SetValue(null, 0);
+            Field(typeof(FmodRuntime), "envStreams").SetValue(null, 0);
             Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+            Field(typeof(FmodRuntime), "maxEnvStreamsOverride").SetValue(null, -1);
+            Field(typeof(FmodRuntime), "isVita").SetValue(null, false);
             Field(typeof(FmodRuntime), "host").SetValue(null, null);
             Field(typeof(FmodRuntime), "lastUpdateFrame").SetValue(null, -1);
             FmodRuntime.TickSerial = 0;
@@ -1778,7 +1781,7 @@ namespace RubFmod
             Assert(VoicesOf(sfx).Count == 1, "SFX acquired a voice by stealing fading-out ambience");
             Assert(VoicesOf(bgm).Count == 1, "BGM untouched");
             Assert(VoicesOf(wind).Count == 1 && VoicesOf(wind)[0] == windIn, "active wind voice survived; fading-out wind was stolen first");
-            Assert(VoicesOf(sfx)[0].Source.priority == 96, "active SFX priority == 96, got " + VoicesOf(sfx)[0].Source.priority);
+            Assert(VoicesOf(sfx)[0].Source.priority == 112, "active SFX priority == 112, got " + VoicesOf(sfx)[0].Source.priority);
 
             // Part B2: Scheduled fade elapsed before owner's next Mix() is refreshed in FindVictim(),
             // and stale captured `now` in Mix() does not reverse an immediate fade-out demotion.
@@ -1830,11 +1833,11 @@ namespace RubFmod
             // Louder SFX (priority=4, +6 dB) steals quieter SFX (priority=0, -6 dB), and quieter priority=0 cannot steal louder priority=4.
             SetupPool(1, data, clips);
             FmodInstance quietMode0 = StartEvent(2, 0.0); // priority=0, -6 dB
-            Assert(VoicesOf(quietMode0).Count == 1 && VoicesOf(quietMode0)[0].Source.priority == 96, "quietMode0 started at SFX priority 96");
+            Assert(VoicesOf(quietMode0).Count == 1 && VoicesOf(quietMode0)[0].Source.priority == 112, "quietMode0 started at SFX priority 112");
             FmodInstance loudMode4 = StartEvent(3, 0.1); // priority=4, +6 dB
             Assert(VoicesOf(loudMode4).Count == 1 && VoicesOf(quietMode0).Count == 0,
                 "louder active SFX (+6 dB, prio=4) MUST steal quieter active SFX (-6 dB, prio=0)");
-            Assert(VoicesOf(loudMode4)[0].Source.priority == 96, "loudMode4 also has SFX priority 96");
+            Assert(VoicesOf(loudMode4)[0].Source.priority == 112, "loudMode4 also has SFX priority 112");
             FmodInstance quietMode0b = StartEvent(2, 0.2); // priority=0, -6 dB
             Assert(VoicesOf(loudMode4).Count == 1 && VoicesOf(quietMode0b).Count == 0,
                 "quieter active SFX (-6 dB, prio=0) MUST NOT steal louder active SFX (+6 dB, prio=4)");
@@ -3963,14 +3966,14 @@ namespace RubFmod
                 "PC default allows 4 overlapping 6-placement ArrowFallDown_Hit (24 voices), got playing=" +
                 FmodRuntime.Events[0].Playing.Count + " busy=" + FmodRuntime.BusyVoices);
 
-            // Part B: Vita (28 voices, 8 streams, BurstCoalesceEnabled=true):
+            // Part B: Vita (24 voices, 6 streams, BurstCoalesceEnabled=true):
             // WindWind (2 streams) + 4x FireLoopSpace (1 active = 4 voices, 3 standby) + Bow Arrow Rain every 220 ms:
-            // ArrowFallDown_Hit caps cleanly at 2 active instances (<=12 voices), 80 ms retrigger coalesces under
-            // the 140 ms heavy window, AppearClothNoise (maxInstances=0, 5 pl) caps at 2 active instances,
-            // and WindWind + FireLoopSpace suffer ZERO voice steals!
-            SetupPool(28, data, clips);
+            // ArrowFallDown_Hit caps cleanly at 2 active instances and 4 voices/instance (<=8 voices), 80 ms retrigger
+            // coalesces under the 140 ms heavy window, AppearClothNoise (maxInstances=0, 5 pl) caps at 2 active
+            // instances, and WindWind + FireLoopSpace suffer ZERO voice steals!
+            SetupPool(24, data, clips);
             FmodRuntime.BurstCoalesceEnabled = true;
-            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 8);
+            Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 6);
             FmodRuntime.ListenerSet = true;
             FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
             try
@@ -4000,7 +4003,8 @@ namespace RubFmod
                 FmodRuntime.Update();
                 var h0 = new FmodInstance(); h0.Reset(FmodRuntime.Events[0]); h0.Start();
                 FmodRuntime.LateTick();
-                Assert(h0.State == FmodInstance.PLAYING && VoicesOf(h0).Count == 6, "first ArrowFallDown_Hit plays all 6 placements");
+                Assert(h0.State == FmodInstance.PLAYING && VoicesOf(h0).Count == FmodRuntime.VitaMaxVoicesPerSfxInstance,
+                    "first ArrowFallDown_Hit caps cleanly at " + FmodRuntime.VitaMaxVoicesPerSfxInstance + " voices on Vita, got " + VoicesOf(h0).Count);
 
                 UnityEngine.Time.frameCount = 24;
                 UnityEngine.AudioSettings.dspTime = 0.58; // +80 ms < 140 ms
@@ -4039,19 +4043,20 @@ namespace RubFmod
                         "maxInstances=0 heavy (>=4 pl) oneshot must cap at 2 active on Vita, got " + FmodRuntime.Events[1].Playing.Count);
                 }
 
-                // Part C: Global 100 ms voice-open-rate budget (Soft=10, Hard=16):
-                // Fire 8 rapid 3-placement EnemyBurstSingle events inside 40 ms (24 requested voice opens > Hard=16):
-                // - Total enemy voices opened MUST be <= 16 (HardBudget),
-                // - Past SoftBudget (10), new events STILL get their primary voice (#1) while secondary layers shed,
-                // - Shed short oneshot secondary placements MUST NOT revive 120 ms later,
+                // Part C: Global 100 ms voice-open-rate budget (Soft=6, Hard=10):
+                // Fire 5 rapid 3-placement EnemyBurstSingle events inside 25 ms (15 requested voice opens):
+                // - First 2 events open 3+3=6 voices (== SoftBudget),
+                // - Events 2..4 each STILL get 1 primary voice (6 + 3 = 9 < HardBudget 10) while secondary layers shed,
+                // - Firing longEnemy next gets its 1 primary voice (9 + 1 = 10 == HardBudget),
+                // - A subsequent fresh enemy event at HardBudget (10) sheds completely so total enemy opens <= HardBudget (10),
                 // - Meanwhile Music, SkillHit (4 pl), and UI MUST play ALL placements with ZERO shedding!
-                SetupPool(28, data, clips);
+                SetupPool(24, data, clips);
                 FmodRuntime.BurstCoalesceEnabled = true;
                 FmodRuntime.ResetSfxOpenBudget();
-                var enemyInsts = new FmodInstance[8];
-                for (int k = 0; k < 8; k++)
+                var enemyInsts = new FmodInstance[5];
+                for (int k = 0; k < 5; k++)
                 {
-                    double t = 5.00 + k * 0.005; // all within 35 ms (< 100 ms window)
+                    double t = 5.00 + k * 0.005; // all within 20 ms (< 100 ms window)
                     UnityEngine.Time.frameCount = 200 + k;
                     UnityEngine.AudioSettings.dspTime = t;
                     FmodRuntime.Update();
@@ -4061,29 +4066,37 @@ namespace RubFmod
                     FmodRuntime.LateTick();
                 }
                 int totalEnemyVoices = FmodRuntime.BusyVoices;
-                Assert(totalEnemyVoices <= FmodRuntime.VitaVoiceOpenHardBudget,
-                    "100 ms open-rate budget must cap budgeted enemy opens <= " + FmodRuntime.VitaVoiceOpenHardBudget + ", got " + totalEnemyVoices);
-                // First 3 events (3*3=9 opens) + 4th event gets 1+1? -> 4th starts at 9 opens (<10), so 1st placement brings to 10,
-                // then 2nd & 3rd shed! Events 5..8 each STILL get 1 primary voice (total 10 + 4 = 14 <= 16)!
-                for (int k = 0; k < 8; k++)
+                Assert(totalEnemyVoices == 9 && totalEnemyVoices < FmodRuntime.VitaVoiceOpenHardBudget,
+                    "5x 3-placement bursts open 3+3+1+1+1=9 voices under Soft=6/Hard=10, got " + totalEnemyVoices);
+                for (int k = 0; k < 5; k++)
                 {
                     Assert(VoicesOf(enemyInsts[k]).Count >= 1,
                         "primary voice of fresh enemy sound #" + k + " must still play under soft-budget shedding, got " + VoicesOf(enemyInsts[k]).Count);
                 }
-                Assert(VoicesOf(enemyInsts[7]).Count == 1,
-                    "secondary placements of enemy sound #7 past soft budget must be shed, got " + VoicesOf(enemyInsts[7]).Count);
+                Assert(VoicesOf(enemyInsts[4]).Count == 1,
+                    "secondary placements of enemy sound #4 past soft budget must be shed, got " + VoicesOf(enemyInsts[4]).Count);
 
                 // Also fire a >2s non-streaming multi-placement enemy oneshot (like BodyBroke / MagicSound) while
-                // the 100 ms soft budget is saturated: primary voice plays, secondary layers shed & must NOT revive!
-                UnityEngine.Time.frameCount = 209;
-                UnityEngine.AudioSettings.dspTime = 5.038;
+                // the 100 ms soft budget is saturated (9/10): primary voice plays (10/10), secondary layers shed!
+                UnityEngine.Time.frameCount = 208;
+                UnityEngine.AudioSettings.dspTime = 5.035;
                 FmodRuntime.Update();
                 var longEnemy = new FmodInstance(); longEnemy.Reset(FmodRuntime.Events[8]); longEnemy.Start();
                 FmodRuntime.LateTick();
                 Assert(VoicesOf(longEnemy).Count == 1,
                     "long (>2s) enemy oneshot gets 1 primary voice under soft budget, got " + VoicesOf(longEnemy).Count);
 
-                // Even while the 100 ms enemy budget is saturated, Music, Player SkillHit (4 pl), and UI play 100% unshed!
+                // Past HardBudget (10/10): another enemy burst sheds cleanly so enemy opens stay strictly <= HardBudget!
+                UnityEngine.Time.frameCount = 209;
+                UnityEngine.AudioSettings.dspTime = 5.038;
+                FmodRuntime.Update();
+                var overHard = new FmodInstance(); overHard.Reset(FmodRuntime.Events[4]); overHard.Start();
+                FmodRuntime.LateTick();
+                Assert(VoicesOf(overHard).Count == 0 && FmodRuntime.BusyVoices <= FmodRuntime.VitaVoiceOpenHardBudget,
+                    "enemy burst past HardBudget (10) must shed cleanly, got busy=" + FmodRuntime.BusyVoices);
+
+                // Even while the 100 ms enemy budget is saturated at HardBudget (10/10), Music, Player SkillHit (4 pl),
+                // and UI play 100% unshed!
                 UnityEngine.Time.frameCount = 210;
                 UnityEngine.AudioSettings.dspTime = 5.04;
                 FmodRuntime.Update();
@@ -4094,9 +4107,7 @@ namespace RubFmod
                 Assert(VoicesOf(mus).Count == 1 && VoicesOf(hit).Count == 4 && VoicesOf(ui).Count == 1,
                     "Music, SkillHit (4 pl), and UI MUST be 100% exempt from Vita open-rate budget");
 
-                // Advance 120 ms past the 100 ms window: budget-shed never-played placements are NOT permanently
-                // dropped (they retain first-audibility / revival eligibility once the 100 ms storm clears), while
-                // during the storm above total enemy opens stayed strictly <= HardBudget (16).
+                // During storm, longEnemy still holds only its primary voice.
                 Assert(VoicesOf(longEnemy).Count == 1,
                     "during storm long enemy oneshot still held only its primary voice");
             }
@@ -4251,7 +4262,7 @@ namespace RubFmod
                     FmodRuntime.Update();
                     var aud = new FmodInstance(); aud.Reset(FmodRuntime.Events[3]); aud.Position = UnityEngine.Vector3.zero; aud.Start();
                     FmodRuntime.LateTick();
-                    Assert(aud.State == FmodInstance.PLAYING && VoicesOf(aud).Count == 6,
+                    Assert(aud.State == FmodInstance.PLAYING && VoicesOf(aud).Count == FmodRuntime.VitaMaxVoicesPerSfxInstance,
                         "2 paused ArrowFallDown_Hit MUST NOT reject audible hit 20 ms later, got state=" +
                         aud.State + " voices=" + VoicesOf(aud).Count);
 
@@ -4282,7 +4293,7 @@ namespace RubFmod
                     FmodRuntime.Update();
                     var near = new FmodInstance(); near.Reset(FmodRuntime.Events[3]); near.Position = UnityEngine.Vector3.zero; near.Start();
                     FmodRuntime.LateTick();
-                    Assert(near.State == FmodInstance.PLAYING && VoicesOf(near).Count == 6,
+                    Assert(near.State == FmodInstance.PLAYING && VoicesOf(near).Count == FmodRuntime.VitaMaxVoicesPerSfxInstance,
                         "2 out-of-range ArrowFallDown_Hit MUST NOT reject audible hit 20 ms later, got state=" +
                         near.State + " voices=" + VoicesOf(near).Count);
                 }
@@ -4408,9 +4419,9 @@ namespace RubFmod
                     FmodRuntime.Update();
                     var s2 = new FmodInstance(); s2.Reset(FmodRuntime.Events[3]); s2.Position = UnityEngine.Vector3.zero; s2.Start();
                     FmodRuntime.LateTick();
-                    Assert(VoicesOf(s1).Count == 6 && VoicesOf(s2).Count == 6, "both ArrowFallDown_Hit active with 6 voices");
+                    Assert(VoicesOf(s1).Count == 4 && VoicesOf(s2).Count == 4, "both ArrowFallDown_Hit active with 4 voices (Vita cap)");
 
-                    // At t=0.21s, steal ALL 12 voices with 28 Music blockers -> s1 and s2 become 0-voice shells (MidTailStolen=true).
+                    // At t=0.21s, steal ALL 8 voices with 28 Music blockers -> s1 and s2 become 0-voice shells (MidTailStolen=true).
                     UnityEngine.Time.frameCount = 11;
                     UnityEngine.AudioSettings.dspTime = 0.21;
                     FmodRuntime.Update();
@@ -4421,26 +4432,26 @@ namespace RubFmod
                         "s1 and s2 are fully stolen 0-voice PLAYING shells");
 
                     // Free 6 slots, request fresh hit at t=0.22s (+20 ms after s2 < 50 ms saturation floor) -> MUST NOT be
-                    // rejected (plays 4 voices up to SoftBudget=10 alongside s2's 6 recent opens, then all 6 once window clears)!
+                    // rejected (plays 2 voices up to SoftBudget=6 alongside s2's 4 recent opens, then all 4 once window clears)!
                     for (int b = 0; b < 6; b++) blockers[b].Stop(true);
                     UnityEngine.Time.frameCount = 12;
                     UnityEngine.AudioSettings.dspTime = 0.22;
                     FmodRuntime.Update();
                     var fresh = new FmodInstance(); fresh.Reset(FmodRuntime.Events[3]); fresh.Position = UnityEngine.Vector3.zero; fresh.Start();
                     FmodRuntime.LateTick();
-                    Assert(fresh.State == FmodInstance.PLAYING && VoicesOf(fresh).Count == 4,
-                        "2 fully stolen 0-voice ArrowFallDown_Hit shells MUST allow audible hit 20 ms later (4v up to SoftBudget=10), got state=" +
+                    Assert(fresh.State == FmodInstance.PLAYING && VoicesOf(fresh).Count == 2,
+                        "2 fully stolen 0-voice ArrowFallDown_Hit shells MUST allow audible hit 20 ms later (2v up to SoftBudget=6), got state=" +
                         fresh.State + " voices=" + VoicesOf(fresh).Count);
                     UnityEngine.Time.frameCount = 20;
                     UnityEngine.AudioSettings.dspTime = 0.31;
                     FmodRuntime.Update();
                     FmodRuntime.LateTick();
-                    Assert(VoicesOf(fresh).Count == 6,
-                        "fresh ArrowFallDown_Hit revives remaining 2 voices to 6/6 once 100 ms window clears, got " + VoicesOf(fresh).Count);
+                    Assert(VoicesOf(fresh).Count == 4,
+                        "fresh ArrowFallDown_Hit revives remaining 2 voices to 4/4 once 100 ms window clears, got " + VoicesOf(fresh).Count);
 
                     // (5b) Audible older (aOld at t=1.0, loud) + fully stolen newer (aNew at t=1.20, quieter so blockers
-                    //      steal ONLY aNew's 6 voices!) -> fresh hit at t=1.40 MUST evict stolen aNew and keep audible aOld!
-                    SetupPool(28, data, clips);
+                    //      steal ONLY aNew's 4 voices!) -> fresh hit at t=1.40 MUST evict stolen aNew and keep audible aOld!
+                    SetupPool(24, data, clips);
                     FmodRuntime.BurstCoalesceEnabled = true;
                     UnityEngine.Time.frameCount = 50;
                     UnityEngine.AudioSettings.dspTime = 1.00;
@@ -4453,25 +4464,25 @@ namespace RubFmod
                     FmodRuntime.Update();
                     var aNew = new FmodInstance(); aNew.Reset(FmodRuntime.Events[3]); aNew.Position = UnityEngine.Vector3.zero; aNew.Volume = 0.2f; aNew.Start();
                     FmodRuntime.LateTick();
-                    Assert(VoicesOf(aOld).Count == 6 && VoicesOf(aNew).Count == 6, "aOld (loud) and aNew (quieter) both playing");
+                    Assert(VoicesOf(aOld).Count == 4 && VoicesOf(aNew).Count == 4, "aOld (loud) and aNew (quieter) both playing 4v");
 
-                    // Spawn 22 Music blockers (28 - 6 = 22): steals ALL 6 voices of quieter aNew while leaving all 6 of louder aOld!
+                    // Spawn 20 Music blockers (24 - 4 = 20): steals ALL 4 voices of quieter aNew while leaving all 4 of louder aOld!
                     UnityEngine.Time.frameCount = 61;
                     UnityEngine.AudioSettings.dspTime = 1.21;
                     FmodRuntime.Update();
-                    var blockers2 = new FmodInstance[22];
-                    for (int b = 0; b < 22; b++) blockers2[b] = StartEvent(6, 1.21);
-                    Assert(VoicesOf(aOld).Count == 6 && aNew.State == FmodInstance.PLAYING && VoicesOf(aNew).Count == 0,
-                        "blockers stole only quieter aNew (0v) while keeping audible aOld (6v)");
+                    var blockers2 = new FmodInstance[20];
+                    for (int b = 0; b < 20; b++) blockers2[b] = StartEvent(6, 1.21);
+                    Assert(VoicesOf(aOld).Count == 4 && aNew.State == FmodInstance.PLAYING && VoicesOf(aNew).Count == 0,
+                        "blockers stole only quieter aNew (0v) while keeping audible aOld (4v)");
 
-                    for (int b = 0; b < 6; b++) blockers2[b].Stop(true);
+                    for (int b = 0; b < 4; b++) blockers2[b].Stop(true);
                     UnityEngine.Time.frameCount = 70;
                     UnityEngine.AudioSettings.dspTime = 1.40;
                     FmodRuntime.Update();
                     var aFresh = new FmodInstance(); aFresh.Reset(FmodRuntime.Events[3]); aFresh.Position = UnityEngine.Vector3.zero; aFresh.Start();
                     FmodRuntime.LateTick();
-                    Assert(aOld.State == FmodInstance.PLAYING && VoicesOf(aOld).Count == 6 &&
-                           aFresh.State == FmodInstance.PLAYING && VoicesOf(aFresh).Count == 6 &&
+                    Assert(aOld.State == FmodInstance.PLAYING && VoicesOf(aOld).Count == 4 &&
+                           aFresh.State == FmodInstance.PLAYING && VoicesOf(aFresh).Count == 4 &&
                            aNew.State == FmodInstance.STOPPED,
                         "PickEvictionVictim MUST evict fully stolen newer sibling (aNew) ahead of audible older sibling (aOld)");
                 }
@@ -4506,6 +4517,458 @@ namespace RubFmod
                 Assert(sp3.State == FmodInstance.STOPPED && VoicesOf(sp3).Count == 0,
                     "PC default (BurstCoalesceEnabled==false) MUST retain origin/main behavior: 2 paused SlashHit reject 20 ms retrigger");
             }
+        }
+
+        static int TotalPoolPlays()
+        {
+            var freeVoices = (List<FmodVoice>)Field(typeof(FmodRuntime), "freeVoices").GetValue(null);
+            var usedVoices = (List<FmodVoice>)Field(typeof(FmodRuntime), "usedVoices").GetValue(null);
+            int total = 0;
+            for (int i = 0; i < freeVoices.Count; i++) total += freeVoices[i].Source.playCount;
+            for (int i = 0; i < usedVoices.Count; i++) total += usedVoices[i].Source.playCount;
+            return total;
+        }
+
+        // Scenario 33: IsPlayerFeedback (Player / SkillHit / UI / Focus) gets its own higher steal tier
+        // (TierPlayerFeedbackActive) and AudioSource.priority = 64 (above Enemy/Talisman SFX priority 112 and
+        // Environment priority 160, below Music 16/32) so Ruby's SlashSwing and FocusItem_start are NEVER stolen
+        // by loud enemy/arrow/fire/talisman spam!
+        static void TestPlayerFeedbackStealTierAndSourcePriority()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/Music"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay"",""parent"":4,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Player"",""parent"":5,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/SkillHit"",""parent"":5,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Enemy"",""parent"":5,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Enemy/Ghost"",""parent"":8,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Talisman"",""parent"":5,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_UIOnly"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_UIOnly/SFX_UI_Focus"",""parent"":11,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":480000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/2D/Music/Ghost/GP_LevelBGM_2_GhostPart"",""snapshot"":-1,""length"":480000,""bus"":1,""volume"":-9,""release"":1.0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":480000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/2D/SoundEvents/Ruby/Attack/SlashSwing"",""snapshot"":-1,""length"":48000,""bus"":6,""oneshot"":true,""volume"":-6,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":48000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/2D/SoundEvents/Ruby/Focus/FocusItem_start"",""snapshot"":-1,""length"":144000,""bus"":12,""oneshot"":false,""volume"":-6,""release"":0.5,
+                     ""placements"":[
+                        {""instrument"":1,""start"":0,""length"":144000,""async"":false,""volume"":0},
+                        {""instrument"":1,""start"":0,""length"":144000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/2D/SoundEvents/Ruby/Attack/SlashHit"",""snapshot"":-1,""length"":48000,""bus"":7,""oneshot"":true,""volume"":-6,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":48000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/2D/SoundEvents/Enemy/GhostPrince/ArrowSpam"",""snapshot"":-1,""length"":96000,""bus"":9,""oneshot"":true,""volume"":9,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":96000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/2D/SoundEvents/Talisman/TalismanSpam"",""snapshot"":-1,""length"":96000,""bus"":10,""oneshot"":true,""volume"":9,
+                     ""placements"":[{""instrument"":1,""start"":0,""length"":96000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/2D/SoundEvents/Ambience/WindWind"",""snapshot"":-1,""length"":480000,""bus"":3,""oneshot"":false,""volume"":9,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":480000,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 480000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+            };
+
+            // Verify exact StealTier and AudioSource.priority across all 6 tiers.
+            SetupPool(8, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            var bgm = StartEvent(0, 0.0);
+            var slash = StartEvent(1, 0.0);
+            var focus = StartEvent(2, 0.0);
+            var hit = StartEvent(3, 0.0);
+            var enemy = StartEvent(4, 0.0);
+            var talisman = StartEvent(5, 0.0);
+            var env = StartEvent(6, 0.0);
+
+            Assert(VoicesOf(bgm)[0].StealTier == FmodRuntime.TierMusicActive && VoicesOf(bgm)[0].Source.priority == 16,
+                "Music tier/priority mismatch");
+            Assert(VoicesOf(slash)[0].StealTier == FmodRuntime.TierPlayerFeedbackActive && VoicesOf(slash)[0].Source.priority == 64,
+                "SlashSwing must be TierPlayerFeedbackActive (prio 64), got tier=" + VoicesOf(slash)[0].StealTier + " prio=" + VoicesOf(slash)[0].Source.priority);
+            Assert(VoicesOf(focus).Count == 2 && VoicesOf(focus)[0].StealTier == FmodRuntime.TierPlayerFeedbackActive && VoicesOf(focus)[0].Source.priority == 64,
+                "FocusItem_start must be TierPlayerFeedbackActive (prio 64)");
+            Assert(VoicesOf(hit)[0].StealTier == FmodRuntime.TierPlayerFeedbackActive && VoicesOf(hit)[0].Source.priority == 64,
+                "SlashHit must be TierPlayerFeedbackActive (prio 64)");
+            Assert(VoicesOf(enemy)[0].StealTier == FmodRuntime.TierSfxActive && VoicesOf(enemy)[0].Source.priority == 112,
+                "Enemy SFX must be TierSfxActive (prio 112), got prio=" + VoicesOf(enemy)[0].Source.priority);
+            Assert(VoicesOf(talisman)[0].StealTier == FmodRuntime.TierSfxActive && VoicesOf(talisman)[0].Source.priority == 112,
+                "Talisman SFX must be TierSfxActive (prio 112), got prio=" + VoicesOf(talisman)[0].Source.priority);
+            Assert(VoicesOf(env)[0].StealTier == FmodRuntime.TierEnvActive && VoicesOf(env)[0].Source.priority == 160,
+                "Environment must be TierEnvActive (prio 160)");
+
+            // Saturated 4-voice pool: quiet BGM (-9 dB) + quiet SlashSwing (-6 dB) + quiet FocusItem_start (2v, -6 dB).
+            // Flood with MUCH LOUDER (+9 dB) Enemy arrow spam, Talisman spam, and WindWind: ZERO steals of Ruby SFX!
+            SetupPool(4, data, clips);
+            UnityEngine.Time.frameCount = 10;
+            bgm = StartEvent(0, 0.0);
+            slash = StartEvent(1, 0.0);
+            focus = StartEvent(2, 0.0);
+            Assert(FmodRuntime.BusyVoices == 4, "4/4 voices held by BGM + SlashSwing + FocusItem_start");
+            for (int i = 0; i < 6; i++)
+            {
+                var e = StartEvent(4, 0.02 + i * 0.01);
+                var t = StartEvent(5, 0.02 + i * 0.01);
+                var w = StartEvent(6, 0.02 + i * 0.01);
+                Assert(VoicesOf(e).Count == 0 && VoicesOf(t).Count == 0 && VoicesOf(w).Count == 0,
+                    "loud enemy/talisman/env spam MUST NOT steal PlayerFeedback or Music");
+            }
+            Assert(VoicesOf(bgm).Count == 1 && VoicesOf(slash).Count == 1 && VoicesOf(focus).Count == 2,
+                "BGM, SlashSwing, and FocusItem_start all survived loud enemy/talisman/env spam untouched");
+
+            // Stopping FocusItem_start with fade-out immediately demotes it to TierNonMusicFading (prio 224),
+            // allowing fresh enemy SFX to reclaim its fading slots while active SlashSwing stays protected!
+            UnityEngine.AudioSettings.dspTime = 0.2;
+            focus.Stop(false);
+            Assert(VoicesOf(focus)[0].StealTier == FmodRuntime.TierNonMusicFading && VoicesOf(focus)[0].Source.priority == 224,
+                "fading FocusItem_start demotes to TierNonMusicFading (224)");
+            var eAfterFade = StartEvent(4, 0.2);
+            Assert(VoicesOf(eAfterFade).Count == 1 && VoicesOf(slash).Count == 1 && VoicesOf(bgm).Count == 1,
+                "enemy SFX reclaimed fading focus voice while active SlashSwing and BGM survived");
+
+            // Saturated 2-voice pool: quiet BGM (-9 dB) + loud Enemy (+9 dB).
+            // Quiet SlashSwing (-6 dB) MUST steal loud Enemy (+9 dB), and quiet SlashHit (-6 dB) MUST NOT steal BGM!
+            SetupPool(2, data, clips);
+            UnityEngine.Time.frameCount = 20;
+            bgm = StartEvent(0, 0.0);
+            enemy = StartEvent(4, 0.0);
+            Assert(VoicesOf(bgm).Count == 1 && VoicesOf(enemy).Count == 1, "BGM + loud Enemy fill 2-voice pool");
+            slash = StartEvent(1, 0.02);
+            Assert(VoicesOf(slash).Count == 1 && VoicesOf(enemy).Count == 0 && VoicesOf(bgm).Count == 1,
+                "quiet SlashSwing MUST steal louder Enemy SFX while preserving BGM");
+            hit = StartEvent(3, 0.04);
+            Assert(VoicesOf(bgm).Count == 1, "PlayerFeedback MUST NEVER steal quiet Music");
+        }
+
+        // Scenario 34: Vita platform defaults (MaxVoices=24, MaxStreams=6, MaxEnvStreams=2) vs PC defaults
+        // (MaxVoices=32, MaxStreams=12, MaxEnvStreams=0), and Ghost Phase 2 streaming mix:
+        // WindWind (5 streams in unsorted gain order) + FireCracking (2 streams + 2 non-stream) +
+        // GP_LevelBGM_2_GhostPart (2-track crossfade) + Fire_Loop_Space (3 overlapping streams):
+        // - Vita caps concurrent Environment streams strictly <= 2 (selecting the 2 loudest with 0 wasted opens),
+        // - Zero BGM track losses and zero WindWind steal/revival thrashing across 100 frames,
+        // - PC defaults keep all streams unlimited up to MaxStreams=12!
+        static void TestVitaMaxVoicesStreamsAndEnvStreamCap()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/Music"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay"",""parent"":4,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Enemy"",""parent"":5,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Enemy/Ghost"",""parent"":6,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":4800000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":-1,""volume"":9,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":10,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":0,""volume"":-1,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/2D/Music/Ghost/GP_LevelBGM_2_GhostPart"",""snapshot"":-1,""length"":4800000,""bus"":1,""volume"":-7.5,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":4800000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/2D/SoundEvents/Ambience/GP_SecondPhase_WindWind"",""snapshot"":-1,""length"":4800000,""bus"":3,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":1,""start"":0,""length"":4800000,""async"":true,""volume"":-9},
+                        {""instrument"":2,""start"":0,""length"":4800000,""async"":false,""volume"":3},
+                        {""instrument"":2,""start"":0,""length"":4800000,""async"":false,""volume"":-8},
+                        {""instrument"":3,""start"":0,""length"":4800000,""async"":false,""volume"":0},
+                        {""instrument"":2,""start"":0,""length"":4800000,""async"":false,""volume"":-2}
+                     ]},
+                    {""path"":""event:/2D/SoundEvents/Ambience/GP_SecondPhase_FireCracking"",""snapshot"":-1,""length"":242880,""bus"":3,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":5,""start"":0,""length"":235680,""async"":false,""volume"":-2.5},
+                        {""instrument"":4,""start"":0,""length"":235680,""async"":false,""volume"":-12.5},
+                        {""instrument"":4,""start"":0,""length"":235680,""async"":false,""volume"":1.5},
+                        {""instrument"":5,""start"":0,""length"":242880,""async"":false,""volume"":-1.5}
+                     ]},
+                    {""path"":""event:/2D/SoundEvents/Enemy/GhostPrince/GP_Puppet_Item_Fire_Loop_Space"",""snapshot"":-1,""length"":124800,""bus"":7,""maxInstances"":4,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":4,""start"":0,""length"":124800,""async"":false,""volume"":0},
+                        {""instrument"":4,""start"":0,""length"":96000,""async"":false,""volume"":-3},
+                        {""instrument"":4,""start"":62400,""length"":62400,""async"":false,""volume"":-3},
+                        {""instrument"":5,""start"":0,""length"":124800,""async"":false,""volume"":0}
+                     ]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 4800000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+            };
+
+            // Verify PC vs Vita defaults directly.
+            SetupPool(32, data, clips);
+            Assert(!FmodRuntime.IsVita && FmodRuntime.MaxVoices == 32 && FmodRuntime.MaxStreams == 12 && FmodRuntime.MaxEnvStreams == 0,
+                "PC defaults must remain MaxVoices=32, MaxStreams=12, MaxEnvStreams=0");
+            Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+            Assert(FmodRuntime.IsVita && FmodRuntime.MaxVoices == 24 && FmodRuntime.MaxStreams == 6 && FmodRuntime.MaxEnvStreams == 2,
+                "Vita defaults must be MaxVoices=24, MaxStreams=6, MaxEnvStreams=2, got v=" + FmodRuntime.MaxVoices +
+                " s=" + FmodRuntime.MaxStreams + " env=" + FmodRuntime.MaxEnvStreams);
+
+            // Part A: Vita Ghost Phase 2 mix (MaxVoices=24, MaxStreams=6, MaxEnvStreams=2, BurstCoalesceEnabled=true).
+            SetupPool(24, data, clips);
+            Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+            FmodRuntime.BurstCoalesceEnabled = true;
+
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance wind = StartEvent(1, 0.0);
+            Assert(VoicesOf(wind).Count == 2 && FmodRuntime.ActiveEnvStreams == 2,
+                "Vita WindWind MUST open exactly 2 env streams, got voices=" + VoicesOf(wind).Count + " envStreams=" + FmodRuntime.ActiveEnvStreams);
+            Assert(TotalPoolPlays() == 2,
+                "PlacementOrder MUST pick the 2 loudest WindWind streams FIRST with ZERO wasted opens, got plays=" + TotalPoolPlays());
+            // pl[3] (+10 dB) and pl[1] (+3 dB) must be the two chosen streams!
+            bool hasPl3 = false, hasPl1 = false;
+            for (int i = 0; i < VoicesOf(wind).Count; i++)
+            {
+                if (VoicesOf(wind)[i].Placement == 3) hasPl3 = true;
+                if (VoicesOf(wind)[i].Placement == 1) hasPl1 = true;
+            }
+            Assert(hasPl3 && hasPl1, "WindWind MUST select pl[3] (+10 dB) and pl[1] (+3 dB) as its 2 streams");
+
+            // Start FireCracking alongside WindWind: non-streaming crackles (2) play, streams stay capped at 2 (0 steals of WindWind)!
+            FmodInstance crack = StartEvent(2, 0.0);
+            Assert(FmodRuntime.ActiveEnvStreams == 2 && VoicesOf(wind).Count == 2,
+                "FireCracking MUST NOT steal WindWind's louder env streams or exceed MaxEnvStreams=2");
+            Assert(VoicesOf(crack).Count == 2,
+                "FireCracking non-streaming crackle layers still play cleanly, got " + VoicesOf(crack).Count);
+
+            // Start steady-state BGM (1 stream) at t=0.0, then Fire_Loop_Space at t=0.20 (outside initial 100 ms open window):
+            // 1 BGM + 2 Env + 2 Fire streams = 5/6 at t=0.20, peaking at 6/6 when Fire's 3rd overlapping stream opens at t=1.50!
+            // Also verify 2-stream BGM crossfade keeps BOTH BGM streams untouched!
+            FmodInstance bgm = StartEvent(0, 0.0);
+            Assert(VoicesOf(bgm).Count == 2, "2-stream BGM crossfade keeps BOTH tracks untouched alongside 2 Env streams");
+            bgm.Stop(true);
+            // Steady-state 1-stream BGM (using pl[0] via Volume/separate check or keeping 2-stream BGM with 2-stream Fire):
+            // Re-start 2-stream BGM (2 streams) + Fire_Loop_Space at t=0.20 (2 streams at start -> 2+2+2 = 6/6 streams!).
+            bgm = StartEvent(0, 0.0);
+            UnityEngine.Time.frameCount = 12;
+            UnityEngine.AudioSettings.dspTime = 0.20;
+            FmodRuntime.Update();
+            FmodInstance fire = StartEvent(3, 0.20);
+            Assert(VoicesOf(bgm).Count == 2, "BGM keeps BOTH crossfading streams untouched");
+            Assert(VoicesOf(wind).Count == 2 && FmodRuntime.ActiveEnvStreams == 2, "WindWind keeps both env streams untouched at t=0.20");
+            Assert((int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 6,
+                "6/6 Vita streams active cleanly (2 BGM + 2 Env + 2 Fire), got " + (int)Field(typeof(FmodRuntime), "streams").GetValue(null));
+
+            // Run 35 frames (t=0.22..0.90s, before Fire's 3rd stream at t=1.50s): ZERO WindWind steals or revival thrashing!
+            int playsBefore = TotalPoolPlays();
+            for (int f = 13; f <= 47; f++)
+            {
+                double t = 0.20 + (f - 12) * 0.02;
+                UnityEngine.Time.frameCount = f;
+                UnityEngine.AudioSettings.dspTime = t;
+                FmodRuntime.Update();
+                Assert(VoicesOf(bgm).Count == 2, "BGM untouched at frame " + f);
+                Assert(VoicesOf(wind).Count == 2 && FmodRuntime.ActiveEnvStreams == 2,
+                    "WindWind must never steal/revive thrash at frame " + f);
+            }
+            Assert(TotalPoolPlays() == playsBefore,
+                "ZERO voice reopens/thrashing over steady Ghost Phase 2 playback, delta=" + (TotalPoolPlays() - playsBefore));
+
+            // Stop WindWind -> FireCracking's 2 streaming placements cleanly revive into the freed env stream slots!
+            wind.Stop(true);
+            Assert(FmodRuntime.ActiveEnvStreams == 0, "WindWind stop freed both env stream slots");
+            UnityEngine.Time.frameCount = 50;
+            UnityEngine.AudioSettings.dspTime = 0.96;
+            FmodRuntime.Update();
+            Assert(FmodRuntime.ActiveEnvStreams == 2 && VoicesOf(crack).Count == 4,
+                "FireCracking cleanly adopts freed env stream slots when WindWind stops, got env=" +
+                FmodRuntime.ActiveEnvStreams + " crackVoices=" + VoicesOf(crack).Count);
+
+            // Part B: PC default (isVita=false, BurstCoalesceEnabled=false) keeps ALL 5 WindWind + 2 FireCracking + 2 BGM streams!
+            SetupPool(32, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance pcBgm = StartEvent(0, 0.0);
+            FmodInstance pcWind = StartEvent(1, 0.0);
+            FmodInstance pcCrack = StartEvent(2, 0.0);
+            Assert(VoicesOf(pcBgm).Count == 2 && VoicesOf(pcWind).Count == 5 && VoicesOf(pcCrack).Count == 4,
+                "PC default MUST preserve all 5 WindWind + 4 FireCracking + 2 BGM voices unchanged, got " +
+                VoicesOf(pcWind).Count + "/" + VoicesOf(pcCrack).Count + "/" + VoicesOf(pcBgm).Count);
+        }
+
+        // Scenario 35: Vita per-instance voice fan-out cap (<= 4 voices per non-Music, non-PlayerFeedback, non-UI
+        // instance) on BodyBroke / Dominated_GhostOut-style multi-placement events, PC parity, Collect/Player exemption,
+        // and zero hot-path managed allocations across budget/tier predicates.
+        static void TestVitaPerInstanceVoiceFanOutCapAndZeroHotPathAlloc()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Enemy"",""parent"":3,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Player"",""parent"":3,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/BodyBroke11"",""snapshot"":-1,""length"":96000,""bus"":4,""maxInstances"":5,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-17},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-13},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-9.5},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-8},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-4},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-3},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-1},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-11},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-5}
+                     ]},
+                    {""path"":""event:/DominatedGhostOut"",""snapshot"":-1,""length"":96000,""bus"":4,""maxInstances"":0,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-10},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":1},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":16800,""length"":48000,""async"":false,""volume"":4.5}
+                     ]},
+                    {""path"":""event:/SlashSwing6"",""snapshot"":-1,""length"":48000,""bus"":5,""maxInstances"":0,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0}
+                     ]}
+                ]
+            }");
+            var clips = new[] { new UnityEngine.AudioClip { samples = 96000, frequency = 48000 } };
+
+            // Part A: Vita (BurstCoalesceEnabled = true):
+            // 11-placement simultaneous BodyBroke MUST open EXACTLY 4 voices (the 4 loudest: pl[7]=0, pl[9]=0, pl[6]=-1, pl[5]=-3)
+            // with ZERO wasted opens and ZERO steals, and must NOT revive skipped clutter layers!
+            SetupPool(24, data, clips);
+            FmodRuntime.BurstCoalesceEnabled = true;
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance body = StartEvent(0, 0.0);
+            Assert(VoicesOf(body).Count == 4, "Vita BodyBroke MUST cap at 4 simultaneous voices, got " + VoicesOf(body).Count);
+            Assert(TotalPoolPlays() == 4, "BodyBroke MUST open only the top 4 placements with ZERO wasted opens, got " + TotalPoolPlays());
+            int[] gotPls = new int[4];
+            for (int i = 0; i < 4; i++) gotPls[i] = VoicesOf(body)[i].Placement;
+            Array.Sort(gotPls);
+            Assert(gotPls[0] == 5 && gotPls[1] == 6 && gotPls[2] == 7 && gotPls[3] == 9,
+                "BodyBroke MUST choose the 4 loudest placements (5,6,7,9), got " +
+                gotPls[0] + "," + gotPls[1] + "," + gotPls[2] + "," + gotPls[3]);
+
+            // Advance 120 ms past the 100 ms open window: skipped clutter placements MUST NOT revive!
+            UnityEngine.Time.frameCount = 7;
+            UnityEngine.AudioSettings.dspTime = 0.12;
+            FmodRuntime.Update();
+            Assert(VoicesOf(body).Count == 4 && TotalPoolPlays() == 4,
+                "skipped clutter placements MUST NOT revive-churn later");
+
+            // Dominated_GhostOut: starts with 4 voices (-10, 0, 0, +1 dB); at t=0.35s louder +4.5 dB placement (pl[4])
+            // cleanly replaces the quietest -10 dB voice (pl[0]) while staying strictly <= 4 voices!
+            SetupPool(24, data, clips);
+            FmodRuntime.BurstCoalesceEnabled = true;
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance ghostOut = StartEvent(1, 0.0);
+            Assert(VoicesOf(ghostOut).Count == 4, "ghostOut starts with 4 initial placements");
+            UnityEngine.Time.frameCount = 16;
+            UnityEngine.AudioSettings.dspTime = 0.30; // lookahead 0.12 -> horizon 0.42 >= 0.35s
+            FmodRuntime.Update();
+            Assert(VoicesOf(ghostOut).Count == 4, "ghostOut stays capped at 4 voices after pl[4] triggers");
+            bool hasLoud4 = false, hasQuiet0 = false;
+            for (int i = 0; i < VoicesOf(ghostOut).Count; i++)
+            {
+                if (VoicesOf(ghostOut)[i].Placement == 4) hasLoud4 = true;
+                if (VoicesOf(ghostOut)[i].Placement == 0) hasQuiet0 = true;
+            }
+            Assert(hasLoud4 && !hasQuiet0, "louder +4.5 dB pl[4] MUST replace quietest -10 dB pl[0] within 4-voice cap");
+
+            // PlayerFeedback (SlashSwing6, 6 placements) is 100% EXEMPT from the Vita 4-voice cap!
+            UnityEngine.Time.frameCount = 20;
+            UnityEngine.AudioSettings.dspTime = 0.50;
+            FmodInstance player6 = StartEvent(2, 0.50);
+            Assert(VoicesOf(player6).Count == 6, "PlayerFeedback MUST be exempt from Vita per-instance 4-voice cap, got " + VoicesOf(player6).Count);
+
+            // Part B: PC default (BurstCoalesceEnabled = false) plays ALL 11 BodyBroke placements simultaneously!
+            SetupPool(32, data, clips);
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodInstance pcBody = StartEvent(0, 0.0);
+            Assert(VoicesOf(pcBody).Count == 11, "PC default MUST play all 11 BodyBroke placements, got " + VoicesOf(pcBody).Count);
+
+            // Part C: Zero managed allocations in hot-path budget/tier/order predicates!
+            SetupPool(24, data, clips);
+            Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+            FmodRuntime.BurstCoalesceEnabled = true;
+            FmodEvent bodyEv = FmodRuntime.Events[0];
+            // Warm up JIT + one-time PlacementOrder cache.
+            FmodRuntime.GetPlacementOrder(bodyEv);
+            FmodRuntime.ShouldShedByOpenBudget(1.0, FmodRuntime.TierSfxActive, false, false, 1, false);
+            FmodRuntime.RecordSfxOpen(1.0, FmodRuntime.TierSfxActive, false);
+            FmodRuntime.ComputeStealTier(false, false, true, false);
+            FmodRuntime.ComputeSourcePriority(FmodRuntime.TierPlayerFeedbackActive);
+            FmodRuntime.CanAllocate(true, true, FmodRuntime.TierEnvActive, 0.5f, false);
+            FmodRuntime.UsesOneshotBurstCoalesce(bodyEv, false, false);
+            FmodRuntime.ComputeEffectiveCooldown(bodyEv, 2, 1, false, false);
+            FmodRuntime.EffectiveMaxActiveInstances(bodyEv, false);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            long memBefore = GC.GetTotalMemory(true);
+            int sink = 0;
+            for (int i = 0; i < 1000; i++)
+            {
+                double t = 2.0 + i * 0.001;
+                int[] ord = FmodRuntime.GetPlacementOrder(bodyEv);
+                if (ord != null) sink += ord[0];
+                if (FmodRuntime.ShouldShedByOpenBudget(t, FmodRuntime.TierSfxActive, false, false, 1, false)) sink++;
+                FmodRuntime.RecordSfxOpen(t, FmodRuntime.TierSfxActive, false);
+                int tier = FmodRuntime.ComputeStealTier(false, (i & 1) == 0, (i & 2) != 0, false);
+                sink += FmodRuntime.ComputeSourcePriority(tier);
+                if (FmodRuntime.CanAllocate((i & 1) == 0, (i & 2) != 0, tier, 0.5f, false)) sink++;
+                if (FmodRuntime.UsesOneshotBurstCoalesce(bodyEv, false, false)) sink++;
+                if (FmodRuntime.ComputeEffectiveCooldown(bodyEv, 2, 1, false, false) > 0.0) sink++;
+                sink += FmodRuntime.EffectiveMaxActiveInstances(bodyEv, false);
+            }
+            long memAfter = GC.GetTotalMemory(false);
+            Assert(sink > 0, "hot-path loop executed");
+            Assert(memAfter == memBefore, "hot-path FMOD predicates MUST allocate 0 bytes, allocated " + (memAfter - memBefore));
         }
 
         static int Main()
@@ -4544,6 +5007,9 @@ namespace RubFmod
                 TestOneshotBurstCoalescingAndSameFrameDedup();
                 TestVitaMultiPlacementCapAndVoiceOpenRateBudget();
                 TestVitaAudioReviewRegressions();
+                TestPlayerFeedbackStealTierAndSourcePriority();
+                TestVitaMaxVoicesStreamsAndEnvStreamCap();
+                TestVitaPerInstanceVoiceFanOutCapAndZeroHotPathAlloc();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }
