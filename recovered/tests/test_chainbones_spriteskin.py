@@ -951,30 +951,43 @@ static class Driver
         Time.frameCount++;
         Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "89-bone warmup failed");
 
-        // Steady-state frame: only 2 GetParent calls (bones[0].parent + 1 rolling verification), 0 Quaternion icalls.
+        // Steady-state frame: full parent verification (89 GetParent calls), 0 Quaternion icalls, 0 writes on settled chain.
         TestCounters.Reset();
         Time.frameCount++;
         Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "89-bone steady failed");
-        Assert(TestCounters.GetParentCalls == 2, "expected 2 GetParent calls on cached 89-bone chain, got " + TestCounters.GetParentCalls);
+        Assert(TestCounters.GetParentCalls == 89, "expected 89 GetParent calls on 89-bone chain, got " + TestCounters.GetParentCalls);
         Assert(TestCounters.LookRotationCalls == 0, "expected 0 LookRotation calls");
         Assert(TestCounters.SetLocalRotCalls == 0, "settled chain must write 0 localRotations, got " + TestCounters.SetLocalRotCalls);
         Assert(TestCounters.SetLocalPosCalls == 0, "settled chain must write 0 localPositions, got " + TestCounters.SetLocalPosCalls);
 
-        // Dynamic reparenting on small chain (n=6): detected on the very next frame!
-        GameObject rootSmall;
-        ChainBones cbSmall;
-        List<Vector3> lpS, llS;
-        List<Quaternion> offS;
-        BuildChain(6, Vector3.zero, Quaternion.identity, Vector3.one,
-                   new Vector3(0.5f, 0f, 0f), 0f, Vector3.one,
-                   out rootSmall, out cbSmall, out lpS, out llS, out offS);
+        // Regression #2 (Astra): reparenting interior bone 43 on an 89-bone chain directly to root with unchanged
+        // locals must be detected on the VERY NEXT frame (zero rolling gap!).
+        cb.Transforms[43].SetParentNoCount(rootGo.transform);
         Time.frameCount++;
-        Assert(VitaChainBones.TryUpdate(cbSmall, lpS, llS, offS, true, Vector3.zero), "small chain frame 1");
-        cbSmall.Transforms[3].SetParentNoCount(rootSmall.transform); // reparent!
-        Time.frameCount++;
-        Assert(!VitaChainBones.TryUpdate(cbSmall, lpS, llS, offS, true, Vector3.zero), "reparented bone must return false (skip)");
+        Assert(!VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "reparented bone 43 on 89-bone chain must skip on the very next frame");
 
-        Console.WriteLine("  OK topology caching, settled write elision, and reparent invalidation");
+        // Regression #3 (Astra): near-parallel LookRotation threshold on 2-bone unit-X chain with
+        // rootRot=(0, 0, 0.70710677, 0.70710677) and target=(-1, 1.03e-6, 0) must not flip 180 deg!
+        {
+            VitaChainBones.ResetForTests(1);
+            Quaternion r90 = new Quaternion(0f, 0f, 0.70710677f, 0.70710677f);
+            GameObject rA, rB;
+            ChainBones cA, cB;
+            List<Vector3> pA, lA, pB, lB;
+            List<Quaternion> oA, oB;
+            BuildChain(2, Vector3.zero, r90, Vector3.one, new Vector3(1f, 0f, 0f), 0f, Vector3.one,
+                       out rA, out cA, out pA, out lA, out oA);
+            BuildChain(2, Vector3.zero, r90, Vector3.one, new Vector3(1f, 0f, 0f), 0f, Vector3.one,
+                       out rB, out cB, out pB, out lB, out oB);
+            pA[1] = pB[1] = new Vector3(-1f, 1.03e-6f, 0f);
+            Time.frameCount++;
+            Assert(VitaChainBones.TryUpdate(cA, pA, lA, oA, true, Vector3.zero), "near-parallel TryUpdate");
+            ReferenceUpdateRig(cB, pB, lB, oB, Vector3.zero);
+            AssertVecNear(pA[1], pB[1], 1e-5f, "near-parallel endpoint must match reference (no 180 flip)");
+            AssertRotNear(cA.Transforms[0].localRotation, cB.Transforms[0].localRotation, 1e-5f, "near-parallel rot");
+        }
+
+        Console.WriteLine("  OK full topology verification, settled write elision, reparent-43, and near-parallel parity");
     }
 
     static string FormatFloats(float[] a)
@@ -1218,6 +1231,16 @@ static class Driver
             InvokePrivate(ss, "LateUpdate");
             Assert(TestCounters.GetPropertyBlockCalls == 0 && TestCounters.SetPropertyBlockCalls == 0, "cleared MPB must sleep again");
 
+            // Regression #5 (Astra): clearing destination MeshRenderer's PropertyBlock externally while source
+            // SpriteRenderer is unchanged must be detected and _MainTex immediately restored!
+            mr.SetPropertyBlock(null);
+            Assert(!mr.HasPropertyBlock(), "destination block cleared");
+            TestCounters.Reset();
+            Time.frameCount++;
+            InvokePrivate(ss, "LateUpdate");
+            Assert(TestCounters.SetPropertyBlockCalls == 1, "cleared dst block must re-apply _MainTex");
+            Assert(mr.HasPropertyBlock() && mr.DebugBlock.textures.ContainsValue(tex1), "dst _MainTex restored");
+
             // Non-planar bone forces 3D fallback cleanly and matches reference!
             bones[2].SetLocalNoCount(new Vector3(1f, 0f, 0.75f), Quaternion.FromEulerNoCount(25f, -15f, 40f), Vector3.one);
             Time.frameCount++;
@@ -1306,16 +1329,16 @@ static class Driver
             float[] wt = (float[])skinType.GetField("weights").GetValue(skinObj);
             int[] bi = (int[])skinType.GetField("boneIndices").GetValue(skinObj);
 
-            // Moving frame: ChainBones updates, then SpriteSkin uses handoff with ONLY 3 spot-check GetLocalPosRot icalls!
+            // Moving frame: ChainBones updates, then SpriteSkin uses handoff (full 89-bone verification, 0 bone localToWorld walks!).
             Time.frameCount++;
             rootGo.transform.SetLocalNoCount(new Vector3(1.8f, 2.3f, -3f), Quaternion.FromEulerNoCount(0f, 0f, 22f), Vector3.one);
             Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos + new Vector3(0.5f, -0.4f, 0f)), "WL89 move");
             TestCounters.Reset();
             InvokePrivate(ss, "LateUpdate");
-            Assert(TestCounters.GetLocalPosRotCalls == 3, "handoff must do 3 spot-checks, got " + TestCounters.GetLocalPosRotCalls);
-            Assert(TestCounters.GetLocalScaleCalls == 0, "handoff must do 0 localScale calls, got " + TestCounters.GetLocalScaleCalls);
-            Assert(TestCounters.LocalToWorldCalls == 1, "handoff must do only 1 root localToWorld check, got " + TestCounters.LocalToWorldCalls);
-            Assert(TestCounters.GetParentCalls == 1, "handoff must do only 1 bones[0].parent check, got " + TestCounters.GetParentCalls);
+            Assert(TestCounters.GetLocalPosRotCalls == 89, "handoff full verification checks all 89 bones, got " + TestCounters.GetLocalPosRotCalls);
+            Assert(TestCounters.GetLocalScaleCalls == 89, "handoff full verification checks all 89 scales, got " + TestCounters.GetLocalScaleCalls);
+            Assert(TestCounters.LocalToWorldCalls == 1, "handoff must do only 1 root localToWorld check (0 bone walks), got " + TestCounters.LocalToWorldCalls);
+            Assert(TestCounters.GetParentCalls == 89, "handoff full verification checks all 89 parents, got " + TestCounters.GetParentCalls);
             Vector3[] expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
             for (int i = 0; i < rest.Length; i++)
                 AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 handoff v" + i);
@@ -1326,21 +1349,73 @@ static class Driver
             rootGo.transform.SetLocalNoCount(new Vector3(-4.2f, 5.1f, -3f), Quaternion.FromEulerNoCount(0f, 0f, -65f), new Vector3(-1f, 1.25f, 1f));
             TestCounters.Reset();
             InvokePrivate(ss, "LateUpdate");
-            Assert(TestCounters.GetLocalPosRotCalls == 3, "root-moved handoff still 3 spot-checks, got " + TestCounters.GetLocalPosRotCalls);
+            Assert(TestCounters.LocalToWorldCalls == 1, "root-moved handoff still 1 root localToWorld call, got " + TestCounters.LocalToWorldCalls);
             expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
             for (int i = 0; i < rest.Length; i++)
                 AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 root-moved handoff v" + i);
 
-            // Animator modifies bone mid between Update and LateUpdate -> handoff rejects and falls back cleanly!
+            // Regression #1a (Astra): Animator rotates interior bone 43 (NOT 0/mid/last) by 55 deg between Update and LateUpdate!
             Time.frameCount++;
-            Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "WL89 pre-bone-anim");
-            cb.Transforms[44].SetLocalNoCount(cb.Transforms[44].localPosition, Quaternion.FromEulerNoCount(0f, 0f, 55f), Vector3.one);
+            Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "WL89 pre-rot43");
+            cb.Transforms[43].SetLocalNoCount(cb.Transforms[43].localPosition, Quaternion.FromEulerNoCount(0f, 0f, 55f), Vector3.one);
             TestCounters.Reset();
             InvokePrivate(ss, "LateUpdate");
-            Assert(TestCounters.GetLocalPosRotCalls > 3, "mutated bone must reject handoff and walk bones");
+            Assert(TestCounters.LocalToWorldCalls >= 2, "mutated interior bone 43 must reject handoff and walk bones");
             expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
             for (int i = 0; i < rest.Length; i++)
-                AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 bone-mutated fallback v" + i);
+                AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 rot43 fallback v" + i);
+
+            // Regression #1b (Astra): Script scales bone 44 to (2, 1, 1) between Update and LateUpdate!
+            Time.frameCount++;
+            Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos), "WL89 pre-scale44");
+            cb.Transforms[44].SetLocalNoCount(cb.Transforms[44].localPosition, cb.Transforms[44].localRotation, new Vector3(2f, 1f, 1f));
+            TestCounters.Reset();
+            InvokePrivate(ss, "LateUpdate");
+            Assert(TestCounters.LocalToWorldCalls >= 2, "scaled bone 44 must reject handoff and walk bones");
+            expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
+            for (int i = 0; i < rest.Length; i++)
+                AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 scale44 fallback v" + i);
+            cb.Transforms[44].SetLocalNoCount(cb.Transforms[44].localPosition, cb.Transforms[44].localRotation, Vector3.one);
+
+            // Regression #4 (Astra): In-place permutation swap of boneTransforms[1] <-> [20] on a stationary sleeping chain!
+            // Reset chain to a stationary pose so SpriteSkin enters O(1) handoff sleep.
+            rootGo.transform.SetLocalNoCount(Vector3.zero, Quaternion.identity, Vector3.one);
+            for (int i = 0; i < 89; i++)
+                cb.Transforms[i].SetLocalNoCount(i == 0 ? Vector3.zero : new Vector3(0.18f, 0f, 0f), Quaternion.identity, Vector3.one);
+            for (int i = 0; i < 89; i++) { lp[i] = cb.Transforms[i].position; ll[i] = cb.Transforms[i].localPosition; }
+            Vector3 restPin = cb.Transforms[88].position;
+            for (int f = 0; f < 3; f++) { Time.frameCount++; VitaChainBones.TryUpdate(cb, lp, ll, off, true, restPin); InvokePrivate(ss, "LateUpdate"); }
+            // Verify it's actually sleeping (0 uploads).
+            TestCounters.Reset();
+            Time.frameCount++;
+            VitaChainBones.TryUpdate(cb, lp, ll, off, true, restPin);
+            InvokePrivate(ss, "LateUpdate");
+            Assert(TestCounters.MeshVerticesSetCalls == 0, "chain must be sleeping before permutation swap test");
+            // Swap entries 1 and 20 in place (without calling boneTransforms setter!).
+            Transform tmpSwap = ss.boneTransforms[1];
+            ss.boneTransforms[1] = ss.boneTransforms[20];
+            ss.boneTransforms[20] = tmpSwap;
+            TestCounters.Reset();
+            Time.frameCount++;
+            VitaChainBones.TryUpdate(cb, lp, ll, off, true, restPin);
+            InvokePrivate(ss, "LateUpdate");
+            Assert(TestCounters.MeshVerticesSetCalls == 1, "in-place boneTransforms permutation swap must wake from sleep and re-skin");
+            expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
+            for (int i = 0; i < rest.Length; i++)
+                AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 perm-swap v" + i);
+            // Restore permutation for zero-alloc check.
+            ss.boneTransforms[20] = ss.boneTransforms[1];
+            ss.boneTransforms[1] = tmpSwap;
+
+            // Regression #2b (Astra): Reparent bone 43 directly to root between Update and LateUpdate -> immediate detection!
+            Time.frameCount++;
+            Assert(VitaChainBones.TryUpdate(cb, lp, ll, off, true, restPin), "WL89 pre-reparent43");
+            cb.Transforms[43].SetParentNoCount(rootGo.transform);
+            InvokePrivate(ss, "LateUpdate");
+            expected = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
+            for (int i = 0; i < rest.Length; i++)
+                AssertVecNear(mesh.vertices[i], expected[i], 2e-4f, "WL89 reparent43 fallback v" + i);
+            cb.Transforms[43].SetParentNoCount(cb.Transforms[42]);
 
             // Zero-allocation hot path check (20 actively moving frames, 89 bones, 202 verts, full ChainBones + SpriteSkin).
             Action lateUpdate = (Action)Delegate.CreateDelegate(
@@ -1384,7 +1459,7 @@ static class Driver
                             true, true, new Vector3(-1f, -0.5f, 0f), 0f);
         TestChainParityCase("vertical_up_parallel_deg", 8, Vector3.zero, Quaternion.FromEulerNoCount(0f, 0f, 180f),
                             Vector3.one, new Vector3(0f, 0.5f, 0f), 0f, Vector3.one,
-                            false, true, Vector3.zero, 0f);
+                            false, false, Vector3.zero, 0f);
         TestChainParityCase("nonplanar_ancestor_rot3D", 8, Vector3.zero, Quaternion.FromEulerNoCount(30f, -20f, 15f),
                             Vector3.one, new Vector3(0.5f, 0f, 0f), 0f, Vector3.one,
                             true, false, new Vector3(0f, 1f, 0f), 0f);

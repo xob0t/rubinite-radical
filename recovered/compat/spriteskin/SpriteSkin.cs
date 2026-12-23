@@ -66,12 +66,6 @@ namespace UnityEngine.U2D.Animation
         Matrix4x4[] m_LastPose3D;
         bool m_HasPose3D;
 
-        // Cached parent-chain topology for non-handoff carry mode.
-        bool[] m_IsChildOfPrev;
-        Transform[] m_CachedBones;
-        bool m_TopologyValid;
-        int m_VerifyCursor;
-
         Vector3[] m_Deformed;
         Color32[] m_Colors;
         Color32 m_Color;
@@ -100,7 +94,6 @@ namespace UnityEngine.U2D.Animation
             set
             {
                 m_BoneTransforms = value ?? new Transform[0];
-                m_TopologyValid = false;
                 m_HandoffSlot = -1;
                 m_HandoffBoneMap = null;
                 m_HasPose2D = false;
@@ -223,9 +216,10 @@ namespace UnityEngine.U2D.Animation
             Matrix4x4 handoffRootWorld;
             float planeZ;
             int poseVersion;
+            bool boneMapChanged;
             if (!VitaChainBones.TryGetPose2D(m_BoneTransforms, bones, ref m_HandoffSlot, ref m_HandoffBoneMap,
                                              out world2D, out handoffRoot, out handoffRootWorld,
-                                             out planeZ, out poseVersion))
+                                             out planeZ, out poseVersion, out boneMapChanged))
             {
                 return false;
             }
@@ -274,8 +268,8 @@ namespace UnityEngine.U2D.Animation
 
             float zConst = toLocal.m22 * curPlaneZ + toLocal.m23;
 
-            // O(1) sleep check: neither the chain's world poses nor the root-to-local transform changed.
-            if (m_HasPose2D && m_LastFromHandoff && poseVersion == m_LastPoseVersion &&
+            // O(1) sleep check: neither the chain's world poses, bone permutation, nor root-to-local transform changed.
+            if (!boneMapChanged && m_HasPose2D && m_LastFromHandoff && poseVersion == m_LastPoseVersion &&
                 Mathf.Abs(zConst - m_LastZConst) <= kPoseEps &&
                 Mathf.Abs(ma - m_LastM0) <= kPoseEps && Mathf.Abs(mb - m_LastM1) <= kPoseEps &&
                 Mathf.Abs(mtx - m_LastM2) <= kPoseEps && Mathf.Abs(mc - m_LastM3) <= kPoseEps &&
@@ -284,7 +278,7 @@ namespace UnityEngine.U2D.Animation
                 return true;
             }
 
-            bool changed = !m_HasPose2D || Mathf.Abs(zConst - m_LastZConst) > kPoseEps;
+            bool changed = boneMapChanged || !m_HasPose2D || Mathf.Abs(zConst - m_LastZConst) > kPoseEps;
 
             fixed (float* pose = m_Pose2D, last = m_LastPose2D, bp = m_Skin.bindPoses2D, w2 = world2D)
             fixed (int* bmap = m_HandoffBoneMap)
@@ -343,64 +337,10 @@ namespace UnityEngine.U2D.Animation
             return true;
         }
 
-        void RefreshTopologyCache(int bones)
-        {
-            Transform[] bt = m_BoneTransforms;
-            if (m_IsChildOfPrev == null || m_IsChildOfPrev.Length != bones)
-            {
-                m_IsChildOfPrev = new bool[bones];
-                m_CachedBones = new Transform[bones];
-                m_TopologyValid = false;
-            }
-            if (m_TopologyValid)
-            {
-                for (int b = 0; b < bones; b++)
-                {
-                    if (!ReferenceEquals(m_CachedBones[b], bt[b]))
-                    {
-                        m_TopologyValid = false;
-                        break;
-                    }
-                }
-            }
-            if (!m_TopologyValid || bones <= 8)
-            {
-                m_IsChildOfPrev[0] = false;
-                m_CachedBones[0] = bt[0];
-                for (int b = 1; b < bones; b++)
-                {
-                    m_CachedBones[b] = bt[b];
-                    m_IsChildOfPrev[b] = bt[b] != null && ReferenceEquals(bt[b].parent, bt[b - 1]);
-                }
-                m_TopologyValid = true;
-                m_VerifyCursor = 1;
-            }
-            else
-            {
-                int k = m_VerifyCursor;
-                if (k < 1 || k >= bones) k = 1;
-                m_VerifyCursor = (k + 1 < bones) ? k + 1 : 1;
-                if (bt[k] != null)
-                {
-                    bool child = ReferenceEquals(bt[k].parent, bt[k - 1]);
-                    if (child != m_IsChildOfPrev[k])
-                    {
-                        for (int b = 1; b < bones; b++)
-                            m_IsChildOfPrev[b] = bt[b] != null && ReferenceEquals(bt[b].parent, bt[b - 1]);
-                    }
-                }
-            }
-        }
-
         // Returns 1 on 2D success, 0 to fall back to 3D, -1 if a bone was destroyed (Unbind already called).
-        int TryUpdateWalk2D(int bones, ref Matrix4x4 toLocal, bool carry)
+        unsafe int TryUpdateWalk2D(int bones, ref Matrix4x4 toLocal, bool carry)
         {
-            if (carry) RefreshTopologyCache(bones);
-
             Transform[] bt = m_BoneTransforms;
-            float[] pose = m_Pose2D;
-            float[] last = m_LastPose2D;
-            float[] bp = m_Skin.bindPoses2D;
             float ta = toLocal.m00, tb = toLocal.m01, ttx = toLocal.m03;
             float tc = toLocal.m10, td = toLocal.m11, tty = toLocal.m13;
 
@@ -410,76 +350,85 @@ namespace UnityEngine.U2D.Animation
             bool hasPlaneZ = false;
             bool changed = !m_HasPose2D;
 
-            for (int b = 0; b < bones; b++)
+            fixed (float* pose = m_Pose2D, last = m_LastPose2D, bp = m_Skin.bindPoses2D)
             {
-                Transform bone = bt[b];
-                if (bone == null) { Unbind(); return -1; }
-
-                if (carry && b > 0 && m_IsChildOfPrev[b])
+                Transform prevBone = null;
+                for (int b = 0; b < bones; b++)
                 {
-                    Vector3 lp;
-                    Quaternion lr;
-                    bone.GetLocalPositionAndRotation(out lp, out lr);
-                    if (Mathf.Abs(lp.z) > kPlanarEps || !IsPureZRotation(ref lr)) return 0;
-                    Vector3 ls = bone.localScale;
-                    float z = lr.z, wq = lr.w;
-                    float n2 = z * z + wq * wq;
-                    float rc = 1f, rs = 0f;
-                    if (n2 > 1e-10f)
+                    Transform bone = bt[b];
+                    if (bone == null) { Unbind(); return -1; }
+
+                    if (carry && b > 0 && ReferenceEquals(bone.parent, prevBone))
                     {
-                        float inv = 1f / n2;
-                        rc = (wq * wq - z * z) * inv;
-                        rs = (2f * z * wq) * inv;
+                        Vector3 lp;
+                        Quaternion lr;
+                        bone.GetLocalPositionAndRotation(out lp, out lr);
+                        if (Mathf.Abs(lp.z) > kPlanarEps || !IsPureZRotation(ref lr)) return 0;
+                        Vector3 ls = bone.localScale;
+                        float z = lr.z, wq = lr.w;
+                        float n2 = z * z + wq * wq;
+                        float rc = 1f, rs = 0f;
+                        if (n2 > 1e-10f)
+                        {
+                            float inv = 1f / n2;
+                            rc = (wq * wq - z * z) * inv;
+                            rs = (2f * z * wq) * inv;
+                        }
+                        float ntx = wa * lp.x + wb * lp.y + wtx;
+                        float nty = wc * lp.x + wd * lp.y + wty;
+                        float l00 = rc * ls.x, l10 = rs * ls.x;
+                        float l01 = -rs * ls.y, l11 = rc * ls.y;
+                        float na = wa * l00 + wb * l10;
+                        float nb = wa * l01 + wb * l11;
+                        float nc = wc * l00 + wd * l10;
+                        float nd = wc * l01 + wd * l11;
+                        wa = na; wb = nb; wtx = ntx;
+                        wc = nc; wd = nd; wty = nty;
                     }
-                    float ntx = wa * lp.x + wb * lp.y + wtx;
-                    float nty = wc * lp.x + wd * lp.y + wty;
-                    float l00 = rc * ls.x, l10 = rs * ls.x;
-                    float l01 = -rs * ls.y, l11 = rc * ls.y;
-                    float na = wa * l00 + wb * l10;
-                    float nb = wa * l01 + wb * l11;
-                    float nc = wc * l00 + wd * l10;
-                    float nd = wc * l01 + wd * l11;
-                    wa = na; wb = nb; wtx = ntx;
-                    wc = nc; wd = nd; wty = nty;
-                }
-                else
-                {
-                    Matrix4x4 world = bone.localToWorldMatrix;
-                    if (!IsPlanarMatrix(ref world)) return 0;
-                    if (!hasPlaneZ) { planeZ = world.m23; hasPlaneZ = true; }
-                    else if (Mathf.Abs(world.m23 - planeZ) > kPlaneZEps) return 0;
-                    wa = world.m00; wb = world.m01; wtx = world.m03;
-                    wc = world.m10; wd = world.m11; wty = world.m13;
-                }
+                    else
+                    {
+                        Matrix4x4 world = bone.localToWorldMatrix;
+                        if (!IsPlanarMatrix(ref world)) return 0;
+                        if (!hasPlaneZ) { planeZ = world.m23; hasPlaneZ = true; }
+                        else if (Mathf.Abs(world.m23 - planeZ) > kPlaneZEps) return 0;
+                        wa = world.m00; wb = world.m01; wtx = world.m03;
+                        wc = world.m10; wd = world.m11; wty = world.m13;
+                    }
+                    prevBone = bone;
 
-                // localBone = toLocal2D * world2D
-                float la = ta * wa + tb * wc;
-                float lb = ta * wb + tb * wd;
-                float ltx = ta * wtx + tb * wty + ttx;
-                float lc = tc * wa + td * wc;
-                float ld = tc * wb + td * wd;
-                float lty = tc * wtx + td * wty + tty;
+                    // localBone = toLocal2D * world2D
+                    float la = ta * wa + tb * wc;
+                    float lb = ta * wb + tb * wd;
+                    float ltx = ta * wtx + tb * wty + ttx;
+                    float lc = tc * wa + td * wc;
+                    float ld = tc * wb + td * wd;
+                    float lty = tc * wtx + td * wty + tty;
 
-                int o = b * 6;
-                float ba = bp[o], bb = bp[o + 1], btx = bp[o + 2];
-                float bc = bp[o + 3], bd = bp[o + 4], bty = bp[o + 5];
+                    int o = b * 6;
+                    float ba = bp[o], bb = bp[o + 1], btx = bp[o + 2];
+                    float bc = bp[o + 3], bd = bp[o + 4], bty = bp[o + 5];
 
-                float pa = la * ba + lb * bc;
-                float pb = la * bb + lb * bd;
-                float ptx = la * btx + lb * bty + ltx;
-                float pc = lc * ba + ld * bc;
-                float pd = lc * bb + ld * bd;
-                float pty = lc * btx + ld * bty + lty;
+                    float pa = la * ba + lb * bc;
+                    float pb = la * bb + lb * bd;
+                    float ptx = la * btx + lb * bty + ltx;
+                    float pc = lc * ba + ld * bc;
+                    float pd = lc * bb + ld * bd;
+                    float pty = lc * btx + ld * bty + lty;
 
-                pose[o] = pa; pose[o + 1] = pb; pose[o + 2] = ptx;
-                pose[o + 3] = pc; pose[o + 4] = pd; pose[o + 5] = pty;
+                    pose[o] = pa; pose[o + 1] = pb; pose[o + 2] = ptx;
+                    pose[o + 3] = pc; pose[o + 4] = pd; pose[o + 5] = pty;
 
-                if (!changed &&
-                    (Mathf.Abs(pa - last[o]) > kPoseEps || Mathf.Abs(pb - last[o + 1]) > kPoseEps ||
-                     Mathf.Abs(ptx - last[o + 2]) > kPoseEps || Mathf.Abs(pc - last[o + 3]) > kPoseEps ||
-                     Mathf.Abs(pd - last[o + 4]) > kPoseEps || Mathf.Abs(pty - last[o + 5]) > kPoseEps))
-                {
-                    changed = true;
+                    if (!changed)
+                    {
+                        float d0 = pa - last[o], d1 = pb - last[o + 1], d2 = ptx - last[o + 2];
+                        float d3 = pc - last[o + 3], d4 = pd - last[o + 4], d5 = pty - last[o + 5];
+                        if (d0 > kPoseEps || d0 < -kPoseEps || d1 > kPoseEps || d1 < -kPoseEps ||
+                            d2 > kPoseEps || d2 < -kPoseEps || d3 > kPoseEps || d3 < -kPoseEps ||
+                            d4 > kPoseEps || d4 < -kPoseEps || d5 > kPoseEps || d5 < -kPoseEps)
+                        {
+                            changed = true;
+                        }
+                    }
                 }
             }
 
@@ -606,17 +555,16 @@ namespace UnityEngine.U2D.Animation
                 m_LastPose3D = new Matrix4x4[bones];
                 m_HasPose3D = false;
             }
-            if (carry) RefreshTopologyCache(bones);
-
             Transform[] bt = m_BoneTransforms;
             Matrix4x4[] bp = m_Skin.bindPoses;
             bool changed = !m_HasPose3D;
             Matrix4x4 world = Matrix4x4.identity;
+            Transform prevBone = null;
             for (int b = 0; b < bones; b++)
             {
                 Transform bone = bt[b];
                 if (bone == null) { Unbind(); return false; }
-                if (carry && b > 0 && m_IsChildOfPrev[b])
+                if (carry && b > 0 && ReferenceEquals(bone.parent, prevBone))
                 {
                     Vector3 lp;
                     Quaternion lr;
@@ -627,6 +575,7 @@ namespace UnityEngine.U2D.Animation
                 {
                     world = bone.localToWorldMatrix;
                 }
+                prevBone = bone;
                 m_Pose3D[b] = toLocal * world * bp[b];
                 if (!changed && m_Pose3D[b] != m_LastPose3D[b]) changed = true;
             }
@@ -747,7 +696,8 @@ namespace UnityEngine.U2D.Animation
 
             bool srcHasBlock = m_Renderer.HasPropertyBlock();
             Texture tex = sprite.texture;
-            if (srcHasBlock || m_HadSourceBlock || !m_BlockInitialized || !ReferenceEquals(tex, m_LastTexture))
+            bool dstMissingBlock = tex != null && !m_MeshRenderer.HasPropertyBlock();
+            if (srcHasBlock || m_HadSourceBlock || dstMissingBlock || !m_BlockInitialized || !ReferenceEquals(tex, m_LastTexture))
             {
                 if (s_MainTexId == 0) s_MainTexId = Shader.PropertyToID("_MainTex");
                 m_Renderer.GetPropertyBlock(m_Block);
@@ -804,7 +754,6 @@ namespace UnityEngine.U2D.Animation
             m_LastFromHandoff = false;
             m_HandoffSlot = -1;
             m_HandoffBoneMap = null;
-            m_TopologyValid = false;
             m_Deformed = new Vector3[skin.positions.Length];
             m_Colors = new Color32[skin.positions.Length];
             ResetMirrorCache();
@@ -837,7 +786,6 @@ namespace UnityEngine.U2D.Animation
             m_HasPose2D = false;
             m_HasPose3D = false;
             m_LastFromHandoff = false;
-            m_TopologyValid = false;
             if (m_MeshRenderer != null) m_MeshRenderer.enabled = false;
             if (m_Renderer != null) m_Renderer.forceRenderingOff = false;
             ResetMirrorCache();

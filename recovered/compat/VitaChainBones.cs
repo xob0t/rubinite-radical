@@ -5,17 +5,19 @@
 // then does it all again for the pinned end bone's constraint. Each of those calls walks the bone's parents to the root
 // (O(n^2)). Even with world transforms carried down in linear time, calling Quaternion.LookRotation / eulerAngles /
 // Euler / Inverse and 4x4 Matrix4x4 multiplies for every bone twice per frame costs ~1,500+ Quaternion icalls/f and
-// ~500+ Transform.GetParent icalls/f (~825 us/f on PC, ~9-11 ms/f on PS Vita).
+// ~500+ Transform.GetParent icalls/f (~590-825 us/f on PC, ~9-11 ms/f on PS Vita).
 //
 // When the chain is planar in XY (root and all bones have pure-Z rotations, zero local Z offsets, and targets lie on
 // the root's Z plane), this fast path:
-//   - Caches per-chain topology and precomputed offset rotation matrix columns (safely revalidated on changes / rolling).
+//   - Verifies full parent-chain topology every frame and caches precomputed offset rotation matrix columns.
 //   - Computes AimAt and FABRIK in pure managed 2D affine math via pinned pointers (6 floats per bone, zero Quaternion
 //     icalls, zero trig, zero dn2cpp bounds checks, exact FABRIK convergence early-exit).
+//   - Guards the LookRotation/FromToRotation near-parallel threshold (|crossZ| < 1e-4) by falling back seamlessly to
+//     the exact 3D Quaternion path for that frame so threshold parity never flips 180 deg.
 //   - Converts only changed local Z rotations back to Quaternion via exact half-angle Sqrt and skips unchanged writes.
 //   - Publishes the frame's computed 2D world affine transforms for SpriteSkin.LateUpdate to reuse (supporting permuted
-//     m_BoneTransforms orderings such as QueenLevel's WhiteLine) after spot-checking that no Animator or external
-//     script modified the bones between Update and LateUpdate.
+//     m_BoneTransforms orderings such as QueenLevel's WhiteLine) after verifying every bone's parent, localPosition,
+//     localRotation, and localScale are unchanged between Update and LateUpdate.
 //
 // Any non-planar 3D chain (non-Z ancestor/bone rotation or non-planar Z offset) falls back seamlessly to the full 3D
 // linear-time path.
@@ -39,12 +41,10 @@ namespace RubCompat
             public int n;
             public Transform[] bones;
             public Transform root;
-            public bool topologyValid;
-            public int verifyCursor;
 
-            // Precomputed columns 0 and 1 of each OffsetRotations[i] 3x3 matrix.
+            // Precomputed row 1-relevant entries (o10, o20, o11, o21) of each OffsetRotations[i] 3x3 matrix.
             public Quaternion[] cachedOffsets;
-            public float[] o00, o10, o20, o01, o11, o21;
+            public float[] o10, o20, o11, o21;
 
             // Handoff to SpriteSkin (world 2D affine per bone: [a, b, tx, c, d, ty]).
             public float[] world2D;
@@ -55,17 +55,20 @@ namespace RubCompat
             public Matrix4x4 rootWorld;
             public float planeZ;
 
-            // Final local poses left on bones at the end of Update, for SpriteSkin spot-check.
+            // Final local poses left on bones at the end of Update, for exact SpriteSkin verification.
             public Vector3[] finalLp;
             public Quaternion[] finalLr;
+            public Vector3[] finalLs;
         }
 
         const float kPlanarEps = 1e-6f;
         const float kPlaneZEps = 1e-5f;
+        const float kNearParallelGuard = 1e-4f;
         const float kRotWriteEps = 1e-6f;
         const float kWorldChangeEps = 1e-5f;
-        const float kSpotPosEpsSq = 1e-10f;
-        const float kSpotRotDotMin = 0.999999f;
+        const float kVerifyPosEpsSq = 1e-10f;
+        const float kVerifyScaleEpsSq = 1e-10f;
+        const float kVerifyRotDotMin = 0.999999f;
         const float kFabrikEndEpsSq = 1e-8f;
         const float kFabrikStepEpsSq = 1e-10f;
 
@@ -194,10 +197,8 @@ namespace RubCompat
             {
                 st.bones = new Transform[n];
                 st.cachedOffsets = new Quaternion[n - 1];
-                st.o00 = new float[n - 1];
                 st.o10 = new float[n - 1];
                 st.o20 = new float[n - 1];
-                st.o01 = new float[n - 1];
                 st.o11 = new float[n - 1];
                 st.o21 = new float[n - 1];
                 // Sentinel NaN forces initial precompute of all offsets.
@@ -206,8 +207,8 @@ namespace RubCompat
                 st.prevWorld2D = new float[n * 6];
                 st.finalLp = new Vector3[n];
                 st.finalLr = new Quaternion[n];
+                st.finalLs = new Vector3[n];
                 st.n = n;
-                st.topologyValid = false;
                 st.hasWorld2D = false;
             }
         }
@@ -215,8 +216,8 @@ namespace RubCompat
         static void SyncOffsets(ChainState st, List<Quaternion> offsets, int m)
         {
             Quaternion[] cached = st.cachedOffsets;
-            float[] o00 = st.o00, o10 = st.o10, o20 = st.o20;
-            float[] o01 = st.o01, o11 = st.o11, o21 = st.o21;
+            float[] o10 = st.o10, o20 = st.o20;
+            float[] o11 = st.o11, o21 = st.o21;
             for (int i = 0; i < m; i++)
             {
                 Quaternion q = offsets[i];
@@ -235,13 +236,11 @@ namespace RubCompat
                     qx = 0f; qy = 0f; qz = 0f; qw = 1f;
                 }
                 float x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
-                float xx = qx * x2, yy = qy * y2, zz = qz * z2;
+                float xx = qx * x2, zz = qz * z2;
                 float xy = qx * y2, xz = qx * z2, yz = qy * z2;
                 float wx = qw * x2, wy = qw * y2, wz = qw * z2;
-                o00[i] = 1f - (yy + zz);
                 o10[i] = xy + wz;
                 o20[i] = xz - wy;
-                o01[i] = xy - wz;
                 o11[i] = 1f - (xx + zz);
                 o21[i] = yz + wx;
             }
@@ -297,7 +296,9 @@ namespace RubCompat
             bool listChanged = st.n != n || st.bones == null;
             if (listChanged) EnsureStateBuffers(st, n);
 
+            // Validate bone references AND full parent-chain topology every frame (zero stale-hierarchy window).
             Transform[] bones = st.bones;
+            Transform prev = null;
             for (int i = 0; i < n; i++)
             {
                 Transform b = bonesList[i];
@@ -306,49 +307,22 @@ namespace RubCompat
                     st.hasWorld2D = false;
                     return false;
                 }
+                if (i > 0 && !ReferenceEquals(b.parent, prev))
+                {
+                    st.hasWorld2D = false;
+                    return Skip(self, "bone " + i + " isn't the child of bone " + (i - 1));
+                }
                 if (!ReferenceEquals(bones[i], b))
                 {
                     bones[i] = b;
                     listChanged = true;
                 }
+                prev = b;
             }
-            if (listChanged)
-            {
-                st.topologyValid = false;
-                st.hasWorld2D = false;
-            }
+            if (listChanged) st.hasWorld2D = false;
 
-            // Validate parent-chain topology: full check on first run / list change / root change / small chains,
-            // plus rolling 1-bone check per frame for long chains so dynamic reparenting is still caught safely.
             Transform root = bones[0].parent;
-            if (!st.topologyValid || !ReferenceEquals(root, st.root) || n <= 8)
-            {
-                for (int i = 1; i < n; i++)
-                {
-                    if (!ReferenceEquals(bones[i].parent, bones[i - 1]))
-                    {
-                        st.topologyValid = false;
-                        st.hasWorld2D = false;
-                        return Skip(self, "bone " + i + " isn't the child of bone " + (i - 1));
-                    }
-                }
-                st.root = root;
-                st.topologyValid = true;
-                st.verifyCursor = 1;
-            }
-            else
-            {
-                int k = st.verifyCursor;
-                if (k < 1 || k >= n) k = 1;
-                st.verifyCursor = (k + 1 < n) ? k + 1 : 1;
-                if (!ReferenceEquals(bones[k].parent, bones[k - 1]))
-                {
-                    st.topologyValid = false;
-                    st.hasWorld2D = false;
-                    return Skip(self, "bone " + k + " isn't the child of bone " + (k - 1));
-                }
-            }
-
+            st.root = root;
             Matrix4x4 rootWorld = root != null ? root.localToWorldMatrix : Matrix4x4.identity;
             Quaternion rootRot = root != null ? root.rotation : Quaternion.identity;
 
@@ -398,11 +372,20 @@ namespace RubCompat
                 if (planar && Mathf.Abs(pinTargetPos.z - planeZ) > kPlaneZEps) planar = false;
             }
 
+            if (planar && Update2D(st, self, n, localCount, lastPositions, lastLocalPositions, offsets,
+                                   ref rootWorld, ref rootRot, planeZ, pinTargetPos))
+            {
+                return true;
+            }
+
+            // Restore scratch pose in case Update2D bailed on a near-parallel LookRotation threshold guard.
             if (planar)
             {
-                Update2D(st, self, n, localCount, lastPositions, lastLocalPositions, offsets,
-                         ref rootWorld, ref rootRot, planeZ, pinTargetPos);
-                return true;
+                for (int i = 0; i < n; i++)
+                {
+                    lpArr[i] = lp0Arr[i];
+                    lrArr[i] = lr0Arr[i];
+                }
             }
 
             st.hasWorld2D = false;
@@ -410,7 +393,8 @@ namespace RubCompat
             return true;
         }
 
-        static unsafe void Update2D(ChainState st, ChainBones self, int n, int localCount,
+        // Returns false if any bone came within kNearParallelGuard of up || forward, so caller falls back to Update3D.
+        static unsafe bool Update2D(ChainState st, ChainBones self, int n, int localCount,
                                     List<Vector3> lastPositions, List<Vector3> lastLocalPositions,
                                     List<Quaternion> offsets, ref Matrix4x4 rootWorld, ref Quaternion rootRot,
                                     float planeZ, Vector3 pinTargetPos)
@@ -429,7 +413,7 @@ namespace RubCompat
             fixed (float* pLc = s_Lc, pLs2 = s_Ls2, pLc0 = s_Lc0, pLs20 = s_Ls20)
             fixed (float* pLocX = s_LocX, pLocY = s_LocY, pTgtX = s_TgtX, pTgtY = s_TgtY)
             fixed (float* pPosX = s_PosX, pPosY = s_PosY, pPinX = s_PinX, pPinY = s_PinY, pLen = s_Lengths)
-            fixed (float* pO00 = st.o00, pO10 = st.o10, pO20 = st.o20, pO01 = st.o01, pO11 = st.o11, pO21 = st.o21)
+            fixed (float* pO10 = st.o10, pO20 = st.o20, pO11 = st.o11, pO21 = st.o21)
             fixed (float* pW2 = st.world2D, pPrevW2 = st.prevWorld2D)
             {
                 for (int i = 0; i < n; i++)
@@ -448,10 +432,13 @@ namespace RubCompat
                     pLs20[i] = pLs2[i] = s;
                 }
 
-                AimAt2D(n, pLp, pLs, pLc, pLs2, pTgtX, pTgtY, pLocX, pLocY, localCount,
-                        pO00, pO10, pO20, pO01, pO11, pO21, pPosX, pPosY,
-                        pin ? (float*)null : pW2,
-                        ra, rb, rtx, rc, rd, rty, rootCos, rootSin);
+                if (!AimAt2D(n, pLp, pLs, pLc, pLs2, pTgtX, pTgtY, pLocX, pLocY, localCount,
+                             pO10, pO20, pO11, pO21, pPosX, pPosY,
+                             pin ? (float*)null : pW2,
+                             ra, rb, rtx, rc, rd, rty, rootCos, rootSin))
+                {
+                    return false;
+                }
 
                 if (pin)
                 {
@@ -475,7 +462,6 @@ namespace RubCompat
 
                         for (int k = 0; k < iters; k++)
                         {
-                            // Backward pass from target.
                             float curX = targetX, curY = targetY;
                             pPinX[lastIdx] = curX;
                             pPinY[lastIdx] = curY;
@@ -498,7 +484,6 @@ namespace RubCompat
                                 pPinY[m] = curY;
                             }
 
-                            // Forward pass from start, tracking max joint displacement for fixed-point early exit.
                             curX = startX; curY = startY;
                             pPinX[0] = curX;
                             pPinY[0] = curY;
@@ -532,15 +517,19 @@ namespace RubCompat
                         }
                     }
 
-                    AimAt2D(n, pLp, pLs, pLc, pLs2, pPinX, pPinY, pLocX, pLocY, n,
-                            pO00, pO10, pO20, pO01, pO11, pO21, pPosX, pPosY,
-                            pW2,
-                            ra, rb, rtx, rc, rd, rty, rootCos, rootSin);
+                    if (!AimAt2D(n, pLp, pLs, pLc, pLs2, pPinX, pPinY, pLocX, pLocY, n,
+                                 pO10, pO20, pO11, pO21, pPosX, pPosY,
+                                 pW2,
+                                 ra, rb, rtx, rc, rd, rty, rootCos, rootSin))
+                    {
+                        return false;
+                    }
                 }
 
                 Transform[] bones = st.bones;
                 Vector3[] finalLp = st.finalLp;
                 Quaternion[] finalLr = st.finalLr;
+                Vector3[] finalLs = st.finalLs;
                 for (int i = 0; i < n - 1; i++)
                 {
                     Transform t = bones[i];
@@ -570,9 +559,11 @@ namespace RubCompat
                     Vector3 v = pLp[i], v0 = pLp0[i];
                     if (v.x != v0.x || v.y != v0.y || v.z != v0.z) t.localPosition = v;
                     finalLp[i] = v;
+                    finalLs[i] = pLs[i];
                 }
                 finalLp[n - 1] = pLp[n - 1];
                 finalLr[n - 1] = pLr0[n - 1];
+                finalLs[n - 1] = pLs[n - 1];
 
                 // Overwrite lastPositions and lastLocalPositions in place to avoid Clear+AddRange overhead.
                 for (int i = 0; i < n; i++) lastPositions[i] = new Vector3(pPosX[i], pPosY[i], planeZ);
@@ -606,15 +597,18 @@ namespace RubCompat
                 st.lastFrame = Time.frameCount;
                 st.rootWorld = rootWorld;
                 st.planeZ = planeZ;
+                return true;
             }
         }
 
         // Pure managed 2D AimAt: algebraically identical to LookRotation(forward, up) * offset followed by
         // Quaternion.Euler(0, 0, world.eulerAngles.z), without any Quaternion icalls, trig, or array bounds checks.
-        static unsafe void AimAt2D(
+        // Returns false if any bone enters the narrow near-parallel band |crossZ| < kNearParallelGuard so the caller
+        // runs the exact native 3D LookRotation threshold.
+        static unsafe bool AimAt2D(
             int n, Vector3* pLp, Vector3* pLs, float* pLc, float* pLs2,
             float* tgtX, float* tgtY, float* locX, float* locY, int keepLocals,
-            float* o00, float* o10, float* o20, float* o01, float* o11, float* o21,
+            float* o10, float* o20, float* o11, float* o21,
             float* posX, float* posY, float* w2,
             float a, float b, float tx, float c, float d, float ty,
             float pc, float ps)
@@ -643,20 +637,12 @@ namespace RubCompat
                         float nx = fx * invLf;
                         float ny = fy * invLf;
                         float crossZ = -ws * ny - wc * nx;
-                        float m10, m11;
-                        if (crossZ > 1e-6f || crossZ < -1e-6f)
-                        {
-                            float sign = crossZ > 0f ? 1f : -1f;
-                            m10 = ny * o20[i] - sign * nx * o10[i];
-                            m11 = ny * o21[i] - sign * nx * o11[i];
-                        }
-                        else
-                        {
-                            float r10 = -nx * ny;
-                            float r11 = nx * nx;
-                            m10 = r10 * o00[i] + r11 * o10[i] + ny * o20[i];
-                            m11 = r10 * o01[i] + r11 * o11[i] + ny * o21[i];
-                        }
+                        if (crossZ <= kNearParallelGuard && crossZ >= -kNearParallelGuard)
+                            return false;
+
+                        float sign = crossZ > 0f ? 1f : -1f;
+                        float m10 = ny * o20[i] - sign * nx * o10[i];
+                        float m11 = ny * o21[i] - sign * nx * o11[i];
                         float cxSq = m10 * m10 + m11 * m11;
                         if (cxSq > 1e-12f)
                         {
@@ -708,27 +694,30 @@ namespace RubCompat
                     w2[o + 3] = c; w2[o + 4] = d; w2[o + 5] = ty;
                 }
             }
+            return true;
         }
 
         // Handoff for SpriteSkin.LateUpdate: reuses this frame's 2D world bone transforms when boneTransforms
-        // contains the same set of bones (in identical or permuted order, mapped via boneMap) and spot-checks
-        // confirm no Animator or script mutated the bones between Update and LateUpdate.
+        // contains the same set of bones (in identical or permuted order, mapped via boneMap) and EVERY bone's
+        // parent, localPosition, localRotation, and localScale still match what ChainBones.Update left on them.
         public static bool TryGetPose2D(
             Transform[] boneTransforms, int count, ref int cachedSlot, ref int[] boneMap,
             out float[] world2D, out Transform root, out Matrix4x4 handoffRootWorld,
-            out float planeZ, out int poseVersion)
+            out float planeZ, out int poseVersion, out bool boneMapChanged)
         {
             world2D = null;
             root = null;
             handoffRootWorld = Matrix4x4.identity;
             planeZ = 0f;
             poseVersion = 0;
+            boneMapChanged = false;
 
             if (!IsEnabled() || boneTransforms == null || count < 2 || count > boneTransforms.Length) return false;
             Transform b0 = boneTransforms[0];
             if (b0 == null) return false;
 
             int frame = Time.frameCount;
+            int prevSlot = cachedSlot;
             ChainState st = null;
             ChainState[] states = s_States;
             int stateCount = s_StateCount;
@@ -746,7 +735,6 @@ namespace RubCompat
             }
             if (st == null)
             {
-                // Fast scan matching bone 0 directly first, then general set membership (handles permuted index 0).
                 for (int i = 0; i < stateCount; i++)
                 {
                     ChainState cand = states[i];
@@ -774,10 +762,11 @@ namespace RubCompat
                 }
             }
             if (st == null) return false;
+            if (cachedSlot != prevSlot) boneMapChanged = true;
 
             Transform[] cb = st.bones;
 
-            // Validate or (once) build the permutation map: boneTransforms[i] == cb[boneMap[i]].
+            // Validate or rebuild the permutation map: boneTransforms[i] == cb[boneMap[i]].
             bool mapOk = boneMap != null && boneMap.Length == count;
             if (mapOk)
             {
@@ -809,28 +798,21 @@ namespace RubCompat
                     map[i] = found;
                 }
                 boneMap = map;
+                boneMapChanged = true;
             }
 
-            if (!ReferenceEquals(cb[0].parent, st.root)) return false;
-
-            // Spot-check that no Animator/script altered the bones after ChainBones.Update.
-            // Small chains check every bone; long chains check endpoints and midpoint (3 icalls).
-            if (count <= 8)
+            // Full-chain verification: confirm no Animator or script mutated ANY bone's parent, localPosition,
+            // localRotation, or localScale between ChainBones.Update and SpriteSkin.LateUpdate.
+            Vector3[] expLp = st.finalLp;
+            Quaternion[] expLr = st.finalLr;
+            Vector3[] expLs = st.finalLs;
+            Transform expectedParent = st.root;
+            for (int i = 0; i < count; i++)
             {
-                for (int i = 0; i < count; i++)
-                {
-                    if (!BoneMatches(cb[i], ref st.finalLp[i], ref st.finalLr[i])) return false;
-                }
-            }
-            else
-            {
-                int mid = count >> 1, last = count - 1;
-                if (!BoneMatches(cb[0], ref st.finalLp[0], ref st.finalLr[0]) ||
-                    !BoneMatches(cb[mid], ref st.finalLp[mid], ref st.finalLr[mid]) ||
-                    !BoneMatches(cb[last], ref st.finalLp[last], ref st.finalLr[last]))
-                {
-                    return false;
-                }
+                Transform b = cb[i];
+                if (!ReferenceEquals(b.parent, expectedParent)) return false;
+                if (!BoneMatches(b, ref expLp[i], ref expLr[i], ref expLs[i])) return false;
+                expectedParent = b;
             }
 
             world2D = st.world2D;
@@ -841,18 +823,21 @@ namespace RubCompat
             return true;
         }
 
-        static bool BoneMatches(Transform t, ref Vector3 expLp, ref Quaternion expLr)
+        static bool BoneMatches(Transform t, ref Vector3 expLp, ref Quaternion expLr, ref Vector3 expLs)
         {
             Vector3 lp;
             Quaternion lr;
             t.GetLocalPositionAndRotation(out lp, out lr);
             float dx = lp.x - expLp.x, dy = lp.y - expLp.y, dz = lp.z - expLp.z;
-            if (dx * dx + dy * dy + dz * dz > kSpotPosEpsSq) return false;
+            if (dx * dx + dy * dy + dz * dz > kVerifyPosEpsSq) return false;
             float dot = lr.x * expLr.x + lr.y * expLr.y + lr.z * expLr.z + lr.w * expLr.w;
-            return Mathf.Abs(dot) >= kSpotRotDotMin;
+            if (Mathf.Abs(dot) < kVerifyRotDotMin) return false;
+            Vector3 ls = t.localScale;
+            float sx = ls.x - expLs.x, sy = ls.y - expLs.y, sz = ls.z - expLs.z;
+            return sx * sx + sy * sy + sz * sz <= kVerifyScaleEpsSq;
         }
 
-        // Full 3D fallback for non-planar ancestors/bones/targets.
+        // Full 3D fallback for non-planar ancestors/bones/targets and near-parallel LookRotation threshold cases.
         static void Update3D(Transform[] bones, ChainBones self, int n, List<Vector3> lastPositions,
                              List<Vector3> lastLocalPositions, List<Quaternion> offsets,
                              ref Matrix4x4 rootWorld, Quaternion rootRot, Vector3 pinTargetPos)
