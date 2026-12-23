@@ -243,8 +243,7 @@ class AllIn1ChangeColorHsvSourceTest(unittest.TestCase):
                 "#ifdef HSV_ON",
                 "#ifdef FADE_ON",
                 "#ifdef GLOW_ON",
-                "c.a *= (half)_Alpha;",
-                "c *= (half4)_Color;",
+                "c *= half4((half3)_Color.rgb, (half)(_Color.a * _Alpha));",
                 "half hdrPeak =",
             ]
             positions = [main_body.find(m) for m in ordered_markers]

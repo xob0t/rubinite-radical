@@ -1,5 +1,9 @@
-// AllIn1SpriteShader's vertex program (the game's DXBC, the variants without vertex effects): the UV through
-// _MainTex_ST, with DISTORT_ON also through _DistortTex_ST (in .zw), the vertex colour passed on.
+// AllIn1SpriteShader's vertex program (the game's DXBC, the variants without vertex effects):
+// passes the _MainTex_ST-transformed UV in TEXCOORD0.xy. Under DISTORT_ON, TEXCOORD0.zw carries
+// _DistortTex_ST. Under FADE_ON without DISTORT_ON, uv is unmodified per pixel so _FadeTex and
+// _FadeBurnTex affine transforms (including ATLAS_ON normalization) are hoisted here into
+// TEXCOORD1 and TEXCOORD2, reading the fade/atlas uniforms via Radical's CrossUniform path
+// (docs/vita-shaders.md, "Constants only the fragment stage has").
 uniform float4 unity_ObjectToWorld[4];
 uniform float4 unity_MatrixVP[4];
 #ifdef HAS__MainTex_ST
@@ -12,8 +16,29 @@ uniform float4 _DistortTex_ST;
 #else
 #define _DistortTex_ST float4(1.0, 1.0, 0.0, 0.0)
 #endif
+#if defined(FADE_ON) && !defined(DISTORT_ON)
+uniform float4 _FadeTex_ST;
+uniform float4 _FadeBurnTex_ST;
+#ifdef ATLAS_ON
+uniform float _MinXUV;
+uniform float _MaxXUV;
+uniform float _MinYUV;
+uniform float _MaxYUV;
+#endif
+#endif
+
 void main(float3 position : POSITION, float2 texcoord : TEXCOORD0, float4 color : COLOR,
-          out float4 o_position : POSITION, out float4 o_texcoord : TEXCOORD0, out float4 o_color : COLOR0) {
+          out float4 o_position : POSITION,
+#ifdef DISTORT_ON
+          out float4 o_texcoord : TEXCOORD0,
+#elif defined(FADE_ON)
+          out float2 o_texcoord : TEXCOORD0,
+          out float2 o_fadeuv : TEXCOORD1,
+          out float2 o_fadebuv : TEXCOORD2,
+#else
+          out float2 o_texcoord : TEXCOORD0,
+#endif
+          out float4 o_color : COLOR0) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
@@ -23,7 +48,23 @@ void main(float3 position : POSITION, float2 texcoord : TEXCOORD0, float4 color 
     c = unity_MatrixVP[2] * w.z + c;
     c = unity_MatrixVP[3] * w.w + c;
     o_position = c;
-    o_texcoord.xy = texcoord * _MainTex_ST.xy + _MainTex_ST.zw;
+    float2 mainUv = texcoord * _MainTex_ST.xy + _MainTex_ST.zw;
+#ifdef DISTORT_ON
+    o_texcoord.xy = mainUv;
     o_texcoord.zw = texcoord * _DistortTex_ST.xy + _DistortTex_ST.zw;
+#elif defined(FADE_ON)
+    o_texcoord = mainUv;
+#ifdef ATLAS_ON
+    float2 fadeAtlasMin = float2(_MinXUV, _MinYUV);
+    float2 fadeAtlasInv = 1.0 / max(float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV), float2(1e-6, 1e-6));
+    o_fadeuv = mainUv * (_FadeTex_ST.xy * fadeAtlasInv) + (_FadeTex_ST.zw - fadeAtlasMin) * fadeAtlasInv;
+    o_fadebuv = mainUv * (_FadeBurnTex_ST.xy * fadeAtlasInv) + (_FadeBurnTex_ST.zw - fadeAtlasMin) * fadeAtlasInv;
+#else
+    o_fadeuv = mainUv * _FadeTex_ST.xy + _FadeTex_ST.zw;
+    o_fadebuv = mainUv * _FadeBurnTex_ST.xy + _FadeBurnTex_ST.zw;
+#endif
+#else
+    o_texcoord = mainUv;
+#endif
     o_color = color;
 }
