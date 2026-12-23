@@ -349,28 +349,116 @@ static class VitaArenaScriptCuts
             }
         }
 
-        // EnemyHurtTrigger.Awake: track dynamically spawned enemies (e.g., Ghost_Puppet Variant(Clone))
+        // EnemyHurtTrigger.Awake & OnEnable: track dynamically spawned and pooled/reactivated enemies
+        // (e.g., Ghost_Puppet Variant(Clone) and pooled enemies re-enabled mid-frame).
         TypeDefinition ehtType = module.GetType("EnemyHurtTrigger");
         MethodDefinition ehtAwake = ehtType == null ? null : ehtType.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
         if (ehtType == null || ehtAwake == null)
         {
             errors.Add("VitaArenaScriptCuts: EnemyHurtTrigger.Awake missing");
         }
-        else if (!HasCallTo(ehtAwake, "TrackEnemyHurtTrigger"))
+        else
         {
             MethodReference trackHurt = MakeCompat(compat, "TrackEnemyHurtTrigger", module.TypeSystem.Void, ehtType);
-            InsertBeforeAllRets(ehtAwake, () =>
+            if (!HasCallTo(ehtAwake, "TrackEnemyHurtTrigger"))
             {
-                Instruction nopEnd = Instruction.Create(OpCodes.Nop);
-                return new[] {
-                    Instruction.Create(OpCodes.Ldsfld, flag),
-                    Instruction.Create(OpCodes.Brfalse, nopEnd),
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Call, trackHurt),
-                    nopEnd,
-                };
-            });
-            sites++;
+                InsertBeforeAllRets(ehtAwake, () =>
+                {
+                    Instruction nopEnd = Instruction.Create(OpCodes.Nop);
+                    return new[] {
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, nopEnd),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Call, trackHurt),
+                        nopEnd,
+                    };
+                });
+                sites++;
+            }
+            MethodDefinition ehtOnEnable = ehtType.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters);
+            if (ehtOnEnable == null)
+            {
+                ehtOnEnable = new MethodDefinition(
+                    "OnEnable",
+                    MethodAttributes.Private | MethodAttributes.HideBySig,
+                    module.TypeSystem.Void);
+                ILProcessor il = ehtOnEnable.Body.GetILProcessor();
+                Instruction ret = Instruction.Create(OpCodes.Ret);
+                il.Append(Instruction.Create(OpCodes.Ldsfld, flag));
+                il.Append(Instruction.Create(OpCodes.Brfalse, ret));
+                il.Append(Instruction.Create(OpCodes.Ldarg_0));
+                il.Append(Instruction.Create(OpCodes.Call, trackHurt));
+                il.Append(ret);
+                ehtType.Methods.Add(ehtOnEnable);
+                sites++;
+            }
+            else if (!HasCallTo(ehtOnEnable, "TrackEnemyHurtTrigger"))
+            {
+                InsertBeforeAllRets(ehtOnEnable, () =>
+                {
+                    Instruction nopEnd = Instruction.Create(OpCodes.Nop);
+                    return new[] {
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, nopEnd),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Call, trackHurt),
+                        nopEnd,
+                    };
+                });
+                sites++;
+            }
+        }
+
+        // TriggerableItem & subclasses Awake: track dynamically spawned interactables on any layer
+        // (e.g., NoisyItem / PoisonPustule / TriggerableCollider spawned after initial scene scan).
+        TypeDefinition tiBase = module.GetType("TriggerableItem");
+        if (tiBase == null)
+        {
+            errors.Add("VitaArenaScriptCuts: TriggerableItem missing");
+        }
+        else
+        {
+            MethodReference trackTi = MakeCompat(compat, "TrackTriggerableItem", module.TypeSystem.Void, tiBase);
+            int tiSites = 0;
+            MethodDefinition tiBaseAwake = tiBase.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters);
+            if (tiBaseAwake == null)
+            {
+                tiBaseAwake = new MethodDefinition(
+                    "Awake",
+                    MethodAttributes.Family | MethodAttributes.HideBySig,
+                    module.TypeSystem.Void);
+                ILProcessor il = tiBaseAwake.Body.GetILProcessor();
+                Instruction ret = Instruction.Create(OpCodes.Ret);
+                il.Append(Instruction.Create(OpCodes.Ldsfld, flag));
+                il.Append(Instruction.Create(OpCodes.Brfalse, ret));
+                il.Append(Instruction.Create(OpCodes.Ldarg_0));
+                il.Append(Instruction.Create(OpCodes.Call, trackTi));
+                il.Append(ret);
+                tiBase.Methods.Add(tiBaseAwake);
+                tiSites++;
+            }
+            for (int i = 0; i < module.Types.Count; i++)
+            {
+                TypeDefinition td = module.Types[i];
+                if (td == tiBase || !DerivesFromTypeName(td, "TriggerableItem")) continue;
+                MethodDefinition subAwake = td.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+                if (subAwake == null || HasCallTo(subAwake, "TrackTriggerableItem")) continue;
+                InsertBeforeAllRets(subAwake, () =>
+                {
+                    Instruction nopEnd = Instruction.Create(OpCodes.Nop);
+                    return new[] {
+                        Instruction.Create(OpCodes.Ldsfld, flag),
+                        Instruction.Create(OpCodes.Brfalse, nopEnd),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Call, trackTi),
+                        nopEnd,
+                    };
+                });
+                tiSites++;
+            }
+            if (tiSites > 0 && tiSites != 6)
+                errors.Add("VitaArenaScriptCuts: expected 6 TriggerableItem Awake hooks, got " + tiSites);
+            sites += tiSites;
         }
 
         // PooledObjectReturnByTime.Update: hoist Time.deltaTime / Time.unscaledDeltaTime once per frame
@@ -1527,5 +1615,23 @@ static class VitaArenaScriptCuts
 
         if (sites > 0) log.Add("VITAARENASCRIPT: Cinemachine (" + sites + ", isPlaying=" + playingSites + ")");
         return sites;
+    }
+
+    static bool DerivesFromTypeName(TypeDefinition td, string baseName)
+    {
+        TypeReference cur = td != null ? td.BaseType : null;
+        int guard = 0;
+        while (cur != null && guard++ < 16)
+        {
+            if (cur.Name == baseName) return true;
+            TypeDefinition resolved = cur as TypeDefinition;
+            if (resolved == null)
+            {
+                try { resolved = cur.Resolve(); }
+                catch { break; }
+            }
+            cur = resolved != null ? resolved.BaseType : null;
+        }
+        return false;
     }
 }

@@ -298,9 +298,8 @@ namespace RubCompat
         // SpriteRenderer.color.g (unused for RGB output by Fire/Fire_BakedNoise; preserves color.a) without
         // allocating or setting a MaterialPropertyBlock, so Radical batches identical-material fire sprites
         // even while _YStretch animates. Externally animated / Timeline-driven fires keep color.g = 1.0 and
-        // preserve any external MPB properties (_YStretch, _Size, _DistortionStrength), while clearing a
-        // settled MPB that contains only _YStretch == sharedMaterial._YStretch (enabling batching of static
-        // scene fires like GhostLevel AllFire whose parent Animator only moves/activates the container).
+        // leave their MaterialPropertyBlock untouched so unrelated MPB properties (_Color, _Size,
+        // _DistortionStrength, etc.) are never cleared.
         public static bool FireSetFloat(
             SpriteRenderer sr,
             Component controller,
@@ -325,24 +324,7 @@ namespace RubCompat
             if (propertyId == yStretchId)
             {
                 if (st.HasConflict || !st.CanPackYStretch)
-                {
-                    if (withoutAnimator && ShouldClearFireYStretchMpb(value, st.BaseYStretch))
-                    {
-                        if (!sr.HasPropertyBlock()) return true;
-                        if (s_FireScratchMpb == null) s_FireScratchMpb = new MaterialPropertyBlock();
-                        sr.GetPropertyBlock(s_FireScratchMpb);
-                        if (!s_FireScratchMpb.HasFloat(s_IdSeed) &&
-                            !s_FireScratchMpb.HasFloat(s_IdBatchDistortion) &&
-                            !s_FireScratchMpb.HasFloat(s_IdBatchSize) &&
-                            !s_FireScratchMpb.HasVector(s_IdBatchSize))
-                        {
-                            if (propertyBlock != null) propertyBlock.Clear();
-                            sr.SetPropertyBlock(null);
-                            return true;
-                        }
-                    }
                     return false;
-                }
                 float g = ComputeFireColorGreenForYStretch(value, st.BaseYStretch);
                 if (g != st.LastColorG)
                 {

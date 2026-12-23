@@ -89,6 +89,7 @@ namespace RubFmod
         internal bool FaderAfterEffects;  // FMOD puts effects or sends before its fader: its gain goes after them
         internal bool IsMusic;
         internal bool IsEnvironment;
+        internal bool IsPlayerFeedback;
     }
 
     sealed class FmodEvent
@@ -98,6 +99,7 @@ namespace RubFmod
         internal FmodBus Bus;
         internal bool IsMusic;
         internal bool IsEnvironment;
+        internal bool IsPlayerFeedback;
         internal float Gain;
         internal bool HasStopping;
         internal bool HasActiveDynamics;
@@ -171,23 +173,24 @@ namespace RubFmod
         internal const double EnvStreamReviveCooldown = 0.85;
         // Minimum spacing between retriggers of a cooldown-gated event once all maxInstances slots are already active.
         internal const double SaturatedRetriggerFloor = 0.05;
-        // Minimum spacing for simultaneous/rapid-fire bursts of the same non-Music, non-Environment oneshot SFX
-        // (e.g., 10 RandomDownArrows or 8 SwordAttack2FireSpawners firing in 1-2 frames) so duplicates are
-        // coalesced BEFORE allocating AudioSource voices or stealing ambience/active voices.
+        // Minimum spacing for simultaneous/rapid-fire bursts of the same non-Music, non-Environment,
+        // non-Player-feedback oneshot SFX on Vita (e.g., 10 RandomDownArrows or 8 SwordAttack2FireSpawners
+        // firing in 1-2 frames) so quieter/duplicate spawns are coalesced BEFORE allocating voices or
+        // stealing ambience/active voices. Disabled by default on PC (RUBINITE_FMOD_BURST_COALESCE=1|0).
         internal const double OneshotBurstCoalesceWindow = 0.05;
+        internal static bool BurstCoalesceEnabled;
 
         internal static bool UsesOneshotBurstCoalesce(FmodEvent ev, bool standbyCap, bool isChild)
         {
-            if (isChild || standbyCap || ev == null || ev.Data == null) return false;
-            return !ev.IsMusic && !ev.IsEnvironment && ev.Data.oneshot && ev.Data.maxInstances >= 2;
+            if (!BurstCoalesceEnabled || isChild || standbyCap || ev == null || ev.Data == null) return false;
+            return !ev.IsMusic && !ev.IsEnvironment && !ev.IsPlayerFeedback &&
+                   ev.Data.oneshot && ev.Data.maxInstances >= 2;
         }
 
         internal static double ComputeEffectiveCooldown(FmodEvent ev, int maxActive, int activeLive, bool standbyCap, bool isChild)
         {
             if (ev == null || ev.Data == null) return 0.0;
             double cd = ev.Data.cooldown;
-            if (UsesOneshotBurstCoalesce(ev, standbyCap, isChild) && activeLive > 0 && cd < OneshotBurstCoalesceWindow)
-                return OneshotBurstCoalesceWindow;
             if (!standbyCap && cd > 0.0 && maxActive > 0 && activeLive >= maxActive && cd < SaturatedRetriggerFloor)
                 return SaturatedRetriggerFloor;
             return cd;
@@ -216,8 +219,14 @@ namespace RubFmod
             string path = bus.Data != null ? bus.Data.path : null;
             bool parentMusic = bus.Parent != null && bus.Parent.IsMusic;
             bool parentEnv = bus.Parent != null && bus.Parent.IsEnvironment;
+            bool parentPlayerFb = bus.Parent != null && bus.Parent.IsPlayerFeedback;
             bus.IsMusic = parentMusic || IsBusPath(path, "bus:/Music");
             bus.IsEnvironment = !bus.IsMusic && (parentEnv || IsBusPath(path, "bus:/SFX/SFX_Environment"));
+            bus.IsPlayerFeedback = !bus.IsMusic && !bus.IsEnvironment && (
+                parentPlayerFb ||
+                IsBusPath(path, "bus:/SFX/SFX_ExceptUI/GamePlay/Player") ||
+                IsBusPath(path, "bus:/SFX/SFX_ExceptUI/GamePlay/SkillHit") ||
+                IsBusPath(path, "bus:/SFX/SFX_UIOnly"));
         }
 
         static bool IsBusPath(string path, string prefix)
@@ -623,6 +632,8 @@ namespace RubFmod
         {
             if (Data != null) return Data.events.Length > 0;
             isVita = DetectVita();
+            string burstRaw = RubCompat.VitaEnv.Get("RUBINITE_FMOD_BURST_COALESCE", "RADICAL_GAME_FMOD_BURST_COALESCE");
+            BurstCoalesceEnabled = !string.IsNullOrEmpty(burstRaw) ? RubCompat.VitaEnv.ParseBool(burstRaw, isVita) : isVita;
             string maxStreamsRaw = RubCompat.VitaEnv.Get("RUBINITE_FMOD_MAX_STREAMS", "RADICAL_GAME_FMOD_MAX_STREAMS");
             maxStreamsOverride = !string.IsNullOrEmpty(maxStreamsRaw) ? RubCompat.VitaEnv.ParseInt(maxStreamsRaw, 0, 1, 32) : 0;
             string json = LoadEventsJsonText();
@@ -771,6 +782,7 @@ namespace RubFmod
             {
                 ev.IsMusic = ev.Bus.IsMusic;
                 ev.IsEnvironment = ev.Bus.IsEnvironment;
+                ev.IsPlayerFeedback = ev.Bus.IsPlayerFeedback;
             }
             ev.HasActiveDynamics = HasActiveDynamics(data.dynamics);
             if (data.sends == null) data.sends = new float[0];

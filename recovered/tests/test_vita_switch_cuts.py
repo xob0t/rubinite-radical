@@ -606,9 +606,9 @@ static class FireBatchDriver
             Assert(!sr.HasPropertyBlock(), "RandomDownArrow has 0 MPB");
         }
 
-        // 8. AllFire settled MPB clear vs level31 Timeline MPB preservation:
-        //    AllFire has withoutAnimator=true + null-controller ancestor Animator, but MPB only contains _YStretch ->
-        //    when FireFXController settles at _YStretch == baseYStretch (1.22), redundant MPB is cleared while color.g stays 1.0!
+        // 8. Conflicted withoutAnimator fires (AllFire / level31 Timeline) MUST NEVER clear their MPB,
+        //    even when _YStretch settles at sharedMaterial._YStretch, so unrelated MPB properties (_Color,
+        //    _Size, _DistortionStrength, etc.) are always preserved untouched.
         {
             var allFire = new GameObject();
             allFire.AddComponent<Animator>(); // null controller
@@ -617,22 +617,24 @@ static class FireBatchDriver
             var ctrl = child.AddComponent<Component>();
             var sr = child.AddComponent<SpriteRenderer>();
             sr.sharedMaterial = MakeFireMat(0.33f, 1.22f);
-            var rampingMpb = new MaterialPropertyBlock();
-            rampingMpb.SetFloat(yId, 1.5f);
-            sr.SetPropertyBlock(rampingMpb);
+            int colorId = Shader.PropertyToID("_Color");
+            var mpbWithColor = new MaterialPropertyBlock();
+            mpbWithColor.SetFloat(yId, 1.5f);
+            mpbWithColor.SetVector(colorId, new Vector4(1f, 0.2f, 0.2f, 0.5f));
+            sr.SetPropertyBlock(mpbWithColor);
 
             MaterialPropertyBlock ctrlMpb = null;
             object cache = null;
-            // Mid-ramp still returns false (keeps color.g == 1.0).
+            // Mid-ramp returns false (keeps color.g == 1.0 and MPB intact).
             Assert(!VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 1.5f, ref cache),
-                "AllFire mid-ramp does not pack color.g");
-            // Settled at exact baseYStretch with no _Size/_DistortionStrength/_Seed -> clears redundant MPB!
-            Assert(VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 1.22f, ref cache),
-                "AllFire settled _YStretch == baseYStretch clears redundant MPB");
-            Assert(!sr.HasPropertyBlock() && Math.Abs(sr.color.g - 1.0f) < 1e-6f,
-                "AllFire MPB cleared and color.g remains 1.0");
+                "conflicted withoutAnimator mid-ramp does not pack color.g");
+            // Settled at exact baseYStretch with unrelated _Color on the MPB -> MUST NOT clear MPB!
+            Assert(!VitaSwitchCuts.FireSetFloat(sr, ctrl, true, ref ctrlMpb, seedId, yId, 1.22f, yId, 1.22f, ref cache),
+                "conflicted withoutAnimator settled _YStretch must fall through and preserve MPB");
+            Assert(sr.HasPropertyBlock() && Math.Abs(sr.color.g - 1.0f) < 1e-6f,
+                "unrelated _Color on MPB preserved untouched and color.g remains 1.0");
 
-            // Now simulate level31: MPB also has _Size vector -> MUST NOT clear MPB even at value == baseYStretch!
+            // Also verify level31 _Size vector MPB stays preserved untouched.
             var tlMpb = new MaterialPropertyBlock();
             tlMpb.SetFloat(yId, 1.22f);
             tlMpb.SetVector(sizeId, new Vector4(0.5f, 0.8f, 0f, 0f));

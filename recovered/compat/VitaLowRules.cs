@@ -666,18 +666,17 @@ namespace RubCompat
             return trackedDisabledByUs && !currentlyEnabled;
         }
 
-        // Stopped ParticleSystems are scanned with FindObjectsInactive.Include, so an enabled
-        // renderer under an inactive parent (e.g. GhostPrince_Sream/Dostortion before the boss
-        // screams) can be disabled while inactive. Restore it on revert even if its parent is
-        // still inactive so later activation does not see a permanently disabled renderer; for
-        // systems that were active when stopped, preserve the activeInHierarchy guard.
+        // Restoring Renderer.enabled = true on an inactive GameObject does not draw it while inactive,
+        // so any stopped ParticleSystemRenderer we disabled (whether inactive at cut or active at cut
+        // and later returned to an ObjectPool / deactivated by the game) is restored unconditionally
+        // on revert so subsequent pool reuse or reactivation renders cleanly.
         public static bool ShouldRestoreStoppedRendererOnRevert(
             bool trackedDisabledByUs,
             bool currentlyEnabled,
             bool activeInHierarchy,
             bool wasInactiveAtCut)
         {
-            return trackedDisabledByUs && !currentlyEnabled && (activeInHierarchy || wasInactiveAtCut);
+            return trackedDisabledByUs && !currentlyEnabled;
         }
 
         // Share of the camera view a sprite must cover before its AllIn1 distortion is dropped ("distort" part).

@@ -567,8 +567,8 @@ static class VitaLowCutsUnitDriver
             "inactive-at-cut particle renderer restores on A/B revert after activation");
         Assert(!VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, true, false, true),
             "inactive-at-cut particle renderer already re-enabled by game is untouched");
-        Assert(!VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, false, false),
-            "active-at-cut particle renderer later deactivated by game stays untouched");
+        Assert(VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, false, false),
+            "active-at-cut particle renderer later deactivated/returned to pool before revert restores cleanly");
         Assert(VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, true, false),
             "active-at-cut particle renderer still active restores on revert");
         Assert(!VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(false, false, false, true),
@@ -972,6 +972,14 @@ class VitaLowCutsTest(unittest.TestCase):
         )
         self.assertIn("WasInactiveAtCut = !ps.gameObject.activeInHierarchy", src)
         self.assertIn("ShouldRestoreStoppedRendererOnRevert(", src)
+        # RevertLow must restore stopped ParticleSystemRenderers BEFORE re-enabling tracked behaviours
+        # (such as SortOrderSetterParticle) so synchronous OnEnable() -> Set() sees psr.enabled == true.
+        revert_low_body = src.split("static void RevertLow()", 1)[1]
+        self.assertLess(
+            revert_low_body.index("s_StoppedPs"),
+            revert_low_body.index("s_OffBehaviours"),
+            "RevertLow must restore s_StoppedPs renderers before re-enabling s_OffBehaviours",
+        )
         # Mutual exclusion: ProcessParticleSystem must skip ParticleSystems already capped by mesh-particles,
         # and ScanAllMeshParticles owns all mesh particle cuts without redundant double-scanning in ProcessParticleSystem.
         self.assertIn("s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)", src)

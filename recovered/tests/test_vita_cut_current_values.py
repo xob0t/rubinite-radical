@@ -190,6 +190,343 @@ class VitaCutCurrentValuesTest(unittest.TestCase):
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("VITA_CUT_CURRENT_VALUES_OK", r2.stdout)
 
+    def test_production_attack_trigger_cull_live_bounds_and_late_spawns(self):
+        """Compiles and executes production VitaArenaColliderTrigger.cs (C# 5 /warnaserror+) to verify:
+        (a) pooled enemy reactivated mid-frame after the frame's first scan is NOT skipped,
+        (b) enemy or player moved into an attack later in the SAME frame is NOT skipped,
+        (c) late-spawned Layer-14 interactable (NoisyItem/PoisonPustule) and dynamically spawned
+            Layer-6 TriggerableItem are NOT skipped, while Layer-6 FootCollider ground fires still
+            pre-cull cleanly when Ruby is far away and no Layer-6 TriggerableItem exists.
+        """
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        driver = r"""
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Events;
+using RubCompat;
+
+namespace UnityEngine
+{
+    public struct Vector3
+    {
+        public float x, y, z;
+        public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+    }
+
+    public struct Bounds
+    {
+        public Vector3 min;
+        public Vector3 max;
+        public Bounds(Vector3 min, Vector3 max) { this.min = min; this.max = max; }
+    }
+
+    public struct LayerMask
+    {
+        public int value;
+    }
+
+    public enum FindObjectsInactive { Exclude, Include }
+    public enum FindObjectsSortMode { None }
+
+    public class Object
+    {
+        public static readonly List<Object> All = new List<Object>();
+        public static T[] FindObjectsByType<T>(FindObjectsInactive inc, FindObjectsSortMode sort) where T : Object
+        {
+            var res = new List<T>();
+            for (int i = 0; i < All.Count; i++)
+            {
+                var item = All[i] as T;
+                if (item != null) res.Add(item);
+            }
+            return res.ToArray();
+        }
+    }
+
+    public class GameObject : Object
+    {
+        public int layer;
+        public bool activeInHierarchy = true;
+        public Transform transform;
+        public readonly List<Component> Components = new List<Component>();
+        public GameObject(int layer)
+        {
+            this.layer = layer;
+            transform = new Transform { gameObject = this };
+            transform.transform = transform;
+            Components.Add(transform);
+        }
+        public T AddComponent<T>() where T : Component, new()
+        {
+            var c = new T { gameObject = this, transform = this.transform };
+            Components.Add(c);
+            Object.All.Add(c);
+            return c;
+        }
+    }
+
+    public class Component : Object
+    {
+        public GameObject gameObject;
+        public Transform transform;
+        public T GetComponentInChildren<T>(bool includeInactive) where T : class
+        {
+            if (gameObject == null) return null;
+            for (int i = 0; i < gameObject.Components.Count; i++)
+            {
+                var t = gameObject.Components[i] as T;
+                if (t != null) return t;
+            }
+            return null;
+        }
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class
+        {
+            var res = new List<T>();
+            if (gameObject != null)
+            {
+                for (int i = 0; i < gameObject.Components.Count; i++)
+                {
+                    var t = gameObject.Components[i] as T;
+                    if (t != null) res.Add(t);
+                }
+            }
+            return res.ToArray();
+        }
+    }
+
+    public class Transform : Component
+    {
+        public Vector3 position;
+    }
+
+    public class Behaviour : Component
+    {
+        public bool enabled = true;
+    }
+
+    public class MonoBehaviour : Behaviour { }
+    public class Rigidbody2D : Component { }
+    public class Animator : Behaviour { }
+
+    public class Collider2D : Behaviour
+    {
+        public Rigidbody2D attachedRigidbody;
+        public Bounds bounds;
+    }
+}
+
+namespace UnityEngine.Events
+{
+    public delegate void UnityAction<T0>(T0 arg0);
+}
+
+public enum TeamType { Player = 0, Enemy = 1, All = 2 }
+
+public class ColliderTrigger : MonoBehaviour
+{
+    public LayerMask layerMask;
+}
+
+public class NestlingLava : MonoBehaviour { }
+
+public class CombustionTrigger : MonoBehaviour
+{
+    public TeamType teamType;
+}
+
+public class AttackTrigger : MonoBehaviour
+{
+    public float atk = 1f;
+    public bool canInteract;
+    public TeamType userTeam;
+}
+
+public class TriggerableItem : MonoBehaviour { }
+
+public class EnemyCoreBase : MonoBehaviour
+{
+    public object combustion_Debuff;
+}
+
+public class NestlingCore : EnemyCoreBase { }
+
+public class EnemyHurtTrigger : MonoBehaviour
+{
+    public EnemyCoreBase enemy;
+}
+
+public class PlayerHurtTrigger : MonoBehaviour { }
+
+public class PlayerCore : MonoBehaviour
+{
+    public Collider2D bodyCollier;
+    public Collider2D footCollider;
+}
+
+public class GamePlayCore
+{
+    public static GamePlayCore Instance;
+    public PlayerCore player;
+}
+
+static class AttackTriggerCullDriver
+{
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    static Bounds Box(float cx, float cy, float half)
+    {
+        return new Bounds(new Vector3(cx - half, cy - half, 0f), new Vector3(cx + half, cy + half, 0f));
+    }
+
+    public static int Main()
+    {
+        UnityEngine.Object.All.Clear();
+        VitaArenaScriptCuts.ResetColliderTriggerState();
+
+        // Setup Ruby at (0, 0) with body (layer 14) and foot (layer 6) colliders.
+        var playerGo = new GameObject(14);
+        var player = playerGo.AddComponent<PlayerCore>();
+        var bodyCol = playerGo.AddComponent<Collider2D>();
+        bodyCol.bounds = Box(0f, 0f, 0.5f);
+        var footGo = new GameObject(6);
+        var footCol = footGo.AddComponent<Collider2D>();
+        footCol.bounds = Box(0f, 0f, 0.4f);
+        player.bodyCollier = bodyCol;
+        player.footCollider = footCol;
+        GamePlayCore.Instance = new GamePlayCore { player = player };
+
+        // Setup initial active enemy far away at (100, 100) on layer 14 (BodyCollider).
+        var enemy1Go = new GameObject(14);
+        var enemy1Core = enemy1Go.AddComponent<EnemyCoreBase>();
+        var enemy1Hurt = enemy1Go.AddComponent<EnemyHurtTrigger>();
+        enemy1Hurt.enemy = enemy1Core;
+        var enemy1Col = enemy1Go.AddComponent<Collider2D>();
+        enemy1Col.bounds = Box(100f, 100f, 0.5f);
+
+        // Setup a Player-team AttackTrigger at (10, 0) hitting layer 14 (BodyCollider).
+        var atkGo = new GameObject(0);
+        var atkTrig = atkGo.AddComponent<ColliderTrigger>();
+        atkTrig.layerMask = new LayerMask { value = (1 << 14) };
+        var atkCol = atkGo.AddComponent<Collider2D>();
+        atkCol.bounds = Box(10f, 0f, 1.0f);
+        var atk = atkGo.AddComponent<AttackTrigger>();
+        atk.userTeam = TeamType.Player;
+        atk.atk = 10f;
+        atk.canInteract = false;
+
+        UnityAction<Collider2D> cb = delegate(Collider2D c) { };
+        object cache = null;
+        var res = new List<Collider2D>();
+        VitaArenaScriptCuts.RegisterAttackTrigger(atk, atkTrig, null, cb, ref cache);
+
+        // Baseline: enemy1 is at (100, 100), attack at (10, 0) -> safely skipped.
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(atkTrig, cb, atkCol, res, ref cache),
+            "baseline: distant enemy safely skipped");
+
+        // (a) Pooled enemy reactivated mid-frame INSIDE the attack AFTER the frame's first scan
+        //     (via EnemyHurtTrigger.OnEnable -> TrackEnemyHurtTrigger): MUST NOT skip!
+        var pooledGo = new GameObject(14);
+        pooledGo.activeInHierarchy = false;
+        var pooledCore = pooledGo.AddComponent<EnemyCoreBase>();
+        var pooledHurt = pooledGo.AddComponent<EnemyHurtTrigger>();
+        pooledHurt.enemy = pooledCore;
+        var pooledCol = pooledGo.AddComponent<Collider2D>();
+        pooledCol.bounds = Box(10f, 0f, 0.5f);
+        // Simulate pool reactivation: activate + OnEnable hook
+        pooledGo.activeInHierarchy = true;
+        VitaArenaScriptCuts.TrackEnemyHurtTrigger(pooledHurt);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(atkTrig, cb, atkCol, res, ref cache),
+            "(a) pooled enemy reactivated mid-frame inside attack MUST NOT be skipped");
+
+        // Deactivate pooled enemy again -> skipped again.
+        pooledGo.activeInHierarchy = false;
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(atkTrig, cb, atkCol, res, ref cache),
+            "deactivated pooled enemy skipped again");
+
+        // (b1) Enemy moved into the attack LATER in the SAME frame after earlier scan -> MUST NOT skip!
+        enemy1Col.bounds = Box(10.2f, 0f, 0.5f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(atkTrig, cb, atkCol, res, ref cache),
+            "(b1) enemy moved into attack later in same frame MUST NOT be skipped");
+        enemy1Col.bounds = Box(100f, 100f, 0.5f);
+
+        // (b2) Enemy-team ground fire (layer 6 FootCollider, canInteract=true) at (20, 0):
+        //      Ruby at (0, 0) -> skipped; Ruby moves to (20, 0) in the SAME frame -> MUST NOT skip!
+        var fireGo = new GameObject(0);
+        var fireTrig = fireGo.AddComponent<ColliderTrigger>();
+        fireTrig.layerMask = new LayerMask { value = (1 << 6) };
+        var fireCol = fireGo.AddComponent<Collider2D>();
+        fireCol.bounds = Box(20f, 0f, 1.0f);
+        var fireAtk = fireGo.AddComponent<AttackTrigger>();
+        fireAtk.userTeam = TeamType.Enemy;
+        fireAtk.atk = 5f;
+        fireAtk.canInteract = true;
+        object fireCache = null;
+        VitaArenaScriptCuts.RegisterAttackTrigger(fireAtk, fireTrig, null, cb, ref fireCache);
+
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(fireTrig, cb, fireCol, res, ref fireCache),
+            "Layer-6 ground fire with distant Ruby and no Layer-6 TriggerableItem is pre-culled");
+        footCol.bounds = Box(20f, 0f, 0.4f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(fireTrig, cb, fireCol, res, ref fireCache),
+            "(b2) player moved into enemy fire later in same frame MUST NOT be skipped");
+        footCol.bounds = Box(0f, 0f, 0.4f);
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(fireTrig, cb, fireCol, res, ref fireCache),
+            "Layer-6 ground fire skipped again after player leaves");
+
+        // (c1) Layer-14 interactable (NoisyItem / PoisonPustule) spawned AFTER initial scene scan:
+        //      even BEFORE any TrackTriggerableItem call, ConservativeTriggerableLayerMask includes
+        //      Layer 14 so any canInteract AttackTrigger targeting Layer 14 MUST NOT be skipped!
+        var slashGo = new GameObject(0);
+        var slashTrig = slashGo.AddComponent<ColliderTrigger>();
+        slashTrig.layerMask = new LayerMask { value = (1 << 14) };
+        var slashCol = slashGo.AddComponent<Collider2D>();
+        slashCol.bounds = Box(30f, 0f, 1.0f);
+        var slashAtk = slashGo.AddComponent<AttackTrigger>();
+        slashAtk.userTeam = TeamType.Player;
+        slashAtk.atk = 10f;
+        slashAtk.canInteract = true;
+        object slashCache = null;
+        VitaArenaScriptCuts.RegisterAttackTrigger(slashAtk, slashTrig, null, cb, ref slashCache);
+        // Spawn a late Layer-14 TriggerableItem without even calling TrackTriggerableItem.
+        var noisyGo = new GameObject(14);
+        noisyGo.AddComponent<TriggerableItem>();
+        noisyGo.AddComponent<Collider2D>().bounds = Box(30f, 0f, 0.5f);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(slashTrig, cb, slashCol, res, ref slashCache),
+            "(c1) canInteract AttackTrigger targeting Layer 14 MUST NOT skip late-spawned TriggerableItem");
+
+        // (c2) Dynamic Layer-6 TriggerableItem spawned mid-scene via TriggerableItem.Awake -> TrackTriggerableItem:
+        //      immediately opts Layer-6 canInteract ground fire out of pre-culling!
+        var lateL6Go = new GameObject(6);
+        var lateL6 = lateL6Go.AddComponent<TriggerableItem>();
+        lateL6Go.AddComponent<Collider2D>().bounds = Box(20f, 0f, 0.5f);
+        VitaArenaScriptCuts.TrackTriggerableItem(lateL6);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(fireTrig, cb, fireCol, res, ref fireCache),
+            "(c2) dynamic Layer-6 TriggerableItem via TrackTriggerableItem immediately disables Layer-6 fire pre-cull");
+
+        Console.WriteLine("ATTACK_TRIGGER_CULL_PROD_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "driver.cs"
+            exe = Path(td) / "driver.exe"
+            cs.write_text(driver, encoding="utf-8")
+            prod_cs = REPO / "recovered" / "compat" / "VitaArenaColliderTrigger.cs"
+            r = subprocess.run(
+                [str(csc), "/nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"/out:{exe}", str(prod_cs), str(cs)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("ATTACK_TRIGGER_CULL_PROD_OK", r2.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1825,6 +1825,32 @@ namespace RubCompat
             s_OffRenderers.Clear();
             s_OffRendererIds.Clear();
 
+            // Restore stopped ParticleSystemRenderers BEFORE re-enabling tracked behaviours (e.g.
+            // SortOrderSetterParticle) so synchronous OnEnable() -> Set() sees psr.enabled == true
+            // and computes the sortingOrder immediately for OnlySetOnStart emitters.
+            for (int i = 0; i < s_StoppedPs.Count; i++)
+            {
+                StoppedPs s = s_StoppedPs[i];
+                if (s.Renderer != null && ShouldRestoreStoppedRendererOnRevert(
+                        true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy, s.WasInactiveAtCut))
+                    s.Renderer.enabled = true;
+                if (s.Ps != null)
+                {
+                    ParticleSystem.EmissionModule emission = s.Ps.emission;
+                    emission.enabled = s.OrigEmissionEnabled;
+                    if (s.ModifiedStopState)
+                    {
+                        ParticleSystem.MainModule main = s.Ps.main;
+                        main.playOnAwake = s.OrigPlayOnAwake;
+                        main.stopAction = s.OrigStopAction;
+                    }
+                    if (s.WasPlaying && s.Ps.gameObject.activeInHierarchy)
+                        s.Ps.Play(false);
+                }
+            }
+            s_StoppedPs.Clear();
+            s_StoppedPsIds.Clear();
+
             for (int i = 0; i < s_OffBehaviours.Count; i++)
             {
                 TrackedBehaviour tb = s_OffBehaviours[i];
@@ -1895,29 +1921,6 @@ namespace RubCompat
             }
             s_CutPs.Clear();
             s_CutPsIds.Clear();
-
-            for (int i = 0; i < s_StoppedPs.Count; i++)
-            {
-                StoppedPs s = s_StoppedPs[i];
-                if (s.Renderer != null && ShouldRestoreStoppedRendererOnRevert(
-                        true, s.Renderer.enabled, s.Renderer.gameObject.activeInHierarchy, s.WasInactiveAtCut))
-                    s.Renderer.enabled = true;
-                if (s.Ps != null)
-                {
-                    ParticleSystem.EmissionModule emission = s.Ps.emission;
-                    emission.enabled = s.OrigEmissionEnabled;
-                    if (s.ModifiedStopState)
-                    {
-                        ParticleSystem.MainModule main = s.Ps.main;
-                        main.playOnAwake = s.OrigPlayOnAwake;
-                        main.stopAction = s.OrigStopAction;
-                    }
-                    if (s.WasPlaying && s.Ps.gameObject.activeInHierarchy)
-                        s.Ps.Play(false);
-                }
-            }
-            s_StoppedPs.Clear();
-            s_StoppedPsIds.Clear();
 
             s_MaskTargets.Clear();
             RevertDistort();

@@ -216,6 +216,7 @@ namespace RubFmod
             FmodRuntime.Quitting = false;
             FmodRuntime.OnTick = null;
             FmodRuntime.VoiceHeadroom = 1f;
+            FmodRuntime.BurstCoalesceEnabled = false;
             FmodRuntime.Data = data;
             var buses = new FmodBus[data.buses.Length];
             for (int i = 0; i < buses.Length; i++)
@@ -268,6 +269,7 @@ namespace RubFmod
                     ev.Bus = buses[ed.bus];
                     ev.IsMusic = ev.Bus.IsMusic;
                     ev.IsEnvironment = ev.Bus.IsEnvironment;
+                    ev.IsPlayerFeedback = ev.Bus.IsPlayerFeedback;
                 }
                 FmodRuntime.Events[i] = ev;
                 FmodRuntime.EventClips(ev);
@@ -3524,10 +3526,10 @@ namespace RubFmod
                 "genuinely stolen mid-tail short oneshot MUST NOT revive mid-tail at 0.48s");
         }
 
-        // Scenario 30: Simultaneous / rapid-fire bursts of the same non-Music, non-Environment oneshot SFX
-        // (e.g. 10 RandomDownArrows spawning MagicSound/ArrowFallDown in 1-2 frames) coalesce duplicate spawns
-        // BEFORE allocating AudioSource voices or stealing active voices, while Music, Environment,
-        // maxInstances=1, and nested child events remain unaffected.
+        // Scenario 30: Vita-only oneshot burst coalescing (disabled by default on PC) coalesces
+        // simultaneous/rapid-fire duplicate non-Music, non-Environment, non-PlayerFeedback oneshots
+        // BEFORE allocating voices or stealing, while NEVER allowing an inaudible, out-of-range,
+        // paused, stopped, or quieter 3D spatialized instance to suppress an audible/louder sound.
         static void TestOneshotBurstCoalescingAndSameFrameDedup()
         {
             var data = FmodJson.Deserialize(@"{
@@ -3536,7 +3538,10 @@ namespace RubFmod
                     {""path"":""bus:/Music"",""parent"":0,""volume"":0},
                     {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
                     {""path"":""bus:/SFX/SFX_Environment"",""parent"":2,""volume"":0},
-                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":2,""volume"":0}
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":2,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay"",""parent"":4,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/SkillHit"",""parent"":5,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Player"",""parent"":5,""volume"":0}
                 ],
                 ""clips"":[
                     {""samples"":96000,""rate"":48000,""channels"":1,""stream"":false}
@@ -3550,23 +3555,44 @@ namespace RubFmod
                     {""path"":""event:/ArrowFallDown"",""snapshot"":-1,""length"":31200,""bus"":4,""maxInstances"":5,""cooldown"":0.0001,""oneshot"":true,""volume"":0,
                      ""placements"":[{""instrument"":0,""start"":0,""length"":31200,""async"":false,""volume"":0}]},
                     {""path"":""event:/EnvOneShot"",""snapshot"":-1,""length"":48000,""bus"":3,""maxInstances"":4,""cooldown"":0,""oneshot"":true,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/SpatialOneShot"",""snapshot"":-1,""length"":48000,""bus"":4,""maxInstances"":2,""cooldown"":0,""oneshot"":true,""volume"":0,
+                     ""is3D"":true,""minDistance"":1,""maxDistance"":10,""rolloff"":1,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/SlashHit"",""snapshot"":-1,""length"":48000,""bus"":6,""maxInstances"":3,""cooldown"":0,""oneshot"":true,""volume"":0,
+                     ""placements"":[{""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0}]},
+                    {""path"":""event:/PlayerAction"",""snapshot"":-1,""length"":48000,""bus"":7,""maxInstances"":3,""cooldown"":0,""oneshot"":true,""volume"":0,
                      ""placements"":[{""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":0}]}
                 ]
             }");
             var clips = new[] { new UnityEngine.AudioClip { samples = 96000, frequency = 48000 } };
+
+            // Part 0: PC default (BurstCoalesceEnabled == false) does NOT coalesce simultaneous spawns.
             SetupPool(16, data, clips);
+            Assert(!FmodRuntime.BurstCoalesceEnabled, "PC default must disable burst coalescing");
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 0.0;
+            FmodRuntime.Update();
+            var pc0 = new FmodInstance(); pc0.Reset(FmodRuntime.Events[0]); pc0.Start();
+            var pc1 = new FmodInstance(); pc1.Reset(FmodRuntime.Events[0]); pc1.Start();
+            FmodRuntime.LateTick();
+            Assert(FmodRuntime.Events[0].Playing.Count == 2 && FmodRuntime.BusyVoices == 2,
+                "PC default must not coalesce same-frame oneshots, got playing=" + FmodRuntime.Events[0].Playing.Count);
+
+            // Enable Vita burst coalescing for Parts A-H.
+            SetupPool(16, data, clips);
+            FmodRuntime.BurstCoalesceEnabled = true;
 
             // Part A: 10 simultaneous same-frame MagicSound (cooldown=0, maxInstances=3, oneshot=true) spawns
             // coalesce to 1 live instance with 1 voice (0 steals, 0 wasted Play() calls!).
             UnityEngine.Time.frameCount = 1;
             UnityEngine.AudioSettings.dspTime = 0.0;
             FmodRuntime.Update();
-            var magics = new FmodInstance[10];
             for (int i = 0; i < 10; i++)
             {
-                magics[i] = new FmodInstance();
-                magics[i].Reset(FmodRuntime.Events[0]);
-                magics[i].Start();
+                var m = new FmodInstance();
+                m.Reset(FmodRuntime.Events[0]);
+                m.Start();
             }
             FmodRuntime.LateTick();
             Assert(FmodRuntime.Events[0].Playing.Count == 1 && FmodRuntime.BusyVoices == 1,
@@ -3599,15 +3625,143 @@ namespace RubFmod
             Assert(a2.State == FmodInstance.PLAYING && FmodRuntime.Events[1].Playing.Count == 2,
                 "60 ms ArrowFallDown retrigger allowed cleanly");
 
-            // Part C: Environment bus oneshot is NOT coalesced by the SFX burst window.
+            // Part C: Environment, SkillHit (SlashHit), and Player buses are NEVER coalesced even on Vita.
             UnityEngine.Time.frameCount = 20;
             UnityEngine.AudioSettings.dspTime = 1.00;
             FmodRuntime.Update();
             var e0 = new FmodInstance(); e0.Reset(FmodRuntime.Events[2]); e0.Start();
             var e1 = new FmodInstance(); e1.Reset(FmodRuntime.Events[2]); e1.Start();
+            var sh0 = new FmodInstance(); sh0.Reset(FmodRuntime.Events[4]); sh0.Start();
+            var sh1 = new FmodInstance(); sh1.Reset(FmodRuntime.Events[4]); sh1.Start();
+            var pl0 = new FmodInstance(); pl0.Reset(FmodRuntime.Events[5]); pl0.Start();
+            var pl1 = new FmodInstance(); pl1.Reset(FmodRuntime.Events[5]); pl1.Start();
             FmodRuntime.LateTick();
             Assert(FmodRuntime.Events[2].Playing.Count == 2,
-                "Environment bus oneshot must not be coalesced by SFX burst window, got " + FmodRuntime.Events[2].Playing.Count);
+                "Environment bus oneshot must not be coalesced, got " + FmodRuntime.Events[2].Playing.Count);
+            Assert(FmodRuntime.Events[4].Playing.Count == 2,
+                "SkillHit (SlashHit) oneshot must not be coalesced, got " + FmodRuntime.Events[4].Playing.Count);
+            Assert(FmodRuntime.Events[5].Playing.Count == 2,
+                "Player bus oneshot must not be coalesced, got " + FmodRuntime.Events[5].Playing.Count);
+
+            // Part D: Spatialized event (is3D=true, maxDistance=10, maxInstances=2) same-tick
+            // out-of-range + nearby in BOTH queuing orders -> nearby MUST play (1 audible voice)!
+            for (int order = 0; order < 2; order++)
+            {
+                SetupPool(16, data, clips);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                FmodRuntime.ListenerSet = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodRuntime.Update();
+                var far = new FmodInstance(); far.Reset(FmodRuntime.Events[3]); far.Position = new UnityEngine.Vector3(50f, 0f, 0f);
+                var near = new FmodInstance(); near.Reset(FmodRuntime.Events[3]); near.Position = UnityEngine.Vector3.zero;
+                if (order == 0) { far.Start(); near.Start(); }
+                else { near.Start(); far.Start(); }
+                FmodRuntime.LateTick();
+                Assert(near.State == FmodInstance.PLAYING && VoicesOf(near).Count == 1,
+                    "same-tick out-of-range + nearby (order=" + order + ") MUST leave nearby audible, got voices=" + VoicesOf(near).Count);
+                Assert(FmodRuntime.BusyVoices == 1,
+                    "same-tick out-of-range + nearby (order=" + order + ") must use exactly 1 audible voice, got " + FmodRuntime.BusyVoices);
+            }
+
+            // Part E: Out-of-range instance started 10 ms earlier MUST NOT suppress nearby incoming instance!
+            {
+                SetupPool(16, data, clips);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                FmodRuntime.ListenerSet = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodRuntime.Update();
+                var far = new FmodInstance(); far.Reset(FmodRuntime.Events[3]); far.Position = new UnityEngine.Vector3(50f, 0f, 0f); far.Start();
+                FmodRuntime.LateTick();
+                Assert(VoicesOf(far).Count == 0, "out-of-range far instance allocates 0 voices");
+
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.01;
+                FmodRuntime.Update();
+                var near = new FmodInstance(); near.Reset(FmodRuntime.Events[3]); near.Position = UnityEngine.Vector3.zero; near.Start();
+                FmodRuntime.LateTick();
+                Assert(near.State == FmodInstance.PLAYING && VoicesOf(near).Count == 1,
+                    "out-of-range instance 10 ms earlier must NOT suppress nearby sound, got voices=" + VoicesOf(near).Count);
+            }
+
+            // Part F: Paused instance started 10 ms earlier MUST NOT suppress unpaused incoming instance!
+            {
+                SetupPool(16, data, clips);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                FmodRuntime.ListenerSet = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodRuntime.Update();
+                var pausedInst = new FmodInstance(); pausedInst.Reset(FmodRuntime.Events[3]); pausedInst.SetPaused(true); pausedInst.Start();
+                FmodRuntime.LateTick();
+                Assert(VoicesOf(pausedInst).Count == 0, "paused instance allocates 0 voices");
+
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.01;
+                FmodRuntime.Update();
+                var liveInst = new FmodInstance(); liveInst.Reset(FmodRuntime.Events[3]); liveInst.Start();
+                FmodRuntime.LateTick();
+                Assert(liveInst.State == FmodInstance.PLAYING && VoicesOf(liveInst).Count == 1,
+                    "paused instance 10 ms earlier must NOT suppress unpaused audible sound, got voices=" + VoicesOf(liveInst).Count);
+            }
+
+            // Part G: Earlier audible instance stopped immediately MUST NOT suppress replacement 10 ms later!
+            {
+                SetupPool(16, data, clips);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                FmodRuntime.ListenerSet = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodRuntime.Update();
+                var first = new FmodInstance(); first.Reset(FmodRuntime.Events[3]); first.Start();
+                FmodRuntime.LateTick();
+                Assert(VoicesOf(first).Count == 1, "first audible plays");
+                first.Stop(true);
+
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.01;
+                FmodRuntime.Update();
+                var second = new FmodInstance(); second.Reset(FmodRuntime.Events[3]); second.Start();
+                FmodRuntime.LateTick();
+                Assert(second.State == FmodInstance.PLAYING && VoicesOf(second).Count == 1,
+                    "stopped earlier instance must NOT suppress sound 10 ms later, got voices=" + VoicesOf(second).Count);
+            }
+
+            // Part H: Quieter/farther audible 3D instance 10 ms earlier MUST NOT suppress closer/louder incoming,
+            // whereas a closer/louder audible instance DOES coalesce a quieter/farther incoming 10 ms later.
+            {
+                SetupPool(16, data, clips);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                FmodRuntime.ListenerSet = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodRuntime.Update();
+                var mid = new FmodInstance(); mid.Reset(FmodRuntime.Events[3]); mid.Position = new UnityEngine.Vector3(7f, 0f, 0f); mid.Start();
+                FmodRuntime.LateTick();
+                Assert(VoicesOf(mid).Count == 1, "mid-distance audible plays");
+
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.01;
+                FmodRuntime.Update();
+                var loud = new FmodInstance(); loud.Reset(FmodRuntime.Events[3]); loud.Position = UnityEngine.Vector3.zero; loud.Start();
+                FmodRuntime.LateTick();
+                Assert(loud.State == FmodInstance.PLAYING && VoicesOf(loud).Count == 1,
+                    "closer/louder 3D instance must NOT be suppressed by quieter 10 ms earlier instance");
+
+                UnityEngine.Time.frameCount = 3;
+                UnityEngine.AudioSettings.dspTime = 0.02;
+                FmodRuntime.Update();
+                var quiet = new FmodInstance(); quiet.Reset(FmodRuntime.Events[3]); quiet.Position = new UnityEngine.Vector3(8f, 0f, 0f); quiet.Start();
+                FmodRuntime.LateTick();
+                Assert(quiet.State == FmodInstance.STOPPED && VoicesOf(quiet).Count == 0,
+                    "quieter 3D instance 10 ms after louder active instance IS coalesced");
+            }
         }
 
         static int Main()

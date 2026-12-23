@@ -454,6 +454,44 @@ static class SortParticleDriver
         VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setter, ref fieldPsr, ref cache);
         Assert(!fieldPsr, "null/destroyed psr handled safely");
 
+        // 6. A/B revert pool lifecycle + ordering regression (Finding 4):
+        //    (a) An emitter that was active-at-cut, stopped (psr.enabled = false), and returned to
+        //        its pool (activeInHierarchy = false) before revert MUST still restore psr.enabled = true!
+        //    (b) Re-enabling psr BEFORE re-enabling SortOrderSetterParticle ensures OnlySetOnStart=true
+        //        sparks synchronously recompute sortingOrder in OnEnable() (reversing the order skips it).
+        {
+            var psrPool = new ParticleSystemRenderer();
+            var psPool = new ParticleSystem { ActivePsr = psrPool };
+            var setterPool = new SortOrderSetterParticle { ActivePs = psPool, offset = 3 };
+            setterPool.transform.position = new Vector3 { y = 1.0f };
+            ParticleSystemRenderer poolField = null;
+            object poolCache = null;
+
+            // Initial pre-cut sort at y=1.0 -> -97.
+            VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setterPool, ref poolField, ref poolCache);
+            Assert(psrPool.sortingOrder == -97, "initial pooled spark order -97");
+
+            // Cut stops psr and disables SortOrderSetterParticle; emitter later moves to y=4.0 and
+            // returns to pool (activeInHierarchy=false) before revert.
+            psrPool.enabled = false;
+            setterPool.transform.position = new Vector3 { y = 4.0f };
+
+            // First verify the old buggy order (SortOrderSetterParticle.OnEnable BEFORE psr.enabled=true)
+            // fails to update sortingOrder:
+            VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setterPool, ref poolField, ref poolCache);
+            Assert(psrPool.sortingOrder == -97, "OnEnable while psr still disabled leaves sortingOrder stale");
+
+            // Now apply the fixed RevertLow() rule + order:
+            // Step 1: restore psr.enabled unconditionally even though the pooled GO is inactive!
+            Assert(VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, false, false),
+                "active-at-cut pooled emitter returned to pool before revert MUST restore psr.enabled");
+            psrPool.enabled = true;
+            // Step 2: re-enable SortOrderSetterParticle -> synchronous OnEnable() -> HandleSortOrderSetterParticleSet
+            VitaHotScriptCuts.HandleSortOrderSetterParticleSet(setterPool, ref poolField, ref poolCache);
+            Assert(psrPool.sortingOrder == -397,
+                "restoring psr.enabled BEFORE SortOrderSetterParticle updates sortingOrder synchronously on revert, got " + psrPool.sortingOrder);
+        }
+
         Console.WriteLine("SORT_PARTICLE_PROD_OK");
         return 0;
     }
@@ -464,8 +502,9 @@ static class SortParticleDriver
             exe = Path(td) / "sp.exe"
             cs.write_text(driver, encoding="utf-8")
             prod_cs = REPO / "recovered" / "compat" / "VitaHotSortParticle.cs"
+            rules_cs = REPO / "recovered" / "compat" / "VitaLowRules.cs"
             r = subprocess.run(
-                [str(csc), "/nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"/out:{exe}", str(prod_cs), str(cs)],
+                [str(csc), "/nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"/out:{exe}", str(prod_cs), str(rules_cs), str(cs)],
                 capture_output=True, text=True,
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
