@@ -1241,8 +1241,10 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
                         "I script   RUB_PERF_SEG seg=2 scene=MasterLevel cut=phases kind=phase phase=p1 of=2 range=hp500-250 state=First frames=170-320 n=150 game_s=30.0 fps=59.9 p50=16.6 p99=16.8 max=17.0",
                         "I script   RUB_PERF_SEG seg=3 scene=MasterLevel cut=phases kind=transition phase=t2 of=2 range=hp250-0 state=Final frames=320-390 n=70 game_s=5.0 fps=25.0 p50=16.6 p99=1500.0 max=1500.0",
                         "I script   RUB_PERF_SEG seg=4 scene=MasterLevel cut=phases kind=phase phase=p2 of=2 range=hp250-0 state=Final frames=390-540 n=150 game_s=30.0 fps=59.9 p50=16.6 p99=16.8 max=17.0",
+                        "I Debug    RUB_BENCH_PHASE death: the level left for SceneTransition at f=650",
                         "I script   RUB_PERF_SEG seg=5 scene=MasterLevel cut=phases kind=death phase=d of=2 range=dead state=left frames=540-650 n=109 game_s=21.8 fps=59.9 p50=16.6 p99=16.8 max=17.0",
-                        "I script   RUB_PERF_PHASES scene=MasterLevel phases=2 segments=5 n=409 p99=16.8 god=0",
+                        "I script   RUB_PERF_PHASES scene=MasterLevel phases=2 segments=5 n=549 p99=16.8 god=0 | p1(First) fps=59.9 p99=16.8 | p2(Final) fps=59.9 p99=16.8",
+                        "W app      Application.Quit(0) [frame 649 Update]",
                         "RESULT exit 0",
                     ]
                 )
@@ -1361,11 +1363,27 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
         self.assertEqual(len(ignored), 1)
         self.assertEqual(ignored[0]["reason"], "fresh_sandbox_missing_gamedata")
 
-        # 2. Bench run ignores DataSaver missing + ObjectPooler f9 + its immediate stack header ONLY
-        bench_lines = [vita_datasaver_dir, pooler_f9, stack_hdr, real_nre, stack_hdr]
-        bench_errs = [{"line": i + 1, "text": t[:240]} for i, t in enumerate(bench_lines)]
+        # 2. Bench run ignores DataSaver missing + pre-load GameStartup ObjectPooler f9 + its immediate stack header ONLY
+        pooler_ctx = "I Debug    Try to load object pool by ActiveScene Name :GameStartup"
+        empty_stack = "  (empty)"
+        target_load = "I scene    LoadScene(9 'BeastLevel', mode=Additive) -> handle 3 (1000 GameObjects, 100 scripts) [frame 38]"
+        bench_lines = [
+            vita_datasaver_dir,
+            pooler_ctx,
+            pooler_f9,
+            stack_hdr,
+            empty_stack,
+            target_load,
+            real_nre,
+            stack_hdr,
+        ]
+        bench_errs = [
+            {"line": i + 1, "text": t[:240]}
+            for i, t in enumerate(bench_lines)
+            if t.startswith("E ")
+        ]
         genuine, ignored = sweep.classify_runtime_errors(
-            bench_errs, driver="bench_phases", log_lines=bench_lines
+            bench_errs, driver="bench_phases", scene="BeastLevel", log_lines=bench_lines
         )
         self.assertEqual(len(ignored), 3)
         self.assertEqual(len(genuine), 2)  # real_nre + its paired stack_hdr MUST NOT be ignored!
@@ -1377,7 +1395,10 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
             ("quality_warp", pooler_f9),
             ("quality_warp", datasaver_corrupt),
         ):
-            g, ig = sweep.classify_runtime_errors([{"line": 1, "text": line}], driver=drv, log_lines=[line])
+            lines_ctx = [pooler_ctx, line, stack_hdr, empty_stack]
+            g, ig = sweep.classify_runtime_errors(
+                [{"line": 2, "text": line}], driver=drv, scene="BeastLevel", log_lines=lines_ctx
+            )
             self.assertEqual(len(g), 1, f"must NOT ignore {line!r} for driver={drv}")
             self.assertEqual(ig, [])
 
@@ -1396,6 +1417,183 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
             self.assertEqual(res["severity"], "OK")
             self.assertEqual(res["metrics"]["runtime_error_count"], 0)
             self.assertEqual(res["metrics"]["benign_error_count"], 1)
+
+    def test_missing_phase_segment_and_death_left_without_extra_frame_fail_or_keep_real_gap(self):
+        """Astra P1 #1: missing p2 fails closed; state=left with hi-lo==n preserves real gap on final frame."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            beast_spec = sweep.MANIFEST_BY_NAME["BeastLevel"]
+
+            # 1a. Missing p2 segment while RUB_PERF_PHASES claims phases=2 segments=2 -> MUST FAIL CLOSED!
+            d_missing_p2 = tmp_path / "missing_p2"
+            _make_vita_run_fixture(d_missing_p2, scene="BeastLevel", driver="bench_phases", total_frames=260)
+            log_p = d_missing_p2 / "radical.log"
+            lines_no_p2 = [
+                l for l in log_p.read_text(encoding="utf-8").splitlines()
+                if "phase=p2" not in l
+            ]
+            log_p.write_text("\n".join(lines_no_p2) + "\n", encoding="utf-8")
+            ok, why = sweep.validate_completed_run(beast_spec, d_missing_p2, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("p2", why)
+            with self.assertRaises(ValueError):
+                sweep.score_scene_run(beast_spec, d_missing_p2, is_vita_log=True)
+
+            # 1b. Duplicate or misordered segments -> MUST FAIL CLOSED!
+            d_dup = tmp_path / "dup_seg"
+            _make_vita_run_fixture(d_dup, scene="BeastLevel", driver="bench_phases", total_frames=260)
+            dup_log = (d_dup / "radical.log").read_text(encoding="utf-8").replace("phase=p2", "phase=p1")
+            (d_dup / "radical.log").write_text(dup_log, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(beast_spec, d_dup, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("duplicate", why)
+
+            # 1c. state=left frames=250-260 n=10 (hi-lo == n, all 10 frames are real samples!)
+            #     with an audio gap on f=259 -> MUST NOT trim f=259; gap MUST be caught!
+            d_left_real = tmp_path / "death_left_real_gap"
+            _make_vita_run_fixture(
+                d_left_real,
+                scene="BeastLevel",
+                driver="bench_phases",
+                total_frames=260,
+                au_out_gaps_at=(259,),
+            )
+            left_log = (d_left_real / "radical.log").read_text(encoding="utf-8").replace(
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0",
+                "I script   RUB_PERF_SEG seg=3 scene=BeastLevel cut=phases kind=death phase=d of=2 "
+                "range=dead state=left frames=250-260 n=10 game_s=0.2 fps=59.9 p50=16.6 p99=16.8 max=17.0\n"
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=3 n=230 p99=35.0 god=0",
+            )
+            (d_left_real / "radical.log").write_text(left_log, encoding="utf-8")
+            res = sweep.score_scene_run(beast_spec, d_left_real, is_vita_log=True)
+            self.assertEqual(res["metrics"]["au_out_gaps_total"], 1)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertEqual(res["severity"], "CRITICAL")
+
+    def test_truncated_bench_walk_range_fails_closed(self):
+        """Astra P1 #2: truncated bench_walk frames=20-100 with n=220 (or summary mismatch) MUST fail closed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            church_spec = sweep.MANIFEST_BY_NAME["NamelessChurch"]
+
+            # 2a. frames=20-100 while n=220 (and audio gap at f=150) -> MUST FAIL CLOSED!
+            d_trunc = tmp_path / "trunc_walk"
+            _make_vita_run_fixture(
+                d_trunc,
+                scene="NamelessChurch",
+                driver="bench_walk",
+                total_frames=260,
+                au_out_gaps_at=(150,),
+            )
+            log_txt = (d_trunc / "radical.log").read_text(encoding="utf-8").replace("frames=20-240", "frames=20-100")
+            (d_trunc / "radical.log").write_text(log_txt, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(church_spec, d_trunc, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("inconsistent with n=220", why)
+            with self.assertRaises(ValueError):
+                sweep.score_scene_run(church_spec, d_trunc, is_vita_log=True)
+
+            # 2b. frames=20-100 n=80 while RUB_PERF_SUMMARY claims ON(n=220) -> MUST FAIL CLOSED!
+            d_sum_mismatch = tmp_path / "walk_sum_mismatch"
+            _make_vita_run_fixture(
+                d_sum_mismatch,
+                scene="NamelessChurch",
+                driver="bench_walk",
+                total_frames=260,
+                au_out_gaps_at=(150,),
+            )
+            log_txt2 = (d_sum_mismatch / "radical.log").read_text(encoding="utf-8").replace(
+                "frames=20-240 n=220", "frames=20-100 n=80"
+            )
+            (d_sum_mismatch / "radical.log").write_text(log_txt2, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(church_spec, d_sum_mismatch, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("frame count mismatch", why)
+
+    def test_benign_filters_reject_post_load_object_pooler_and_datasaver_bak_save_failed(self):
+        """Astra P1 #3: post-load ObjectPooler.Start with BossCore stack & DataSaver .bak/save-failed MUST trigger CRITICAL."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 3a. ObjectPooler.Start NRE at f=15 AFTER BeastLevel loaded at f=12 with BossCore.Spawn() stack -> CRITICAL!
+            d_pooler = tmp_path / "post_load_pooler"
+            _make_vita_run_fixture(
+                d_pooler,
+                scene="BeastLevel",
+                driver="bench_phases",
+                total_frames=260,
+                runtime_errors=(
+                    "E managed  exception in ObjectPooler.Start [frame 15 ObjectPooler.Start]: "
+                    "System.NullReferenceException: Object reference not set to an instance of an object.",
+                    "E managed    managed stack:",
+                    "  at BossCore.Spawn()",
+                ),
+            )
+            res_pooler = sweep.score_scene_run(sweep.MANIFEST_BY_NAME["BeastLevel"], d_pooler, is_vita_log=True)
+            self.assertEqual(res_pooler["status"], "FAIL")
+            self.assertEqual(res_pooler["severity"], "CRITICAL")
+            self.assertGreaterEqual(res_pooler["metrics"]["runtime_error_count"], 2)
+            self.assertEqual(res_pooler["metrics"]["benign_error_count"], 0)
+
+            # 3b. Pre-load f=9 ObjectPooler.Start with GameStartup ctx BUT BossCore.Spawn() on stack -> STILL GENUINE!
+            bad_stack_lines = [
+                "I Debug    Try to load object pool by ActiveScene Name :GameStartup",
+                "E managed  exception in ObjectPooler.Start [frame 9 ObjectPooler.Start]: "
+                "System.NullReferenceException: Object reference not set to an instance of an object.",
+                "E managed    managed stack:",
+                "  at BossCore.Spawn()",
+                "I scene    LoadScene(9 'BeastLevel', mode=Additive) -> handle 3 (100 GameObjects, 10 scripts) [frame 38]",
+            ]
+            g_bad, ig_bad = sweep.classify_runtime_errors(
+                [{"line": 2, "text": bad_stack_lines[1]}, {"line": 3, "text": bad_stack_lines[2]}],
+                driver="bench_phases",
+                scene="BeastLevel",
+                log_lines=bad_stack_lines,
+            )
+            self.assertEqual(len(g_bad), 2)
+            self.assertEqual(ig_bad, [])
+
+            # 3c. DataSaver save failed on GameData.json.bak -> MUST NOT be ignored!
+            d_bak = tmp_path / "datasaver_bak"
+            _make_vita_run_fixture(
+                d_bak,
+                scene="Garden",
+                driver="quality_warp",
+                total_frames=2200,
+                runtime_errors=(
+                    "E Debug    [DataSaver] save failed System.IO.FileNotFoundException: "
+                    "Could not find file 'save0/GameData.json.bak'.",
+                ),
+            )
+            res_bak = sweep.score_scene_run(sweep.MANIFEST_BY_NAME["Garden"], d_bak, is_vita_log=True)
+            self.assertEqual(res_bak["status"], "FAIL")
+            self.assertEqual(res_bak["severity"], "CRITICAL")
+            self.assertEqual(res_bak["metrics"]["runtime_error_count"], 1)
+            self.assertEqual(res_bak["metrics"]["benign_error_count"], 0)
+
+    def test_fmod_boundary_event_uses_one_based_framecount_to_zero_based_tsv_alignment(self):
+        """Astra P2 #4: RUB_FMOD_EV f=130 (1-based Time.frameCount) belongs to TSV frame 129 inside p1 [20, 130)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "BeastLevel"
+            _make_vita_run_fixture(
+                run_dir,
+                scene="BeastLevel",
+                driver="bench_phases",
+                total_frames=260,
+            )
+            # Append a single voice-dropped event at 1-based Time.frameCount=130 (TSV frame 129 = last frame of p1 [20, 130)).
+            log_p = run_dir / "radical.log"
+            log_txt = log_p.read_text(encoding="utf-8").replace(
+                "RESULT exit 0",
+                "I script   RUB_FMOD_EV f=130 voice dropped (t=2 gain 0.5000, 16 busy)\nRESULT exit 0",
+            )
+            log_p.write_text(log_txt, encoding="utf-8")
+
+            res = sweep.score_scene_run(sweep.MANIFEST_BY_NAME["BeastLevel"], run_dir, is_vita_log=True)
+            self.assertEqual(res["metrics"]["fmod_drops_total"], 1)
+            self.assertTrue(res["metrics"]["audio_storm"])
+            self.assertEqual(res["status"], "FAIL")
+            self.assertEqual(res["severity"], "CRITICAL")
 
     def test_sustained_low_fps_boss_outranks_high_fps_boss_with_single_audio_delay(self):
         """A capped au_start_delay weight ensures 45 FPS combat + audio gaps outranks 59 FPS + 1.5s first-decode delay."""

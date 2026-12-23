@@ -413,17 +413,32 @@ _SCOREBOARD_END_RE = re.compile(
 _NONPHASE_SEG_RE = re.compile(r"RUB_PERF_SEG\s+(.*)")
 _DECODE_PRESENT_RE = re.compile(r"decoded once:.*?\d+\s+let go|decode_cache[^\n]*?evict\w*[\s:=]+\d+", re.IGNORECASE)
 _FMOD_EV_PRESENT_RE = re.compile(r"RUB_FMOD_EV\s+f=\d+\s+")
-# Narrowly-matched benign fresh-sandbox / test-harness error lines (never mask genuine runtime bugs):
-# 1) Fresh empty sandbox save directory (--clear-saves): DataSaver falls back cleanly when GameData.json is absent.
-_BENIGN_DATASAVER_MISSING_RE = re.compile(
-    r"^E\s+Debug\s+\[DataSaver\][^\n]*(?:System\.IO\.(?:DirectoryNotFoundException|FileNotFoundException)):[^\n]*GameData\.json"
+_ENGINE_LOAD_FRAME_RE = re.compile(
+    r"\bLoadScene\(\d+\s+'([^']+)',\s*mode=(?:Single|Additive)\)\s*->\s*handle\s+\d+[^\n]*?(?:\[frame\s+(\d+)\])?"
 )
-# 2) RubFightBench early GameStartup warp (f<=20): ObjectPooler.Start runs once before target scene loads.
+_RUB_PERF_PHASES_LINE_RE = re.compile(r"\bRUB_PERF_PHASES\s+([^\r\n]+)")
+_RUB_PERF_SUMMARY_LINE_RE = re.compile(r"\bRUB_PERF_SUMMARY\s+([^\r\n]+)")
+_SUMMARY_PHASE_TOKEN_RE = re.compile(r"\b(p\d+)\(")
+_SUMMARY_STATE_N_RE = re.compile(r"\b(ON|OFF)\(n=(\d+)\b")
+_LOG_LINE_PREFIX_RE = re.compile(r"^(?:[IWEF]\s+\S+|\[[IWEF]\]|RESULT\s+exit\b)")
+# Narrowly-matched benign fresh-sandbox / test-harness error lines (never mask genuine runtime bugs):
+# 1) Fresh empty sandbox save directory (--clear-saves): DataSaver primary read falls back cleanly when
+#    save<N>/GameData.json does not exist yet (never matches save failures or .bak / other files).
+_BENIGN_DATASAVER_MISSING_RE = re.compile(
+    r"^E\s+Debug\s+\[DataSaver\]\s+讀取 GameData 主檔失敗，改讀備份："
+    r"System\.IO\.(?:DirectoryNotFoundException|FileNotFoundException):\s*"
+    r"(?:Could not find file|Could not find a part of the path)\s+"
+    r"'[^'\r\n]*[/\\]save\d+[/\\]GameData\.json'\.?\s*$"
+)
+# 2) RubFightBench early GameStartup warp (f<=20, strictly before target scene load, preceded by
+#    ActiveScene Name :GameStartup, with empty or ObjectPooler-only managed stack).
 _BENIGN_BENCH_OBJECT_POOLER_RE = re.compile(
     r"^E\s+managed\s+exception in ObjectPooler\.Start \[frame (\d+) ObjectPooler\.Start\]:\s*"
-    r"System\.NullReferenceException:\s*Object reference not set to an instance of an object\."
+    r"System\.NullReferenceException:\s*Object reference not set to an instance of an object\.\s*$"
 )
+_GAMESTARTUP_POOLER_CTX = "Try to load object pool by ActiveScene Name :GameStartup"
 _MANAGED_STACK_HEADER_RE = re.compile(r"^E\s+managed\s+managed stack:\s*$")
+_OBJECT_POOLER_STACK_FRAME_RE = re.compile(r"^(?:at\s+)?ObjectPooler\.")
 _BENIGN_BENCH_POOLER_MAX_FRAME = 20
 _STARTUP_TRANSITION_SCENES = frozenset({"GameStartup", "SceneTransition", "Startup", "TitleMenu"})
 _RUN_ARTIFACT_NAMES = (
@@ -1017,9 +1032,57 @@ def _parse_phase_segments_safe(log_text: str) -> tuple[list[dict[str, Any]], str
             return [], f"malformed phase segment at line {lineno}: non-integer frames={raw_frames!r}"
         if lo < 0 or hi <= lo:
             return [], f"malformed phase segment at line {lineno}: invalid frame bounds {lo}-{hi}"
+        raw_n = kv.get("n")
+        if raw_n is not None:
+            try:
+                n_val = int(raw_n)
+            except ValueError:
+                return [], f"malformed phase segment at line {lineno}: non-integer n={raw_n!r}"
+            if n_val <= 0:
+                return [], f"malformed phase segment at line {lineno}: non-positive n={n_val}"
+            kv["n_int"] = n_val
+        else:
+            kv["n_int"] = None
         kv["lo"], kv["hi"] = lo, hi
+        kv["lineno"] = lineno
         segs.append(kv)
     return segs, None
+
+
+def _parse_phases_summary_safe(log_text: str, scene: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Parse RUB_PERF_PHASES summary line for `scene` safely."""
+    matches: list[dict[str, Any]] = []
+    for lineno, line in enumerate(log_text.splitlines(), 1):
+        m = _RUB_PERF_PHASES_LINE_RE.search(line)
+        if not m:
+            continue
+        body = m.group(1)
+        head, *rest = body.split("|")
+        kv = dict(t.split("=", 1) for t in head.split() if "=" in t)
+        if kv.get("scene") != scene:
+            continue
+        parsed: dict[str, Any] = {"lineno": lineno, "scene": scene}
+        for key in ("phases", "segments", "n"):
+            raw = kv.get(key)
+            if raw is None:
+                parsed[key] = None
+                continue
+            try:
+                parsed[key] = int(raw)
+            except ValueError:
+                return None, f"malformed RUB_PERF_PHASES at line {lineno}: non-integer {key}={raw!r}"
+        listed_phases: list[str] = []
+        for part in rest:
+            pm = _SUMMARY_PHASE_TOKEN_RE.search(part)
+            if pm:
+                listed_phases.append(pm.group(1))
+        parsed["listed_phases"] = listed_phases
+        matches.append(parsed)
+    if not matches:
+        return None, None
+    if len(matches) > 1:
+        return None, f"duplicate RUB_PERF_PHASES summary lines for {scene} ({len(matches)} found)"
+    return matches[0], None
 
 
 def _parse_walk_segments_safe(log_text: str, scene: str) -> tuple[list[dict[str, Any]], str | None]:
@@ -1042,31 +1105,163 @@ def _parse_walk_segments_safe(log_text: str, scene: str) -> tuple[list[dict[str,
             return [], f"malformed bench_walk RUB_PERF_SEG at line {lineno}: frames={raw_f!r}"
         if lo < 0 or hi <= lo:
             return [], f"malformed bench_walk RUB_PERF_SEG at line {lineno}: invalid bounds {lo}-{hi}"
-        kv["lo"], kv["hi"] = lo, hi
+        raw_n = kv.get("n")
+        if raw_n is None:
+            return [], f"malformed bench_walk RUB_PERF_SEG at line {lineno}: missing n="
+        try:
+            n_val = int(raw_n)
+        except ValueError:
+            return [], f"malformed bench_walk RUB_PERF_SEG at line {lineno}: non-integer n={raw_n!r}"
+        if n_val <= 0:
+            return [], f"malformed bench_walk RUB_PERF_SEG at line {lineno}: non-positive n={n_val}"
+        kv["lo"], kv["hi"], kv["n_int"] = lo, hi, n_val
+        kv["lineno"] = lineno
         segs.append(kv)
     return segs, None
+
+
+def _parse_walk_summary_safe(log_text: str, scene: str) -> tuple[dict[str, int] | None, str | None]:
+    """Parse RUB_PERF_SUMMARY ON(n=...) / OFF(n=...) totals for `scene` safely."""
+    found: list[dict[str, int]] = []
+    for lineno, line in enumerate(log_text.splitlines(), 1):
+        m = _RUB_PERF_SUMMARY_LINE_RE.search(line)
+        if not m:
+            continue
+        body = m.group(1)
+        tokens = body.split()
+        kv = dict(t.split("=", 1) for t in tokens if "=" in t and "(" not in t)
+        if kv.get("scene") != scene:
+            continue
+        counts: dict[str, int] = {}
+        for sm in _SUMMARY_STATE_N_RE.finditer(body):
+            counts[sm.group(1)] = int(sm.group(2))
+        found.append(counts)
+    if not found:
+        return None, None
+    if len(found) > 1:
+        return None, f"duplicate RUB_PERF_SUMMARY lines for {scene} ({len(found)} found)"
+    return found[0], None
+
+
+def _is_death_left_teardown_frame(seg: dict[str, Any], log_text: str) -> bool:
+    """Return True iff `seg` is a `death` (`state=left`) segment whose final frame `hi-1` is an
+    uncounted SceneTransition / Application.Quit(0) teardown frame (`hi - lo == n + 1` plus positive
+    log evidence on that exact terminal frame). Never trims a real measured gameplay frame."""
+    if seg.get("kind") != "death" or seg.get("state") != "left":
+        return False
+    lo, hi = seg["lo"], seg["hi"]
+    n_val = seg.get("n_int")
+    if n_val is None or hi - 1 <= lo or (hi - lo) != n_val + 1:
+        return False
+    term_f = hi - 1
+    if (
+        f"Application.Quit(0) [frame {term_f} " in log_text
+        or f"stopping after frame {term_f}" in log_text
+        or re.search(rf"RUB_BENCH_PHASE\s+death:\s+the level left for\s+\S+\s+at\s+f={hi}\b", log_text)
+    ):
+        return True
+    return False
+
+
+def _find_target_scene_first_load(
+    log_lines: list[str],
+    scene: str,
+) -> tuple[int | None, int | None]:
+    """Return (1-based lineno, optional load frame) of the first actual load of `scene`."""
+    first_line: int | None = None
+    first_frame: int | None = None
+    for idx, line in enumerate(log_lines, 1):
+        m = _ENGINE_LOAD_FRAME_RE.search(line)
+        if m and m.group(1) == scene:
+            first_line = idx if first_line is None else min(first_line, idx)
+            if m.group(2) is not None:
+                fr = int(m.group(2))
+                first_frame = fr if first_frame is None else min(first_frame, fr)
+            continue
+        m2 = _MEM_SCENE_LOADED_RE.search(line)
+        if m2 and m2.group(1) == scene:
+            first_line = idx if first_line is None else min(first_line, idx)
+    return first_line, first_frame
+
+
+def _is_benign_object_pooler_startup_nre(
+    lineno: int,
+    err_frame: int,
+    log_lines: list[str],
+    target_load_line: int | None,
+    target_load_frame: int | None,
+) -> bool:
+    """Strictly verify a frame<=20 ObjectPooler.Start NRE occurred during GameStartup pre-load
+    (before target scene load, preceded by ActiveScene Name :GameStartup, with empty or
+    ObjectPooler-only managed stack frames)."""
+    if err_frame > _BENIGN_BENCH_POOLER_MAX_FRAME:
+        return False
+    if lineno < 1 or lineno > len(log_lines):
+        return False
+    if target_load_line is not None and lineno >= target_load_line:
+        return False
+    if target_load_frame is not None and err_frame >= target_load_frame:
+        return False
+
+    ctx_lo = max(0, lineno - 4)
+    if not any(_GAMESTARTUP_POOLER_CTX in log_lines[i] for i in range(ctx_lo, lineno - 1)):
+        return False
+
+    # Inspect managed stack lines immediately following the exception line.
+    idx = lineno  # 0-based index of the line immediately after `lineno`
+    if idx < len(log_lines) and _MANAGED_STACK_HEADER_RE.match(log_lines[idx]):
+        idx += 1
+        saw_stack_line = False
+        while idx < len(log_lines):
+            nxt = log_lines[idx]
+            if not nxt.strip() or _LOG_LINE_PREFIX_RE.match(nxt):
+                break
+            saw_stack_line = True
+            s = nxt.strip()
+            if s != "(empty)" and not _OBJECT_POOLER_STACK_FRAME_RE.match(s):
+                return False
+            idx += 1
+        return saw_stack_line
+
+    # If no `E managed    managed stack:` header follows, still reject if any non-ObjectPooler
+    # indented stack line immediately follows.
+    while idx < len(log_lines):
+        nxt = log_lines[idx]
+        if not nxt.strip() or _LOG_LINE_PREFIX_RE.match(nxt):
+            break
+        s = nxt.strip()
+        if s != "(empty)" and not _OBJECT_POOLER_STACK_FRAME_RE.match(s):
+            return False
+        idx += 1
+    return True
 
 
 def classify_runtime_errors(
     runtime_errors: list[dict[str, Any]],
     *,
     driver: str,
+    scene: str | None = None,
     log_lines: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split radical.log runtime_errors into (genuine_errors, ignored_benign_errors).
 
     Only narrowly-matched, documented fresh-sandbox / harness startup lines are ignored:
-      1. [DataSaver] missing GameData.json (DirectoryNotFoundException / FileNotFoundException)
-         in a fresh --clear-saves sandbox.
-      2. RubFightBench early GameStartup warp ObjectPooler.Start NRE at frame <= 20
-         (plus its immediately-following `E managed    managed stack:` header line).
+      1. [DataSaver] primary read fallback (`讀取 GameData 主檔失敗，改讀備份：`) for missing
+         `save<N>/GameData.json` (DirectoryNotFoundException / FileNotFoundException) in a fresh
+         `--clear-saves` sandbox. Never matches write/save failures or `.bak` / other files.
+      2. RubFightBench early GameStartup warp `ObjectPooler.Start` NRE at `frame <= 20` strictly
+         BEFORE the target scene loads, preceded by `Try to load object pool by ActiveScene Name :GameStartup`,
+         and whose following managed stack is `(empty)` or strictly inside `ObjectPooler.*`
+         (plus its paired `E managed    managed stack:` header line).
     Every other E/F line or exception remains a genuine runtime error.
-    When `log_lines` is supplied, checks the full untruncated source line so long Windows
-    sandbox paths truncated at 240 chars by preflight_sweep still match `GameData.json` strictly.
     """
     genuine: list[dict[str, Any]] = []
     ignored: list[dict[str, Any]] = []
-    allow_bench_pooler = driver in ("bench_phases", "bench_walk")
+    allow_bench_pooler = driver in ("bench_phases", "bench_walk") and log_lines is not None
+    target_load_line: int | None = None
+    target_load_frame: int | None = None
+    if allow_bench_pooler and scene and log_lines is not None:
+        target_load_line, target_load_frame = _find_target_scene_first_load(log_lines, scene)
     prev_pooler_line: int | None = None
 
     for item in runtime_errors:
@@ -1081,9 +1276,15 @@ def classify_runtime_errors(
             ignored.append({"line": lineno, "text": text, "reason": "fresh_sandbox_missing_gamedata"})
             prev_pooler_line = None
             continue
-        if allow_bench_pooler:
+        if allow_bench_pooler and log_lines is not None:
             m_pool = _BENIGN_BENCH_OBJECT_POOLER_RE.match(full_text)
-            if m_pool and int(m_pool.group(1)) <= _BENIGN_BENCH_POOLER_MAX_FRAME:
+            if m_pool and _is_benign_object_pooler_startup_nre(
+                lineno,
+                int(m_pool.group(1)),
+                log_lines,
+                target_load_line,
+                target_load_frame,
+            ):
                 ignored.append({"line": lineno, "text": text, "reason": "bench_gamestartup_object_pooler"})
                 prev_pooler_line = lineno
                 continue
@@ -1242,6 +1443,99 @@ def validate_completed_run(
             cov_err = _check_segment_frame_coverage(rows, seg["lo"], seg["hi"], seg_label)
             if cov_err is not None:
                 return False, cov_err
+
+        summary, sum_err = _parse_phases_summary_safe(text, spec.scene)
+        if sum_err is not None:
+            return False, sum_err
+        if summary is None:
+            return False, f"incomplete phase bench: missing RUB_PERF_PHASES scene={spec.scene}"
+
+        seen_identities: set[tuple[str, str]] = set()
+        prev_hi: int | None = None
+        prev_seg_idx = 0
+        total_seg_n = 0
+        for seg in scene_segs:
+            kind = str(seg.get("kind", ""))
+            phase = str(seg.get("phase", ""))
+            if kind not in ("transition", "phase", "death") or not phase:
+                return False, f"invalid phase segment identity kind={kind!r} phase={phase!r} for {spec.scene}"
+            ident = (kind, phase)
+            if ident in seen_identities:
+                return False, f"duplicate phase segment {kind} {phase} for {spec.scene}"
+            seen_identities.add(ident)
+            if prev_hi is not None and seg["lo"] < prev_hi:
+                return (
+                    False,
+                    f"misordered/overlapping phase segment {kind} {phase} ({seg['lo']}-{seg['hi']} < prev end {prev_hi})",
+                )
+            prev_hi = seg["hi"]
+            raw_seg_idx = seg.get("seg")
+            if raw_seg_idx is not None:
+                try:
+                    seg_idx = int(raw_seg_idx)
+                except ValueError:
+                    return False, f"malformed phase segment index seg={raw_seg_idx!r} for {spec.scene}"
+                if seg_idx != prev_seg_idx + 1:
+                    return (
+                        False,
+                        f"non-consecutive phase segment index seg={seg_idx} (expected {prev_seg_idx + 1}) for {spec.scene}",
+                    )
+                prev_seg_idx = seg_idx
+            n_val = seg.get("n_int")
+            if n_val is None:
+                return False, f"phase segment {kind} {phase} missing n= count for {spec.scene}"
+            span = seg["hi"] - seg["lo"]
+            if span < n_val or span > n_val + 2:
+                return (
+                    False,
+                    f"phase segment {kind} {phase} frame span {seg['lo']}-{seg['hi']} ({span}) "
+                    f"inconsistent with n={n_val} for {spec.scene}",
+                )
+            total_seg_n += n_val
+            if summary.get("phases") is not None and seg.get("of") is not None:
+                try:
+                    of_val = int(seg["of"])
+                except ValueError:
+                    return False, f"malformed phase segment of={seg.get('of')!r} for {spec.scene}"
+                if of_val != summary["phases"]:
+                    return (
+                        False,
+                        f"phase segment {kind} {phase} has of={of_val}, inconsistent with "
+                        f"RUB_PERF_PHASES phases={summary['phases']} for {spec.scene}",
+                    )
+
+        expected_phases = summary.get("phases")
+        if expected_phases is not None:
+            if expected_phases <= 0:
+                return False, f"invalid RUB_PERF_PHASES phases={expected_phases} for {spec.scene}"
+            expected_names = {f"p{i}" for i in range(1, expected_phases + 1)}
+            actual_names = {str(s.get("phase", "")) for s in fight_segs}
+            if actual_names != expected_names:
+                missing_p = sorted(expected_names - actual_names)
+                extra_p = sorted(actual_names - expected_names)
+                return (
+                    False,
+                    f"incomplete/inconsistent fight phases for {spec.scene}: "
+                    f"missing={missing_p}, extra={extra_p} (summary claims phases={expected_phases})",
+                )
+        for listed_p in summary.get("listed_phases", []):
+            if not any(s.get("phase") == listed_p for s in fight_segs):
+                return (
+                    False,
+                    f"missing fight phase segment {listed_p} listed in RUB_PERF_PHASES for {spec.scene}",
+                )
+        if summary.get("segments") is not None and len(scene_segs) != summary["segments"]:
+            return (
+                False,
+                f"phase segment count mismatch for {spec.scene}: found {len(scene_segs)} RUB_PERF_SEG line(s), "
+                f"RUB_PERF_PHASES claims segments={summary['segments']}",
+            )
+        if summary.get("n") is not None and total_seg_n != summary["n"]:
+            return (
+                False,
+                f"phase frame count mismatch for {spec.scene}: segment sum n={total_seg_n}, "
+                f"RUB_PERF_PHASES claims n={summary['n']}",
+            )
     elif spec.driver == "bench_walk":
         if spec.scene not in scenes_seen["bench_init"] and spec.scene not in scenes_seen["seg_scenes"]:
             return False, f"missing bench_walk scene identity for {spec.scene}"
@@ -1252,10 +1546,64 @@ def validate_completed_run(
             return False, f"incomplete bench_walk: missing RUB_PERF_SEG for {spec.scene}"
         if spec.scene not in scenes_seen["bench_summary"] and "RUB_BENCH_FIGHT done" not in text:
             return False, f"incomplete bench_walk: missing RUB_PERF_SUMMARY / done marker for {spec.scene}"
+        prev_hi = None
+        seen_seg_nums: list[int] = []
+        expected_seg_total: int | None = None
+        state_totals: dict[str, int] = {}
         for seg in nonphase:
             cov_err = _check_segment_frame_coverage(rows, seg["lo"], seg["hi"], "bench_walk segment")
             if cov_err is not None:
                 return False, cov_err
+            span = seg["hi"] - seg["lo"]
+            n_val = seg["n_int"]
+            if span < n_val or span > n_val + 2:
+                return (
+                    False,
+                    f"bench_walk segment frame span {seg['lo']}-{seg['hi']} ({span}) "
+                    f"inconsistent with n={n_val} for {spec.scene}",
+                )
+            if prev_hi is not None and seg["lo"] < prev_hi:
+                return (
+                    False,
+                    f"misordered/overlapping bench_walk segment ({seg['lo']}-{seg['hi']} < prev end {prev_hi})",
+                )
+            prev_hi = seg["hi"]
+            raw_seg = str(seg.get("seg", ""))
+            if "/" in raw_seg:
+                sparts = raw_seg.split("/")
+                if len(sparts) != 2:
+                    return False, f"malformed bench_walk seg={raw_seg!r} for {spec.scene}"
+                try:
+                    k_idx, k_tot = int(sparts[0]), int(sparts[1])
+                except ValueError:
+                    return False, f"malformed bench_walk seg={raw_seg!r} for {spec.scene}"
+                if expected_seg_total is None:
+                    expected_seg_total = k_tot
+                elif expected_seg_total != k_tot:
+                    return False, f"inconsistent bench_walk seg total ({k_tot} vs {expected_seg_total}) for {spec.scene}"
+                seen_seg_nums.append(k_idx)
+            st = str(seg.get("state", ""))
+            if st in ("ON", "OFF"):
+                state_totals[st] = state_totals.get(st, 0) + n_val
+
+        if expected_seg_total is not None and seen_seg_nums != list(range(1, expected_seg_total + 1)):
+            return (
+                False,
+                f"incomplete/misordered bench_walk segments for {spec.scene}: "
+                f"found {seen_seg_nums}, expected 1..{expected_seg_total}",
+            )
+        walk_summary, walk_sum_err = _parse_walk_summary_safe(text, spec.scene)
+        if walk_sum_err is not None:
+            return False, walk_sum_err
+        if walk_summary is not None:
+            for st_key, sum_n in walk_summary.items():
+                seg_n = state_totals.get(st_key, 0)
+                if seg_n != sum_n:
+                    return (
+                        False,
+                        f"bench_walk {st_key} frame count mismatch for {spec.scene}: "
+                        f"segment sum n={seg_n}, RUB_PERF_SUMMARY claims n={sum_n}",
+                    )
     elif spec.driver == "quality_warp":
         if spec.measure_window is not None:
             lo, hi = spec.measure_window
@@ -1611,10 +1959,10 @@ def _resolve_active_and_boot_ranges(
                 if kind == "phase":
                     active_raw.append((s["lo"], s["hi"]))
                 elif kind == "death":
-                    # When boss death leaves the scene (`state=left`), the terminal frame `hi-1`
-                    # runs SceneTransition + UnloadUnusedAssets + Application.Quit(0) outside
-                    # RubFightBench's reported `n` count; exclude that teardown frame.
-                    hi = s["hi"] - 1 if (s.get("state") == "left" and s["hi"] - 1 > s["lo"]) else s["hi"]
+                    # Only trim the terminal `hi-1` frame when positive evidence confirms it is an
+                    # uncounted SceneTransition/Application.Quit(0) teardown frame (`hi - lo == n + 1`
+                    # plus explicit teardown marker on that frame). Never drop a real gameplay frame.
+                    hi = s["hi"] - 1 if _is_death_left_teardown_frame(s, log_text) else s["hi"]
                     active_raw.append((s["lo"], hi))
             active_ranges = _merge_ranges(active_raw)
             if active_ranges:
@@ -1785,9 +2133,18 @@ def _evaluate_active_perf(
     use_wall_frame_ms = bool(is_vita_log and ("frame_ms" in first_keys))
     default_dt = 1000.0 / max(fps, 1.0)
 
-    fmod_steals = log_tel["fmod_steals_by_frame"]
-    fmod_revives = log_tel["fmod_revives_by_frame"]
-    fmod_drops = log_tel["fmod_drops_by_frame"]
+    # Convert 1-based Unity Time.frameCount (`RUB_FMOD_EV f=...`) to 0-based frames.tsv indices
+    # (`tsv_frame = max(0, f - 1)`) so boundary events (e.g. f=130 -> TSV frame 129) align with [lo, 130).
+    def _to_zero_based(by_frame: dict[int, int]) -> dict[int, int]:
+        out: dict[int, int] = {}
+        for raw_f, cnt in by_frame.items():
+            tsv_f = max(0, int(raw_f) - 1)
+            out[tsv_f] = out.get(tsv_f, 0) + int(cnt)
+        return out
+
+    fmod_steals = _to_zero_based(log_tel["fmod_steals_by_frame"])
+    fmod_revives = _to_zero_based(log_tel["fmod_revives_by_frame"])
+    fmod_drops = _to_zero_based(log_tel["fmod_drops_by_frame"])
     prof_by_frame = log_tel["profile_by_frame"]
 
     red_flag_windows: list[dict[str, Any]] = []
@@ -2059,6 +2416,7 @@ def _evaluate_active_perf(
     genuine_errors, ignored_benign_errors = classify_runtime_errors(
         log_tel["runtime_errors"],
         driver=spec.driver,
+        scene=spec.scene,
         log_lines=log_lines,
     )
     err_count = len(genuine_errors)
@@ -2251,11 +2609,7 @@ def score_scene_run(
 
     phases_out: list[dict[str, Any]] = []
     for seg in phase_segs:
-        seg_hi = (
-            seg["hi"] - 1
-            if (seg.get("kind") == "death" and seg.get("state") == "left" and seg["hi"] - 1 > seg["lo"])
-            else seg["hi"]
-        )
+        seg_hi = seg["hi"] - 1 if _is_death_left_teardown_frame(seg, log_text) else seg["hi"]
         pm = bp.phase_metrics(fr_mod, rows, seg["lo"], seg_hi)
         if pm is None:
             continue
