@@ -60,6 +60,10 @@ static class VitaLowCutsUnitDriver
         Assert(!pcCfg.Distort, "PC default must keep distortion");
         Assert(vitaCfg.MeshParticles, "Vita default must enable mesh-particles cut");
         Assert(!pcCfg.MeshParticles, "PC default must disable mesh-particles cut");
+        Assert(vitaCfg.SpriteMasks, "Vita default must enable sprite-masks cut");
+        Assert(!pcCfg.SpriteMasks, "PC default must disable sprite-masks cut");
+        Assert(vitaCfg.Trails, "Vita default must enable trails cut");
+        Assert(!pcCfg.Trails, "PC default must disable trails cut");
         Assert(VitaLowCuts.NeedsHook(vitaCfg, null, null), "Vita default needs hook");
 
         // 1b. Nestling-only light scoping & bidirectional env overrides.
@@ -98,7 +102,58 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("one_camera_flat", out cfg) && cfg.Light == "flat" && cfg.Ui && cfg.Aim && cfg.MaskCams, "explicit one_camera_flat");
         Assert(VitaLowCuts.TryParsePreset("one-camera", out cfg) && cfg.Light == "off" && cfg.Ui && cfg.Aim && cfg.MaskCams, "explicit one-camera");
         Assert(VitaLowCuts.TryParsePreset("grass,glow", out cfg) && cfg.Grass && cfg.Glow && !cfg.Particles && cfg.Light == "game", "explicit grass,glow");
+        Assert(VitaLowCuts.TryParsePreset("sprite-masks,trails", out cfg) && cfg.SpriteMasks && cfg.Trails && !cfg.Glow, "explicit sprite-masks,trails");
+        Assert(VitaLowCuts.TryParsePreset("spritemasks,trail-trim", out cfg) && cfg.SpriteMasks && cfg.Trails, "aliases spritemasks,trail-trim");
         Assert(!VitaLowCuts.TryParsePreset("glow,bogus_part", out cfg), "unknown part must fail parse");
+
+        // 2b. Redundant decorative SpriteMask rules (Witch2Level reflection masks only; horizon/water/cutscene masks untouched).
+        Assert(VitaLowCuts.IsRedundantDecorativeSpriteMask("StarsMask", "Cloud_L_Reflection",
+            "Witch2Level/Witch2Level_Art/Cloud_L_Reflection/StarsMask", true, -1001, -1201),
+            "Cloud_L_Reflection/StarsMask is redundant");
+        Assert(VitaLowCuts.IsRedundantDecorativeSpriteMask("StarsMask", "Cloud_M_Reflection",
+            "Witch2Level/Witch2Level_Art/Cloud_M_Reflection/StarsMask", true, -1001, -1201),
+            "Cloud_M_Reflection/StarsMask is redundant");
+        Assert(VitaLowCuts.IsRedundantDecorativeSpriteMask("StarsMask", "Cloud_S_Reflection",
+            "Witch2Level/Witch2Level_Art/Cloud_S_Reflection/StarsMask", true, -1001, -1201),
+            "Cloud_S_Reflection/StarsMask is redundant");
+        Assert(VitaLowCuts.IsRedundantDecorativeSpriteMask("Sea_2", "0",
+            "Witch2Level/InfinityArea (2)/0/Sea_2", true, 1000, -1000),
+            "Sea_2 SpriteMask is strictly covered by WatermMask U Sea_1");
+        Assert(VitaLowCuts.IsRedundantDecorativeSpriteMask("Sea_3", "0",
+            "Witch2Level/InfinityArea (1)/0/Sea_3", true, 1000, -1000),
+            "Sea_3 SpriteMask is strictly covered by WatermMask U Sea_1");
+        Assert(!VitaLowCuts.IsRedundantDecorativeSpriteMask("StarsMask", "0",
+            "Witch2Level/InfinityArea (4)/0/StarsMask", true, -1001, -1201),
+            "Horizon StarsMask MUST stay enabled");
+        Assert(!VitaLowCuts.IsRedundantDecorativeSpriteMask("StarsMask", "Moon_Reflection",
+            "Witch2Level/Witch2Level_Art/Moon_Reflection/StarsMask", true, -1001, -1201),
+            "Moon_Reflection StarsMask MUST stay enabled");
+        Assert(!VitaLowCuts.IsRedundantDecorativeSpriteMask("Sea_1", "0",
+            "Witch2Level/InfinityArea (3)/0/Sea_1", true, 1000, -1000),
+            "Sea_1 SpriteMask defines top wave crest and MUST stay enabled");
+        Assert(!VitaLowCuts.IsRedundantDecorativeSpriteMask("WatermMask", "0",
+            "Witch2Level/InfinityArea/0/WatermMask", true, 1000, -1000),
+            "WatermMask MUST stay enabled");
+        Assert(!VitaLowCuts.IsRedundantDecorativeSpriteMask("Sea_2", "0",
+            "[Cutscene]/WitchAppearCutScene/Sea_2", true, 1000, -1000),
+            "Cutscene SpriteMasks MUST never be disabled");
+        Assert(!VitaLowCuts.IsRedundantDecorativeSpriteMask("Sea_2", "0",
+            "Witch2Level/InfinityArea (2)/0/Sea_2", false, 1000, -1000),
+            "Non-custom-range SpriteMasks MUST never be disabled");
+
+        // 2c. Dense pooled TrailRenderer vertex-distance trim rules.
+        float trailTarget;
+        Assert(VitaLowCuts.TryPlanTrailMinVertexDistance("Trail",
+            "WitchMeteoriteController(Clone)/WitchMeteorite/Animator/Art/Meteorite/Circle/FireBall/Trail",
+            0.10f, out trailTarget) && Math.Abs(trailTarget - VitaLowCuts.PooledTrailMinVertexTarget) < 1e-5f,
+            "WitchMeteorite FireBall Trail 0.10 -> 0.35");
+        Assert(!VitaLowCuts.TryPlanTrailMinVertexDistance("Trail",
+            "WitchMeteoriteController(Clone)/WitchMeteorite/Animator/Art/Meteorite/Circle/FireBall/Trail",
+            0.35f, out trailTarget),
+            "Already-coarse trail is not modified");
+        Assert(!VitaLowCuts.TryPlanTrailMinVertexDistance("Trail",
+            "Player/Sword/Trail", 0.10f, out trailTarget),
+            "Player sword trail MUST stay untouched");
 
         // 3. Hierarchy name exclusions.
         Assert(VitaLowCuts.IsExcludedHierarchyName("PoisonSmoke(Clone)"), "(Clone) excluded");
@@ -1080,7 +1135,7 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("PruneMeshParticles()", src)
         self.assertIn("RevertMeshParticles()", src)
         self.assertIn("ScanAllMeshParticles()", src)
-        self.assertIn("bool includeInactiveRend = s_Config.Distort || s_Config.Glow || s_Config.MaskWave;", src)
+        self.assertIn("bool includeInactiveRend = s_Config.Distort || s_Config.Glow || s_Config.MaskWave || s_Config.Trails;", src)
         self.assertIn("DisableGlowExtras(", src)
         self.assertIn("r.GetComponent<LightFlash>()", src)
         self.assertIn("ShouldRestoreTrackedBehaviourOnRevert(", src)
@@ -1338,6 +1393,13 @@ static class PlanAudit {
             run = subprocess.run([str(driver_exe)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, f"VitaLowCutsUnitDriver failed:\n{run.stdout}\n{run.stderr}")
             self.assertIn("VITA_LOW_CUTS_UNIT_OK", run.stdout)
+
+        # Source-level revert-symmetry checks for new sprite-masks and trails parts.
+        low_src = (REPO / "recovered" / "compat" / "VitaLowCuts.cs").read_text(encoding="utf-8")
+        self.assertIn("s_OffSpriteMasks.Clear();", low_src)
+        self.assertIn("s_TrimmedTrails.Clear();", low_src)
+        self.assertIn("tt.Trail.minVertexDistance == tt.TargetMinVertexDistance", low_src)
+        self.assertIn("ShouldCacheCleanPrefab(origId, count + trailCount", low_src)
 
 
 if __name__ == "__main__":

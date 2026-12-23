@@ -183,7 +183,7 @@ namespace RubCompat
         }
 
         // Exact managed equivalent of Radical's NativeAnimationCurve::evaluate_unlocked (runtime/core/object.cpp).
-        static float EvaluateCurveManaged(Keyframe[] keys, int preWrap, int postWrap, float time)
+        internal static float EvaluateCurveManaged(Keyframe[] keys, int preWrap, int postWrap, float time)
         {
             if (keys == null || keys.Length == 0) return 0f;
             if (keys.Length == 1) return keys[0].value;

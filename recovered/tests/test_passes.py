@@ -137,7 +137,53 @@ static class PassTestDriver
                 checkGuarded(be.Methods.Single(m => m.Name == "Broken" && m.Parameters.Count == 1), "s_BrokenOn", "OnBrokenCommitted");
             }
             int vhSites = RunPass("VitaHotScriptCuts(Assembly-CSharp)", mod, VitaHotScriptCuts.Run);
-            if (vhSites != 35) throw new Exception("Expected 35 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
+            if (vhSites != 44) throw new Exception("Expected 44 VitaHotScriptCuts sites on Assembly-CSharp, got " + vhSites);
+            if (RunPass("VitaHotScriptCuts(Assembly-CSharp, again)", mod, VitaHotScriptCuts.Run) != 0)
+                throw new Exception("VitaHotScriptCuts(Assembly-CSharp) not idempotent");
+            // Verify PC zero-overhead guards on new PlagueRoot/PoisonWater/Projectile/MoveOnWaterFX patches.
+            {
+                Action<string, string, string> checkPrefixGuard = (tname, mname, flagName) =>
+                {
+                    MethodDefinition mm = mod.GetType(tname).Methods.Single(m => m.Name == mname && m.HasBody);
+                    var ins = mm.Body.Instructions;
+                    var fr = ins[0].Operand as FieldReference;
+                    if (ins[0].OpCode != OpCodes.Ldsfld || fr == null || fr.Name != flagName ||
+                        ins[1].OpCode != OpCodes.Brfalse)
+                        throw new Exception(tname + "." + mname + " must start with ldsfld " + flagName + " + brfalse guard");
+                };
+                checkPrefixGuard("PlagueRootBodyManager", "UpdateBodies", "s_PlagueFlip");
+                checkPrefixGuard("PlagueRootBody", "FixedUpdate", "s_PlagueFlip");
+                checkPrefixGuard("PlagueRootBody", "Update", "s_PlagueFlip");
+                checkPrefixGuard("PlagueRootBody", "LateUpdate", "s_PlagueFlip");
+                checkPrefixGuard("PlagueRootBody", "SetAnimatorDirection", "s_PlagueFlip");
+                checkPrefixGuard("PoisonWaterLifecycle", "Update", "s_MaskThrottle");
+                // MoveOnWaterFX.Update must run ParkCosmetic BEFORE s_PlagueFlip, with ParkCosmetic's brfalse targeting s_PlagueFlip.
+                MethodDefinition mwfUpd = mod.GetType("MoveOnWaterFX").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
+                var mins = mwfUpd.Body.Instructions;
+                int parkIdx = -1, brIdx = -1, flagIdx = -1;
+                for (int idx = 0; idx < mins.Count; idx++)
+                {
+                    var mr = mins[idx].Operand as MethodReference;
+                    if (parkIdx < 0 && mr != null && mr.Name == "ParkCosmetic") { parkIdx = idx; brIdx = idx + 1; }
+                    var fr = mins[idx].Operand as FieldReference;
+                    if (flagIdx < 0 && mins[idx].OpCode == OpCodes.Ldsfld && fr != null && fr.Name == "s_PlagueFlip") flagIdx = idx;
+                }
+                if (parkIdx < 0 || flagIdx < 0 || parkIdx >= flagIdx || mins[brIdx].Operand != mins[flagIdx])
+                    throw new Exception("MoveOnWaterFX.Update must branch from ParkCosmetic directly into s_PlagueFlip guard");
+                // ProjectileCore.Update must guard IsProjectileFarFromPlayer with s_GamePlayCore.
+                MethodDefinition projUpd = mod.GetType("ProjectileCore").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
+                var pins = projUpd.Body.Instructions;
+                int pFlagIdx = -1, pCallIdx = -1;
+                for (int idx = 0; idx < pins.Count; idx++)
+                {
+                    var fr = pins[idx].Operand as FieldReference;
+                    if (pFlagIdx < 0 && pins[idx].OpCode == OpCodes.Ldsfld && fr != null && fr.Name == "s_GamePlayCore") pFlagIdx = idx;
+                    var mr = pins[idx].Operand as MethodReference;
+                    if (pCallIdx < 0 && mr != null && mr.Name == "IsProjectileFarFromPlayer") pCallIdx = idx;
+                }
+                if (pFlagIdx < 0 || pCallIdx < 0 || pFlagIdx >= pCallIdx || pins[pFlagIdx + 1].OpCode != OpCodes.Brfalse)
+                    throw new Exception("ProjectileCore.Update must guard IsProjectileFarFromPlayer with ldsfld s_GamePlayCore + brfalse");
+            }
             // Verify PC zero-overhead guard on every Mirror patch (ldsfld s_Mirror + brfalse before args),
             // and verify Mirror.LateUpdate sets initCameraRender = true BEFORE calling RenderCameraToSprite
             // so a capture exception cannot trigger an infinite per-frame retry loop.

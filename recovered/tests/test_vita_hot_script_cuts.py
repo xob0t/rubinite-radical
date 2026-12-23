@@ -512,6 +512,114 @@ static class SortParticleDriver
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("SORT_PARTICLE_PROD_OK", r2.stdout)
 
+    def test_plague_fmod_movewater_rules_and_invariants(self):
+        src = COMPAT.read_text(encoding="utf-8")
+        pw = handler_body(src, "HandlePoisonWaterUpdate")
+        # PoisonWaterLifecycle must compare against live target values (port#153 rule).
+        self.assertIn("c.SelfTransform.localScale != wantScale", pw)
+        self.assertIn("Color col = mask.color;", pw)
+        self.assertIn("if (col.a != a)", pw)
+        self.assertNotIn("LastScale", pw)
+        self.assertNotIn("LastAlpha", pw)
+
+        # PlagueRootBody.LateUpdate must check frame count BEFORE reading Animator.enabled.
+        late = handler_body(src, "HandlePlagueBodyLateUpdate")
+        self.assertLess(late.index("ShouldSleepPlagueAnimator"), late.index("anim.enabled"))
+
+        # VitaSwitchCuts must clear camera-kind reference cache and logged owner on scene load.
+        sw_src = (REPO / "recovered" / "compat" / "VitaSwitchCuts.cs").read_text(encoding="utf-8")
+        self.assertIn("s_MaskCamRefCount = 0;", sw_src)
+        self.assertIn("s_MaskLoggedOwner = null;", sw_src)
+
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        driver = r"""
+using System;
+using RubCompat;
+
+static class PlagueRulesDriver
+{
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    public static int Main()
+    {
+        // 1. FMOD distance pan 30Hz staggered cadence: never skips when forced or uncached;
+        //    alternates 1-on/1-off after initial sync across staggered emitters.
+        Assert(!VitaHotScriptCuts.ShouldSkipFmodPanFrame(true, true, 101, 0), "forced update never skipped");
+        Assert(!VitaHotScriptCuts.ShouldSkipFmodPanFrame(false, false, 101, 0), "uncached emitter never skipped");
+        int ran0 = 0, ran1 = 0;
+        for (int f = 100; f < 120; f++)
+        {
+            if (!VitaHotScriptCuts.ShouldSkipFmodPanFrame(false, true, f, 0)) ran0++;
+            if (!VitaHotScriptCuts.ShouldSkipFmodPanFrame(false, true, f, 1)) ran1++;
+        }
+        Assert(ran0 == 10 && ran1 == 10, "staggered cadence runs exactly 50% of frames");
+        Assert(VitaHotScriptCuts.ShouldSkipFmodPanFrame(false, true, 100, 0) !=
+               VitaHotScriptCuts.ShouldSkipFmodPanFrame(false, true, 100, 1),
+            "adjacent stagger offsets run on opposite frames");
+
+        // 2. FMOD pan movement deadband (0.05 world units).
+        Assert(VitaHotScriptCuts.ShouldSkipFmodPanMove(false, true, true, 0.01f, -0.02f, 0.03f, 0.01f),
+            "sub-0.05u drift skips");
+        Assert(!VitaHotScriptCuts.ShouldSkipFmodPanMove(false, true, true, 0.06f, 0f, 0f, 0f),
+            ">=0.05u self move updates");
+        Assert(!VitaHotScriptCuts.ShouldSkipFmodPanMove(false, true, true, 0f, 0f, 0f, -0.06f),
+            ">=0.05u player move updates");
+        Assert(!VitaHotScriptCuts.ShouldSkipFmodPanMove(true, true, true, 0f, 0f, 0f, 0f),
+            "forced never skips");
+        Assert(!VitaHotScriptCuts.ShouldSkipFmodPanMove(false, true, false, 0f, 0f, 0f, 0f),
+            "handle change never skips");
+
+        // 3. MoveOnWaterFX rotation math parity (threshold 0.02u + Atan2 * Rad2Deg).
+        float deg;
+        Assert(!VitaHotScriptCuts.ComputeMoveOnWaterRotationZ(0.01f, 0.01f, out deg), "dist ~0.014 <= 0.02 skips");
+        Assert(!VitaHotScriptCuts.ComputeMoveOnWaterRotationZ(0.02f, 0f, out deg), "exact boundary 0.02 skips");
+        Assert(VitaHotScriptCuts.ComputeMoveOnWaterRotationZ(1f, 0f, out deg) && Math.Abs(deg - 0f) < 1e-4f, "+X -> 0 deg");
+        Assert(VitaHotScriptCuts.ComputeMoveOnWaterRotationZ(0f, 1f, out deg) && Math.Abs(deg - 90f) < 1e-4f, "+Y -> 90 deg");
+        Assert(VitaHotScriptCuts.ComputeMoveOnWaterRotationZ(-1f, -1f, out deg) && Math.Abs(deg - (-135f)) < 1e-3f, "-X,-Y -> -135 deg");
+
+        // 4. PlagueRootBody.LateUpdate animator sleep check.
+        Assert(!VitaHotScriptCuts.ShouldSleepPlagueAnimator(50, 50), "same frame stays awake");
+        Assert(!VitaHotScriptCuts.ShouldSleepPlagueAnimator(49, 50), "earlier frame stays awake");
+        Assert(VitaHotScriptCuts.ShouldSleepPlagueAnimator(51, 50), "next frame sleeps");
+
+        // 5. Single-pass SamplePathSpacing matches naive per-segment walk.
+        float[] xs = { 0f, 1f, 1f, 4f };
+        float[] ys = { 0f, 0f, 2f, 2f };
+        // Segment lengths: 1.0, 2.0, 3.0 -> cumulative: 0, 1, 3, 6.
+        int si = 0; float sd = 0f; float ox, oy;
+        VitaHotScriptCuts.SamplePathSpacing(xs, ys, 4, 0.5f, ref si, ref sd, out ox, out oy);
+        Assert(si == 0 && Math.Abs(ox - 0.5f) < 1e-5f && Math.Abs(oy - 0f) < 1e-5f, "s=0.5");
+        VitaHotScriptCuts.SamplePathSpacing(xs, ys, 4, 2.0f, ref si, ref sd, out ox, out oy);
+        Assert(si == 1 && Math.Abs(ox - 1.0f) < 1e-5f && Math.Abs(oy - 1.0f) < 1e-5f, "s=2.0");
+        VitaHotScriptCuts.SamplePathSpacing(xs, ys, 4, 4.5f, ref si, ref sd, out ox, out oy);
+        Assert(si == 2 && Math.Abs(ox - 2.5f) < 1e-5f && Math.Abs(oy - 2.0f) < 1e-5f, "s=4.5");
+        VitaHotScriptCuts.SamplePathSpacing(xs, ys, 4, 9.0f, ref si, ref sd, out ox, out oy);
+        Assert(si == 3 && Math.Abs(ox - 4.0f) < 1e-5f && Math.Abs(oy - 2.0f) < 1e-5f, "s=9.0 clamps to last point");
+
+        Console.WriteLine("PLAGUE_RULES_PROD_OK");
+        return 0;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            cs = Path(td) / "pr.cs"
+            exe = Path(td) / "pr.exe"
+            cs.write_text(driver, encoding="utf-8")
+            rules_cs = REPO / "recovered" / "compat" / "VitaHotPlagueRules.cs"
+            r = subprocess.run(
+                [str(csc), "/nologo", "/langversion:5", "/optimize+", "/warnaserror+", f"/out:{exe}", str(rules_cs), str(cs)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("PLAGUE_RULES_PROD_OK", r2.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

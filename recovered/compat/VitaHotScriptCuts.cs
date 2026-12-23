@@ -74,19 +74,27 @@ namespace RubCompat
         static int s_StaticSortEpoch;
         static int s_NextSortStagger;
 
-        // Per-frame cached player position for Fmod_DistancePanObjects.Update.
+        // Per-frame cached player position for Fmod_DistancePanObjects.Update and ProjectileCore.Update.
         static int s_FmodPlayerPosFrame = -1;
         static Vector2 s_FmodPlayerPos;
+
+        // Per-frame cached Time.deltaTime and Time.fixedDeltaTime (shared across PlagueRoot / PoisonWater cuts).
+        static int s_DeltaTimeFrame = -1;
+        static float s_DeltaTime;
+        static int s_FixedDeltaTimeFrame = -1;
+        static float s_FixedDeltaTime;
 
         // Active PoisonWaterLifecycle instance IDs (cleared on scene load).
         static readonly HashSet<int> s_ActivePoisonWater = new HashSet<int>();
 
-        // Pre-hashed Animator parameter IDs for PlayerCore and Mirror.
+        // Pre-hashed Animator parameter IDs for PlayerCore, Mirror, and PlagueRootBody.
         static readonly int k_MoveX4D = Animator.StringToHash("MoveX4D");
         static readonly int k_MoveY4D = Animator.StringToHash("MoveY4D");
         static readonly int k_MoveX8D = Animator.StringToHash("MoveX8D");
         static readonly int k_MoveY8D = Animator.StringToHash("MoveY8D");
         static readonly int k_MoveSpeed = Animator.StringToHash("MoveSpeed");
+        static readonly int k_MoveX = Animator.StringToHash("MoveX");
+        static readonly int k_MoveY = Animator.StringToHash("MoveY");
         static readonly int k_GlitchAmountId = Shader.PropertyToID("_GlitchAmount");
         static readonly int k_GlitchSizeId = Shader.PropertyToID("_GlitchSize");
 
@@ -140,6 +148,8 @@ namespace RubCompat
             s_SortHasPlayerPos = false;
             s_StaticSortEpoch++;
             s_FmodPlayerPosFrame = -1;
+            s_DeltaTimeFrame = -1;
+            s_FixedDeltaTimeFrame = -1;
             s_MirrorCamFrame = -1;
             s_MirrorHasCam = false;
             s_MirrorHasPlayer = false;
@@ -659,6 +669,135 @@ namespace RubCompat
             return false;
         }
 
+        public static float GetFrameDeltaTime()
+        {
+            int f = FrameClock.Count;
+            if (s_DeltaTimeFrame != f)
+            {
+                s_DeltaTimeFrame = f;
+                s_DeltaTime = Time.deltaTime;
+            }
+            return s_DeltaTime;
+        }
+
+        static float GetFixedDeltaTime()
+        {
+            int f = FrameClock.Count;
+            if (s_FixedDeltaTimeFrame != f)
+            {
+                s_FixedDeltaTimeFrame = f;
+                s_FixedDeltaTime = Time.fixedDeltaTime;
+            }
+            return s_FixedDeltaTime;
+        }
+
+        sealed class PoisonWaterCache
+        {
+            public Transform SelfTransform;
+            public AnimationCurve ScaleCurve;
+            public Keyframe[] ScaleKeys;
+            public int ScalePreWrap;
+            public int ScalePostWrap;
+            public AnimationCurve AlphaCurve;
+            public Keyframe[] AlphaKeys;
+            public int AlphaPreWrap;
+            public int AlphaPostWrap;
+        }
+
+        static void SetActiveIfChangedLive(GameObject go, bool active)
+        {
+            if (go != null && go.activeSelf != active)
+                go.SetActive(active);
+        }
+
+        // Managed curve evaluation + cached Transform + live current-value comparisons (port#153 compliant)
+        // for PoisonWaterLifecycle.Update(). Cuts 2x native AnimationCurve.Evaluate + Time.deltaTime +
+        // get_transform + redundant set_localScale/set_color writes during the puddle's flat plateau.
+        public static void HandlePoisonWaterUpdate(
+            PoisonWaterLifecycle self,
+            SpriteRenderer mask,
+            GameObject poisonTrigger,
+            GameObject particle,
+            AnimationCurve scaleCurve,
+            AnimationCurve maskAlphaCurve,
+            float triggerOnTime,
+            float triggerOffTime,
+            float particleOnTime,
+            float particleOffTime,
+            float clipLength,
+            ref float timer,
+            ref bool finished,
+            ref object cacheObj)
+        {
+            if (finished) return;
+            timer += GetFrameDeltaTime();
+            if (timer >= clipLength)
+            {
+                timer = clipLength;
+                finished = true;
+            }
+            float t = timer;
+
+            var c = cacheObj as PoisonWaterCache;
+            if (c == null)
+            {
+                c = new PoisonWaterCache { SelfTransform = self.transform };
+                cacheObj = c;
+            }
+            else if ((object)c.SelfTransform == null)
+            {
+                c.SelfTransform = self.transform;
+            }
+
+            if (!ReferenceEquals(scaleCurve, c.ScaleCurve))
+            {
+                c.ScaleCurve = scaleCurve;
+                if (scaleCurve != null)
+                {
+                    c.ScaleKeys = scaleCurve.keys;
+                    c.ScalePreWrap = (int)scaleCurve.preWrapMode;
+                    c.ScalePostWrap = (int)scaleCurve.postWrapMode;
+                }
+                else
+                {
+                    c.ScaleKeys = null;
+                }
+            }
+            if (!ReferenceEquals(maskAlphaCurve, c.AlphaCurve))
+            {
+                c.AlphaCurve = maskAlphaCurve;
+                if (maskAlphaCurve != null)
+                {
+                    c.AlphaKeys = maskAlphaCurve.keys;
+                    c.AlphaPreWrap = (int)maskAlphaCurve.preWrapMode;
+                    c.AlphaPostWrap = (int)maskAlphaCurve.postWrapMode;
+                }
+                else
+                {
+                    c.AlphaKeys = null;
+                }
+            }
+
+            float s = VitaBossScriptCuts.EvaluateCurveManaged(c.ScaleKeys, c.ScalePreWrap, c.ScalePostWrap, t);
+            Vector3 wantScale = new Vector3(s, s, s);
+            if (c.SelfTransform.localScale != wantScale)
+                c.SelfTransform.localScale = wantScale;
+
+            if (mask != null)
+            {
+                float a = VitaBossScriptCuts.EvaluateCurveManaged(c.AlphaKeys, c.AlphaPreWrap, c.AlphaPostWrap, t);
+                Color col = mask.color;
+                if (col.a != a)
+                {
+                    col.a = a;
+                    mask.color = col;
+                }
+            }
+
+            SetActiveIfChangedLive(poisonTrigger, t >= triggerOnTime && t < triggerOffTime);
+            SetActiveIfChangedLive(particle, t >= particleOnTime && t < particleOffTime);
+        }
+
         // ------------------------------------------------------------ 7. Fmod_DistancePanObjects
 
         sealed class FmodPanCache
@@ -693,9 +832,17 @@ namespace RubCompat
             return c.SelfTransform.position;
         }
 
-        // Returns true if Fmod_DistancePanObjects.Update() can return immediately with identical effect:
+        // Fast pre-check before touching StudioEventEmitter.EventInstance or Transform.position:
+        // after the initial forced update, updates stereo pan/distance at staggered 30 Hz.
+        public static bool ShouldSkipFmodPanStagger(bool forceNextUpdate, int stagger, object cacheObj)
+        {
+            var c = cacheObj as FmodPanCache;
+            return c != null && ShouldSkipFmodPanFrame(forceNextUpdate, c.HasCached, FrameClock.Count, stagger);
+        }
+
+        // Returns true if Fmod_DistancePanObjects.Update() can return immediately with equivalent effect:
         //   - Emitter has no valid EventInstance handle AND !emitterIsActive (SetParameter is a guaranteed no-op)
-        //   - Same valid handle, !forceNextUpdate, and neither self position nor player position changed.
+        //   - Same valid handle, !forceNextUpdate, and neither self nor player moved by >= 0.05 world units.
         public static bool ShouldSkipFmodPan(
             Component self,
             IntPtr handle,
@@ -736,10 +883,14 @@ namespace RubCompat
             selfPos = c.SelfTransform.position;
             playerPos = GetCachedPlayerPos();
 
-            if (!forced && handle != IntPtr.Zero && c.HasCached &&
-                c.LastHandle == handle &&
-                c.LastSelfPos == selfPos &&
-                c.LastPlayerPos == playerPos)
+            if (ShouldSkipFmodPanMove(
+                    forced,
+                    c.HasCached,
+                    handle != IntPtr.Zero && c.LastHandle == handle,
+                    selfPos.x - c.LastSelfPos.x,
+                    selfPos.y - c.LastSelfPos.y,
+                    playerPos.x - c.LastPlayerPos.x,
+                    playerPos.y - c.LastPlayerPos.y))
             {
                 return true;
             }
@@ -751,7 +902,7 @@ namespace RubCompat
             return false;
         }
 
-        // ------------------------------------------------------------ 7. PlagueRoot (FlipOnlyOnChange, UpdatePath)
+        // ------------------------------------------------------------ 7. PlagueRoot, MoveOnWaterFX, ProjectileCore
 
         public static void SetLocalScaleIfChanged(Transform t, Vector3 value)
         {
@@ -759,15 +910,362 @@ namespace RubCompat
             t.localScale = value;
         }
 
-        public static void PlagueUpdatePath(PlagueRootBodyManager mgr, ref Vector2 lastPos)
+        sealed class PlagueManagerCache
         {
-            Vector3 headPos = mgr.bodies[0].transform.position;
-            Vector2 headPos2 = headPos;
-            if (Vector2.Distance(headPos2, lastPos) > 0.08f)
+            public PlagueRootBody HeadBody;
+            public Transform HeadTransform;
+        }
+
+        public static void PlagueUpdatePath(PlagueRootBodyManager mgr, ref Vector2 lastPos, ref object cacheObj)
+        {
+            PlagueRootBody head = mgr.bodies[0];
+            var c = cacheObj as PlagueManagerCache;
+            if (c == null)
+            {
+                c = new PlagueManagerCache { HeadBody = head, HeadTransform = head.transform };
+                cacheObj = c;
+            }
+            else if (!ReferenceEquals(c.HeadBody, head) || (object)c.HeadTransform == null)
+            {
+                c.HeadBody = head;
+                c.HeadTransform = head.transform;
+            }
+            Vector3 headPos = c.HeadTransform.position;
+            float dx = headPos.x - lastPos.x;
+            float dy = headPos.y - lastPos.y;
+            if (dx * dx + dy * dy > PlaguePathStepThresholdSqr)
             {
                 mgr.pathPositions.AddFirst(headPos);
-                lastPos = headPos2;
+                lastPos = new Vector2(headPos.x, headPos.y);
             }
+        }
+
+        // Single-pass walk of CircularBuffer<Vector3> pathPositions across all worm segments:
+        // carries prev -> next across iterations instead of indexing pathPositions[i] and [i+1] 4x per segment.
+        public static void HandlePlagueUpdateBodies(PlagueRootBodyManager mgr)
+        {
+            List<PlagueRootBody> bodies = mgr.bodies;
+            int bodyCount = bodies.Count;
+            if (bodyCount <= 0) return;
+
+            bodies[0].SetMovePoint(mgr.targetPoint);
+            if (bodyCount == 1) return;
+
+            CircularBuffer<Vector3> path = mgr.pathPositions;
+            int pathCount = path.Count;
+            if (pathCount <= 0) return;
+            int lastPathIdx = pathCount - 1;
+
+            float totalSpacing = 0f;
+            int searchIndex = 0;
+            float searchDist = 0f;
+            Vector2 prev = path[0];
+            Vector2 next = lastPathIdx > 0 ? (Vector2)path[1] : prev;
+            float segLen = lastPathIdx > 0 ? Vector2.Distance(prev, next) : 0f;
+
+            for (int i = 1; i < bodyCount; i++)
+            {
+                PlagueRootBody body = bodies[i];
+                totalSpacing += body.currentBodySpacing * (i == 1 ? 0.5f : 1f);
+
+                Vector2 point;
+                if (searchIndex >= lastPathIdx)
+                {
+                    point = prev;
+                }
+                else
+                {
+                    while (true)
+                    {
+                        if (searchDist + segLen > totalSpacing)
+                        {
+                            float t = (totalSpacing - searchDist) / segLen;
+                            point = Vector2.Lerp(prev, next, t);
+                            break;
+                        }
+                        searchDist += segLen;
+                        searchIndex++;
+                        prev = next;
+                        if (searchIndex >= lastPathIdx)
+                        {
+                            point = prev;
+                            break;
+                        }
+                        next = path[searchIndex + 1];
+                        segLen = Vector2.Distance(prev, next);
+                    }
+                }
+                body.SetMovePoint(point);
+            }
+        }
+
+        sealed class PlagueBodyCache
+        {
+            public Transform SelfTransform;
+            public Transform CenterTransform;
+            public bool CenterIsSelf;
+            public Animator LastAnimator;
+            public Transform AnimatorTransform;
+            public SpriteRenderer LastDefaultShadow;
+            public GameObject DefaultShadowGo;
+        }
+
+        static PlagueBodyCache GetPlagueBodyCache(PlagueRootBody self, ref object cacheObj)
+        {
+            var c = cacheObj as PlagueBodyCache;
+            if (c == null)
+            {
+                Transform selfTr = self.transform;
+                Transform centerTr = self.center;
+                c = new PlagueBodyCache
+                {
+                    SelfTransform = selfTr,
+                    CenterTransform = centerTr,
+                    CenterIsSelf = ReferenceEquals(centerTr, selfTr),
+                };
+                cacheObj = c;
+            }
+            else
+            {
+                if ((object)c.SelfTransform == null) c.SelfTransform = self.transform;
+                Transform centerTr = self.center;
+                if (!ReferenceEquals(c.CenterTransform, centerTr))
+                {
+                    c.CenterTransform = centerTr;
+                    c.CenterIsSelf = ReferenceEquals(centerTr, c.SelfTransform);
+                }
+            }
+            return c;
+        }
+
+        static void SetPlagueBodyFlipCached(PlagueRootBody self, PlagueBodyCache c, float x)
+        {
+            if (x == 0f) return;
+            Animator anim = self.animator;
+            if (!ReferenceEquals(anim, c.LastAnimator) || (object)c.AnimatorTransform == null)
+            {
+                c.LastAnimator = anim;
+                c.AnimatorTransform = anim != null ? anim.transform : null;
+            }
+            Transform at = c.AnimatorTransform;
+            if (at == null) return;
+            Vector3 target = x > 0f ? new Vector3(1f, 1f, 1f) : new Vector3(-1f, 1f, 1f);
+            if (at.localScale != target)
+                at.localScale = target;
+        }
+
+        static void WakePlagueBodyAnimator(PlagueRootBody self, ref int animatorWakeFrame)
+        {
+            animatorWakeFrame = FrameClock.Count;
+            Animator anim = self.animator;
+            if (anim != null && !anim.enabled)
+                anim.enabled = true;
+        }
+
+        public static void HandlePlagueBodyFixedUpdate(
+            PlagueRootBody self,
+            bool isMoveing,
+            Vector3 movePoint,
+            ref object cacheObj)
+        {
+            if (!isMoveing) return;
+            float moveSpeed = self.bodyManager.moveSpeed;
+            if (moveSpeed == 0f || self.bodyType == PlagueRootBody.BodyType.Head) return;
+
+            PlagueBodyCache c = GetPlagueBodyCache(self, ref cacheObj);
+            Rigidbody2D rb = self.rigidbody;
+            Vector2 pos = rb.position;
+            if (!c.CenterIsSelf && c.CenterTransform != null)
+            {
+                Vector2 cp = c.CenterTransform.position;
+                Vector2 sp = c.SelfTransform.position;
+                pos += (cp - sp);
+            }
+
+            Vector2 diff = new Vector2(movePoint.x - pos.x, movePoint.y - pos.y);
+            float sqr = diff.x * diff.x + diff.y * diff.y;
+            if (sqr > PlagueBodyStopThresholdSqr)
+            {
+                float dist = Mathf.Sqrt(sqr);
+                float speed = Mathf.Min(dist * moveSpeed * 2.2f, dist / GetFixedDeltaTime());
+                float inv = speed / dist;
+                rb.linearVelocity = new Vector2(diff.x * inv, diff.y * inv);
+            }
+            else
+            {
+                rb.linearVelocity = Vector2.zero;
+            }
+        }
+
+        public static void HandlePlagueBodySetAnimatorDirection(
+            PlagueRootBody self,
+            Vector2 direction,
+            bool distanceCheck,
+            ref int animatorWakeFrame,
+            ref Vector3 lastPos,
+            ref Vector2 lastAnimatorDirection,
+            ref object cacheObj)
+        {
+            PlagueBodyCache c = GetPlagueBodyCache(self, ref cacheObj);
+            Vector3 curPos = c.SelfTransform.position;
+            if (distanceCheck)
+            {
+                float dx = curPos.x - lastPos.x;
+                float dy = curPos.y - lastPos.y;
+                if (dx * dx + dy * dy < PlagueAnimDirThresholdSqr)
+                    return;
+
+                Vector3 delta = curPos - lastPos;
+                Vector2 dir = delta.normalized;
+                WakePlagueBodyAnimator(self, ref animatorWakeFrame);
+                Animator anim = self.animator;
+                anim.SetFloat(k_MoveX, dir.x);
+                anim.SetFloat(k_MoveY, dir.y);
+                lastAnimatorDirection = dir;
+                SetPlagueBodyFlipCached(self, c, dir.x);
+            }
+            else
+            {
+                if (direction != lastAnimatorDirection)
+                {
+                    WakePlagueBodyAnimator(self, ref animatorWakeFrame);
+                    Animator anim = self.animator;
+                    anim.SetFloat(k_MoveX, direction.x);
+                    anim.SetFloat(k_MoveY, direction.y);
+                    lastAnimatorDirection = direction;
+                }
+                SetPlagueBodyFlipCached(self, c, direction.x);
+            }
+            lastPos = curPos;
+        }
+
+        public static void HandlePlagueBodyUpdate(
+            PlagueRootBody self,
+            ref bool isMoveing,
+            Vector3 movePoint,
+            float bodySpacing,
+            ref Vector2 lastDirection,
+            ref int animatorWakeFrame,
+            ref Vector3 lastPos,
+            ref Vector2 lastAnimatorDirection,
+            ref object cacheObj)
+        {
+            float moveSpeed = self.bodyManager.moveSpeed;
+            if (!isMoveing || moveSpeed == 0f)
+            {
+                isMoveing = false;
+                self.rigidbody.linearVelocity = Vector2.zero;
+                return;
+            }
+
+            PlagueBodyCache c = GetPlagueBodyCache(self, ref cacheObj);
+            float dt = GetFrameDeltaTime();
+            bool isHead = (self.bodyType == PlagueRootBody.BodyType.Head);
+
+            if (isHead)
+            {
+                if (self.pathDriven)
+                {
+                    self.rigidbody.linearVelocity = Vector2.zero;
+                    SetPlagueBodyFlipCached(self, c, self.currentDirection.x);
+                }
+                else
+                {
+                    Vector3 centerPos = c.CenterTransform.position;
+                    Vector2 centerPos2 = centerPos;
+                    Vector2 movePoint2 = movePoint;
+                    float dist = Vector2.Distance(centerPos2, movePoint2);
+                    float clampedSpeed = Mathf.Clamp(dist * moveSpeed, 1f, moveSpeed);
+                    Vector2 ahead = new Vector2(centerPos.x + self.currentDirection.x, centerPos.y + self.currentDirection.y);
+                    float side = PugTool.Unity.Math2D.IsOnSegment(movePoint2, centerPos2, ahead);
+                    float turnSign = side > 0f ? 1f : -1f;
+                    self.currentGlobalAngle += self.bodyManager.rotateSpeed * dt * turnSign;
+                    float rad = self.currentGlobalAngle * 0.017453292f;
+                    Vector2 dir2 = new Vector2(Mathf.Cos(rad), Mathf.Sin(rad));
+                    self.currentDirection = dir2;
+                    Vector2 vel = new Vector2(dir2.x * clampedSpeed, dir2.y * clampedSpeed);
+                    self.rigidbody.linearVelocity = vel;
+                    SetPlagueBodyFlipCached(self, c, vel.x);
+                }
+            }
+            else
+            {
+                Vector3 centerPos = c.CenterTransform.position;
+                float dx = movePoint.x - centerPos.x;
+                float dy = movePoint.y - centerPos.y;
+                if (dx * dx + dy * dy > PlagueBodyStopThresholdSqr)
+                {
+                    Vector3 d3 = movePoint - centerPos;
+                    self.currentDirection = d3.normalized;
+                }
+            }
+
+            Vector2 dir8 = self.Get8Direction();
+            self.currentBodySpacing = Mathf.MoveTowards(self.currentBodySpacing, bodySpacing * self.bodySpacingScale, 1.5f * dt);
+
+            Vector2 curDir2 = self.currentDirection;
+            float angleThresh = isHead ? 25f : 6f;
+            if (Vector2.Angle(curDir2, lastDirection) > angleThresh || lastDirection.Equals(Vector2.zero))
+            {
+                lastDirection = curDir2;
+                HandlePlagueBodySetAnimatorDirection(self, dir8, false, ref animatorWakeFrame, ref lastPos, ref lastAnimatorDirection, ref cacheObj);
+            }
+
+            self.animatorController.Process();
+
+            SpriteRenderer defShadow = self.DefaultBody_WaterShadow;
+            if (!ReferenceEquals(defShadow, c.LastDefaultShadow) || (object)c.DefaultShadowGo == null)
+            {
+                c.LastDefaultShadow = defShadow;
+                c.DefaultShadowGo = defShadow != null ? defShadow.gameObject : null;
+            }
+            if (c.DefaultShadowGo != null && c.DefaultShadowGo.activeInHierarchy)
+                self.SpriteForTail_WaterShadow.target = defShadow;
+            else
+                self.SpriteForTail_WaterShadow.target = self.BodyInWater_WaterShadow;
+        }
+
+        public static void HandlePlagueBodyLateUpdate(PlagueRootBody self, int animatorWakeFrame)
+        {
+            if (self.bodyType == PlagueRootBody.BodyType.Head || self.keepAnimatorAwake)
+                return;
+            if (!ShouldSleepPlagueAnimator(FrameClock.Count, animatorWakeFrame))
+                return;
+            Animator anim = self.animator;
+            if (anim != null && anim.enabled)
+                anim.enabled = false;
+        }
+
+        public static void HandleMoveOnWaterFXUpdate(MoveOnWaterFX self, ref Vector3 lastPos, ref object cacheObj)
+        {
+            Transform tr = cacheObj as Transform;
+            if ((object)tr == null)
+            {
+                tr = self.transform;
+                cacheObj = tr;
+            }
+            Vector3 pos = tr.position;
+            float degZ;
+            if (ComputeMoveOnWaterRotationZ(pos.x - lastPos.x, pos.y - lastPos.y, out degZ))
+            {
+                tr.rotation = Quaternion.Euler(0f, 0f, degZ);
+                lastPos = pos;
+            }
+        }
+
+        public static bool IsProjectileFarFromPlayer(ProjectileCore self, ref object cacheObj)
+        {
+            Transform tr = cacheObj as Transform;
+            if ((object)tr == null)
+            {
+                tr = self.transform;
+                cacheObj = tr;
+            }
+            Vector2 pPos = GetCachedPlayerPos();
+            Vector3 sPos = tr.position;
+            float dx = pPos.x - sPos.x;
+            float dy = pPos.y - sPos.y;
+            return (dx * dx + dy * dy) > ProjectileDespawnDistSqr;
         }
 
         // ------------------------------------------------------------ 8. Mirror (off-camera/out-of-range cull, lazy downscaled capture, hashed Animator IDs)

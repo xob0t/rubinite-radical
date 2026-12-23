@@ -10,7 +10,7 @@ namespace RubCompat
         public const string OneCamera = "light-off,ui,aim,masks";
         public const string OneCameraFlat = "light-flat,ui,aim,masks";
         public const string FlatLightDefaultScene = "NestlingLevel";
-        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water,mask-wave,overlay-cull,mesh-particles";
+        public const string LowDefault = "glow,ambient,light-nestling,aim-ui,particles,bursts,distort,slice-water,mask-wave,overlay-cull,mesh-particles,sprite-masks,trails";
 
         static readonly char[] s_Comma = { ',' };
 
@@ -84,6 +84,8 @@ namespace RubCompat
             public bool MaskWave;
             public bool OverlayCull;
             public bool MeshParticles;
+            public bool SpriteMasks;
+            public bool Trails;
             public string Light; // game | flat | flat-nestling | off
             public string PartsText;
         }
@@ -211,13 +213,17 @@ namespace RubCompat
                         case "overlay-cull": cfg.OverlayCull = true; break;
                         case "mesh-particles":
                         case "mesh-ps": cfg.MeshParticles = true; break;
+                        case "sprite-masks":
+                        case "spritemasks": cfg.SpriteMasks = true; break;
+                        case "trails":
+                        case "trail-trim": cfg.Trails = true; break;
                         default: return false;
                     }
                 }
             }
             bool any = cfg.Grass || cfg.Glow || cfg.Ambient || cfg.Particles || cfg.Bursts ||
                        cfg.Ui || cfg.Aim || cfg.AimUi || cfg.MaskCams || cfg.Distort || cfg.SliceWater || cfg.MaskWave ||
-                       cfg.OverlayCull || cfg.MeshParticles || cfg.Light != "game";
+                       cfg.OverlayCull || cfg.MeshParticles || cfg.SpriteMasks || cfg.Trails || cfg.Light != "game";
             cfg.PartsText = (!any || text == "game" || text == "off") ? "off" : raw;
             return true;
         }
@@ -1119,6 +1125,65 @@ namespace RubCompat
                 Math.Abs(ovRectW - camRectW) > 0.005f || Math.Abs(ovRectH - camRectH) > 0.005f)
                 return 0;
             return (camMask & ovMask) & ~OverlayCullForbiddenMask;
+        }
+
+        // "sprite-masks": disables strictly redundant decorative SpriteMasks in sea/sky reflection layers
+        // (never gameplay, UI, cutscene, transition, or horizon-clipping masks):
+        //   - Cloud_L/M/S_Reflection/StarsMask (16..40u giant quads masking only reflected stars behind 8-10% alpha clouds;
+        //     InfinityArea (4)/.../StarsMask horizon clip stays untouched).
+        //   - Sea_2 / Sea_3 SpriteMasks in Reflection:-1000..1000 (strictly contained in WatermMask U Sea_1;
+        //     their SpriteRenderers stay untouched).
+        public static bool IsRedundantDecorativeSpriteMask(
+            string maskName,
+            string parentName,
+            string ancestorPath,
+            bool isCustomRange,
+            int frontOrder,
+            int backOrder)
+        {
+            if (string.IsNullOrEmpty(maskName) || !isCustomRange) return false;
+            if (!string.IsNullOrEmpty(ancestorPath) && ContainsCI(ancestorPath, "[Cutscene]"))
+                return false;
+            if (string.Equals(maskName, "StarsMask", StringComparison.Ordinal) &&
+                frontOrder == -1001 && backOrder == -1201 &&
+                !string.IsNullOrEmpty(parentName) &&
+                (string.Equals(parentName, "Cloud_L_Reflection", StringComparison.Ordinal) ||
+                 string.Equals(parentName, "Cloud_M_Reflection", StringComparison.Ordinal) ||
+                 string.Equals(parentName, "Cloud_S_Reflection", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+            if ((string.Equals(maskName, "Sea_2", StringComparison.Ordinal) ||
+                 string.Equals(maskName, "Sea_3", StringComparison.Ordinal)) &&
+                frontOrder == 1000 && backOrder == -1000)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        // "trails": coarsens ultra-dense pooled projectile TrailRenderers (e.g. WitchMeteorite/.../FireBall/Trail
+        // minVertexDistance 0.10 -> 0.35) to cut dynamic vertex buffer writes ~3x while keeping trails smooth.
+        public const float PooledTrailMinVertexTarget = 0.35f;
+        public const float PooledTrailMinVertexThreshold = 0.30f;
+
+        public static bool TryPlanTrailMinVertexDistance(
+            string trailName,
+            string ancestorPath,
+            float currentMinVertexDistance,
+            out float targetMinVertexDistance)
+        {
+            targetMinVertexDistance = currentMinVertexDistance;
+            if (currentMinVertexDistance >= PooledTrailMinVertexThreshold) return false;
+            if (string.IsNullOrEmpty(ancestorPath)) return false;
+            if (ContainsCI(ancestorPath, "WitchMeteorite") &&
+                (string.Equals(trailName, "Trail", StringComparison.OrdinalIgnoreCase) ||
+                 ContainsCI(trailName, "Trail")))
+            {
+                targetMinVertexDistance = PooledTrailMinVertexTarget;
+                return true;
+            }
+            return false;
         }
 
         // O(1) clean-prefab cache eligibility for universal Object.Instantiate late-spawn scanning:

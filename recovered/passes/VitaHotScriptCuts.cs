@@ -555,7 +555,61 @@ static class VitaHotScriptCuts
             sites++;
         }
 
-        if (sites > 0) log.Add("VITAHOTSCRIPT: GamePlayCore/MenuCore/PushReciver/PlayerCore cuts (" + sites + ")");
+        // 4e. ProjectileCore.Update: cached Transform + shared per-frame player position for despawn distance check.
+        TypeDefinition proj = module.GetType("ProjectileCore");
+        MethodDefinition projUpd = proj == null ? null : proj.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        MethodDefinition projDel = proj == null ? null : proj.Methods.FirstOrDefault(m => m.Name == "Delete" && !m.HasParameters);
+        if (projUpd == null || projDel == null)
+        {
+            errors.Add("VitaHotScriptCuts: ProjectileCore.Update or Delete not found");
+        }
+        else if (!HasCallTo(projUpd, "IsProjectileFarFromPlayer"))
+        {
+            var insList = projUpd.Body.Instructions;
+            Instruction gpCall = null;
+            Instruction afterDel = null;
+            for (int i = 0; i < insList.Count; i++)
+            {
+                var mr = insList[i].Operand as MethodReference;
+                if (gpCall == null && insList[i].OpCode == OpCodes.Call && mr != null &&
+                    mr.DeclaringType.FullName == "GamePlayCore" && mr.Name == "get_Instance")
+                {
+                    gpCall = insList[i];
+                }
+                else if (gpCall != null && (insList[i].OpCode == OpCodes.Call || insList[i].OpCode == OpCodes.Callvirt) &&
+                         mr != null && mr.DeclaringType.FullName == "ProjectileCore" && mr.Name == "Delete")
+                {
+                    afterDel = insList[i].Next;
+                    break;
+                }
+            }
+            if (gpCall == null || afterDel == null)
+            {
+                errors.Add("VitaHotScriptCuts: ProjectileCore.Update distance check pattern not found");
+            }
+            else
+            {
+                ExpandShortBranches(projUpd.Body);
+                FieldDefinition projCache = EnsureNonSerializedField(proj, "_rubProjCache", module.TypeSystem.Object);
+                MethodReference farFn = MakeCompat(compat, "IsProjectileFarFromPlayer", module.TypeSystem.Boolean,
+                    proj, new ByReferenceType(module.TypeSystem.Object));
+                ILProcessor il = projUpd.Body.GetILProcessor();
+                // if (s_GamePlayCore) { if (IsProjectileFarFromPlayer(this, ref _rubProjCache)) this.Delete(); goto afterDel; }
+                il.InsertBefore(gpCall, il.Create(OpCodes.Ldsfld, flag));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Brfalse, gpCall));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Ldflda, projCache));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Call, farFn));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Brfalse, afterDel));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Call, projDel));
+                il.InsertBefore(gpCall, il.Create(OpCodes.Br, afterDel));
+                sites++;
+            }
+        }
+
+        if (sites > 0) log.Add("VITAHOTSCRIPT: GamePlayCore/MenuCore/PushReciver/PlayerCore/ProjectileCore cuts (" + sites + ")");
         return sites;
     }
 
@@ -602,6 +656,60 @@ static class VitaHotScriptCuts
                         Instruction.Create(OpCodes.Call, MakeCompat(compat, "OnPoisonWaterDisable", module.TypeSystem.Void, mbRef)));
                     sites++;
                 }
+            }
+
+            MethodDefinition pwUpd = pwl.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+            FieldDefinition fMask = pwl.Fields.FirstOrDefault(f => f.Name == "mask");
+            FieldDefinition fTrig = pwl.Fields.FirstOrDefault(f => f.Name == "poisonTrigger");
+            FieldDefinition fPart = pwl.Fields.FirstOrDefault(f => f.Name == "particle");
+            FieldDefinition fScaleCurve = pwl.Fields.FirstOrDefault(f => f.Name == "scaleCurve");
+            FieldDefinition fAlphaCurve = pwl.Fields.FirstOrDefault(f => f.Name == "maskAlphaCurve");
+            FieldDefinition fTrigOn = pwl.Fields.FirstOrDefault(f => f.Name == "triggerOnTime");
+            FieldDefinition fTrigOff = pwl.Fields.FirstOrDefault(f => f.Name == "triggerOffTime");
+            FieldDefinition fPartOn = pwl.Fields.FirstOrDefault(f => f.Name == "particleOnTime");
+            FieldDefinition fPartOff = pwl.Fields.FirstOrDefault(f => f.Name == "particleOffTime");
+            FieldDefinition fClipLen = pwl.Fields.FirstOrDefault(f => f.Name == "clipLength");
+            FieldDefinition fTimer = pwl.Fields.FirstOrDefault(f => f.Name == "timer");
+            FieldDefinition fFinished = pwl.Fields.FirstOrDefault(f => f.Name == "finished");
+            if (pwUpd == null || fMask == null || fTrig == null || fPart == null ||
+                fScaleCurve == null || fAlphaCurve == null || fTrigOn == null || fTrigOff == null ||
+                fPartOn == null || fPartOff == null || fClipLen == null || fTimer == null || fFinished == null)
+            {
+                errors.Add("VitaHotScriptCuts: PoisonWaterLifecycle.Update or fields missing");
+            }
+            else if (!HasCallTo(pwUpd, "HandlePoisonWaterUpdate"))
+            {
+                FieldDefinition pwCache = EnsureNonSerializedField(pwl, "_rubPoisonCache", module.TypeSystem.Object);
+                MethodReference fn = MakeCompat(compat, "HandlePoisonWaterUpdate", module.TypeSystem.Void,
+                    pwl, fMask.FieldType, fTrig.FieldType, fPart.FieldType,
+                    fScaleCurve.FieldType, fAlphaCurve.FieldType,
+                    module.TypeSystem.Single, module.TypeSystem.Single,
+                    module.TypeSystem.Single, module.TypeSystem.Single,
+                    module.TypeSystem.Single,
+                    new ByReferenceType(module.TypeSystem.Single),
+                    new ByReferenceType(module.TypeSystem.Boolean),
+                    new ByReferenceType(module.TypeSystem.Object));
+                Instruction first = pwUpd.Body.Instructions[0];
+                Prepend(pwUpd,
+                    Instruction.Create(OpCodes.Ldsfld, flag),
+                    Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMask),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fTrig),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPart),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fScaleCurve),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fAlphaCurve),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fTrigOn),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fTrigOff),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPartOn),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPartOff),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fClipLen),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fTimer),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fFinished),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, pwCache),
+                    Instruction.Create(OpCodes.Call, fn),
+                    Instruction.Create(OpCodes.Ret));
+                sites++;
             }
         }
 
@@ -659,10 +767,11 @@ static class VitaHotScriptCuts
         MethodDefinition upd = t.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
         FieldDefinition fEmitter = t.Fields.FirstOrDefault(f => f.Name == "targetEmitter");
         FieldDefinition fForce = t.Fields.FirstOrDefault(f => f.Name == "forceNextUpdate");
+        FieldDefinition fStagger = t.Fields.FirstOrDefault(f => f.Name == "stagger");
         FieldDefinition fSentHandle = t.Fields.FirstOrDefault(f => f.Name == "sentInstanceHandle");
         FieldDefinition fSentAxis = t.Fields.FirstOrDefault(f => f.Name == "sentAxisCount");
         FieldDefinition fSentFar = t.Fields.FirstOrDefault(f => f.Name == "sentFarNear");
-        if (upd == null || fEmitter == null || fForce == null || fSentHandle == null || fSentAxis == null || fSentFar == null)
+        if (upd == null || fEmitter == null || fForce == null || fStagger == null || fSentHandle == null || fSentAxis == null || fSentFar == null)
         {
             errors.Add("VitaHotScriptCuts: Fmod_DistancePanObjects missing expected members");
             return 0;
@@ -726,6 +835,10 @@ static class VitaHotScriptCuts
         var getIsActive = new MethodReference("get_IsActive", module.TypeSystem.Boolean, fEmitter.FieldType) { HasThis = true };
         FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubFmodPanCache", module.TypeSystem.Object);
         FieldReference flag = MakeCompatBool(module, compat, "s_Fmod");
+        MethodReference staggerFn = MakeCompat(compat, "ShouldSkipFmodPanStagger", module.TypeSystem.Boolean,
+            module.TypeSystem.Boolean,
+            module.TypeSystem.Int32,
+            module.TypeSystem.Object);
         MethodReference skipFn = MakeCompat(compat, "ShouldSkipFmodPan", module.TypeSystem.Boolean,
             compRef,
             module.TypeSystem.IntPtr,
@@ -755,15 +868,26 @@ static class VitaHotScriptCuts
         VariableDefinition v2 = upd.Body.Variables[2]; // EventInstance
 
         // Fast path when s_Fmod is true:
+        //   if (ShouldSkipFmodPanStagger(forceNextUpdate, stagger, _rubFmodPanCache)) return;
         //   v2 = targetEmitter.EventInstance;
         //   if (ShouldSkipFmodPan(this, v2.handle, targetEmitter.IsActive, ref forceNextUpdate,
         //                         ref sentInstanceHandle, ref sentAxisCount, ref sentFarNear,
         //                         ref _rubFmodPanCache, out v0, out v1))
         //       return;
         //   goto isValidStart;
+        Instruction getEmitterStart = il.Create(OpCodes.Ldarg_0);
         il.InsertBefore(forceResetStart, fastEntry);
         il.InsertBefore(forceResetStart, il.Create(OpCodes.Brfalse, forceResetStart));
         il.InsertBefore(forceResetStart, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(forceResetStart, il.Create(OpCodes.Ldfld, fForce));
+        il.InsertBefore(forceResetStart, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(forceResetStart, il.Create(OpCodes.Ldfld, fStagger));
+        il.InsertBefore(forceResetStart, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(forceResetStart, il.Create(OpCodes.Ldfld, cacheField));
+        il.InsertBefore(forceResetStart, il.Create(OpCodes.Call, staggerFn));
+        il.InsertBefore(forceResetStart, il.Create(OpCodes.Brfalse, getEmitterStart));
+        il.InsertBefore(forceResetStart, il.Create(OpCodes.Ret));
+        il.InsertBefore(forceResetStart, getEmitterStart);
         il.InsertBefore(forceResetStart, il.Create(OpCodes.Ldfld, fEmitter));
         il.InsertBefore(forceResetStart, il.Create(OpCodes.Callvirt, getEventInst));
         il.InsertBefore(forceResetStart, il.Create(OpCodes.Stloc, v2));
@@ -843,13 +967,14 @@ static class VitaHotScriptCuts
         return sites;
     }
 
-    // ------------------------------------------------------------ 7. PlagueRoot (UpdatePath + SetFlip)
+    // ------------------------------------------------------------ 7. PlagueRoot (Manager, Body, MoveOnWaterFX)
 
     static int PatchPlagueRoot(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         int sites = 0;
+        FieldReference flipFlag = MakeCompatBool(module, compat, "s_PlagueFlip");
 
-        // 7a. PlagueRootBodyManager.UpdatePath -> PlagueUpdatePath(this, ref this.lastPos)
+        // 7a. PlagueRootBodyManager: Update (cached dt), UpdatePath (cached head Transform + sqrMagnitude), UpdateBodies (single-pass walk)
         TypeDefinition mgr = module.GetType("PlagueRootBodyManager");
         if (mgr == null)
         {
@@ -857,6 +982,38 @@ static class VitaHotScriptCuts
         }
         else
         {
+            MethodDefinition mgrUpd = mgr.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+            if (mgrUpd == null)
+            {
+                errors.Add("VitaHotScriptCuts: PlagueRootBodyManager.Update not found");
+            }
+            else if (!HasCallTo(mgrUpd, "GetFrameDeltaTime"))
+            {
+                Instruction dtCall = mgrUpd.Body.Instructions.FirstOrDefault(i =>
+                    i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                    ((MethodReference)i.Operand).DeclaringType.FullName == "UnityEngine.Time" &&
+                    ((MethodReference)i.Operand).Name == "get_deltaTime");
+                if (dtCall == null || dtCall.Next == null)
+                {
+                    errors.Add("VitaHotScriptCuts: PlagueRootBodyManager.Update missing Time.get_deltaTime");
+                }
+                else
+                {
+                    ExpandShortBranches(mgrUpd.Body);
+                    Instruction afterDt = dtCall.Next;
+                    ILProcessor il = mgrUpd.Body.GetILProcessor();
+                    MethodReference getDt = MakeCompat(compat, "GetFrameDeltaTime", module.TypeSystem.Single);
+                    Instruction guard = il.Create(OpCodes.Ldsfld, flipFlag);
+                    foreach (Instruction ins in mgrUpd.Body.Instructions)
+                        if (ins.Operand == dtCall) ins.Operand = guard;
+                    il.InsertBefore(dtCall, guard);
+                    il.InsertBefore(dtCall, il.Create(OpCodes.Brfalse, dtCall));
+                    il.InsertBefore(dtCall, il.Create(OpCodes.Call, getDt));
+                    il.InsertBefore(dtCall, il.Create(OpCodes.Br, afterDt));
+                    sites++;
+                }
+            }
+
             MethodDefinition updPath = mgr.Methods.FirstOrDefault(m => m.Name == "UpdatePath" && !m.HasParameters && m.HasBody);
             FieldDefinition fLastPos = mgr.Fields.FirstOrDefault(f => f.Name == "lastPos");
             if (updPath == null || fLastPos == null)
@@ -865,22 +1022,41 @@ static class VitaHotScriptCuts
             }
             else if (!HasCallTo(updPath, "PlagueUpdatePath"))
             {
-                FieldReference flipFlag = MakeCompatBool(module, compat, "s_PlagueFlip");
+                FieldDefinition mgrCache = EnsureNonSerializedField(mgr, "_rubPlagueMgrCache", module.TypeSystem.Object);
                 MethodReference fn = MakeCompat(compat, "PlagueUpdatePath", module.TypeSystem.Void,
-                    mgr, new ByReferenceType(fLastPos.FieldType));
+                    mgr, new ByReferenceType(fLastPos.FieldType), new ByReferenceType(module.TypeSystem.Object));
                 Instruction first = updPath.Body.Instructions[0];
                 Prepend(updPath,
                     Instruction.Create(OpCodes.Ldsfld, flipFlag),
                     Instruction.Create(OpCodes.Brfalse, first),
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLastPos),
+                    Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, mgrCache),
+                    Instruction.Create(OpCodes.Call, fn),
+                    Instruction.Create(OpCodes.Ret));
+                sites++;
+            }
+
+            MethodDefinition updBodies = mgr.Methods.FirstOrDefault(m => m.Name == "UpdateBodies" && !m.HasParameters && m.HasBody);
+            if (updBodies == null)
+            {
+                errors.Add("VitaHotScriptCuts: PlagueRootBodyManager.UpdateBodies not found");
+            }
+            else if (!HasCallTo(updBodies, "HandlePlagueUpdateBodies"))
+            {
+                MethodReference fn = MakeCompat(compat, "HandlePlagueUpdateBodies", module.TypeSystem.Void, mgr);
+                Instruction first = updBodies.Body.Instructions[0];
+                Prepend(updBodies,
+                    Instruction.Create(OpCodes.Ldsfld, flipFlag),
+                    Instruction.Create(OpCodes.Brfalse, first),
+                    Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Call, fn),
                     Instruction.Create(OpCodes.Ret));
                 sites++;
             }
         }
 
-        // 7b. PlagueRootBody.SetFlip -> SetLocalScaleIfChanged
+        // 7b. PlagueRootBody: SetFlip, FixedUpdate, Update, LateUpdate, SetAnimatorDirection
         TypeDefinition body = module.GetType("PlagueRootBody");
         if (body == null)
         {
@@ -914,9 +1090,165 @@ static class VitaHotScriptCuts
                 else
                     sites += flipSites;
             }
+
+            FieldDefinition fIsMoveing = body.Fields.FirstOrDefault(f => f.Name == "isMoveing");
+            FieldDefinition fMovePoint = body.Fields.FirstOrDefault(f => f.Name == "movePoint");
+            FieldDefinition fBodySpacing = body.Fields.FirstOrDefault(f => f.Name == "bodySpacing");
+            FieldDefinition fLastDir = body.Fields.FirstOrDefault(f => f.Name == "lastDirection");
+            FieldDefinition fWakeFrame = body.Fields.FirstOrDefault(f => f.Name == "animatorWakeFrame");
+            FieldDefinition fBodyLastPos = body.Fields.FirstOrDefault(f => f.Name == "lastPos");
+            FieldDefinition fLastAnimDir = body.Fields.FirstOrDefault(f => f.Name == "lastAnimatorDirection");
+            MethodDefinition bodyFixed = body.Methods.FirstOrDefault(m => m.Name == "FixedUpdate" && !m.HasParameters && m.HasBody);
+            MethodDefinition bodyUpd = body.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+            MethodDefinition bodyLate = body.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+            MethodDefinition bodySetAnimDir = body.Methods.FirstOrDefault(m => m.Name == "SetAnimatorDirection" && m.Parameters.Count == 2 && m.HasBody);
+
+            if (fIsMoveing == null || fMovePoint == null || fBodySpacing == null || fLastDir == null ||
+                fWakeFrame == null || fBodyLastPos == null || fLastAnimDir == null ||
+                bodyFixed == null || bodyUpd == null || bodyLate == null || bodySetAnimDir == null)
+            {
+                errors.Add("VitaHotScriptCuts: PlagueRootBody missing expected fields/methods");
+            }
+            else
+            {
+                FieldDefinition bodyCache = EnsureNonSerializedField(body, "_rubPlagueBodyCache", module.TypeSystem.Object);
+
+                if (!HasCallTo(bodyFixed, "HandlePlagueBodyFixedUpdate"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandlePlagueBodyFixedUpdate", module.TypeSystem.Void,
+                        body, module.TypeSystem.Boolean, fMovePoint.FieldType, new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = bodyFixed.Body.Instructions[0];
+                    Prepend(bodyFixed,
+                        Instruction.Create(OpCodes.Ldsfld, flipFlag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fIsMoveing),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMovePoint),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, bodyCache),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+
+                if (!HasCallTo(bodyUpd, "HandlePlagueBodyUpdate"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandlePlagueBodyUpdate", module.TypeSystem.Void,
+                        body,
+                        new ByReferenceType(module.TypeSystem.Boolean),
+                        fMovePoint.FieldType,
+                        module.TypeSystem.Single,
+                        new ByReferenceType(fLastDir.FieldType),
+                        new ByReferenceType(module.TypeSystem.Int32),
+                        new ByReferenceType(fBodyLastPos.FieldType),
+                        new ByReferenceType(fLastAnimDir.FieldType),
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = bodyUpd.Body.Instructions[0];
+                    Prepend(bodyUpd,
+                        Instruction.Create(OpCodes.Ldsfld, flipFlag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fIsMoveing),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMovePoint),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fBodySpacing),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLastDir),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fWakeFrame),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fBodyLastPos),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLastAnimDir),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, bodyCache),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+
+                if (!HasCallTo(bodyLate, "HandlePlagueBodyLateUpdate"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandlePlagueBodyLateUpdate", module.TypeSystem.Void,
+                        body, module.TypeSystem.Int32);
+                    Instruction first = bodyLate.Body.Instructions[0];
+                    Prepend(bodyLate,
+                        Instruction.Create(OpCodes.Ldsfld, flipFlag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fWakeFrame),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+
+                if (!HasCallTo(bodySetAnimDir, "HandlePlagueBodySetAnimatorDirection"))
+                {
+                    MethodReference fn = MakeCompat(compat, "HandlePlagueBodySetAnimatorDirection", module.TypeSystem.Void,
+                        body,
+                        bodySetAnimDir.Parameters[0].ParameterType,
+                        module.TypeSystem.Boolean,
+                        new ByReferenceType(module.TypeSystem.Int32),
+                        new ByReferenceType(fBodyLastPos.FieldType),
+                        new ByReferenceType(fLastAnimDir.FieldType),
+                        new ByReferenceType(module.TypeSystem.Object));
+                    Instruction first = bodySetAnimDir.Body.Instructions[0];
+                    Prepend(bodySetAnimDir,
+                        Instruction.Create(OpCodes.Ldsfld, flipFlag),
+                        Instruction.Create(OpCodes.Brfalse, first),
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldarg_1),
+                        Instruction.Create(OpCodes.Ldarg_2),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fWakeFrame),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fBodyLastPos),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLastAnimDir),
+                        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, bodyCache),
+                        Instruction.Create(OpCodes.Call, fn),
+                        Instruction.Create(OpCodes.Ret));
+                    sites++;
+                }
+            }
         }
 
-        if (sites > 0) log.Add("VITAHOTSCRIPT: PlagueRootBody/Manager cuts (" + sites + ")");
+        // 7c. MoveOnWaterFX.Update: cached Transform + single position read + sqrMagnitude check.
+        // Inserted AFTER any ParkCosmetic guard from VitaLowCuts so opt-in RUBINITE_COSMETIC_OFF=1 still works.
+        TypeDefinition mwf = module.GetType("MoveOnWaterFX");
+        MethodDefinition mwfUpd = mwf == null ? null : mwf.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        FieldDefinition fMwfLastPos = mwf == null ? null : mwf.Fields.FirstOrDefault(f => f.Name == "lastPos");
+        if (mwfUpd == null || fMwfLastPos == null)
+        {
+            errors.Add("VitaHotScriptCuts: MoveOnWaterFX.Update or lastPos not found");
+        }
+        else if (!HasCallTo(mwfUpd, "HandleMoveOnWaterFXUpdate"))
+        {
+            ExpandShortBranches(mwfUpd.Body);
+            FieldDefinition mwfCache = EnsureNonSerializedField(mwf, "_rubMoveWaterCache", module.TypeSystem.Object);
+            MethodReference fn = MakeCompat(compat, "HandleMoveOnWaterFXUpdate", module.TypeSystem.Void,
+                mwf, new ByReferenceType(fMwfLastPos.FieldType), new ByReferenceType(module.TypeSystem.Object));
+
+            Instruction anchor = mwfUpd.Body.Instructions[0];
+            var insList = mwfUpd.Body.Instructions;
+            for (int i = 0; i + 2 < insList.Count; i++)
+            {
+                var mr = insList[i].Operand as MethodReference;
+                if (insList[i].OpCode == OpCodes.Call && mr != null && mr.Name == "ParkCosmetic" &&
+                    insList[i + 1].OpCode == OpCodes.Brfalse && insList[i + 2].OpCode == OpCodes.Ret)
+                {
+                    anchor = insList[i + 2].Next;
+                    break;
+                }
+            }
+
+            ILProcessor il = mwfUpd.Body.GetILProcessor();
+            Instruction guard = il.Create(OpCodes.Ldsfld, flipFlag);
+            foreach (Instruction ins in mwfUpd.Body.Instructions)
+                if (ins.Operand == anchor) ins.Operand = guard;
+            il.InsertBefore(anchor, guard);
+            il.InsertBefore(anchor, il.Create(OpCodes.Brfalse, anchor));
+            il.InsertBefore(anchor, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(anchor, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(anchor, il.Create(OpCodes.Ldflda, fMwfLastPos));
+            il.InsertBefore(anchor, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(anchor, il.Create(OpCodes.Ldflda, mwfCache));
+            il.InsertBefore(anchor, il.Create(OpCodes.Call, fn));
+            il.InsertBefore(anchor, il.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITAHOTSCRIPT: PlagueRootBody/Manager/MoveOnWaterFX cuts (" + sites + ")");
         return sites;
     }
 

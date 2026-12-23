@@ -152,10 +152,15 @@ namespace RubCompat
 
         // PlagueRootMaskCameraThrottle logging & Low-preset integration (driven without disabling throttle scripts).
         static int s_MaskLoggedId = -1;
+        static MonoBehaviour s_MaskLoggedOwner;
         internal static bool LowForceLightMaskOff;
         internal static bool LowDisableShadowMasks;
         internal static int LowPoisonMaskEvery;
         static readonly Dictionary<int, int> s_MaskCamKinds = new Dictionary<int, int>(); // 0=other, 1=shadow, 2=poison
+        const int MaskCamRefCacheCap = 8;
+        static readonly Camera[] s_MaskCamRef = new Camera[MaskCamRefCacheCap];
+        static readonly int[] s_MaskCamKindRef = new int[MaskCamRefCacheCap];
+        static int s_MaskCamRefCount;
 
         internal static bool IsMaskThrottleManaged(int camInstanceId)
         {
@@ -263,7 +268,10 @@ namespace RubCompat
             s_FireTimeFrame = -1;
             s_LightMaskStates.Clear();
             s_MaskCamKinds.Clear();
+            s_MaskCamRefCount = 0;
+            Array.Clear(s_MaskCamRef, 0, s_MaskCamRef.Length);
             s_MaskLoggedId = -1;
+            s_MaskLoggedOwner = null;
             if (!ReferenceEquals(s_GameOverMainCam, null) && s_GameOverMainCam == null)
             {
                 s_GameOverMainCam = null;
@@ -755,6 +763,32 @@ namespace RubCompat
             return s_AbTogglingHalfRate;
         }
 
+        static int ResolveMaskCamKind(Camera cam)
+        {
+            for (int i = 0; i < s_MaskCamRefCount; i++)
+            {
+                if (ReferenceEquals(s_MaskCamRef[i], cam))
+                    return s_MaskCamKindRef[i];
+            }
+            int camId = cam.GetInstanceID();
+            int kind;
+            if (!s_MaskCamKinds.TryGetValue(camId, out kind))
+            {
+                string cname = cam.name;
+                if (cname == "ShadowInWaterMaskCamera" || cname == "ShadowInPlatformMaskCamera") kind = 1;
+                else if (cname == "PoisonGroundMaskCamera") kind = 2;
+                else kind = 0;
+                s_MaskCamKinds[camId] = kind;
+            }
+            if (s_MaskCamRefCount < MaskCamRefCacheCap)
+            {
+                s_MaskCamRef[s_MaskCamRefCount] = cam;
+                s_MaskCamKindRef[s_MaskCamRefCount] = kind;
+                s_MaskCamRefCount++;
+            }
+            return kind;
+        }
+
         // Called per entry from PlagueRootMaskCameraThrottle.LateUpdate (reflection-free, uses game's own HasContent).
         public static void MaskThrottleEntry(
             MonoBehaviour self,
@@ -767,18 +801,9 @@ namespace RubCompat
             ref int lastHeight,
             ref bool hadContent)
         {
-            EnsureInit();
-            if (cam == null) return;
-            int camId = cam.GetInstanceID();
-            int kind;
-            if (!s_MaskCamKinds.TryGetValue(camId, out kind))
-            {
-                string cname = cam.name;
-                if (cname == "ShadowInWaterMaskCamera" || cname == "ShadowInPlatformMaskCamera") kind = 1;
-                else if (cname == "PoisonGroundMaskCamera") kind = 2;
-                else kind = 0;
-                s_MaskCamKinds[camId] = kind;
-            }
+            if (!s_Installed) EnsureInit();
+            if ((object)cam == null || cam == null) return;
+            int kind = ResolveMaskCamKind(cam);
             if (LowDisableShadowMasks && kind == 1)
             {
                 if (cam.enabled) cam.enabled = false;
@@ -793,8 +818,9 @@ namespace RubCompat
 
             int baseEvery = s_MaskEvery == 0 ? 1 : Mathf.Max(1, s_MaskEvery < 0 ? componentInterval : s_MaskEvery);
             int every = lowPoisonEvery > baseEvery ? lowPoisonEvery : baseEvery;
-            if (self != null)
+            if (!ReferenceEquals(self, s_MaskLoggedOwner) && self != null)
             {
+                s_MaskLoggedOwner = self;
                 int id = self.GetInstanceID();
                 if (s_MaskLoggedId != id)
                 {
@@ -803,15 +829,38 @@ namespace RubCompat
                 }
             }
 
+            int frame = FrameClock.Count;
             RenderTexture t = cam.targetTexture;
-            int w = t != null ? t.width : 0;
-            int h = t != null ? t.height : 0;
-            bool changed = (t != lastTarget || w != lastWidth || h != lastHeight);
-            if (changed)
+            bool changed;
+            if (ReferenceEquals(t, lastTarget))
             {
-                lastTarget = t;
-                lastWidth = w;
-                lastHeight = h;
+                if (!ReferenceEquals(t, null) && ((frame + index) & 31) == 0)
+                {
+                    int w = t.width;
+                    int h = t.height;
+                    changed = (w != lastWidth || h != lastHeight);
+                    if (changed)
+                    {
+                        lastWidth = w;
+                        lastHeight = h;
+                    }
+                }
+                else
+                {
+                    changed = false;
+                }
+            }
+            else
+            {
+                int w = t != null ? t.width : 0;
+                int h = t != null ? t.height : 0;
+                changed = (t != lastTarget || w != lastWidth || h != lastHeight);
+                if (changed)
+                {
+                    lastTarget = t;
+                    lastWidth = w;
+                    lastHeight = h;
+                }
             }
 
             bool due;
@@ -822,7 +871,7 @@ namespace RubCompat
             }
             else
             {
-                due = !hadContent || changed || ((FrameClock.Count + index) % every == 0);
+                due = !hadContent || changed || ((frame + index) % every == 0);
                 hadContent = true;
             }
             if (cam.enabled != due) cam.enabled = due;
