@@ -336,8 +336,8 @@ SCENE_MANIFEST: tuple[SceneSpec, ...] = (
         frames=2200,
         vita_seconds=240,
         measure_window=(1600, 2199),
-        pad_script="tools/reference-capture/routes/bench/traversal.txt",
-        notes="Mirror reflection room (33.3k objects after cuts, traversal f1600-2199)",
+        pad_script="tools/reference-capture/routes/bench/MirrorRoom.txt",
+        notes="Mirror reflection room (33.3k objects after cuts, MirrorRoom.txt keeps Ruby clear of Corridor3 exit, f1600-2199)",
     ),
     SceneSpec(
         scene="Garden",
@@ -413,6 +413,18 @@ _SCOREBOARD_END_RE = re.compile(
 _NONPHASE_SEG_RE = re.compile(r"RUB_PERF_SEG\s+(.*)")
 _DECODE_PRESENT_RE = re.compile(r"decoded once:.*?\d+\s+let go|decode_cache[^\n]*?evict\w*[\s:=]+\d+", re.IGNORECASE)
 _FMOD_EV_PRESENT_RE = re.compile(r"RUB_FMOD_EV\s+f=\d+\s+")
+# Narrowly-matched benign fresh-sandbox / test-harness error lines (never mask genuine runtime bugs):
+# 1) Fresh empty sandbox save directory (--clear-saves): DataSaver falls back cleanly when GameData.json is absent.
+_BENIGN_DATASAVER_MISSING_RE = re.compile(
+    r"^E\s+Debug\s+\[DataSaver\][^\n]*(?:System\.IO\.(?:DirectoryNotFoundException|FileNotFoundException)):[^\n]*GameData\.json"
+)
+# 2) RubFightBench early GameStartup warp (f<=20): ObjectPooler.Start runs once before target scene loads.
+_BENIGN_BENCH_OBJECT_POOLER_RE = re.compile(
+    r"^E\s+managed\s+exception in ObjectPooler\.Start \[frame (\d+) ObjectPooler\.Start\]:\s*"
+    r"System\.NullReferenceException:\s*Object reference not set to an instance of an object\."
+)
+_MANAGED_STACK_HEADER_RE = re.compile(r"^E\s+managed\s+managed stack:\s*$")
+_BENIGN_BENCH_POOLER_MAX_FRAME = 20
 _STARTUP_TRANSITION_SCENES = frozenset({"GameStartup", "SceneTransition", "Startup", "TitleMenu"})
 _RUN_ARTIFACT_NAMES = (
     "radical.log",
@@ -1010,6 +1022,81 @@ def _parse_phase_segments_safe(log_text: str) -> tuple[list[dict[str, Any]], str
     return segs, None
 
 
+def _parse_walk_segments_safe(log_text: str, scene: str) -> tuple[list[dict[str, Any]], str | None]:
+    """Parse non-phase RUB_PERF_SEG lines for bench_walk scenes safely."""
+    segs: list[dict[str, Any]] = []
+    for lineno, line in enumerate(log_text.splitlines(), 1):
+        m = _NONPHASE_SEG_RE.search(line)
+        if not m or "cut=phases" in m.group(1):
+            continue
+        kv: dict[str, Any] = dict(t.split("=", 1) for t in m.group(1).split() if "=" in t)
+        if kv.get("scene") != scene:
+            continue
+        raw_f = kv.get("frames", "")
+        parts = raw_f.split("-")
+        if len(parts) != 2:
+            return [], f"malformed bench_walk RUB_PERF_SEG at line {lineno}: frames={raw_f!r}"
+        try:
+            lo, hi = int(parts[0]), int(parts[1])
+        except ValueError:
+            return [], f"malformed bench_walk RUB_PERF_SEG at line {lineno}: frames={raw_f!r}"
+        if lo < 0 or hi <= lo:
+            return [], f"malformed bench_walk RUB_PERF_SEG at line {lineno}: invalid bounds {lo}-{hi}"
+        kv["lo"], kv["hi"] = lo, hi
+        segs.append(kv)
+    return segs, None
+
+
+def classify_runtime_errors(
+    runtime_errors: list[dict[str, Any]],
+    *,
+    driver: str,
+    log_lines: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split radical.log runtime_errors into (genuine_errors, ignored_benign_errors).
+
+    Only narrowly-matched, documented fresh-sandbox / harness startup lines are ignored:
+      1. [DataSaver] missing GameData.json (DirectoryNotFoundException / FileNotFoundException)
+         in a fresh --clear-saves sandbox.
+      2. RubFightBench early GameStartup warp ObjectPooler.Start NRE at frame <= 20
+         (plus its immediately-following `E managed    managed stack:` header line).
+    Every other E/F line or exception remains a genuine runtime error.
+    When `log_lines` is supplied, checks the full untruncated source line so long Windows
+    sandbox paths truncated at 240 chars by preflight_sweep still match `GameData.json` strictly.
+    """
+    genuine: list[dict[str, Any]] = []
+    ignored: list[dict[str, Any]] = []
+    allow_bench_pooler = driver in ("bench_phases", "bench_walk")
+    prev_pooler_line: int | None = None
+
+    for item in runtime_errors:
+        lineno = int(item.get("line", -1))
+        text = str(item.get("text", ""))
+        full_text = (
+            log_lines[lineno - 1]
+            if (log_lines is not None and 1 <= lineno <= len(log_lines))
+            else text
+        )
+        if _BENIGN_DATASAVER_MISSING_RE.match(full_text):
+            ignored.append({"line": lineno, "text": text, "reason": "fresh_sandbox_missing_gamedata"})
+            prev_pooler_line = None
+            continue
+        if allow_bench_pooler:
+            m_pool = _BENIGN_BENCH_OBJECT_POOLER_RE.match(full_text)
+            if m_pool and int(m_pool.group(1)) <= _BENIGN_BENCH_POOLER_MAX_FRAME:
+                ignored.append({"line": lineno, "text": text, "reason": "bench_gamestartup_object_pooler"})
+                prev_pooler_line = lineno
+                continue
+            if prev_pooler_line is not None and lineno == prev_pooler_line + 1 and _MANAGED_STACK_HEADER_RE.match(full_text):
+                ignored.append({"line": lineno, "text": text, "reason": "bench_gamestartup_object_pooler_stack"})
+                prev_pooler_line = None
+                continue
+        prev_pooler_line = None
+        genuine.append(item)
+
+    return genuine, ignored
+
+
 def _detect_telemetry_is_vita(
     run_dir: Path,
     rows: list[dict[str, float]],
@@ -1158,26 +1245,9 @@ def validate_completed_run(
     elif spec.driver == "bench_walk":
         if spec.scene not in scenes_seen["bench_init"] and spec.scene not in scenes_seen["seg_scenes"]:
             return False, f"missing bench_walk scene identity for {spec.scene}"
-        nonphase = []
-        for lineno, line in enumerate(text.splitlines(), 1):
-            m = _NONPHASE_SEG_RE.search(line)
-            if not m or "cut=phases" in m.group(1):
-                continue
-            kv = dict(t.split("=", 1) for t in m.group(1).split() if "=" in t)
-            if kv.get("scene") != spec.scene:
-                continue
-            raw_f = kv.get("frames", "")
-            parts = raw_f.split("-")
-            if len(parts) != 2:
-                return False, f"malformed bench_walk RUB_PERF_SEG at line {lineno}: frames={raw_f!r}"
-            try:
-                lo, hi = int(parts[0]), int(parts[1])
-            except ValueError:
-                return False, f"malformed bench_walk RUB_PERF_SEG at line {lineno}: frames={raw_f!r}"
-            if lo < 0 or hi <= lo:
-                return False, f"malformed bench_walk RUB_PERF_SEG at line {lineno}: invalid bounds {lo}-{hi}"
-            kv["lo"], kv["hi"] = lo, hi
-            nonphase.append(kv)
+        nonphase, walk_err = _parse_walk_segments_safe(text, spec.scene)
+        if walk_err is not None:
+            return False, walk_err
         if not nonphase:
             return False, f"incomplete bench_walk: missing RUB_PERF_SEG for {spec.scene}"
         if spec.scene not in scenes_seen["bench_summary"] and "RUB_BENCH_FIGHT done" not in text:
@@ -1402,10 +1472,10 @@ def _compute_severity_score(
 
     worst_phase_fps = metrics.get("worst_phase_fps")
     if worst_phase_fps is not None:
-        score += max(0.0, 60.0 - worst_phase_fps) * 2.5
+        score += max(0.0, 60.0 - worst_phase_fps) * 4.0
 
     own_work_p90 = metrics.get("own_work_p90_ms") or 0.0
-    score += max(0.0, own_work_p90 - 14.0) * 2.0
+    score += max(0.0, own_work_p90 - 14.0) * 2.5
 
     gpu_est_p90 = metrics.get("gpu_est_ms_p90")
     if gpu_est_p90 is not None:
@@ -1424,7 +1494,7 @@ def _compute_severity_score(
     fmod_steals = float(metrics.get("fmod_steals_per_sec") or 0.0)
     fmod_drops = int(metrics.get("fmod_drops_total") or 0)
     score += au_gaps * 25.0
-    score += max(0.0, au_delay - 50.0) * 0.2
+    score += min(40.0, max(0.0, au_delay - 50.0) * 0.05)
     score += decode_evicts * 15.0
     score += max(0.0, fmod_steals - 5.0) * 5.0
     score += fmod_drops * 20.0
@@ -1483,6 +1553,596 @@ def _compute_severity_score(
     return score, sev
 
 
+def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Sort and merge adjacent or overlapping half-open [lo, hi) frame ranges."""
+    clean = sorted((lo, hi) for lo, hi in ranges if hi > lo)
+    if not clean:
+        return []
+    merged: list[tuple[int, int]] = [clean[0]]
+    for lo, hi in clean[1:]:
+        prev_lo, prev_hi = merged[-1]
+        if lo <= prev_hi:
+            merged[-1] = (prev_lo, max(prev_hi, hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _rows_for_ranges(
+    rows: list[dict[str, float]],
+    ranges: list[tuple[int, int]],
+) -> list[list[dict[str, float]]]:
+    """Slice rows into per-span contiguous lists matching half-open [lo, hi) ranges."""
+    spans: list[list[dict[str, float]]] = []
+    for lo, hi in ranges:
+        part = [r for r in rows if lo <= int(r["frame"]) < hi]
+        if part:
+            spans.append(part)
+    return spans
+
+
+def _resolve_active_and_boot_ranges(
+    spec: SceneSpec,
+    rows: list[dict[str, float]],
+    log_text: str,
+    phase_segs: list[dict[str, Any]],
+    *,
+    warmup_frames: int,
+    window_frames: int,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]], int]:
+    """Determine (active_ranges, transition_ranges, boot_end_frame) using half-open [lo, hi) intervals.
+
+    Strictly separates initial boot/scene-load frames (and boss phase transitions) from active
+    combat/traversal frames so scene-load stalls never poison gameplay FPS or spike metrics.
+    """
+    last_frame_excl = int(rows[-1]["frame"]) + 1
+    fallback_active = [(warmup_frames, last_frame_excl)]
+
+    if spec.driver == "bench_phases":
+        scene_segs = [s for s in phase_segs if s.get("scene") == spec.scene]
+        if scene_segs:
+            boot_end = min(s["lo"] for s in scene_segs)
+            trans_ranges = _merge_ranges(
+                [(s["lo"], s["hi"]) for s in scene_segs if s.get("kind") == "transition"]
+            )
+            active_raw: list[tuple[int, int]] = []
+            for s in scene_segs:
+                kind = s.get("kind")
+                if kind == "phase":
+                    active_raw.append((s["lo"], s["hi"]))
+                elif kind == "death":
+                    # When boss death leaves the scene (`state=left`), the terminal frame `hi-1`
+                    # runs SceneTransition + UnloadUnusedAssets + Application.Quit(0) outside
+                    # RubFightBench's reported `n` count; exclude that teardown frame.
+                    hi = s["hi"] - 1 if (s.get("state") == "left" and s["hi"] - 1 > s["lo"]) else s["hi"]
+                    active_raw.append((s["lo"], hi))
+            active_ranges = _merge_ranges(active_raw)
+            if active_ranges:
+                return active_ranges, trans_ranges, boot_end
+        return fallback_active, [], warmup_frames
+
+    if spec.driver == "bench_walk":
+        walk_segs, walk_err = _parse_walk_segments_safe(log_text, spec.scene)
+        if walk_err is not None:
+            raise ValueError(walk_err)
+        if walk_segs:
+            boot_end = min(s["lo"] for s in walk_segs)
+            active_ranges = _merge_ranges([(s["lo"], s["hi"]) for s in walk_segs])
+            if active_ranges:
+                return active_ranges, [], boot_end
+        return fallback_active, [], warmup_frames
+
+    if spec.driver == "quality_warp" and spec.measure_window is not None:
+        lo, hi = spec.measure_window
+        in_win = [r for r in rows if lo <= int(r["frame"]) <= hi]
+        if len(in_win) >= window_frames:
+            return [(lo, hi + 1)], [], lo
+
+    return fallback_active, [], warmup_frames
+
+
+def _compute_rolling_1s_fps(
+    span_rows_list: list[list[dict[str, float]]],
+    *,
+    detected_vita: bool,
+    has_frame_ms: bool,
+    has_gpu_wait: bool,
+    gpu_cost: dict[int, dict[str, Any]] | None,
+    window_frames: int,
+) -> tuple[float | None, list[int] | None, list[dict[str, Any]]]:
+    """Compute rolling 1-second FPS windows independently per contiguous span (never bridging gaps)."""
+    worst_1s_fps: float | None = None
+    worst_1s_range: list[int] | None = None
+    sub_55_windows: list[dict[str, Any]] = []
+    time_offset_ms = 0.0
+
+    for span_rows in span_rows_list:
+        n = len(span_rows)
+        if n == 0:
+            continue
+        frame_ids = [int(r["frame"]) for r in span_rows]
+        own_work_vals = [
+            max(0.0, float(r["work_ms"]) - (float(r["gpu_wait_ms"]) if has_gpu_wait else 0.0))
+            for r in span_rows
+        ]
+        gpu_wait_vals = [float(r["gpu_wait_ms"]) for r in span_rows] if has_gpu_wait else []
+
+        if detected_vita and has_frame_ms:
+            cum_ms = [0.0] * (n + 1)
+            for idx, r in enumerate(span_rows):
+                dt = float(r["frame_ms"])
+                cum_ms[idx + 1] = cum_ms[idx] + (dt if dt > 0.0 else VBLANK_MS)
+            j = 0
+            for i in range(n):
+                if j < i + 1:
+                    j = i + 1
+                while j < n and (cum_ms[j] - cum_ms[i]) < 1000.0:
+                    j += 1
+                dur_ms = cum_ms[j] - cum_ms[i]
+                if dur_ms < 1000.0 and i > 0:
+                    break
+                dur_s = max(dur_ms / 1000.0, 1e-6)
+                w_fps = (j - i) / dur_s
+                if worst_1s_fps is None or w_fps < worst_1s_fps:
+                    worst_1s_fps = w_fps
+                    worst_1s_range = [frame_ids[i], frame_ids[j - 1]]
+                if w_fps < SUB_FPS_THRESHOLD:
+                    sub_55_windows.append(
+                        {
+                            "start_frame": frame_ids[i],
+                            "end_frame": frame_ids[j - 1],
+                            "start_ms": time_offset_ms + cum_ms[i],
+                            "end_ms": time_offset_ms + cum_ms[j],
+                            "frames": j - i,
+                            "fps": round(w_fps, 2),
+                            "own_work_p90_ms": round(ps.quantile(own_work_vals[i:j], 0.90), 2),
+                            "gpu_wait_p90_ms": (
+                                round(ps.quantile(gpu_wait_vals[i:j], 0.90), 2) if has_gpu_wait else None
+                            ),
+                        }
+                    )
+            time_offset_ms += cum_ms[n] + 1000.0
+        else:
+            win_len = min(window_frames, n)
+            cum_budget_ms = [0.0] * (n + 1)
+            for idx, r in enumerate(span_rows):
+                f_id = int(r["frame"])
+                w_ms = float(r["work_ms"])
+                est_ms = gpu_cost[f_id]["est_ms"] if (gpu_cost and f_id in gpu_cost) else 0.0
+                cum_budget_ms[idx + 1] = cum_budget_ms[idx] + max(VBLANK_MS, w_ms, est_ms)
+            for i in range(0, max(1, n - win_len + 1)):
+                j = min(n, i + win_len)
+                dur_s = (cum_budget_ms[j] - cum_budget_ms[i]) / 1000.0
+                w_fps = (j - i) / max(dur_s, 1e-6)
+                if worst_1s_fps is None or w_fps < worst_1s_fps:
+                    worst_1s_fps = w_fps
+                    worst_1s_range = [frame_ids[i], frame_ids[j - 1]]
+                if w_fps < SUB_FPS_THRESHOLD:
+                    sub_55_windows.append(
+                        {
+                            "start_frame": frame_ids[i],
+                            "end_frame": frame_ids[j - 1],
+                            "start_ms": time_offset_ms + cum_budget_ms[i],
+                            "end_ms": time_offset_ms + cum_budget_ms[j],
+                            "frames": j - i,
+                            "fps": round(w_fps, 2),
+                            "own_work_p90_ms": round(ps.quantile(own_work_vals[i:j], 0.90), 2),
+                            "gpu_wait_p90_ms": None,
+                        }
+                    )
+            time_offset_ms += cum_budget_ms[n] + 1000.0
+
+    return worst_1s_fps, worst_1s_range, sub_55_windows
+
+
+def _evaluate_active_perf(
+    spec: SceneSpec,
+    resolved: Path,
+    rows: list[dict[str, float]],
+    log_tel: dict[str, Any],
+    gpu_cost: dict[int, dict[str, Any]] | None,
+    span_rows_list: list[list[dict[str, float]]],
+    *,
+    log_lines: list[str] | None = None,
+    is_vita_log: bool | None = None,
+    expect_shader_cache: bool = False,
+    window_frames: int = 50,
+    window_seconds: float = 1.0,
+    fps: float = 50.0,
+) -> dict[str, Any]:
+    """Evaluate rolling-window perf/audio/profile/error gates strictly over active gameplay spans.
+
+    Applies preflight_sweep.DEFAULT_PERF_THRESHOLDS per contiguous active span (never bridging gaps
+    across excluded transitions or counting boot/scene-load frames) and filters only narrowly-matched
+    benign fresh-sandbox/harness startup error lines.
+    """
+    th = dict(ps.DEFAULT_PERF_THRESHOLDS)
+    first_keys = set(rows[0].keys())
+    if is_vita_log is None:
+        is_vita_log = bool({"disp_missed", "cdram_used_mib", "gpu_wait_ms"} & first_keys)
+    work_ms_p90_limit = float(th["work_ms_p90"] if is_vita_log else th["pc_work_ms_p90"])
+
+    eval_rows = [r for span in span_rows_list for r in span]
+    if len(eval_rows) < window_frames:
+        raise ValueError(
+            f"insufficient active frame coverage for {spec.scene}: "
+            f"{len(eval_rows)} frame(s) in active spans (total={len(rows)}), need >= {window_frames}"
+        )
+
+    if expect_shader_cache and gpu_cost is not None:
+        covered = sum(1 for r in eval_rows if int(r["frame"]) in gpu_cost)
+        if covered < max(1, len(eval_rows) // 2):
+            raise ValueError(
+                f"incomplete gpu-cost.tsv coverage: {covered}/{len(eval_rows)} active frames present"
+            )
+
+    draw_col = "device_draws" if "device_draws" in first_keys else (
+        "draw_mesh" if "draw_mesh" in first_keys else None
+    )
+    has_gpu_cost = gpu_cost is not None and bool(gpu_cost)
+    has_disp = "disp_missed" in first_keys
+    has_au_gaps = "au_out_gaps" in first_keys
+    use_wall_frame_ms = bool(is_vita_log and ("frame_ms" in first_keys))
+    default_dt = 1000.0 / max(fps, 1.0)
+
+    fmod_steals = log_tel["fmod_steals_by_frame"]
+    fmod_revives = log_tel["fmod_revives_by_frame"]
+    fmod_drops = log_tel["fmod_drops_by_frame"]
+    prof_by_frame = log_tel["profile_by_frame"]
+
+    red_flag_windows: list[dict[str, Any]] = []
+    worst_summary: dict[str, float | int | None] = {
+        "device_draws_p90": 0.0 if draw_col else None,
+        "device_draws_max": 0.0 if draw_col else None,
+        "gpu_est_ms_p90": 0.0 if has_gpu_cost else None,
+        "gpu_est_ms_max": 0.0 if has_gpu_cost else None,
+        "work_ms_p90": 0.0,
+        "work_ms_max": 0.0,
+        "fmod_steals_per_sec": 0.0,
+        "fmod_revives_per_sec": 0.0,
+        "fmod_drops_window_max": 0,
+        "au_out_gaps_window_max": 0 if has_au_gaps else None,
+        "disp_missed_window_max": 0 if has_disp else None,
+        "overlap_collider_per_f": None,
+        "property_block_per_f": None,
+        "property_to_id_per_f": None,
+        "particles_ms_per_f": None,
+        "animators_ms_per_f": None,
+    }
+
+    total_windows = 0
+    total_au_gaps = 0
+    total_steals = 0
+    total_revives = 0
+    total_drops = 0
+
+    for span_rows in span_rows_list:
+        n = len(span_rows)
+        if n == 0:
+            continue
+        frame_ids = [int(r["frame"]) for r in span_rows]
+        cum_ms = [0.0] * (n + 1)
+        for idx, r in enumerate(span_rows):
+            if use_wall_frame_ms:
+                dt = float(r["frame_ms"])
+                if dt <= 0.0:
+                    dt = default_dt
+            else:
+                delta_frames = (frame_ids[idx] - frame_ids[idx - 1]) if idx > 0 else 1
+                dt = max(1, delta_frames) * default_dt
+            cum_ms[idx + 1] = cum_ms[idx] + dt
+
+        win_spans: list[tuple[int, int, float]] = []
+        if use_wall_frame_ms:
+            target_ms = window_seconds * 1000.0
+            j = 0
+            for i in range(n):
+                if j < i + 1:
+                    j = i + 1
+                while j < n and (cum_ms[j] - cum_ms[i]) < target_ms:
+                    j += 1
+                dur_ms = cum_ms[j] - cum_ms[i]
+                if dur_ms < target_ms and i > 0:
+                    win_spans.append((i, j, max(dur_ms / 1000.0, 1e-6)))
+                    break
+                win_spans.append((i, j, max(dur_ms / 1000.0, 1e-6)))
+            if not win_spans:
+                win_spans.append((0, n, max((cum_ms[n] - cum_ms[0]) / 1000.0, 1e-6)))
+        else:
+            win_len = min(window_frames, n)
+            for i in range(0, max(1, n - win_len + 1)):
+                j = min(n, i + win_len)
+                win_spans.append((i, j, max((cum_ms[j] - cum_ms[i]) / 1000.0, 1e-6)))
+
+        p_steals = [0] * (n + 1)
+        p_revives = [0] * (n + 1)
+        p_drops = [0] * (n + 1)
+        p_au_gaps = [0] * (n + 1)
+        p_disp = [0] * (n + 1)
+        draws_arr = [float(r[draw_col]) for r in span_rows] if draw_col else None
+        work_arr = [float(r["work_ms"]) for r in span_rows]
+        est_arr = [gpu_cost[f]["est_ms"] if (has_gpu_cost and f in gpu_cost) else None for f in frame_ids]
+
+        for idx, f in enumerate(frame_ids):
+            prev_f = frame_ids[idx - 1] + 1 if idx > 0 else f
+            st_c = rev_c = drp_c = 0
+            for ff in range(prev_f, f + 1):
+                st_c += fmod_steals.get(ff, 0)
+                rev_c += fmod_revives.get(ff, 0)
+                drp_c += fmod_drops.get(ff, 0)
+            p_steals[idx + 1] = p_steals[idx] + st_c
+            p_revives[idx + 1] = p_revives[idx] + rev_c
+            p_drops[idx + 1] = p_drops[idx] + drp_c
+            p_au_gaps[idx + 1] = p_au_gaps[idx] + (int(span_rows[idx]["au_out_gaps"]) if has_au_gaps else 0)
+            p_disp[idx + 1] = p_disp[idx] + (int(span_rows[idx]["disp_missed"]) if has_disp else 0)
+
+        total_windows += len(win_spans)
+        total_au_gaps += p_au_gaps[n]
+        total_steals += p_steals[n]
+        total_revives += p_revives[n]
+        total_drops += p_drops[n]
+
+        target_rate_sec = window_seconds if use_wall_frame_ms else (window_frames / max(fps, 1.0))
+        for i, j, w_sec in win_spans:
+            f_lo = frame_ids[i]
+            f_hi = frame_ids[j - 1]
+            draws_p90: float | None = None
+            draws_max: float | None = None
+            if draws_arr is not None:
+                dv = draws_arr[i:j]
+                draws_p90 = ps.quantile(dv, 0.90)
+                draws_max = max(dv)
+                worst_summary["device_draws_p90"] = max(float(worst_summary["device_draws_p90"]), draws_p90)
+                worst_summary["device_draws_max"] = max(float(worst_summary["device_draws_max"]), draws_max)
+
+            wv = work_arr[i:j]
+            work_p90 = ps.quantile(wv, 0.90)
+            work_max = max(wv)
+            worst_summary["work_ms_p90"] = max(float(worst_summary["work_ms_p90"]), work_p90)
+            worst_summary["work_ms_max"] = max(float(worst_summary["work_ms_max"]), work_max)
+
+            au_gaps = (p_au_gaps[j] - p_au_gaps[i]) if has_au_gaps else None
+            if au_gaps is not None:
+                worst_summary["au_out_gaps_window_max"] = max(int(worst_summary["au_out_gaps_window_max"]), au_gaps)
+
+            disp_missed = (p_disp[j] - p_disp[i]) if has_disp else None
+            if disp_missed is not None:
+                worst_summary["disp_missed_window_max"] = max(int(worst_summary["disp_missed_window_max"]), disp_missed)
+
+            est_p90: float | None = None
+            est_max: float | None = None
+            est_top = ""
+            if has_gpu_cost:
+                ev = [x for x in est_arr[i:j] if x is not None]
+                if ev:
+                    est_p90 = ps.quantile(ev, 0.90)
+                    est_max = max(ev)
+                    worst_summary["gpu_est_ms_p90"] = max(float(worst_summary["gpu_est_ms_p90"]), est_p90)
+                    worst_summary["gpu_est_ms_max"] = max(float(worst_summary["gpu_est_ms_max"]), est_max)
+                    worst_f = max((f for f in frame_ids[i:j] if f in gpu_cost), key=lambda f: gpu_cost[f]["est_ms"])
+                    est_top = gpu_cost[worst_f].get("top", "")
+
+            steals_cnt = p_steals[j] - p_steals[i]
+            revives_cnt = p_revives[j] - p_revives[i]
+            drops_cnt = p_drops[j] - p_drops[i]
+            rate_denom = max(w_sec, target_rate_sec)
+            steals_per_s = steals_cnt / rate_denom
+            revives_per_s = revives_cnt / rate_denom
+            worst_summary["fmod_steals_per_sec"] = max(float(worst_summary["fmod_steals_per_sec"]), steals_per_s)
+            worst_summary["fmod_revives_per_sec"] = max(float(worst_summary["fmod_revives_per_sec"]), revives_per_s)
+            worst_summary["fmod_drops_window_max"] = max(int(worst_summary["fmod_drops_window_max"]), drops_cnt)
+
+            ov_max = pb_max = pt_max = pa_max = an_max = None
+            if prof_by_frame:
+                sampled = [prof_by_frame[f] for f in frame_ids[i:j] if f in prof_by_frame]
+                if sampled:
+                    ov_max = float(max(s["overlap_collider_calls"] for s in sampled))
+                    pb_max = float(max(s["property_block_calls"] for s in sampled))
+                    pt_max = float(max(s["property_to_id_calls"] for s in sampled))
+                    pa_max = float(max(s["particles_ms"] for s in sampled))
+                    an_max = float(max(s["animators_ms"] for s in sampled))
+                    for key, val in (
+                        ("overlap_collider_per_f", ov_max),
+                        ("property_block_per_f", pb_max),
+                        ("property_to_id_per_f", pt_max),
+                        ("particles_ms_per_f", pa_max),
+                        ("animators_ms_per_f", an_max),
+                    ):
+                        cur = worst_summary[key]
+                        worst_summary[key] = val if cur is None else max(float(cur), val)
+
+            reasons: list[str] = []
+            if draws_p90 is not None and draws_p90 > th["device_draws_p90"]:
+                reasons.append(f"device_draws_p90={draws_p90:.0f}>{th['device_draws_p90']:.0f}")
+            if draws_max is not None and draws_max > th["device_draws_max"]:
+                reasons.append(f"device_draws_max={draws_max:.0f}>{th['device_draws_max']:.0f}")
+            if est_p90 is not None and est_p90 > th["gpu_est_ms_p90"]:
+                reasons.append(f"gpu_est_ms_p90={est_p90:.2f}>{th['gpu_est_ms_p90']:.1f}")
+            if est_max is not None and est_max > th["gpu_est_ms_max"]:
+                reasons.append(f"gpu_est_ms_max={est_max:.2f}>{th['gpu_est_ms_max']:.1f}")
+            if work_p90 > work_ms_p90_limit:
+                reasons.append(f"work_ms_p90={work_p90:.2f}>{work_ms_p90_limit:.2f}")
+            if is_vita_log and disp_missed is not None and disp_missed > th["vita_disp_missed_per_window"]:
+                reasons.append(f"disp_missed={disp_missed}>{int(th['vita_disp_missed_per_window'])}")
+            if steals_per_s > th["fmod_steals_per_sec"]:
+                reasons.append(f"fmod_steals/s={steals_per_s:.1f}>{th['fmod_steals_per_sec']:.1f}")
+            if revives_per_s > th["fmod_revives_per_sec"]:
+                reasons.append(f"fmod_revives/s={revives_per_s:.1f}>{th['fmod_revives_per_sec']:.1f}")
+            if drops_cnt > th["fmod_drops_per_window"]:
+                reasons.append(f"fmod_drops={drops_cnt}>{int(th['fmod_drops_per_window'])}")
+            if au_gaps is not None and au_gaps > th["au_out_gaps_per_window"]:
+                reasons.append(f"au_out_gaps={au_gaps}>{int(th['au_out_gaps_per_window'])}")
+            if ov_max is not None and ov_max > th["overlap_collider_per_frame"]:
+                reasons.append(f"OverlapCollider/f={ov_max:.0f}>{th['overlap_collider_per_frame']:.0f}")
+            if pb_max is not None and pb_max > th["property_block_per_frame"]:
+                reasons.append(f"PropertyBlock/f={pb_max:.0f}>{th['property_block_per_frame']:.0f}")
+            if pt_max is not None and pt_max > th["property_to_id_per_frame"]:
+                reasons.append(f"PropertyToID/f={pt_max:.0f}>{th['property_to_id_per_frame']:.0f}")
+            if pa_max is not None and pa_max > th["particles_ms_per_frame"]:
+                reasons.append(f"particles_ms/f={pa_max:.2f}>{th['particles_ms_per_frame']:.1f}")
+            if an_max is not None and an_max > th["animators_ms_per_frame"]:
+                reasons.append(f"animators_ms/f={an_max:.2f}>{th['animators_ms_per_frame']:.1f}")
+
+            if reasons:
+                win_rec: dict[str, Any] = {
+                    "frames": [f_lo, f_hi],
+                    "duration_s": round(w_sec, 3),
+                    "reasons": reasons,
+                    "device_draws_p90": round(draws_p90, 1) if draws_p90 is not None else None,
+                    "device_draws_max": round(draws_max, 1) if draws_max is not None else None,
+                    "gpu_est_ms_p90": round(est_p90, 2) if est_p90 is not None else None,
+                    "gpu_est_ms_max": round(est_max, 2) if est_max is not None else None,
+                    "work_ms_p90": round(work_p90, 2),
+                    "fmod_steals_per_sec": round(steals_per_s, 2),
+                    "fmod_revives_per_sec": round(revives_per_s, 2),
+                    "fmod_drops": drops_cnt,
+                    "au_out_gaps": au_gaps,
+                }
+                if est_top:
+                    win_rec["gpu_top"] = est_top
+                if disp_missed is not None:
+                    win_rec["disp_missed"] = disp_missed
+                red_flag_windows.append(win_rec)
+
+    prof_win_data = ps.parse_profile_tsv(resolved / "profile-window.tsv", require_window_header=True)
+    prof_all_data = ps.parse_profile_tsv(resolved / "profile.tsv")
+    prof_sources: list[tuple[dict[str, float | None], str, int | None]] = []
+    if prof_win_data is not None:
+        prof_sources.append(ps._compute_profile_rates(prof_win_data, len(eval_rows)))
+    if prof_all_data is not None:
+        prof_sources.append(ps._compute_profile_rates(prof_all_data, len(rows)))
+    if not prof_sources:
+        primary_rates, primary_src, primary_denom = ps._compute_profile_rates(None, len(rows))
+    else:
+        primary_rates, primary_src, primary_denom = prof_sources[0]
+
+    run_errors: list[str] = []
+    for rates, src_name, _ in prof_sources:
+        if rates["overlap_collider_per_f"] is not None and rates["overlap_collider_per_f"] > th["overlap_collider_per_frame"]:
+            run_errors.append(
+                f"{src_name} OverlapCollider/f={rates['overlap_collider_per_f']:.1f}"
+                f">{th['overlap_collider_per_frame']:.0f}"
+            )
+        if rates["property_block_per_f"] is not None and rates["property_block_per_f"] > th["property_block_per_frame"]:
+            run_errors.append(
+                f"{src_name} PropertyBlock/f={rates['property_block_per_f']:.1f}"
+                f">{th['property_block_per_frame']:.0f}"
+            )
+        if rates["property_to_id_per_f"] is not None and rates["property_to_id_per_f"] > th["property_to_id_per_frame"]:
+            run_errors.append(
+                f"{src_name} PropertyToID/f={rates['property_to_id_per_f']:.1f}"
+                f">{th['property_to_id_per_frame']:.0f}"
+            )
+        if rates["particles_ms_per_f"] is not None and rates["particles_ms_per_f"] > th["particles_ms_per_frame"]:
+            run_errors.append(
+                f"{src_name} particles_ms/f={rates['particles_ms_per_f']:.2f}"
+                f">{th['particles_ms_per_frame']:.1f}"
+            )
+        if rates["animators_ms_per_f"] is not None and rates["animators_ms_per_f"] > th["animators_ms_per_frame"]:
+            run_errors.append(
+                f"{src_name} animators_ms/f={rates['animators_ms_per_f']:.2f}"
+                f">{th['animators_ms_per_frame']:.1f}"
+            )
+
+    if log_tel["fmod_silent_lines"]:
+        run_errors.append(
+            f"FMOD playing silently diagnostic ({len(log_tel['fmod_silent_lines'])}x, "
+            f"first: {log_tel['fmod_silent_lines'][0]['text']})"
+        )
+
+    decode_evictions = int(log_tel["decode_cache_evictions"])
+    if decode_evictions > th["decode_cache_evictions"]:
+        run_errors.append(
+            f"decode_cache evictions={decode_evictions}>{int(th['decode_cache_evictions'])}"
+        )
+
+    genuine_errors, ignored_benign_errors = classify_runtime_errors(
+        log_tel["runtime_errors"],
+        driver=spec.driver,
+        log_lines=log_lines,
+    )
+    err_count = len(genuine_errors)
+    if err_count > th["runtime_errors"]:
+        run_errors.append(
+            f"{err_count} runtime E/F or exception line(s) (first: {genuine_errors[0]['text']})"
+        )
+
+    shader_warn_cnt = len(log_tel["shader_compile_miss_warnings"])
+    shader_sum_cnt = int(log_tel["shader_compile_miss_summary"])
+    shader_compile_misses = max(shader_warn_cnt, shader_sum_cnt)
+    if shader_compile_misses > th["shader_compile_misses"]:
+        detail = (
+            log_tel["shader_compile_miss_warnings"][0]["text"]
+            if shader_warn_cnt
+            else log_tel["shader_compile_miss_summary_lines"][0]["text"]
+        )
+        run_errors.append(f"shader compile misses={shader_compile_misses} ({detail})")
+
+    gpu_default_weight_frames: int | None = (
+        sum(1 for v in gpu_cost.values() if v.get("mpx_default", 0.0) > 0.0)
+        if (expect_shader_cache and has_gpu_cost)
+        else None
+    )
+    if gpu_default_weight_frames is not None and gpu_default_weight_frames > th["gpu_default_weight_frames"]:
+        run_errors.append(
+            f"gpu-cost default-weight fallback on {gpu_default_weight_frames} frame(s) "
+            "(mpx_default>0 with shader-cache.bin active)"
+        )
+
+    if red_flag_windows:
+        run_errors.append(
+            f"{len(red_flag_windows)}/{total_windows} rolling 1s window(s) exceeded thresholds "
+            f"(first f{red_flag_windows[0]['frames'][0]}-{red_flag_windows[0]['frames'][1]}: "
+            f"{', '.join(red_flag_windows[0]['reasons'][:3])})"
+        )
+
+    all_work_vals = [float(r["work_ms"]) for r in eval_rows]
+    all_draw_vals = [float(r[draw_col]) for r in eval_rows] if draw_col else None
+    whole_run = {
+        "frames": len(rows),
+        "eval_frames": len(eval_rows),
+        "windows_evaluated": total_windows,
+        "mean_work_ms": round(sum(all_work_vals) / len(all_work_vals), 2),
+        "mean_device_draws": round(sum(all_draw_vals) / len(all_draw_vals), 1) if all_draw_vals is not None else None,
+        "mean_gpu_est_ms": round(sum(v["est_ms"] for v in gpu_cost.values()) / len(gpu_cost), 2) if has_gpu_cost else None,
+        "total_au_out_gaps": int(total_au_gaps) if has_au_gaps else None,
+        "total_fmod_steals": int(total_steals),
+        "total_fmod_revives": int(total_revives),
+        "total_fmod_drops": int(total_drops),
+        "fmod_playing_silently": len(log_tel["fmod_silent_lines"]),
+        "decode_cache_evictions": decode_evictions,
+        "runtime_error_count": err_count,
+        "benign_error_count": len(ignored_benign_errors),
+        "shader_compile_miss_count": shader_compile_misses,
+        "shader_compile_miss_warnings": shader_warn_cnt,
+        "shader_compile_miss_summary": shader_sum_cnt,
+        "gpu_default_weight_frames": gpu_default_weight_frames,
+    }
+
+    return {
+        "label": spec.scene,
+        "dir": str(resolved),
+        "mode": "vita-console" if is_vita_log else "pc-vita-emulated",
+        "status": "FAIL" if run_errors else "PASS",
+        "errors": run_errors,
+        "whole_run": whole_run,
+        "worst_window": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in worst_summary.items()},
+        "profile_source": primary_src,
+        "profile_frames": primary_denom,
+        "profile_tsv_rates": {
+            k: (round(v, 2) if isinstance(v, float) else v) for k, v in primary_rates.items()
+        },
+        "red_flag_windows": red_flag_windows[:50],
+        "red_flag_window_count": len(red_flag_windows),
+        "runtime_errors": genuine_errors[:20],
+        "benign_runtime_errors": ignored_benign_errors[:20],
+        "shader_compile_misses": (
+            log_tel["shader_compile_miss_warnings"][:20]
+            or log_tel["shader_compile_miss_summary_lines"][:20]
+        ),
+    }
+
+
 def score_scene_run(
     spec: SceneSpec,
     run_dir: Path,
@@ -1495,7 +2155,7 @@ def score_scene_run(
     low_cdram_mib: float = DEFAULT_LOW_CDRAM_MIB,
     strict_validation: bool = True,
 ) -> dict[str, Any]:
-    """Score one scene's run directory using preflight_sweep + bench_phases + whole-game telemetry."""
+    """Score one scene's run directory using active gameplay windows + bench_phases + whole-game telemetry."""
     resolved = locate_scene_run_dir(run_dir)
     if resolved is None:
         raise ValueError(f"no run artifacts found under {run_dir}")
@@ -1512,48 +2172,91 @@ def score_scene_run(
             raise ValueError(f"run validation failed for {spec.scene}: {reason}")
 
     rows = ps.parse_frames_tsv(resolved / "frames.tsv")
-    log_text = (resolved / "radical.log").read_text(encoding="utf-8", errors="replace")
+    log_path = resolved / "radical.log"
+    log_text = log_path.read_text(encoding="utf-8", errors="replace")
+    log_tel = ps.parse_radical_log_telemetry(log_path)
     extra_log = _parse_extra_log_metrics(log_text)
-    gpu_cost = ps.parse_gpu_cost_tsv(resolved / "gpu-cost.tsv", required=False)
-
-    # For quality_warp rooms, honor the active traversal/steady measurement window when present.
-    effective_warmup = warmup_frames
-    window_hi: int | None = None
-    if spec.driver == "quality_warp" and spec.measure_window is not None:
-        lo, hi = spec.measure_window
-        in_win = [r for r in rows if lo <= int(r["frame"]) <= hi]
-        if len(in_win) >= window_frames:
-            effective_warmup = lo
-            window_hi = hi
-
-    perf = ps.evaluate_perf_run(
-        resolved,
-        label=spec.scene,
-        window_frames=window_frames,
-        window_step=1,
-        warmup_frames=effective_warmup,
-        is_vita_log=is_vita_log,
-        expect_shader_cache=expect_shader_cache,
-    )
-
-    detected_vita = perf["mode"] == "vita-console"
-    first_keys = set(rows[0].keys())
-    eval_rows = [
-        r
-        for r in rows
-        if int(r["frame"]) >= effective_warmup and (window_hi is None or int(r["frame"]) <= window_hi)
-    ]
-    if not eval_rows:
-        eval_rows = rows
+    gpu_cost = ps.parse_gpu_cost_tsv(resolved / "gpu-cost.tsv", required=expect_shader_cache)
 
     # Phase summaries via safe phase parser + bench_phases.phase_metrics.
     fr_mod = _load_frames_module(radical_root)
     phase_segs, seg_err = _parse_phase_segments_safe(log_text)
     if seg_err is not None:
         raise ValueError(seg_err)
+
+    active_ranges, transition_ranges, boot_end_frame = _resolve_active_and_boot_ranges(
+        spec,
+        rows,
+        log_text,
+        phase_segs,
+        warmup_frames=warmup_frames,
+        window_frames=window_frames,
+    )
+    span_rows_list = _rows_for_ranges(rows, active_ranges)
+    eval_rows = [r for span in span_rows_list for r in span]
+    if not eval_rows:
+        span_rows_list = [rows]
+        eval_rows = rows
+
+    perf = _evaluate_active_perf(
+        spec,
+        resolved,
+        rows,
+        log_tel,
+        gpu_cost,
+        span_rows_list,
+        log_lines=log_text.splitlines(),
+        is_vita_log=is_vita_log,
+        expect_shader_cache=expect_shader_cache,
+        window_frames=window_frames,
+    )
+
+    detected_vita = perf["mode"] == "vita-console"
+    first_keys = set(rows[0].keys())
+    has_frame_ms = "frame_ms" in first_keys
+    has_gpu_wait = "gpu_wait_ms" in first_keys
+    interval_col = "frame_ms" if (detected_vita and has_frame_ms) else "work_ms"
+
+    # Boot / initial scene-load metrics (kept separate from active gameplay!).
+    boot_rows = [r for r in rows if int(r["frame"]) < boot_end_frame]
+    boot_load_s: float | None = None
+    boot_total_s: float | None = None
+    boot_max_frame_ms: float | None = None
+    if boot_rows:
+        boot_dts = [float(r[interval_col]) for r in boot_rows]
+        boot_load_s = round(sum(dt for dt in boot_dts if dt > SPIKE_50_MS) / 1000.0, 2)
+        boot_total_s = round(sum(boot_dts) / 1000.0, 2)
+        boot_max_frame_ms = round(max(boot_dts), 2)
+
+    # Boss transition metrics (kept separate from active combat phases).
+    transition_worst_1s_fps: float | None = None
+    transition_spikes_33: int | None = None
+    transition_max_ms: float | None = None
+    if transition_ranges:
+        trans_spans = _rows_for_ranges(rows, transition_ranges)
+        trans_rows = [r for span in trans_spans for r in span]
+        if trans_rows:
+            t_worst, _, _ = _compute_rolling_1s_fps(
+                trans_spans,
+                detected_vita=detected_vita,
+                has_frame_ms=has_frame_ms,
+                has_gpu_wait=has_gpu_wait,
+                gpu_cost=gpu_cost,
+                window_frames=window_frames,
+            )
+            t_dts = [float(r[interval_col]) for r in trans_rows]
+            transition_worst_1s_fps = round(t_worst, 2) if t_worst is not None else None
+            transition_spikes_33 = sum(1 for dt in t_dts if dt > SPIKE_33_MS)
+            transition_max_ms = round(max(t_dts), 2)
+
     phases_out: list[dict[str, Any]] = []
     for seg in phase_segs:
-        pm = bp.phase_metrics(fr_mod, rows, seg["lo"], seg["hi"])
+        seg_hi = (
+            seg["hi"] - 1
+            if (seg.get("kind") == "death" and seg.get("state") == "left" and seg["hi"] - 1 > seg["lo"])
+            else seg["hi"]
+        )
+        pm = bp.phase_metrics(fr_mod, rows, seg["lo"], seg_hi)
         if pm is None:
             continue
         pm.update(
@@ -1563,7 +2266,7 @@ def score_scene_run(
             range=seg.get("range"),
             state=seg.get("state"),
             lo=seg["lo"],
-            hi=seg["hi"],
+            hi=seg_hi,
             game_s=float(seg.get("game_s", 0.0)),
         )
         phases_out.append(pm)
@@ -1582,16 +2285,13 @@ def score_scene_run(
     )
     gpu_bound_phases = [p["phase"] for p in fight_phases if p.get("gpu_bound")]
 
-    # Per-frame own_work, gpu_wait, spikes > 33ms, rolling 1s FPS windows.
-    has_frame_ms = "frame_ms" in first_keys
-    has_gpu_wait = "gpu_wait_ms" in first_keys
+    # Per-frame own_work, gpu_wait, spikes > 33ms, rolling 1s FPS windows (active gameplay only).
     own_work_vals = [
         max(0.0, float(r["work_ms"]) - (float(r["gpu_wait_ms"]) if has_gpu_wait else 0.0))
         for r in eval_rows
     ]
     gpu_wait_vals = [float(r["gpu_wait_ms"]) for r in eval_rows] if has_gpu_wait else []
 
-    interval_col = "frame_ms" if (detected_vita and has_frame_ms) else "work_ms"
     spikes_33: list[dict[str, Any]] = []
     spikes_50_count = 0
     for r, ow in zip(eval_rows, own_work_vals):
@@ -1611,79 +2311,17 @@ def score_scene_run(
             )
     spikes_33.sort(key=lambda x: (-x["ms"], x["frame"]))
 
-    # Rolling 1-second FPS windows (wall-clock frame_ms on Vita; simulated budget FPS on PC).
-    n = len(eval_rows)
-    frame_ids = [int(r["frame"]) for r in eval_rows]
-    sub_55_windows: list[dict[str, Any]] = []
-    worst_1s_fps: float | None = None
-    worst_1s_range: list[int] | None = None
-
-    if detected_vita and has_frame_ms:
-        cum_ms = [0.0] * (n + 1)
-        for idx, r in enumerate(eval_rows):
-            dt = float(r["frame_ms"])
-            cum_ms[idx + 1] = cum_ms[idx] + (dt if dt > 0.0 else VBLANK_MS)
-        j = 0
-        for i in range(n):
-            if j < i + 1:
-                j = i + 1
-            while j < n and (cum_ms[j] - cum_ms[i]) < 1000.0:
-                j += 1
-            dur_ms = cum_ms[j] - cum_ms[i]
-            if dur_ms < 1000.0 and i > 0:
-                break
-            dur_s = max(dur_ms / 1000.0, 1e-6)
-            w_fps = (j - i) / dur_s
-            if worst_1s_fps is None or w_fps < worst_1s_fps:
-                worst_1s_fps = w_fps
-                worst_1s_range = [frame_ids[i], frame_ids[j - 1]]
-            if w_fps < SUB_FPS_THRESHOLD:
-                sub_55_windows.append(
-                    {
-                        "start_frame": frame_ids[i],
-                        "end_frame": frame_ids[j - 1],
-                        "start_ms": cum_ms[i],
-                        "end_ms": cum_ms[j],
-                        "frames": j - i,
-                        "fps": round(w_fps, 2),
-                        "own_work_p90_ms": round(ps.quantile(own_work_vals[i:j], 0.90), 2),
-                        "gpu_wait_p90_ms": (
-                            round(ps.quantile(gpu_wait_vals[i:j], 0.90), 2) if has_gpu_wait else None
-                        ),
-                    }
-                )
-    else:
-        win_len = min(window_frames, n)
-        cum_budget_ms = [0.0] * (n + 1)
-        for idx, r in enumerate(eval_rows):
-            f_id = int(r["frame"])
-            w_ms = float(r["work_ms"])
-            est_ms = gpu_cost[f_id]["est_ms"] if (gpu_cost and f_id in gpu_cost) else 0.0
-            cum_budget_ms[idx + 1] = cum_budget_ms[idx] + max(VBLANK_MS, w_ms, est_ms)
-        for i in range(0, max(1, n - win_len + 1)):
-            j = min(n, i + win_len)
-            dur_s = (cum_budget_ms[j] - cum_budget_ms[i]) / 1000.0
-            w_fps = (j - i) / max(dur_s, 1e-6)
-            if worst_1s_fps is None or w_fps < worst_1s_fps:
-                worst_1s_fps = w_fps
-                worst_1s_range = [frame_ids[i], frame_ids[j - 1]]
-            if w_fps < SUB_FPS_THRESHOLD:
-                sub_55_windows.append(
-                    {
-                        "start_frame": frame_ids[i],
-                        "end_frame": frame_ids[j - 1],
-                        "start_ms": cum_budget_ms[i],
-                        "end_ms": cum_budget_ms[j],
-                        "frames": j - i,
-                        "fps": round(w_fps, 2),
-                        "own_work_p90_ms": round(ps.quantile(own_work_vals[i:j], 0.90), 2),
-                        "gpu_wait_p90_ms": None,
-                    }
-                )
-
+    worst_1s_fps, worst_1s_range, sub_55_windows = _compute_rolling_1s_fps(
+        span_rows_list,
+        detected_vita=detected_vita,
+        has_frame_ms=has_frame_ms,
+        has_gpu_wait=has_gpu_wait,
+        gpu_cost=gpu_cost,
+        window_frames=window_frames,
+    )
     sub_55_episodes = _merge_frame_episodes(sub_55_windows, min_key="fps")
 
-    # Audio metrics (honest None/n/a when telemetry was not emitted!)
+    # Audio metrics (active gameplay frames; honest None/n/a when telemetry was not emitted!)
     has_au_delay = "au_start_delay_ms" in first_keys
     has_au_gaps = "au_out_gaps" in first_keys
     au_delay_max = max((float(r["au_start_delay_ms"]) for r in eval_rows), default=0.0) if has_au_delay else None
@@ -1703,7 +2341,7 @@ def score_scene_run(
     fmod_drops_total = wr.get("total_fmod_drops") if fmod_trace_present else None
     decode_cache_evictions = wr.get("decode_cache_evictions") if extra_log["has_decode_cache_line"] else None
 
-    # Memory / CDRAM metrics
+    # Memory / CDRAM metrics (whole-run peaks/mins so memory pressure is never missed)
     def _col_min(col: str, *, non_negative: bool = True) -> float | None:
         if col not in first_keys:
             return None
@@ -1751,12 +2389,26 @@ def score_scene_run(
         or (wr["fmod_playing_silently"] or 0) > 0
     )
 
+    inclusive_active_ranges = [[lo, hi - 1] for lo, hi in active_ranges if hi > lo]
+    measure_window_out = (
+        inclusive_active_ranges[0]
+        if (len(inclusive_active_ranges) == 1 and spec.driver in ("quality_warp", "bench_walk"))
+        else None
+    )
+
     summary_metrics: dict[str, Any] = {
         "execution_failed": False,
         "worst_1s_fps": round(worst_1s_fps, 2) if worst_1s_fps is not None else None,
         "worst_1s_frames": worst_1s_range,
         "sub_55_fps_window_count": len(sub_55_windows),
         "sub_55_fps_episodes": sub_55_episodes[:20],
+        "boot_end_frame": boot_end_frame,
+        "boot_load_s": boot_load_s,
+        "boot_total_s": boot_total_s,
+        "boot_max_frame_ms": boot_max_frame_ms,
+        "transition_worst_1s_fps": transition_worst_1s_fps,
+        "transition_spikes_over_33ms_count": transition_spikes_33,
+        "transition_max_interval_ms": transition_max_ms,
         "own_work_p50_ms": round(ps.quantile(own_work_vals, 0.50), 2),
         "own_work_p90_ms": round(ps.quantile(own_work_vals, 0.90), 2),
         "own_work_max_ms": round(max(own_work_vals), 2) if own_work_vals else 0.0,
@@ -1779,7 +2431,8 @@ def score_scene_run(
             if extra_log["scoreboard_window"]
             else None
         ),
-        "measure_window": [effective_warmup, window_hi] if window_hi is not None else None,
+        "measure_window": measure_window_out,
+        "active_frame_ranges": inclusive_active_ranges,
         "spikes_over_33ms_count": len(spikes_33),
         "spikes_over_50ms_count": spikes_50_count,
         "max_interval_ms": round(max(float(r[interval_col]) for r in eval_rows), 2),
@@ -1808,6 +2461,8 @@ def score_scene_run(
         "low_cdram_threshold_mib": low_cdram_mib,
         "low_cdram_spot": low_cdram_spot,
         "runtime_error_count": wr.get("runtime_error_count", 0),
+        "benign_error_count": wr.get("benign_error_count", 0),
+        "ignored_benign_errors": perf.get("benign_runtime_errors", [])[:10],
         "shader_compile_miss_count": wr.get("shader_compile_miss_count", 0),
         "red_flag_window_count": perf["red_flag_window_count"],
         "frames_evaluated": len(eval_rows),
@@ -1842,6 +2497,13 @@ def make_failed_scene_result(spec: SceneSpec, reason: str, *, mode: str, run_dir
         "worst_1s_frames": None,
         "sub_55_fps_window_count": 0,
         "sub_55_fps_episodes": [],
+        "boot_end_frame": None,
+        "boot_load_s": None,
+        "boot_total_s": None,
+        "boot_max_frame_ms": None,
+        "transition_worst_1s_fps": None,
+        "transition_spikes_over_33ms_count": None,
+        "transition_max_interval_ms": None,
         "own_work_p50_ms": None,
         "own_work_p90_ms": None,
         "own_work_max_ms": None,
@@ -1861,6 +2523,7 @@ def make_failed_scene_result(spec: SceneSpec, reason: str, *, mode: str, run_dir
         "phases_complete": False if spec.driver == "bench_phases" else None,
         "scoreboard_fps": None,
         "measure_window": None,
+        "active_frame_ranges": [],
         "spikes_over_33ms_count": 0,
         "spikes_over_50ms_count": 0,
         "max_interval_ms": None,
@@ -1889,6 +2552,8 @@ def make_failed_scene_result(spec: SceneSpec, reason: str, *, mode: str, run_dir
         "low_cdram_threshold_mib": DEFAULT_LOW_CDRAM_MIB,
         "low_cdram_spot": False,
         "runtime_error_count": 0,
+        "benign_error_count": 0,
+        "ignored_benign_errors": [],
         "shader_compile_miss_count": 0,
         "red_flag_window_count": 0,
         "frames_evaluated": 0,
@@ -2001,6 +2666,9 @@ def build_scoreboard(
         or r["metrics"]["shader_compile_miss_count"] > 0
     ]
 
+    benign_ignored_total = sum(int(r["metrics"].get("benign_error_count") or 0) for r in ranked)
+    benign_ignored_scenes = sum(1 for r in ranked if int(r["metrics"].get("benign_error_count") or 0) > 0)
+
     extra_errors = list(sweep_errors or [])
     overall_fail = bool(extra_errors) or any(r["status"] == "FAIL" for r in ranked)
     return {
@@ -2024,6 +2692,8 @@ def build_scoreboard(
             "spike_33ms_scenes": len(spike_spots),
             "low_cdram_scenes": len(cdram_spots),
             "error_or_shader_miss_scenes": len(error_spots),
+            "benign_errors_ignored_total": benign_ignored_total,
+            "benign_errors_ignored_scenes": benign_ignored_scenes,
         },
         "scenes": ranked,
         "hotspots": {
@@ -2052,6 +2722,11 @@ def format_scoreboard_markdown(scoreboard: dict[str, Any]) -> str:
         f"- **Scenes:** {sm['scenes_total']} total (CRITICAL={sm['critical_count']}, HIGH={sm['high_count']}, WARN={sm['warn_count']}, OK={sm['ok_count']})",
         f"- **Hotspots:** `< 55 FPS`={sm['sub_55_fps_scenes']} · audio gaps/storms={sm['audio_storm_scenes']} · `> 33 ms` spikes={sm['spike_33ms_scenes']} · low-CDRAM/spill={sm['low_cdram_scenes']} · errors/shader-misses={sm['error_or_shader_miss_scenes']}",
     ]
+    if sm.get("benign_errors_ignored_total", 0) > 0:
+        lines.append(
+            f"- **Ignored benign fresh-sandbox/harness errors:** {sm['benign_errors_ignored_total']} line(s) "
+            f"across {sm.get('benign_errors_ignored_scenes', 0)} scene(s) (see JSON `ignored_benign_errors`)"
+        )
     if scoreboard.get("resumed_scenes"):
         lines.append(f"- **Resumed (skipped re-run):** {', '.join(scoreboard['resumed_scenes'])}")
     for se in scoreboard.get("sweep_errors", []):
@@ -2060,8 +2735,8 @@ def format_scoreboard_markdown(scoreboard: dict[str, Any]) -> str:
         "",
         "## Ranked Bottleneck Scoreboard (Worst -> Best)",
         "",
-        "| # | Scene | Sev | Score | Worst 1s FPS | P1 / P2 FPS | Own work p90 | GPU wait / est p90 | `>33ms` | Draws max / BufW mean | Audio (gaps / delay / evict / steals) | CDRAM free / used / spill | Err / ShMiss |",
-        "|---:|---|---|---:|---:|---|---:|---|---:|---|---|---|---|",
+        "| # | Scene | Sev | Score | Worst 1s FPS | P1 / P2 FPS | Boot load | Own work p90 | GPU wait / est p90 | `>33ms` | Draws max / BufW mean | Audio (gaps / delay / evict / steals) | CDRAM free / used / spill | Err / ShMiss |",
+        "|---:|---|---|---:|---:|---|---:|---:|---|---:|---|---|---|---|",
     ])
 
     for r in scoreboard["scenes"]:
@@ -2069,6 +2744,14 @@ def format_scoreboard_markdown(scoreboard: dict[str, Any]) -> str:
         p12 = f"{_fmt(m['phase1_fps'], default='-')} / {_fmt(m['phase2_fps'], default='-')}"
         if m["phase1_fps"] is None and m["scoreboard_fps"] is not None:
             p12 = f"sb {_fmt(m['scoreboard_fps'])}"
+        elif (
+            m["worst_phase_fps"] is not None
+            and m["phase1_fps"] is not None
+            and m["phase2_fps"] is not None
+            and m["worst_phase_fps"] < min(m["phase1_fps"], m["phase2_fps"]) - 0.05
+        ):
+            p12 = f"{p12} (min {m['worst_phase_fps']:.1f})"
+        boot_col = _fmt(m.get("boot_load_s"), "{:.1f}s")
         gpu_col = (
             f"{_fmt(m['gpu_wait_p90_ms'], default='-')} / {_fmt(m['gpu_est_ms_p90'], default='-')}"
             if (m["gpu_wait_p90_ms"] is not None or m["gpu_est_ms_p90"] is not None)
@@ -2089,7 +2772,7 @@ def format_scoreboard_markdown(scoreboard: dict[str, Any]) -> str:
         err_sh = f"{m['runtime_error_count']} / {m['shader_compile_miss_count']}"
         lines.append(
             f"| {r['rank']} | `{r['scene']}` | **{r['severity']}** | {r['severity_score']:.1f} | "
-            f"{_fmt(m['worst_1s_fps'])} | {p12} | {_fmt(m['own_work_p90_ms'])} ms | {gpu_col} | "
+            f"{_fmt(m['worst_1s_fps'])} | {p12} | {boot_col} | {_fmt(m['own_work_p90_ms'])} ms | {gpu_col} | "
             f"{m['spikes_over_33ms_count']} | {draws_buf} | {audio_col} | {cdram_col} | {err_sh} |"
         )
 

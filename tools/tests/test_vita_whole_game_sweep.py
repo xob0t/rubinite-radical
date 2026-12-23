@@ -265,6 +265,10 @@ class TestManifestAndRealRunPyParser(unittest.TestCase):
         self.assertEqual(ghost.bench_phases, "70:5")
         self.assertEqual(ghost.pad_script, "tools/reference-capture/routes/bench/GhostLevel.txt")
 
+        mirror = sweep.MANIFEST_BY_NAME["MirrorRoom"]
+        self.assertEqual(mirror.pad_script, "tools/reference-capture/routes/bench/MirrorRoom.txt")
+        self.assertEqual(mirror.measure_window, (1600, 2199))
+
         for spec in sweep.SCENE_MANIFEST:
             if spec.driver == "quality_warp":
                 env = sweep.scene_driver_env(spec, target_mode="vita")
@@ -1177,6 +1181,249 @@ class TestFailClosedCLI(unittest.TestCase):
                     spec, "mock-vita-host", fake_vpk, tmp_path / "out", fake_rad, REPO_ROOT,
                     extra_env=["RADICAL_VITA_SCREEN=on"],
                 )
+
+
+class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
+    def test_bench_phases_excludes_boot_load_transitions_and_death_left_teardown(self):
+        """Boot stalls (f36-39), transition stalls (t1/t2), and state=left quit teardown must not poison gameplay FPS."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "MasterLevel"
+            rows = []
+            # Total 650 frames:
+            # - f0-99: boot/scene-load (f36=1800ms, f38=9800ms)
+            # - f100-170: t1 transition (f120=2200ms)
+            # - f170-320: p1 active combat (smooth 60 FPS)
+            # - f320-390: t2 transition (f350=1500ms)
+            # - f390-540: p2 active combat (smooth 60 FPS)
+            # - f540-650: death d with state=left; terminal f649=1400ms (UnloadUnusedAssets on Quit)
+            for f in range(650):
+                f_ms = 16.68
+                own = 9.0
+                gw = 7.0
+                if f == 36:
+                    f_ms, own, gw = 1800.0, 1799.9, 0.1
+                elif f == 38:
+                    f_ms, own, gw = 9800.0, 9799.9, 0.1
+                elif f == 120:
+                    f_ms, own, gw = 2200.0, 2199.9, 0.1
+                elif f == 350:
+                    f_ms, own, gw = 1500.0, 1499.9, 0.1
+                elif f == 649:
+                    f_ms, own, gw = 1400.0, 1399.9, 0.1
+                missed = max(0, int(round(f_ms / 16.683)) - 1)
+                rows.append(
+                    {
+                        "frame": f,
+                        "work_ms": round(own + gw, 2),
+                        "frame_ms": round(f_ms, 2),
+                        "device_draws": 110,
+                        "gpu_wait_ms": round(gw, 2),
+                        "disp_flips": 1,
+                        "disp_vblanks": 1 + missed,
+                        "disp_missed": missed,
+                        "disp_max_ms": round(f_ms, 2),
+                        "au_out_gaps": 1 if f == 125 else 0,  # transition gap, NOT active combat
+                        "au_out_gap_ms": 2.0 if f == 125 else 0.0,
+                        "au_start_delay_ms": 2100.0 if f == 120 else 10.0,
+                        "cdram_used_mib": 60.0,
+                        "kernel_cdram_free_mib": 24.0,
+                    }
+                )
+            _write_frames_tsv(run_dir / "frames.tsv", rows)
+            (run_dir / "radical.log").write_text(
+                "\n".join(
+                    [
+                        "I host     startup ok",
+                        "I scene    LoadScene(21 'MasterLevel', mode=Single) -> handle 2 (1000 GameObjects, 100 scripts) [frame 38]",
+                        "I script   RUB_BENCH_FIGHT init scene=MasterLevel phases",
+                        "I script   RUB_BENCH_FIGHT scene GameStartup -> MasterLevel at f=38 rt=11.0",
+                        "I script   RUB_PERF_SEG seg=1 scene=MasterLevel cut=phases kind=transition phase=t1 of=2 range=hp500-250 state=First frames=100-170 n=70 game_s=5.0 fps=20.0 p50=16.6 p99=2200.0 max=2200.0",
+                        "I script   RUB_PERF_SEG seg=2 scene=MasterLevel cut=phases kind=phase phase=p1 of=2 range=hp500-250 state=First frames=170-320 n=150 game_s=30.0 fps=59.9 p50=16.6 p99=16.8 max=17.0",
+                        "I script   RUB_PERF_SEG seg=3 scene=MasterLevel cut=phases kind=transition phase=t2 of=2 range=hp250-0 state=Final frames=320-390 n=70 game_s=5.0 fps=25.0 p50=16.6 p99=1500.0 max=1500.0",
+                        "I script   RUB_PERF_SEG seg=4 scene=MasterLevel cut=phases kind=phase phase=p2 of=2 range=hp250-0 state=Final frames=390-540 n=150 game_s=30.0 fps=59.9 p50=16.6 p99=16.8 max=17.0",
+                        "I script   RUB_PERF_SEG seg=5 scene=MasterLevel cut=phases kind=death phase=d of=2 range=dead state=left frames=540-650 n=109 game_s=21.8 fps=59.9 p50=16.6 p99=16.8 max=17.0",
+                        "I script   RUB_PERF_PHASES scene=MasterLevel phases=2 segments=5 n=409 p99=16.8 god=0",
+                        "RESULT exit 0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res = sweep.score_scene_run(sweep.MANIFEST_BY_NAME["MasterLevel"], run_dir, is_vita_log=True)
+            m = res["metrics"]
+            self.assertEqual(res["status"], "PASS")
+            self.assertEqual(res["severity"], "OK")
+            self.assertGreater(m["worst_1s_fps"], 59.0)
+            self.assertEqual(m["spikes_over_33ms_count"], 0)
+            self.assertEqual(m["au_out_gaps_total"], 0)
+            self.assertEqual(m["au_start_delay_ms_max"], 10.0)
+            # Boot load and transitions are tracked separately for transparency
+            self.assertEqual(m["boot_end_frame"], 100)
+            self.assertAlmostEqual(m["boot_load_s"], 11.6, places=1)
+            self.assertAlmostEqual(m["boot_max_frame_ms"], 9800.0, places=1)
+            self.assertEqual(m["transition_spikes_over_33ms_count"], 2)
+            self.assertLess(m["transition_worst_1s_fps"], 2.0)
+            # Active ranges merged p2+d (with state=left last frame f649 excluded)
+            self.assertEqual(m["active_frame_ranges"], [[170, 319], [390, 648]])
+            # Death phase breakdown also excludes f649 teardown stall
+            death_p = next(p for p in res["phases"] if p["kind"] == "death")
+            self.assertGreater(death_p["fps"], 59.0)
+
+    def test_bench_walk_nameless_church_excludes_boot_load_frames(self):
+        """NamelessChurch must score ONLY its RUB_PERF_SEG active walk window, excluding f36-39 load stall."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "NamelessChurch"
+            rows = []
+            for f in range(520):
+                f_ms = 12471.0 if f == 38 else (1854.0 if f == 36 else 16.68)
+                own = f_ms - 0.1 if f in (36, 38) else 9.0
+                gw = 0.1 if f in (36, 38) else 7.0
+                missed = max(0, int(round(f_ms / 16.683)) - 1)
+                rows.append(
+                    {
+                        "frame": f,
+                        "work_ms": round(own + gw, 2),
+                        "frame_ms": round(f_ms, 2),
+                        "device_draws": 75,
+                        "gpu_wait_ms": round(gw, 2),
+                        "disp_flips": 1,
+                        "disp_vblanks": 1 + missed,
+                        "disp_missed": missed,
+                        "disp_max_ms": round(f_ms, 2),
+                        "au_out_gaps": 0,
+                        "au_start_delay_ms": 106.7 if f == 183 else 12.0,
+                        "cdram_used_mib": 40.0,
+                        "kernel_cdram_free_mib": 42.0,
+                    }
+                )
+            _write_frames_tsv(run_dir / "frames.tsv", rows)
+            (run_dir / "radical.log").write_text(
+                "\n".join(
+                    [
+                        "I host     startup ok",
+                        "I scene    LoadScene(4 'NamelessChurch', mode=Additive) -> handle 3 (1000 GameObjects, 100 scripts) [frame 38]",
+                        "I Debug    RUB_BENCH_FIGHT init scene=NamelessChurch ab=none seg=15s warmup=3s segments=1 quit=1",
+                        "I Debug    RUB_PERF_SEG seg=1/1 scene=NamelessChurch cut=none state=ON frames=302-520 n=218 fps=59.94 mean=16.68 p50=16.67 p95=17.0 p99=17.2",
+                        "I Debug    RUB_PERF_SUMMARY scene=NamelessChurch cut=none ON(n=218 mean=16.68)",
+                        "I Debug    RUB_BENCH_FIGHT done, calling Application.Quit(0)",
+                        "RESULT exit 0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res = sweep.score_scene_run(sweep.MANIFEST_BY_NAME["NamelessChurch"], run_dir, is_vita_log=True)
+            m = res["metrics"]
+            self.assertEqual(res["status"], "PASS")
+            self.assertEqual(res["severity"], "OK")
+            self.assertGreater(m["worst_1s_fps"], 59.0)
+            self.assertEqual(m["spikes_over_33ms_count"], 0)
+            self.assertEqual(m["measure_window"], [302, 519])
+            self.assertEqual(m["boot_end_frame"], 302)
+            self.assertGreater(m["boot_load_s"], 14.0)
+            self.assertEqual(m["au_start_delay_ms_max"], 12.0)
+
+    def test_benign_error_filter_is_narrow_and_preserves_genuine_errors(self):
+        """Fresh-sandbox DataSaver + frame<=20 bench ObjectPooler.Start are ignored; genuine errors still trigger CRITICAL."""
+        long_pc_datasaver = (
+            "E Debug    [DataSaver] 讀取 GameData 主檔失敗，改讀備份：System.IO.FileNotFoundException: "
+            "Could not find file 'C:\\very\\long\\windows\\worktree\\path\\"
+            + ("segment\\" * 25)
+            + "save1\\GameData.json'."
+        )
+        vita_datasaver_dir = (
+            "E Debug    [DataSaver] 讀取 GameData 主檔失敗，改讀備份：System.IO.DirectoryNotFoundException: "
+            "Could not find a part of the path 'ux0:data/radical-test/RUBI00001/Rubinite/Release/save0/GameData.json'."
+        )
+        pooler_f9 = (
+            "E managed  exception in ObjectPooler.Start [frame 9 ObjectPooler.Start]: "
+            "System.NullReferenceException: Object reference not set to an instance of an object."
+        )
+        stack_hdr = "E managed    managed stack:"
+        pooler_f500 = (
+            "E managed  exception in ObjectPooler.Start [frame 500 ObjectPooler.Start]: "
+            "System.NullReferenceException: Object reference not set to an instance of an object."
+        )
+        datasaver_corrupt = (
+            "E Debug    [DataSaver] 讀取 GameData 主檔失敗，改讀備份：System.IO.IOException: disk I/O error"
+        )
+        real_nre = (
+            "E managed  exception in BossCore.Update [frame 300 BossCore.Update]: "
+            "System.NullReferenceException: Object reference not set to an instance of an object."
+        )
+
+        # 1. Long Windows path truncated at 240 chars still matches when full log_lines is passed
+        raw_errs = [{"line": 1, "text": long_pc_datasaver[:240]}]
+        genuine, ignored = sweep.classify_runtime_errors(
+            raw_errs, driver="quality_warp", log_lines=[long_pc_datasaver]
+        )
+        self.assertEqual(genuine, [])
+        self.assertEqual(len(ignored), 1)
+        self.assertEqual(ignored[0]["reason"], "fresh_sandbox_missing_gamedata")
+
+        # 2. Bench run ignores DataSaver missing + ObjectPooler f9 + its immediate stack header ONLY
+        bench_lines = [vita_datasaver_dir, pooler_f9, stack_hdr, real_nre, stack_hdr]
+        bench_errs = [{"line": i + 1, "text": t[:240]} for i, t in enumerate(bench_lines)]
+        genuine, ignored = sweep.classify_runtime_errors(
+            bench_errs, driver="bench_phases", log_lines=bench_lines
+        )
+        self.assertEqual(len(ignored), 3)
+        self.assertEqual(len(genuine), 2)  # real_nre + its paired stack_hdr MUST NOT be ignored!
+        self.assertIn("BossCore.Update", genuine[0]["text"])
+
+        # 3. Late ObjectPooler.Start (f500), quality_warp ObjectPooler.Start (f9), and DataSaver IOException stay genuine!
+        for drv, line in (
+            ("bench_phases", pooler_f500),
+            ("quality_warp", pooler_f9),
+            ("quality_warp", datasaver_corrupt),
+        ):
+            g, ig = sweep.classify_runtime_errors([{"line": 1, "text": line}], driver=drv, log_lines=[line])
+            self.assertEqual(len(g), 1, f"must NOT ignore {line!r} for driver={drv}")
+            self.assertEqual(ig, [])
+
+        # 4. End-to-end healthy quality_warp room (Garden) with benign DataSaver error scores OK/PASS!
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "Garden"
+            _make_vita_run_fixture(
+                run_dir,
+                scene="Garden",
+                driver="quality_warp",
+                total_frames=2200,
+                runtime_errors=(vita_datasaver_dir,),
+            )
+            res = sweep.score_scene_run(sweep.MANIFEST_BY_NAME["Garden"], run_dir, is_vita_log=True)
+            self.assertEqual(res["status"], "PASS")
+            self.assertEqual(res["severity"], "OK")
+            self.assertEqual(res["metrics"]["runtime_error_count"], 0)
+            self.assertEqual(res["metrics"]["benign_error_count"], 1)
+
+    def test_sustained_low_fps_boss_outranks_high_fps_boss_with_single_audio_delay(self):
+        """A capped au_start_delay weight ensures 45 FPS combat + audio gaps outranks 59 FPS + 1.5s first-decode delay."""
+        low_fps_score, _ = sweep._compute_severity_score(
+            {
+                "worst_1s_fps": 31.5,
+                "worst_phase_fps": 44.6,
+                "own_work_p90_ms": 24.1,
+                "spikes_over_33ms_count": 21,
+                "au_out_gaps_total": 4,
+                "au_start_delay_ms_max": 427.0,
+                "red_flag_window_count": 200,
+            },
+            preflight_failed=True,
+        )
+        high_fps_delay_score, _ = sweep._compute_severity_score(
+            {
+                "worst_1s_fps": 45.0,
+                "worst_phase_fps": 58.2,
+                "own_work_p90_ms": 16.3,
+                "spikes_over_33ms_count": 17,
+                "au_out_gaps_total": 0,
+                "au_start_delay_ms_max": 1493.0,
+                "red_flag_window_count": 50,
+            },
+            preflight_failed=True,
+        )
+        self.assertGreater(low_fps_score, high_fps_delay_score)
 
 
 if __name__ == "__main__":

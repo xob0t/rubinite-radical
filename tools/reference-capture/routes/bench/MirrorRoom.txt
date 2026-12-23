@@ -1,0 +1,49 @@
+# TEST-ONLY MirrorRoom traversal (RADICAL_INPUT_SCRIPT) for VitaQuality warp:
+# Cross every 60 frames f1000-1485 (matches traversal.txt, moving Ruby into the right mirror floor away from the
+# left Corridor3 exit), then right/up f1560-1630, R1 focus f1640-1700, brief left to center f1720-1742, down/up
+# across the floor mirror f1760-1870, R1 focus f1890-1955, right/down f1970-2040, up f2050-2100, R1 f2120-2170.
+# Keeps Ruby inside MirrorRoom for the full f1600-2199 measurement window without hitting LeavePoint:MirrorRoom To Corridor3.
+# Run with RADICAL_GAME_QUALITY_BENCH=1, RADICAL_GAME_WARP_SCENE=MirrorRoom, RADICAL_FIXED_DT=50, 2,200 frames.
+# Vita pad layout: button 0 = Cross, 5 = R1; axis 0 = left stick x (+1 right), axis 1 = left stick y (-1 up, +1 down).
+# On PC add frame -1 connect joystick1 "PS Vita" first.
+frame 1000 button joystick1 0 down
+frame 1005 button joystick1 0 up
+frame 1060 button joystick1 0 down
+frame 1065 button joystick1 0 up
+frame 1120 button joystick1 0 down
+frame 1125 button joystick1 0 up
+frame 1180 button joystick1 0 down
+frame 1185 button joystick1 0 up
+frame 1240 button joystick1 0 down
+frame 1245 button joystick1 0 up
+frame 1300 button joystick1 0 down
+frame 1305 button joystick1 0 up
+frame 1360 button joystick1 0 down
+frame 1365 button joystick1 0 up
+frame 1420 button joystick1 0 down
+frame 1425 button joystick1 0 up
+frame 1480 button joystick1 0 down
+frame 1485 button joystick1 0 up
+frame 1560 axis joystick1 0 1
+frame 1560 axis joystick1 1 -0.6
+frame 1630 axis joystick1 0 0
+frame 1630 axis joystick1 1 0
+frame 1640 button joystick1 5 down
+frame 1700 button joystick1 5 up
+frame 1720 axis joystick1 0 -1
+frame 1742 axis joystick1 0 0
+frame 1760 axis joystick1 1 1
+frame 1800 axis joystick1 1 0
+frame 1820 axis joystick1 1 -1
+frame 1870 axis joystick1 1 0
+frame 1890 button joystick1 5 down
+frame 1955 button joystick1 5 up
+frame 1970 axis joystick1 0 1
+frame 1970 axis joystick1 1 0.5
+frame 2040 axis joystick1 0 0
+frame 2040 axis joystick1 1 0
+frame 2050 axis joystick1 1 -1
+frame 2100 axis joystick1 1 0
+frame 2120 button joystick1 5 down
+frame 2170 button joystick1 5 up
+frame 99999 end
