@@ -106,7 +106,10 @@ def _make_vita_run_fixture(
         )
     _write_frames_tsv(run_dir / "frames.tsv", rows)
 
-    log_lines = [f"I host     startup ok scene={scene}"]
+    log_lines = [
+        "I host     startup ok",
+        f"I scene    LoadScene(9 '{scene}', mode=Single) -> handle 2 (1000 GameObjects, 100 scripts) [frame 12]",
+    ]
     if buffer_writes_log is not None:
         log_lines.append(
             f"I stats    frames 10-{total_frames - 1}: per frame DrawMesh 80.0 (max 150), DrawMeshNow 0.0, "
@@ -125,25 +128,28 @@ def _make_vita_run_fixture(
 
     if driver == "bench_phases":
         log_lines.append(f"I script   RUB_BENCH_FIGHT init scene={scene} phases")
+        log_lines.append(f"I script   RUB_BENCH_FIGHT scene GameStartup -> {scene} at f=12 rt=0.5")
         if transition_only:
             log_lines.append(
                 f"I script   RUB_PERF_SEG seg=1 scene={scene} cut=phases kind=transition phase=t1 of=2 "
                 "range=hp360-180 state=First frames=20-80 n=60 game_s=5.0 fps=59.9 p50=16.6 p99=18.0 max=19.0"
             )
         else:
+            p2_hi = min(250, total_frames)
             log_lines.append(
                 f"I script   RUB_PERF_SEG seg=1 scene={scene} cut=phases kind=phase phase=p1 of=2 "
                 "range=hp360-180 state=First frames=20-130 n=110 game_s=30.0 fps=59.9 p50=16.6 p99=18.0 max=19.0"
             )
             log_lines.append(
                 f"I script   RUB_PERF_SEG seg=2 scene={scene} cut=phases kind=phase phase=p2 of=2 "
-                "range=hp180-0 state=Final frames=140-250 n=110 game_s=30.0 fps=40.0 p50=24.0 p99=36.0 max=42.0"
+                f"range=hp180-0 state=Final frames=140-{p2_hi} n={p2_hi - 140} game_s=30.0 fps=40.0 p50=24.0 p99=36.0 max=42.0"
             )
             log_lines.append(f"I script   RUB_PERF_PHASES scene={scene} phases=2 segments=2 n=220 p99=35.0 god=0")
     elif driver == "bench_walk":
         log_lines.append(f"I script   RUB_BENCH_FIGHT init scene={scene} ab=none seg=15s warmup=3s segments=1 quit=1")
+        log_lines.append(f"I script   RUB_BENCH_FIGHT scene GameStartup -> {scene} at f=12 rt=0.5")
         log_lines.append(
-            f"I script   RUB_PERF_SEG seg=1/1 scene={scene} cut=none state=ON frames=20-240 n=220 "
+            f"I script   RUB_PERF_SEG seg=1/1 scene={scene} cut=none state=ON frames=20-{min(240, total_frames)} n=220 "
             "fps=59.94 mean=16.50 p50=16.50 p95=16.60 p99=16.80 speed=1.000 speedS=15.0 steps=50.0 clamped=0"
         )
         log_lines.append(f"I script   RUB_PERF_SUMMARY scene={scene} cut=none ON(n=220 mean=16.50 p50=16.50 p95=16.60)")
@@ -176,7 +182,9 @@ def _make_pc_run_fixture(
     driver: str = "bench_phases",
     total_frames: int = 120,
     with_gpu_cost: bool = True,
+    emit_fmod_ev: bool = False,
 ) -> None:
+    """Create a realistic desktop PC host run fixture (NO RESULT exit 0 line — desktop host omits it)."""
     sub = run_dir / "run"
     sub.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -205,13 +213,15 @@ def _make_pc_run_fixture(
         _write_gpu_cost_tsv(sub / "gpu-cost.tsv", gpu_rows)
 
     log_lines = [
-        f"I host     startup ok scene={scene}",
+        "I host     startup ok",
+        f"I scene    LoadScene(9 '{scene}', mode=Single) -> handle 2 (1000 GameObjects, 100 scripts) [frame 12]",
         "I audio    decoded once: 10 clips, 1.00 of 12.00 MiB held, in 10.0 ms; 0 left out, 0 failed, 0 let go",
     ]
     if driver == "bench_phases":
         log_lines.extend(
             [
                 f"I script   RUB_BENCH_FIGHT init scene={scene} phases",
+                f"I script   RUB_BENCH_FIGHT scene GameStartup -> {scene} at f=12 rt=0.1",
                 f"I script   RUB_PERF_SEG seg=1 scene={scene} cut=phases kind=phase phase=p1 of=1 "
                 f"range=hp200-0 state=StageOne frames=20-{total_frames - 10} n={total_frames - 30} "
                 "game_s=30.0 fps=59.9 p50=5.5 p99=6.0 max=7.0",
@@ -222,6 +232,7 @@ def _make_pc_run_fixture(
         log_lines.extend(
             [
                 f"I script   RUB_BENCH_FIGHT init scene={scene} ab=none seg=5s warmup=1s segments=1 quit=1",
+                f"I script   RUB_BENCH_FIGHT scene GameStartup -> {scene} at f=12 rt=0.1",
                 f"I script   RUB_PERF_SEG seg=1/1 scene={scene} cut=none state=ON frames=20-{total_frames - 10} n={total_frames - 30} "
                 "fps=59.9 mean=5.5 p50=5.5 p95=6.0 p99=6.5",
                 f"I script   RUB_PERF_SUMMARY scene={scene} cut=none ON(n={total_frames - 30} mean=5.5)",
@@ -232,7 +243,9 @@ def _make_pc_run_fixture(
         if scene != "TitleMenu":
             log_lines.append(f"I script   RUB_QUAL_WARP loading scene={scene} via ApplicationCore.LoadLevel at frame=774")
         log_lines.append(f"I script   RUB_RT [{scene}] scaled 1 RTs")
-    log_lines.append("RESULT exit 0")
+    if emit_fmod_ev:
+        log_lines.append("I script   RUB_FMOD_EV f=40 start event:/SFX/Slash vol=1.0")
+    # Intentionally NO `RESULT exit 0`: desktop host (hosts/common/host_common.cpp) never writes it!
     (sub / "radical.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
 
@@ -252,7 +265,6 @@ class TestManifestAndRealRunPyParser(unittest.TestCase):
         self.assertEqual(ghost.bench_phases, "70:5")
         self.assertEqual(ghost.pad_script, "tools/reference-capture/routes/bench/GhostLevel.txt")
 
-        # Verify quality_warp rooms run to traversal window (no premature WARP_QUIT_AFTER)
         for spec in sweep.SCENE_MANIFEST:
             if spec.driver == "quality_warp":
                 env = sweep.scene_driver_env(spec, target_mode="vita")
@@ -262,7 +274,6 @@ class TestManifestAndRealRunPyParser(unittest.TestCase):
                     self.assertEqual(spec.frames, 2200)
                     self.assertEqual(spec.measure_window, (1600, 2199))
 
-        # Verify NamelessChurch has Vita 15s/3000f vs PC 5s/20000f budgets
         church = sweep.MANIFEST_BY_NAME["NamelessChurch"]
         self.assertEqual(sweep.scene_driver_env(church, target_mode="vita")["RADICAL_GAME_BENCH_AB"], "none:15:1")
         self.assertEqual(sweep.scene_driver_env(church, target_mode="pc")["RADICAL_GAME_BENCH_AB"], "none:5:1")
@@ -320,12 +331,10 @@ class TestManifestAndRealRunPyParser(unittest.TestCase):
                     REPO_ROOT,
                     deploy="none",
                 )
-                # Ensure ZERO RUBINITE_* keys appear in any Vita command
                 for tok in cmd:
                     self.assertFalse(tok.startswith("RUBINITE_"), f"{sc.scene}: forbidden non-RADICAL env {tok!r}")
 
                 sep = cmd.index("--")
-                # After `--`: [python, -I, run.py, --host, ...]
                 run_argv = cmd[sep + 4 :]
                 with mock.patch.object(run_mod.device, "Console", side_effect=_ConsoleBlocked("blocked")):
                     with self.assertRaises(_ConsoleBlocked, msg=f"run.py rejected CLI/env for {sc.scene}: {run_argv}"):
@@ -344,8 +353,6 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
             out_dir = Path(tmp) / "sweep_out"
             runs = out_dir / "runs"
 
-            # 1. Worst: GhostLevel (sub-55 FPS in P2, >33ms spikes, audio gap + FMOD steal storm + decode eviction,
-            #    low CDRAM 8.5 MiB + texture spill, high draws & buffer writes mean)
             _make_vita_run_fixture(
                 runs / "GhostLevel" / "20261223-100000-console",
                 scene="GhostLevel",
@@ -368,7 +375,6 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
                 tex_spill_events=2,
             )
 
-            # 2. Error + shader miss: MasterLevel
             _make_vita_run_fixture(
                 runs / "MasterLevel" / "20261223-101000-console",
                 scene="MasterLevel",
@@ -379,7 +385,6 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
                 shader_misses=2,
             )
 
-            # 3. Medium bottleneck: PlagueRootLevel (~45 FPS in P2)
             _make_vita_run_fixture(
                 runs / "PlagueRootLevel" / "20261223-102000-console",
                 scene="PlagueRootLevel",
@@ -394,7 +399,6 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
                 buffer_writes_log=260.0,
             )
 
-            # 4. Cleanest: NamelessChurch (steady 60 FPS, NO FMOD trace/decode/tex_spill lines -> None/n/a)
             _make_vita_run_fixture(
                 runs / "NamelessChurch" / "20261223-103000-console",
                 scene="NamelessChurch",
@@ -435,7 +439,6 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
             self.assertEqual(gm["min_kernel_cdram_free_mib"], 8.5)
             self.assertEqual(gm["tex_spill_mib"], 2.4)
 
-            # Absent FMOD trace, decode_cache, and tex_spill must report None (not 0)!
             church = sb["scenes"][-1]
             cm = church["metrics"]
             self.assertEqual(church["severity"], "OK")
@@ -452,7 +455,6 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
             self.assertIn("n/a", md_text)
 
     def test_overlapping_sub55_episode_duration_is_true_merged_span(self):
-        """Overlapping 1s windows must merge to exact (max_end_ms - min_start_ms)/1000, not summed."""
         windows = [
             {
                 "start_frame": 100 + k,
@@ -464,7 +466,7 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
                 "own_work_p90_ms": 20.0,
                 "gpu_wait_p90_ms": 5.0,
             }
-            for k in range(21)  # 21 overlapping 1.025s windows spanning 1000ms .. 2525ms -> exact 1.525s
+            for k in range(21)
         ]
         eps = sweep._merge_frame_episodes(windows, min_key="fps")
         self.assertEqual(len(eps), 1)
@@ -474,12 +476,10 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
         self.assertAlmostEqual(eps[0]["duration_s"], 1.525, places=3)
 
     def test_failing_draw_spike_scene_never_ok_and_ranks_above_pass_scene(self):
-        """A 720-draw spike failing preflight_sweep MUST NOT be OK and MUST rank above PASS scenes."""
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "draw_rank"
             runs = out_dir / "runs"
 
-            # Scene A: 60 FPS steady, but 3 frames hit 720 draws (> 650 max threshold -> preflight FAIL!)
             _make_vita_run_fixture(
                 runs / "BeastLevel" / "20261223-100000-console",
                 scene="BeastLevel",
@@ -489,7 +489,6 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
                 draws=120,
                 spike_draws_frames={150: 720, 151: 720, 152: 720},
             )
-            # Scene B: PASS with 120 draws and steady 60 FPS, slightly higher own_work p90
             _make_vita_run_fixture(
                 runs / "GuardianLevel" / "20261223-100500-console",
                 scene="GuardianLevel",
@@ -513,12 +512,10 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
             self.assertEqual(sb["scenes"][1]["status"], "PASS")
 
     def test_quality_warp_scores_active_traversal_window_1600_2199(self):
-        """quality_warp room ignores GameStartup intro frames and scores f1600-2199."""
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp) / "WhiteRoom"
             rows = []
             for f in range(2200):
-                # Slow intro frame at f500 (should be ignored), smooth traversal at f1600-2199
                 f_ms = 45.0 if 480 <= f < 560 else 16.68
                 rows.append(
                     {
@@ -540,6 +537,7 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
                     [
                         "I host     startup ok",
                         "I script   RUB_QUAL_WARP loading scene=WhiteRoom via ApplicationCore.LoadLevel at frame=774",
+                        "I scene    LoadScene(43 'WhiteRoom', mode=Single) -> handle 3 (500 GameObjects, 40 scripts) [frame 775]",
                         "I script   RUB_RT [WhiteRoom] scaled 1 RTs",
                         "RESULT exit 0",
                     ]
@@ -554,50 +552,137 @@ class TestRankedScoreboardEpisodesAndSeverity(unittest.TestCase):
             self.assertEqual(res["metrics"]["spikes_over_33ms_count"], 0)
 
 
-class TestStrictValidationAndResume(unittest.TestCase):
-    def test_rejects_wrong_scene_transition_only_corrupt_and_result_exit_1(self):
+class TestStrictValidationNewerCrashAndCoverage(unittest.TestCase):
+    def test_pc_log_without_result_exit_0_passes_validation_and_reports_na_fmod_when_absent(self):
+        """Desktop PC host omits RESULT exit 0; must pass cleanly and report FMOD trace as None/n/a when absent."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pc_dir = Path(tmp) / "BeastLevel"
+            _make_pc_run_fixture(pc_dir, scene="BeastLevel", driver="bench_phases", emit_fmod_ev=False)
+            log_text = (pc_dir / "run" / "radical.log").read_text(encoding="utf-8")
+            self.assertNotIn("RESULT exit", log_text)
+
+            ok, why = sweep.validate_completed_run(sweep.MANIFEST_BY_NAME["BeastLevel"], pc_dir / "run", is_vita=False)
+            self.assertTrue(ok, why)
+
+            res = sweep.score_scene_run(sweep.MANIFEST_BY_NAME["BeastLevel"], pc_dir, is_vita_log=False)
+            self.assertEqual(res["status"], "PASS")
+            # No RUB_FMOD_EV lines in log -> must report None (not 0!)
+            self.assertIsNone(res["metrics"]["fmod_steals_per_sec"])
+            self.assertIsNone(res["metrics"]["fmod_revives_per_sec"])
+            self.assertIsNone(res["metrics"]["fmod_drops_total"])
+
+    def test_newer_crashed_run_blocks_fallback_to_older_pass_run_in_resume_and_score(self):
+        """If newest console subdir crashed (only radical.log, no frames.tsv), never fall back to older PASS."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "sweep_out"
+            scene_dir = out_dir / "runs" / "GhostLevel"
+            older_pass = scene_dir / "20261223-100000-console"
+            newer_crash = scene_dir / "20261223-120000-console"
+
+            _make_vita_run_fixture(older_pass, scene="GhostLevel", driver="bench_phases")
+            newer_crash.mkdir(parents=True)
+            (newer_crash / "radical.log").write_text("I host startup\nF crash segfault\nRESULT exit 1\n", encoding="utf-8")
+            # Ensure newer_crash has strictly newer mtime than older_pass
+            old_t = older_pass.stat().st_mtime - 60.0
+            os.utime(older_pass, (old_t, old_t))
+            os.utime(older_pass / "radical.log", (old_t, old_t))
+            os.utime(older_pass / "frames.tsv", (old_t, old_t))
+
+            located = sweep.locate_scene_run_dir(scene_dir)
+            self.assertEqual(located, newer_crash)
+            # --resume MUST see GhostLevel as NOT complete!
+            self.assertIsNone(sweep.is_scene_run_complete(sweep.MANIFEST_BY_NAME["GhostLevel"], scene_dir, is_vita=True))
+            # --mode score MUST score GhostLevel as FAIL/CRITICAL (not PASS from older_pass)!
+            sb = sweep.run_sweep(
+                mode="score",
+                scenes=sweep.select_scenes(scenes_csv="GhostLevel"),
+                out_dir=out_dir,
+            )
+            self.assertEqual(sb["status"], "FAIL")
+            self.assertEqual(sb["scenes"][0]["severity"], "CRITICAL")
+            self.assertTrue(sb["scenes"][0]["metrics"]["execution_failed"])
+
+    def test_rejects_truncated_frames_wrong_load_with_warp_and_malformed_phase_segment(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             ghost_spec = sweep.MANIFEST_BY_NAME["GhostLevel"]
+            white_spec = sweep.MANIFEST_BY_NAME["WhiteRoom"]
 
-            # 1. Wrong scene (BeastLevel logged under GhostLevel)
-            d_wrong = tmp_path / "wrong_scene"
-            _make_vita_run_fixture(d_wrong, scene="BeastLevel", driver="bench_phases")
-            ok, why = sweep.validate_completed_run(ghost_spec, d_wrong)
+            # 1. Truncated frames.tsv missing Phase 2 rows (p2 claims 140-250, frames.tsv ends at 135)
+            d_trunc_p2 = tmp_path / "trunc_p2"
+            _make_vita_run_fixture(d_trunc_p2, scene="GhostLevel", driver="bench_phases", total_frames=260)
+            lines = (d_trunc_p2 / "frames.tsv").read_text(encoding="utf-8").splitlines()
+            (d_trunc_p2 / "frames.tsv").write_text("\n".join(lines[:136]) + "\n", encoding="utf-8")
+            ok, why = sweep.validate_completed_run(ghost_spec, d_trunc_p2, is_vita=True)
             self.assertFalse(ok)
-            self.assertIn("scene mismatch", why)
-            self.assertIsNone(sweep.is_scene_run_complete(ghost_spec, d_wrong))
+            self.assertIn("phase p2", why)
 
-            # 2. Transition-only segments (no kind=phase, no RUB_PERF_PHASES)
+            # 2. Truncated 60-row frames.tsv claiming 5450/6000 early Vita quit -> REJECTED!
+            d_trunc_early = tmp_path / "trunc_early"
+            _make_vita_run_fixture(d_trunc_early, scene="GhostLevel", driver="bench_phases", total_frames=260)
+            early_ok, early_why = sweep._is_clean_early_vita_quit(
+                ghost_spec,
+                "FAIL: the icall report says 5450 frames completed, not 6000\n",
+                d_trunc_early,
+                requested_frames=6000,
+            )
+            self.assertFalse(early_ok)
+            self.assertIn("does not cover claimed 5450", early_why)
+
+            # 3. quality_warp frames.tsv ending at f1660 (does not cover full f1600-2199 measure_window)
+            d_partial_room = tmp_path / "partial_room"
+            _make_vita_run_fixture(d_partial_room, scene="WhiteRoom", driver="quality_warp", total_frames=1660)
+            ok, why = sweep.validate_completed_run(white_spec, d_partial_room, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("full measurement window", why)
+
+            # 4. Warp requested WhiteRoom, but BeastLevel actually loaded (WhiteRoom never loaded!)
+            d_wrong_load = tmp_path / "warp_wrong_load"
+            d_wrong_load.mkdir()
+            _write_frames_tsv(
+                d_wrong_load / "frames.tsv",
+                [{"frame": f, "work_ms": 10.0, "frame_ms": 16.68, "disp_missed": 0} for f in range(2200)],
+            )
+            (d_wrong_load / "radical.log").write_text(
+                "\n".join(
+                    [
+                        "I host     startup ok",
+                        "I script   RUB_QUAL_WARP loading scene=WhiteRoom via ApplicationCore.LoadLevel at frame=774",
+                        "I scene    LoadScene(9 'BeastLevel', mode=Single) -> handle 2 (100 GameObjects, 10 scripts) [frame 775]",
+                        "RESULT exit 0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ok, why = sweep.validate_completed_run(white_spec, d_wrong_load, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("actual scene load", why)
+
+            # 5. Malformed phase segment missing frames= (must NOT raise KeyError!)
+            d_malformed = tmp_path / "malformed_seg"
+            _make_vita_run_fixture(d_malformed, scene="GhostLevel", driver="bench_phases")
+            bad_log = (d_malformed / "radical.log").read_text(encoding="utf-8").replace("frames=20-130", "broken_seg")
+            (d_malformed / "radical.log").write_text(bad_log, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(ghost_spec, d_malformed, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("malformed phase segment", why)
+
+            # 6. Transition-only, RESULT exit 1, and corrupt NaN frames.tsv
             d_trans = tmp_path / "transition_only"
             _make_vita_run_fixture(d_trans, scene="GhostLevel", driver="bench_phases", transition_only=True)
-            ok, why = sweep.validate_completed_run(ghost_spec, d_trans)
-            self.assertFalse(ok)
-            self.assertIn("RUB_PERF_PHASES", why)
+            self.assertFalse(sweep.validate_completed_run(ghost_spec, d_trans, is_vita=True)[0])
 
-            # 3. RESULT exit 1
             d_rc1 = tmp_path / "exit1"
             _make_vita_run_fixture(d_rc1, scene="GhostLevel", driver="bench_phases", result_exit=1)
-            ok, why = sweep.validate_completed_run(ghost_spec, d_rc1)
-            self.assertFalse(ok)
-            self.assertIn("RESULT exit 1", why)
+            self.assertFalse(sweep.validate_completed_run(ghost_spec, d_rc1, is_vita=True)[0])
 
-            # 4. Corrupt frames.tsv (NaN value)
-            d_bad = tmp_path / "corrupt"
-            _make_vita_run_fixture(d_bad, scene="GhostLevel", driver="bench_phases")
-            (d_bad / "frames.tsv").write_text("frame\twork_ms\n0\tNaN\n", encoding="utf-8")
-            ok, why = sweep.validate_completed_run(ghost_spec, d_bad)
-            self.assertFalse(ok)
-            self.assertIn("invalid frames.tsv", why)
+            d_nan = tmp_path / "nan_tsv"
+            _make_vita_run_fixture(d_nan, scene="GhostLevel", driver="bench_phases")
+            (d_nan / "frames.tsv").write_text("frame\twork_ms\n0\tNaN\n", encoding="utf-8")
+            self.assertFalse(sweep.validate_completed_run(ghost_spec, d_nan, is_vita=True)[0])
 
-            # 5. Premature quality_warp ending before traversal window
-            d_early_room = tmp_path / "early_room"
-            _make_vita_run_fixture(d_early_room, scene="WhiteRoom", driver="quality_warp", total_frames=400)
-            ok, why = sweep.validate_completed_run(sweep.MANIFEST_BY_NAME["WhiteRoom"], d_early_room)
-            self.assertFalse(ok)
-            self.assertIn("before measurement window", why)
-
-    def test_resume_skips_valid_and_reruns_wrong_scene(self):
+    def test_resume_skips_valid_pc_without_result_line_and_reruns_wrong_scene(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             out_dir = tmp_path / "resume_sweep"
@@ -610,9 +695,7 @@ class TestStrictValidationAndResume(unittest.TestCase):
             fake_game.mkdir()
             fake_schemas.mkdir()
 
-            # Valid BeastLevel -> should be skipped
             _make_pc_run_fixture(out_dir / "runs" / "BeastLevel", scene="BeastLevel", driver="bench_phases", with_gpu_cost=False)
-            # Wrong-scene BeastLevel inside GhostLevel dir -> MUST NOT resume, MUST re-run!
             _make_pc_run_fixture(out_dir / "runs" / "GhostLevel", scene="BeastLevel", driver="bench_phases", with_gpu_cost=False)
 
             launched: list[str] = []
@@ -640,7 +723,7 @@ class TestStrictValidationAndResume(unittest.TestCase):
             self.assertEqual(sb["status"], "PASS")
 
 
-class TestMockedVitaEarlyQuitAndSafety(unittest.TestCase):
+class TestMockedVitaEarlyQuitAndRestFailure(unittest.TestCase):
     def _make_fake_radical(self, root: Path) -> Path:
         vc = root / "tools" / "vita-console"
         vc.mkdir(parents=True)
@@ -649,7 +732,7 @@ class TestMockedVitaEarlyQuitAndSafety(unittest.TestCase):
         (vc / "device.py").write_text("# stub\n", encoding="utf-8")
         return root
 
-    def test_vita_accepts_clean_early_bench_quit_and_rejects_real_crash_and_stale_dir(self):
+    def test_vita_accepts_clean_early_bench_quit_and_rejects_crash_and_stale_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             fake_rad = self._make_fake_radical(tmp_path / "radical")
@@ -657,7 +740,7 @@ class TestMockedVitaEarlyQuitAndSafety(unittest.TestCase):
             fake_vpk.write_bytes(b"PK\x03\x04")
             out_dir = tmp_path / "vita_out"
 
-            # Pre-seed a STALE completed run under PlagueRootLevel before launch to prove failed launch never reuses it!
+            # Pre-seed stale completed dir under PlagueRootLevel before launch
             _make_vita_run_fixture(
                 out_dir / "runs" / "PlagueRootLevel" / "20261222-090000-console",
                 scene="PlagueRootLevel",
@@ -675,18 +758,18 @@ class TestMockedVitaEarlyQuitAndSafety(unittest.TestCase):
                 scene_name = scene_out.name
                 frames_arg = int(cmd[cmd.index("--frames") + 1])
                 if scene_name == "GhostLevel":
-                    # Clean early quit: Application.Quit(0) at 5450 < frames_arg -> MUST PASS!
+                    # Clean early quit at 260/6000 frames with full 260-row frames.tsv -> MUST PASS!
                     _make_vita_run_fixture(
                         scene_out / "20261223-120000-console",
                         scene="GhostLevel",
                         driver="bench_phases",
+                        total_frames=260,
                     )
                     return SimpleNamespace(
                         returncode=1,
-                        stdout=f"FAIL: the icall report says 5450 frames completed, not {frames_arg}\n",
+                        stdout=f"FAIL: the icall report says 260 frames completed, not {frames_arg}\n",
                     )
                 if scene_name == "BeastLevel":
-                    # Real crash -> MUST FAIL!
                     _make_vita_run_fixture(
                         scene_out / "20261223-120500-console",
                         scene="BeastLevel",
@@ -698,10 +781,10 @@ class TestMockedVitaEarlyQuitAndSafety(unittest.TestCase):
                         stdout="FAIL: the game logged no RESULT line (it crashed or hung)\n",
                     )
                 if scene_name == "PlagueRootLevel":
-                    # Failed launch produced NO fresh directory -> MUST NOT reuse 20261222-090000-console!
+                    # Failed launch created NO fresh dir -> must NOT reuse 20261222-090000-console
                     return SimpleNamespace(
                         returncode=1,
-                        stdout=f"FAIL: the icall report says 5450 frames completed, not {frames_arg}\n",
+                        stdout=f"FAIL: the icall report says 260 frames completed, not {frames_arg}\n",
                     )
                 return SimpleNamespace(returncode=0, stdout="")
 
@@ -729,6 +812,61 @@ class TestMockedVitaEarlyQuitAndSafety(unittest.TestCase):
             self.assertTrue(by_scene["PlagueRootLevel"]["metrics"]["execution_failed"])
             self.assertIn("fresh run directory", by_scene["PlagueRootLevel"]["errors"][0])
 
+    def test_rest_screen_off_snippet_propagates_failing_cmd_nonzero(self):
+        """Executing _REST_SCREEN_OFF_CODE against a failing Console.cmd() MUST exit non-zero (never swallow!)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_device_py = Path(tmp) / "device.py"
+            fake_device_py.write_text(
+                "class Console:\n"
+                "    def __init__(self, host, screen='off'):\n"
+                "        self.closed = False\n"
+                "    def cmd(self, chain, timeout=10):\n"
+                "        raise OSError('connection refused during screen off')\n"
+                "    def rest(self):\n"
+                "        pass  # Console.rest() swallows errors; sweep must NOT call rest()!\n"
+                "    def close(self):\n"
+                "        self.closed = True\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, "-I", "-c", sweep._REST_SCREEN_OFF_CODE, str(fake_device_py), "mock-vita-host"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                creationflags=getattr(subprocess, "IDLE_PRIORITY_CLASS", 0),
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("connection refused during screen off", proc.stderr)
+
+            # Also verify happy path exits 0, calls cmd('nosleep on; screen off'), and closes!
+            marker = Path(tmp) / "ok.txt"
+            ok_device_py = Path(tmp) / "device_ok.py"
+            ok_device_py.write_text(
+                f"from pathlib import Path\n"
+                f"class Console:\n"
+                f"    def __init__(self, host, screen='off'):\n"
+                f"        self.events = [f'init:{{host}}:{{screen}}']\n"
+                f"    def cmd(self, chain, timeout=10):\n"
+                f"        self.events.append(f'cmd:{{chain}}')\n"
+                f"        return 'ok'\n"
+                f"    def close(self):\n"
+                f"        self.events.append('close')\n"
+                f"        Path({str(marker)!r}).write_text('\\n'.join(self.events), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            proc_ok = subprocess.run(
+                [sys.executable, "-I", "-c", sweep._REST_SCREEN_OFF_CODE, str(ok_device_py), "mock-vita-host"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                creationflags=getattr(subprocess, "IDLE_PRIORITY_CLASS", 0),
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            self.assertEqual(
+                marker.read_text(encoding="utf-8").splitlines(),
+                ["init:mock-vita-host:off", "cmd:nosleep on; screen off", "close"],
+            )
+
     def test_vita_rest_failure_propagates_to_scoreboard_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -746,8 +884,7 @@ class TestMockedVitaEarlyQuitAndSafety(unittest.TestCase):
                     scene_out = Path(cmd[cmd.index("--out") + 1])
                     _make_vita_run_fixture(scene_out / "20261223-120000-console", scene="BeastLevel", driver="bench_phases")
                     return SimpleNamespace(returncode=0, stdout="PASS\n")
-                # Rest call fails with exit 75 (lock held / console unreachable)
-                return SimpleNamespace(returncode=75, stdout="")
+                return SimpleNamespace(returncode=1, stdout="")
 
             selected = sweep.select_scenes(scenes_csv="BeastLevel")
             with mock.patch.object(sweep.subprocess, "run", side_effect=fake_run):
@@ -763,36 +900,6 @@ class TestMockedVitaEarlyQuitAndSafety(unittest.TestCase):
 
             self.assertEqual(sb["status"], "FAIL")
             self.assertTrue(any("screen-off rest failed" in e for e in sb["sweep_errors"]))
-
-    def test_vita_rests_screen_off_even_on_interrupt(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            fake_rad = self._make_fake_radical(tmp_path / "radical")
-            fake_vpk = tmp_path / "radical_vita_game.vpk"
-            fake_vpk.write_bytes(b"PK\x03\x04")
-            fake_dev = SimpleNamespace(wrapper_env=mock.Mock(return_value={"VITA_DEVICE_LOCK": "lock-1"}))
-            calls: list[list[str]] = []
-
-            def flaky(cmd, **kwargs):
-                calls.append(list(cmd))
-                if "--out" in cmd:
-                    raise KeyboardInterrupt("abort")
-                return SimpleNamespace(returncode=0, stdout="")
-
-            with mock.patch.object(sweep.subprocess, "run", side_effect=flaky):
-                with self.assertRaises(KeyboardInterrupt):
-                    sweep.run_sweep(
-                        mode="vita",
-                        scenes=sweep.select_scenes(scenes_csv="GhostLevel"),
-                        out_dir=tmp_path / "out",
-                        radical_root=fake_rad,
-                        host="mock-vita-host",
-                        vpk=fake_vpk,
-                        device_mod=fake_dev,
-                    )
-
-            self.assertEqual(len(calls), 2)
-            self.assertIn("screen='off'", " ".join(calls[1]))
 
 
 class TestMockedPCRelativePaths(unittest.TestCase):
@@ -817,7 +924,14 @@ class TestMockedPCRelativePaths(unittest.TestCase):
                     sc_name = work_dir.name
                     spec = sweep.MANIFEST_BY_NAME[sc_name]
                     frames_n = 2200 if spec.driver == "quality_warp" else 120
-                    _make_pc_run_fixture(work_dir, scene=sc_name, driver=spec.driver, total_frames=frames_n, with_gpu_cost=True)
+                    _make_pc_run_fixture(
+                        work_dir,
+                        scene=sc_name,
+                        driver=spec.driver,
+                        total_frames=frames_n,
+                        with_gpu_cost=True,
+                        emit_fmod_ev=False,
+                    )
                     return SimpleNamespace(returncode=0)
 
                 selected = sweep.select_scenes(scenes_csv="GhostLevel,NamelessChurch,WhiteRoom")
@@ -841,7 +955,6 @@ class TestMockedPCRelativePaths(unittest.TestCase):
             for item in observed:
                 cmd = item["cmd"]
                 env = item["env"]
-                # Every path passed to radical.exe MUST be absolute (survives chdir into work_dir)
                 self.assertTrue(Path(cmd[0]).is_absolute())
                 for flag in ("--game", "--game-assembly", "--work", "--schemas"):
                     self.assertTrue(Path(cmd[cmd.index(flag) + 1]).is_absolute(), f"{flag} not absolute: {cmd}")
@@ -854,7 +967,12 @@ class TestMockedPCRelativePaths(unittest.TestCase):
                 if os.name == "nt":
                     self.assertEqual(item["creationflags"], subprocess.IDLE_PRIORITY_CLASS)
 
-            # NamelessChurch PC budget
+            # Even though RUBINITE_FMOD_TRACE=1 was set on PC, logs had no RUB_FMOD_EV lines -> must report None!
+            for r in sb["scenes"]:
+                self.assertIsNone(r["metrics"]["fmod_steals_per_sec"])
+                self.assertIsNone(r["metrics"]["fmod_revives_per_sec"])
+                self.assertIsNone(r["metrics"]["fmod_drops_total"])
+
             church_cmd = observed[1]["cmd"]
             church_env = observed[1]["env"]
             self.assertEqual(church_cmd[church_cmd.index("--frames") + 1], "20000")

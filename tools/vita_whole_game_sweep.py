@@ -395,11 +395,15 @@ _PEAK_GXM_RE = re.compile(
 _LPDDR_SPILL_LINE_RE = re.compile(r"\bLPDDR spill:", re.IGNORECASE)
 _KERNEL_CDRAM_LOG_RE = re.compile(r"kernel free:\s+user\s+([0-9.]+)\s+MiB,\s+CDRAM\s+([0-9.]+)\s+MiB")
 _RESULT_EXIT_RE = re.compile(r"RESULT\s+exit\s+(-?\d+)")
+_FATAL_LOG_LINE_RE = re.compile(r"^(?:F\s+\S+|\[F\])", re.M)
 _BENCH_INIT_SCENE_RE = re.compile(r"RUB_BENCH_FIGHT\s+init\s+scene=(\S+)")
 _BENCH_PHASES_DONE_RE = re.compile(r"RUB_PERF_PHASES\s+scene=(\S+)")
 _BENCH_SUMMARY_RE = re.compile(r"RUB_PERF_SUMMARY\s+scene=(\S+)")
 _QUAL_WARP_RE = re.compile(r"RUB_QUAL_WARP\s+loading\s+scene=(\S+)")
-_SCENE_LOAD_RE = re.compile(r"(?:RUB_RT\s+\[(\S+)\]|loaded scene\s+'?([^'\s]+)'?|scene\s+\S*\s*->\s*(\S+))")
+_ENGINE_LOAD_SCENE_RE = re.compile(r"\bLoadScene\(\d+\s+'([^']+)'")
+_MEM_SCENE_LOADED_RE = re.compile(r"\bscene\s+'([^']+)'\s+loaded:")
+_RUB_RT_UI_SCENE_RE = re.compile(r"\bRUB_(?:RT|UI)\s+\[([^\]]+)\]")
+_BENCH_SCENE_ARROW_RE = re.compile(r"\bRUB_BENCH_FIGHT\s+scene\s+\S*\s*->\s*(\S+)")
 _SCOREBOARD_END_RE = re.compile(
     r"RUB_SCOREBOARD_END\s+scene=(\S+)\s+start_frame=(\d+)\s+end_frame=(\d+)\s+"
     r"frames=(\d+)\s+dt=([0-9.]+)s\s+avg_ms=([0-9.]+)\s+fps=([0-9.]+)"
@@ -407,6 +411,26 @@ _SCOREBOARD_END_RE = re.compile(
 _NONPHASE_SEG_RE = re.compile(r"RUB_PERF_SEG\s+(.*)")
 _DECODE_PRESENT_RE = re.compile(r"decoded once:.*?\d+\s+let go|decode_cache[^\n]*?evict\w*[\s:=]+\d+", re.IGNORECASE)
 _FMOD_EV_PRESENT_RE = re.compile(r"RUB_FMOD_EV\s+f=\d+\s+")
+_STARTUP_TRANSITION_SCENES = frozenset({"GameStartup", "SceneTransition", "Startup", "TitleMenu"})
+_RUN_ARTIFACT_NAMES = (
+    "radical.log",
+    "frames.tsv",
+    "perf.txt",
+    "stdout.txt",
+    "icall-report.txt",
+    "run.txt",
+)
+_REST_SCREEN_OFF_CODE = (
+    "import importlib.util, sys\n"
+    "spec = importlib.util.spec_from_file_location('device', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(mod)\n"
+    "c = mod.Console(sys.argv[2], screen='off')\n"
+    "try:\n"
+    "    c.cmd('nosleep on; screen off', timeout=5)\n"
+    "finally:\n"
+    "    c.close()\n"
+)
 _STALE_TELEMETRY_FILES = (
     "frames.tsv",
     "radical.log",
@@ -834,7 +858,11 @@ def rest_vita_console(
     holder: str = "whole-game-sweep",
     device_mod: Any = None,
 ) -> int:
-    """Rest the Vita console display off (`nosleep on; screen off`) under the host's own lock."""
+    """Rest the Vita console display off (`nosleep on; screen off`) under the host's own lock.
+
+    Calls `Console.cmd('nosleep on; screen off')` directly (not best-effort `Console.rest()`, which
+    swallows connection/command failures) so any failure exits non-zero and surfaces in sweep_errors.
+    """
     clean_host = (host or "").strip()
     if not clean_host:
         return 2
@@ -842,12 +870,6 @@ def rest_vita_console(
     dev = device_mod if device_mod is not None else _load_vita_device_module(rad_abs)
     lock_py = rad_abs / "tools" / "vita-console" / "lock.py"
     device_py = rad_abs / "tools" / "vita-console" / "device.py"
-    rest_code = (
-        "import importlib.util, sys; "
-        "spec = importlib.util.spec_from_file_location('device', sys.argv[1]); "
-        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
-        "c = mod.Console(sys.argv[2], screen='off'); c.rest(); c.close()"
-    )
     cmd = [
         sys.executable,
         "-I",
@@ -861,7 +883,7 @@ def rest_vita_console(
         sys.executable,
         "-I",
         "-c",
-        rest_code,
+        _REST_SCREEN_OFF_CODE,
         str(device_py),
         clean_host,
     ]
@@ -876,39 +898,59 @@ def rest_vita_console(
 # ====================================================================================================
 
 
+def _has_any_run_artifact(d: Path) -> bool:
+    return any((d / name).is_file() for name in _RUN_ARTIFACT_NAMES)
+
+
+def _dir_latest_mtime(d: Path) -> float:
+    best = d.stat().st_mtime
+    for name in _RUN_ARTIFACT_NAMES:
+        fp = d / name
+        if fp.is_file():
+            best = max(best, fp.stat().st_mtime)
+    return best
+
+
 def locate_scene_run_dir(
     scene_dir: Path,
     *,
     ignore_names: set[str] | None = None,
 ) -> Path | None:
-    """Locate the telemetry directory containing frames.tsv and radical.log for a scene."""
+    """Select the newest run attempt directory FIRST (including crashed/partial runs).
+
+    Never skips a newer crashed run directory to fall back to an older passing directory.
+    """
     if not scene_dir.is_dir():
         return None
-    if not ignore_names:
-        for cand in (scene_dir, scene_dir / "run"):
-            if (cand / "frames.tsv").is_file() and (cand / "radical.log").is_file():
-                return cand
+    if not ignore_names and ((scene_dir / "radical.log").is_file() or (scene_dir / "frames.tsv").is_file()):
+        return scene_dir
+
     sub_cands: list[Path] = []
+    seen: set[Path] = set()
     for child in scene_dir.iterdir():
         if ignore_names and child.name in ignore_names:
             continue
         if not child.is_dir():
             continue
-        if (child / "frames.tsv").is_file() and (child / "radical.log").is_file():
-            sub_cands.append(child)
+        if child.name == "run" or child.name.endswith("-console") or _has_any_run_artifact(child):
+            if child not in seen:
+                seen.add(child)
+                sub_cands.append(child)
         else:
-            for log_path in child.rglob("radical.log"):
-                parent = log_path.parent
-                if (parent / "frames.tsv").is_file():
-                    sub_cands.append(parent)
+            for art in ("radical.log", "frames.tsv"):
+                for found in child.rglob(art):
+                    parent = found.parent
+                    if parent not in seen:
+                        seen.add(parent)
+                        sub_cands.append(parent)
     if not sub_cands:
         return None
-    sub_cands.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    sub_cands.sort(key=lambda p: (_dir_latest_mtime(p), p.name), reverse=True)
     return sub_cands[0]
 
 
 def _extract_logged_scenes(log_text: str) -> dict[str, set[str]]:
-    """Extract scene identity markers from radical.log across bench and VitaQuality drivers."""
+    """Extract scene requests vs actual scene load evidence from radical.log."""
     bench_init = set(_BENCH_INIT_SCENE_RE.findall(log_text))
     bench_phases = set(_BENCH_PHASES_DONE_RE.findall(log_text))
     bench_summary = set(_BENCH_SUMMARY_RE.findall(log_text))
@@ -922,11 +964,12 @@ def _extract_logged_scenes(log_text: str) -> dict[str, set[str]]:
         kv = dict(t.split("=", 1) for t in m.group(1).split() if "=" in t)
         if "scene" in kv:
             seg_scenes.add(kv["scene"])
-    loaded: set[str] = set()
-    for m in _SCENE_LOAD_RE.finditer(log_text):
-        for grp in m.groups():
-            if grp:
-                loaded.add(grp)
+    actual_loads: set[str] = set()
+    actual_loads.update(_ENGINE_LOAD_SCENE_RE.findall(log_text))
+    actual_loads.update(_MEM_SCENE_LOADED_RE.findall(log_text))
+    actual_loads.update(_RUB_RT_UI_SCENE_RE.findall(log_text))
+    actual_loads.update(_BENCH_SCENE_ARROW_RE.findall(log_text))
+    actual_loads.update(sb_end)
     return {
         "bench_init": bench_init,
         "bench_phases": bench_phases,
@@ -934,18 +977,84 @@ def _extract_logged_scenes(log_text: str) -> dict[str, set[str]]:
         "qual_warp": qual_warp,
         "scoreboard_end": sb_end,
         "seg_scenes": seg_scenes,
-        "loaded": loaded,
+        "actual_loads": actual_loads,
     }
+
+
+def _parse_phase_segments_safe(log_text: str) -> tuple[list[dict[str, Any]], str | None]:
+    """Parse RUB_PERF_SEG cut=phases lines safely without raising KeyError/ValueError on malformed lines."""
+    segs: list[dict[str, Any]] = []
+    for lineno, line in enumerate(log_text.splitlines(), 1):
+        m = bp.SEG_RE.search(line)
+        if not m or "cut=phases" not in m.group(1):
+            continue
+        kv: dict[str, Any] = dict(t.split("=", 1) for t in m.group(1).split() if "=" in t)
+        raw_frames = kv.get("frames")
+        if not isinstance(raw_frames, str) or "-" not in raw_frames:
+            return [], f"malformed phase segment at line {lineno}: missing/invalid frames=LO-HI"
+        parts = raw_frames.split("-")
+        if len(parts) != 2:
+            return [], f"malformed phase segment at line {lineno}: invalid frames={raw_frames!r}"
+        try:
+            lo, hi = int(parts[0]), int(parts[1])
+        except ValueError:
+            return [], f"malformed phase segment at line {lineno}: non-integer frames={raw_frames!r}"
+        if lo < 0 or hi <= lo:
+            return [], f"malformed phase segment at line {lineno}: invalid frame bounds {lo}-{hi}"
+        kv["lo"], kv["hi"] = lo, hi
+        segs.append(kv)
+    return segs, None
+
+
+def _is_vita_run_dir(
+    run_dir: Path,
+    rows: list[dict[str, float]],
+    log_text: str,
+    is_vita: bool | None,
+) -> bool:
+    if is_vita is not None:
+        return bool(is_vita)
+    first_keys = set(rows[0].keys()) if rows else set()
+    if {"disp_missed", "cdram_used_mib", "gpu_wait_ms"} & first_keys:
+        return True
+    if run_dir.name.endswith("-console"):
+        return True
+    return bool(_RESULT_EXIT_RE.search(log_text))
+
+
+def _check_segment_frame_coverage(
+    rows: list[dict[str, float]],
+    lo: int,
+    hi: int,
+    label: str,
+) -> str | None:
+    """Verify frames.tsv actually covers a claimed [lo, hi) segment range."""
+    sel = [int(r["frame"]) for r in rows if lo <= int(r["frame"]) < hi]
+    if not sel:
+        return f"frames.tsv has 0 rows covering {label} range {lo}-{hi}"
+    if sel[0] > lo + 2 or sel[-1] < hi - 3:
+        return (
+            f"frames.tsv truncated for {label} range {lo}-{hi} "
+            f"(covered {sel[0]}-{sel[-1]}, {len(sel)} rows)"
+        )
+    return None
 
 
 def validate_completed_run(
     spec: SceneSpec,
     run_dir: Path,
     *,
+    is_vita: bool | None = None,
+    expected_min_frame: int | None = None,
     window_frames: int = 50,
     warmup_frames: int = 10,
 ) -> tuple[bool, str]:
-    """Strictly verify a run directory is valid, complete, matches spec.scene, and ended with RESULT exit 0."""
+    """Strictly verify a run directory is valid, complete, matches spec.scene, and covers claimed frames.
+
+    - Vita runs MUST end with `RESULT exit 0` (the Vita host emits it).
+    - Desktop PC runs do NOT emit `RESULT exit 0`, so they are validated via clean frames.tsv,
+      absence of `RESULT exit != 0` / fatal `F` lines, actual scene load, and driver completion markers.
+    """
     frames_path = run_dir / "frames.tsv"
     log_path = run_dir / "radical.log"
     if not frames_path.is_file() or not log_path.is_file():
@@ -969,14 +1078,28 @@ def validate_completed_run(
         )
 
     text = log_path.read_text(encoding="utf-8", errors="replace")
+    detected_vita = _is_vita_run_dir(run_dir, rows, text, is_vita)
+
     res_codes = _RESULT_EXIT_RE.findall(text)
-    if not res_codes:
-        return False, "radical.log missing terminal RESULT exit line"
-    if res_codes[-1] != "0":
+    if res_codes and res_codes[-1] != "0":
         return False, f"radical.log ended with RESULT exit {res_codes[-1]} (expected 0)"
+    if detected_vita and not res_codes:
+        return False, "Vita radical.log missing terminal RESULT exit 0 line"
+    if _FATAL_LOG_LINE_RE.search(text):
+        return False, "radical.log contains fatal (F) error line"
+
+    first_frame = int(rows[0]["frame"])
+    last_frame = int(rows[-1]["frame"])
+    if expected_min_frame is not None:
+        min_needed_rows = max(window_frames, int(expected_min_frame * 0.8))
+        if last_frame < expected_min_frame - 5 or len(rows) < min_needed_rows:
+            return (
+                False,
+                f"frames.tsv does not cover claimed {expected_min_frame} frames "
+                f"(last_frame={last_frame}, rows={len(rows)})",
+            )
 
     scenes_seen = _extract_logged_scenes(text)
-    # Cross-driver contamination check: if any explicit scene marker names another scene, reject!
     explicit_targets = (
         scenes_seen["bench_init"]
         | scenes_seen["bench_phases"]
@@ -989,53 +1112,89 @@ def validate_completed_run(
     if wrong_targets:
         return False, f"scene mismatch: expected {spec.scene}, log recorded {', '.join(wrong_targets)}"
 
+    actual_loads = scenes_seen["actual_loads"]
+    if spec.scene not in actual_loads:
+        loaded_desc = ", ".join(sorted(actual_loads)) if actual_loads else "none"
+        return False, f"missing actual scene load evidence for {spec.scene} (loaded: {loaded_desc})"
+
+    unexpected_loads = sorted(
+        s for s in actual_loads if s != spec.scene and s not in _STARTUP_TRANSITION_SCENES
+    )
+    if unexpected_loads:
+        return False, f"unexpected scene(s) loaded during {spec.scene}: {', '.join(unexpected_loads)}"
+
     if spec.driver == "bench_phases":
         if spec.scene not in scenes_seen["bench_init"] and spec.scene not in scenes_seen["bench_phases"]:
             return False, f"missing RubFightBench scene identity for {spec.scene}"
         if spec.scene not in scenes_seen["bench_phases"]:
             return False, f"incomplete phase bench: missing RUB_PERF_PHASES scene={spec.scene}"
-        segs = bp.parse_segments(text)
+        segs, seg_err = _parse_phase_segments_safe(text)
+        if seg_err is not None:
+            return False, seg_err
         fight_segs = [s for s in segs if s.get("kind") == "phase" and s.get("scene") == spec.scene]
         if not fight_segs:
             return False, f"incomplete phase bench: no completed fight phase segment (kind=phase) for {spec.scene}"
+        for seg in fight_segs:
+            cov_err = _check_segment_frame_coverage(
+                rows, seg["lo"], seg["hi"], f"phase {seg.get('phase', '?')}"
+            )
+            if cov_err is not None:
+                return False, cov_err
     elif spec.driver == "bench_walk":
         if spec.scene not in scenes_seen["bench_init"] and spec.scene not in scenes_seen["seg_scenes"]:
             return False, f"missing bench_walk scene identity for {spec.scene}"
         nonphase = []
-        for line in text.splitlines():
+        for lineno, line in enumerate(text.splitlines(), 1):
             m = _NONPHASE_SEG_RE.search(line)
             if not m or "cut=phases" in m.group(1):
                 continue
             kv = dict(t.split("=", 1) for t in m.group(1).split() if "=" in t)
-            if kv.get("scene") == spec.scene:
-                nonphase.append(kv)
+            if kv.get("scene") != spec.scene:
+                continue
+            raw_f = kv.get("frames", "")
+            parts = raw_f.split("-")
+            if len(parts) != 2:
+                return False, f"malformed bench_walk RUB_PERF_SEG at line {lineno}: frames={raw_f!r}"
+            try:
+                lo, hi = int(parts[0]), int(parts[1])
+            except ValueError:
+                return False, f"malformed bench_walk RUB_PERF_SEG at line {lineno}: frames={raw_f!r}"
+            if lo < 0 or hi <= lo:
+                return False, f"malformed bench_walk RUB_PERF_SEG at line {lineno}: invalid bounds {lo}-{hi}"
+            kv["lo"], kv["hi"] = lo, hi
+            nonphase.append(kv)
         if not nonphase:
             return False, f"incomplete bench_walk: missing RUB_PERF_SEG for {spec.scene}"
         if spec.scene not in scenes_seen["bench_summary"] and "RUB_BENCH_FIGHT done" not in text:
             return False, f"incomplete bench_walk: missing RUB_PERF_SUMMARY / done marker for {spec.scene}"
+        for seg in nonphase:
+            cov_err = _check_segment_frame_coverage(rows, seg["lo"], seg["hi"], "bench_walk segment")
+            if cov_err is not None:
+                return False, cov_err
     elif spec.driver == "quality_warp":
-        if spec.scene == "TitleMenu":
-            if (
-                "TitleMenu" not in scenes_seen["loaded"]
-                and "TitleMenu" not in scenes_seen["scoreboard_end"]
-                and "TitleMenu" not in text
-            ):
-                return False, "missing TitleMenu scene confirmation in radical.log"
-        else:
-            if (
-                spec.scene not in scenes_seen["qual_warp"]
-                and spec.scene not in scenes_seen["scoreboard_end"]
-                and spec.scene not in scenes_seen["loaded"]
-            ):
-                return False, f"missing VitaQuality warp/load confirmation for {spec.scene}"
         if spec.measure_window is not None:
-            last_frame = int(rows[-1]["frame"])
-            lo, _hi = spec.measure_window
-            if last_frame < lo + window_frames - 1 and spec.scene not in scenes_seen["scoreboard_end"]:
-                return (
-                    False,
-                    f"quality_warp ended at frame {last_frame}, before measurement window f{lo}-{_hi}",
-                )
+            lo, hi = spec.measure_window
+            m_sb = _SCOREBOARD_END_RE.search(text)
+            if m_sb and m_sb.group(1) == spec.scene:
+                sb_lo, sb_hi = int(m_sb.group(2)), int(m_sb.group(3))
+                cov_err = _check_segment_frame_coverage(rows, sb_lo, sb_hi, "scoreboard")
+                if cov_err is not None:
+                    return False, cov_err
+            else:
+                if first_frame > lo or last_frame < hi:
+                    return (
+                        False,
+                        f"quality_warp frames.tsv ({first_frame}-{last_frame}) does not cover "
+                        f"full measurement window f{lo}-{hi}",
+                    )
+                in_win = sum(1 for r in rows if lo <= int(r["frame"]) <= hi)
+                min_win_rows = int((hi - lo + 1) * 0.9)
+                if in_win < min_win_rows:
+                    return (
+                        False,
+                        f"quality_warp frames.tsv sparse in measurement window f{lo}-{hi} "
+                        f"({in_win} rows, need >= {min_win_rows})",
+                    )
 
     return True, "ok"
 
@@ -1044,14 +1203,17 @@ def is_scene_run_complete(
     spec: SceneSpec,
     scene_dir: Path,
     *,
+    is_vita: bool | None = None,
     window_frames: int = 50,
     warmup_frames: int = 10,
 ) -> Path | None:
-    """Return completed run directory iff scene_dir already has a strictly validated finished run for --resume."""
+    """Return newest run directory iff it is strictly validated as complete for --resume."""
     run_dir = locate_scene_run_dir(scene_dir)
     if run_dir is None:
         return None
-    ok, _ = validate_completed_run(spec, run_dir, window_frames=window_frames, warmup_frames=warmup_frames)
+    ok, _ = validate_completed_run(
+        spec, run_dir, is_vita=is_vita, window_frames=window_frames, warmup_frames=warmup_frames
+    )
     return run_dir if ok else None
 
 
@@ -1071,7 +1233,12 @@ def _is_clean_early_vita_quit(
     done_frames, want_frames = int(m.group(1)), int(m.group(2))
     if want_frames != requested_frames or done_frames >= want_frames or done_frames <= 0:
         return False, f"unexpected frame-count verdict ({done_frames} vs {want_frames}, requested {requested_frames})"
-    ok, reason = validate_completed_run(spec, fresh_dir)
+    ok, reason = validate_completed_run(
+        spec,
+        fresh_dir,
+        is_vita=True,
+        expected_min_frame=done_frames,
+    )
     if not ok:
         return False, f"early quit failed completion validation: {reason}"
     return True, f"clean early bench quit at {done_frames}/{want_frames} frames"
@@ -1313,7 +1480,6 @@ def score_scene_run(
     *,
     is_vita_log: bool | None = None,
     expect_shader_cache: bool = False,
-    fmod_trace_enabled: bool = False,
     radical_root: Path | None = None,
     window_frames: int = 50,
     warmup_frames: int = 10,
@@ -1323,10 +1489,16 @@ def score_scene_run(
     """Score one scene's run directory using preflight_sweep + bench_phases + whole-game telemetry."""
     resolved = locate_scene_run_dir(run_dir)
     if resolved is None:
-        raise ValueError(f"no frames.tsv + radical.log found under {run_dir}")
+        raise ValueError(f"no run artifacts found under {run_dir}")
 
     if strict_validation:
-        ok, reason = validate_completed_run(spec, resolved, window_frames=window_frames, warmup_frames=warmup_frames)
+        ok, reason = validate_completed_run(
+            spec,
+            resolved,
+            is_vita=is_vita_log,
+            window_frames=window_frames,
+            warmup_frames=warmup_frames,
+        )
         if not ok:
             raise ValueError(f"run validation failed for {spec.scene}: {reason}")
 
@@ -1365,9 +1537,11 @@ def score_scene_run(
     if not eval_rows:
         eval_rows = rows
 
-    # Phase summaries via bench_phases.parse_segments + bench_phases.phase_metrics.
+    # Phase summaries via safe phase parser + bench_phases.phase_metrics.
     fr_mod = _load_frames_module(radical_root)
-    phase_segs = bp.parse_segments(log_text)
+    phase_segs, seg_err = _parse_phase_segments_safe(log_text)
+    if seg_err is not None:
+        raise ValueError(seg_err)
     phases_out: list[dict[str, Any]] = []
     for seg in phase_segs:
         pm = bp.phase_metrics(fr_mod, rows, seg["lo"], seg["hi"])
@@ -1513,7 +1687,8 @@ def score_scene_run(
     ww = perf["worst_window"]
     wr = perf["whole_run"]
 
-    fmod_trace_present = bool(fmod_trace_enabled or extra_log["has_fmod_trace_lines"])
+    # Base FMOD trace presence strictly on actual RUB_FMOD_EV lines in radical.log.
+    fmod_trace_present = bool(extra_log["has_fmod_trace_lines"])
     fmod_steals_per_sec = ww.get("fmod_steals_per_sec") if fmod_trace_present else None
     fmod_revives_per_sec = ww.get("fmod_revives_per_sec") if fmod_trace_present else None
     fmod_drops_total = wr.get("total_fmod_drops") if fmod_trace_present else None
@@ -2130,7 +2305,7 @@ def run_sweep(
         runs_root.mkdir(parents=True, exist_ok=True)
         for spec in scenes:
             sdir = (runs_root / spec.scene).resolve()
-            completed_dir = is_scene_run_complete(spec, sdir) if resume else None
+            completed_dir = is_scene_run_complete(spec, sdir, is_vita=False) if resume else None
             gpu_cost_on = False
             if completed_dir is not None:
                 resumed_scenes.append(spec.scene)
@@ -2190,7 +2365,6 @@ def run_sweep(
                         target_dir,
                         is_vita_log=False,
                         expect_shader_cache=gpu_cost_on,
-                        fmod_trace_enabled=True,
                         radical_root=rad_abs,
                         low_cdram_mib=low_cdram_mib,
                         strict_validation=True,
@@ -2220,7 +2394,7 @@ def run_sweep(
         try:
             for spec in scenes:
                 sdir = (runs_root / spec.scene).resolve()
-                completed_dir = is_scene_run_complete(spec, sdir) if resume else None
+                completed_dir = is_scene_run_complete(spec, sdir, is_vita=True) if resume else None
                 if completed_dir is not None:
                     resumed_scenes.append(spec.scene)
                     print(f"[resume] skipping {spec.scene} ({completed_dir})", flush=True)
@@ -2306,7 +2480,6 @@ def run_sweep(
                             spec,
                             target_dir,
                             is_vita_log=True,
-                            fmod_trace_enabled=False,
                             radical_root=rad_abs,
                             low_cdram_mib=low_cdram_mib,
                             strict_validation=True,
