@@ -1047,5 +1047,28 @@ namespace RubCompat
                 return 0;
             return (camMask & ovMask) & ~OverlayCullForbiddenMask;
         }
+
+        // O(1) clean-prefab cache eligibility for universal Object.Instantiate late-spawn scanning:
+        // Only cache templates with 0 ParticleSystems (bullets, UI, hitboxes, non-PS prefabs).
+        // Particle-bearing templates can classify differently depending on their runtime parent
+        // (e.g. None at root vs CutDecorative under *_Art vs StopAmbient under MoveOnWaterFX),
+        // so they must never be cached in s_CleanPrefabIds.
+        public static bool ShouldCacheCleanPrefab(int originalInstanceId, int particleSystemCount, bool anyCut, bool hasParent)
+        {
+            return originalInstanceId != 0 && !anyCut && particleSystemCount == 0;
+        }
+
+        // On RevertLow(), restart a stopped ParticleSystem only if its GameObject is currently active in hierarchy
+        // and either it was already playing when cut OR it was inactive at cut with playOnAwake=true (which we
+        // cleared under Low, so activating it later under Low left it stopped). An active-at-cut playOnAwake
+        // emitter that had already finished/stopped before the cut MUST NOT be spuriously restarted.
+        public static bool ShouldReplayStoppedPsOnRevert(
+            bool wasPlaying,
+            bool wasInactiveAtCut,
+            bool origPlayOnAwake,
+            bool activeInHierarchy)
+        {
+            return activeInHierarchy && (wasPlaying || (wasInactiveAtCut && origPlayOnAwake));
+        }
     }
 }

@@ -286,6 +286,7 @@
         "VideoRedirect",
         "VitaScriptCuts",
         "VitaRenderCuts",
+        "VitaLowCuts",
         "VitaStaticCosmetics",
         "VitaArenaScriptCuts",
         "VitaChainBones"
@@ -300,7 +301,8 @@
     {
       "name": "PugTool",
       "passes": [
-        "RubiniteFixes"
+        "RubiniteFixes",
+        "VitaLowCuts"
       ]
     },
     {

@@ -552,6 +552,23 @@ namespace RubCompat
         }
 
         // 11. CanvasScaler freeze at fixed Vita resolution (zero reflection)
+        public static void TryFreezeCanvasScaler(Canvas c)
+        {
+            if (!s_ScalerFreeze || c == null) return;
+            CanvasScaler s = c.GetComponent<CanvasScaler>();
+            if (s == null || !s.isActiveAndEnabled) return;
+            if (s_ScreenW == 0)
+            {
+                s_ScreenW = Screen.width;
+                s_ScreenH = Screen.height;
+            }
+            var f = new FrozenScaler { Scaler = s, Canvas = c, Scale = c.scaleFactor, Ppu = c.referencePixelsPerUnit };
+            s.enabled = false;
+            c.scaleFactor = f.Scale;
+            c.referencePixelsPerUnit = f.Ppu;
+            s_FrozenScalers.Add(f);
+        }
+
         static void FreezeScalers()
         {
             s_ScreenW = Screen.width;

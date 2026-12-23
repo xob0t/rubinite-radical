@@ -100,7 +100,7 @@ static class PassTestDriver
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
             if (vrSites != 1) throw new Exception("Expected 1 VitaRenderCuts site on Assembly-CSharp, got " + vrSites);
             int vlSites = RunPass("VitaLowCuts(Assembly-CSharp)", mod, VitaLowCuts.Run);
-            if (vlSites != 8) throw new Exception("Expected 8 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
+            if (vlSites != 49) throw new Exception("Expected 49 VitaLowCuts sites on Assembly-CSharp, got " + vlSites);
             int vqSites = RunPass("VitaQuality(Assembly-CSharp)", mod, VitaQuality.Run);
             if (vqSites != 9) throw new Exception("Expected 9 VitaQuality sites on Assembly-CSharp, got " + vqSites);
             if (RunPass("VitaQuality(Assembly-CSharp, again)", mod, VitaQuality.Run) != 0)
@@ -198,7 +198,7 @@ static class PassTestDriver
                     throw new Exception("SortOrderSetter.OnEnable must start with ldsfld s_SortOrder + brfalse fast-path guard");
             }
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
-            if (vbSites != 33) throw new Exception("Expected 33 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
+            if (vbSites != 34) throw new Exception("Expected 34 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
             int vaSites = RunPass("VitaArenaScriptCuts(Assembly-CSharp)", mod, VitaArenaScriptCuts.Run);
             if (vaSites != 49) throw new Exception("Expected 49 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
             // Verify EyeMoveController.Update still runs VitaLowCuts.ParkCosmetic BEFORE VitaBossScriptCuts.s_EyeMove,
@@ -354,18 +354,54 @@ static class PassTestDriver
                 if (!sortPartSet.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "HandleSortOrderSetterParticleSet"))
                     throw new Exception("SortOrderSetterParticle.Set missing HandleSortOrderSetterParticleSet call");
 
-                // Ghost P2 Archer & fire-pool pass invariants:
-                // 1. ObjectPooler.SpawnFromPool (both overloads) have 2 OnLateSpawn calls each, guarded by s_Active.
-                TypeDefinition pooler = check.GetType("ObjectPooler");
-                foreach (MethodDefinition spm in pooler.Methods.Where(m => m.Name == "SpawnFromPool"))
+                // Universal Object.Instantiate guardrails & world-space Canvas sleep invariants:
+                // 1. ZERO raw UnityEngine.Object.Instantiate calls remain in Assembly-CSharp; all 46 go through VitaLowCuts.Instantiate.
+                int rawInst = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions)
+                    .Count(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                                ((MethodReference)i.Operand).Name == "Instantiate" &&
+                                ((MethodReference)i.Operand).DeclaringType != null &&
+                                ((MethodReference)i.Operand).DeclaringType.FullName == "UnityEngine.Object");
+                if (rawInst != 0)
+                    throw new Exception("Expected 0 raw UnityEngine.Object.Instantiate calls left in Assembly-CSharp, got " + rawInst);
+                int wrappedInst = check.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions)
+                    .Count(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                                ((MethodReference)i.Operand).Name == "Instantiate" &&
+                                ((MethodReference)i.Operand).DeclaringType != null &&
+                                ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.VitaLowCuts");
+                if (wrappedInst != 46)
+                    throw new Exception("Expected 46 VitaLowCuts.Instantiate calls in Assembly-CSharp, got " + wrappedInst);
+                foreach (var targetSpec in new[] {
+                    new[] { "SpawnerByDistance", "Spawn" },
+                    new[] { "SpawnOnEnable", "OnEnable" },
+                    new[] { "FXManager", "SpawnFX" },
+                    new[] { "ObjectPooler", "Init" },
+                    new[] { "ObjectPooler", "SpawnFromPool" },
+                })
                 {
-                    int lateCalls = spm.Body.Instructions.Count(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "OnLateSpawn");
-                    if (lateCalls != 2)
-                        throw new Exception("Expected 2 OnLateSpawn calls in " + spm.FullName + ", got " + lateCalls);
+                    TypeDefinition td = check.GetType(targetSpec[0]);
+                    int hits = td.Methods.Where(m => m.Name == targetSpec[1] && m.HasBody)
+                        .SelectMany(m => m.Body.Instructions)
+                        .Count(i => i.Operand is MethodReference &&
+                                    ((MethodReference)i.Operand).Name == "Instantiate" &&
+                                    ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.VitaLowCuts");
+                    if (hits < 1)
+                        throw new Exception(targetSpec[0] + "." + targetSpec[1] + " missing VitaLowCuts.Instantiate redirect");
                 }
-                MethodDefinition becAwake = check.GetType("BasicEnemyCore").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
-                if (!becAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "OnLateSpawn"))
-                    throw new Exception("BasicEnemyCore.Awake missing VitaLowCuts.OnLateSpawn call");
+                // 1b. ImageColorSetter.LateUpdate guarded by s_FocusItem; BossUI.Update guarded by s_PlayerHud.
+                MethodDefinition icsLate = check.GetType("ImageColorSetter").Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
+                var icsFr = icsLate.Body.Instructions[0].Operand as FieldReference;
+                if (icsLate.Body.Instructions[0].OpCode != OpCodes.Ldsfld || icsFr == null || icsFr.Name != "s_FocusItem" ||
+                    icsLate.Body.Instructions[1].OpCode != OpCodes.Brfalse ||
+                    !icsLate.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "HandleImageColorSetterLateUpdate"))
+                    throw new Exception("ImageColorSetter.LateUpdate missing s_FocusItem-guarded HandleImageColorSetterLateUpdate");
+                MethodDefinition buiUpd = check.GetType("BossUI").Methods.Single(m => m.Name == "Update" && !m.HasParameters);
+                var buiFr = buiUpd.Body.Instructions[0].Operand as FieldReference;
+                if (buiUpd.Body.Instructions[0].OpCode != OpCodes.Ldsfld || buiFr == null || buiFr.Name != "s_PlayerHud" ||
+                    buiUpd.Body.Instructions[1].OpCode != OpCodes.Brfalse ||
+                    !buiUpd.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "TryBossUiHpUpdate"))
+                    throw new Exception("BossUI.Update missing s_PlayerHud-guarded TryBossUiHpUpdate");
                 // 2. AttackTrigger.Awake -> RegisterAttackTrigger, EnemyHurtTrigger.Awake -> TrackEnemyHurtTrigger.
                 MethodDefinition atkAwake = check.GetType("AttackTrigger").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
                 if (!atkAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "RegisterAttackTrigger"))
@@ -482,12 +518,25 @@ static class PassTestDriver
             mod.Write(Path.Combine(outDir, "UniTask.dll"));
         }
 
-        // 3. PugTool: RubiniteFixes (ElideMainThreadLocks)
+        // 3. PugTool: RubiniteFixes (ElideMainThreadLocks) + VitaLowCuts (universal Object.Instantiate redirect = 1)
         {
             ModuleDefinition mod = ReadMod(Path.Combine(managed, "PugTool.dll"), managed);
             int sites = RunPass("RubiniteFixes(PugTool)", mod, RubiniteFixes.Run);
             if (sites < 6) throw new Exception("Expected >= 6 lock elisions on PugTool, got " + sites);
-            mod.Write(Path.Combine(outDir, "PugTool.dll"));
+            int vlPtSites = RunPass("VitaLowCuts(PugTool)", mod, VitaLowCuts.Run);
+            if (vlPtSites != 1) throw new Exception("Expected 1 VitaLowCuts site on PugTool, got " + vlPtSites);
+            string ptOut = Path.Combine(outDir, "PugTool.dll");
+            mod.Write(ptOut);
+            ModuleDefinition ptCheck = ReadMod(ptOut, managed);
+            if (RunPass("VitaLowCuts(PugTool, again)", ptCheck, VitaLowCuts.Run) != 0)
+                throw new Exception("VitaLowCuts on PugTool must be idempotent");
+            int rawPtInst = ptCheck.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Count(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                            ((MethodReference)i.Operand).Name == "Instantiate" &&
+                            ((MethodReference)i.Operand).DeclaringType != null &&
+                            ((MethodReference)i.Operand).DeclaringType.FullName == "UnityEngine.Object");
+            if (rawPtInst != 0) throw new Exception("Expected 0 raw Object.Instantiate calls left in PugTool, got " + rawPtInst);
         }
 
         // 3b. Unity.TextMeshPro: VitaFontAtlases lookup guards (6 sites, idempotent, zero-overhead s_HasHidden guard)
@@ -649,6 +698,8 @@ static class PassTestDriver
             if (scFpSites < 2) throw new Exception("Expected >= 2 VitaScriptCuts sites on firstpass, got " + scFpSites);
             int vrFpSites = RunPass("VitaRenderCuts(firstpass)", mod, VitaRenderCuts.Run);
             if (vrFpSites != 4) throw new Exception("Expected 4 VitaRenderCuts sites on firstpass, got " + vrFpSites);
+            int vlFpSites = RunPass("VitaLowCuts(firstpass)", mod, VitaLowCuts.Run);
+            if (vlFpSites != 5) throw new Exception("Expected 5 VitaLowCuts sites on firstpass, got " + vlFpSites);
             int vscFpSites = RunPass("VitaStaticCosmetics(firstpass)", mod, VitaStaticCosmetics.Run);
             if (vscFpSites != 1) throw new Exception("Expected 1 VitaStaticCosmetics site on firstpass, got " + vscFpSites);
             int vaFpSites = RunPass("VitaArenaScriptCuts(firstpass)", mod, VitaArenaScriptCuts.Run);
@@ -662,6 +713,15 @@ static class PassTestDriver
                 throw new Exception("VitaScriptCuts on firstpass must be idempotent");
             if (RunPass("VitaRenderCuts(firstpass, again)", fpCheck, VitaRenderCuts.Run) != 0)
                 throw new Exception("VitaRenderCuts on firstpass must be idempotent");
+            if (RunPass("VitaLowCuts(firstpass, again)", fpCheck, VitaLowCuts.Run) != 0)
+                throw new Exception("VitaLowCuts on firstpass must be idempotent");
+            int rawFpInst = fpCheck.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Count(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                            ((MethodReference)i.Operand).Name == "Instantiate" &&
+                            ((MethodReference)i.Operand).DeclaringType != null &&
+                            ((MethodReference)i.Operand).DeclaringType.FullName == "UnityEngine.Object");
+            if (rawFpInst != 0) throw new Exception("Expected 0 raw Object.Instantiate calls left in firstpass, got " + rawFpInst);
             if (RunPass("VitaStaticCosmetics(firstpass, again)", fpCheck, VitaStaticCosmetics.Run) != 0)
                 throw new Exception("VitaStaticCosmetics on firstpass must be idempotent");
             if (RunPass("VitaArenaScriptCuts(firstpass, again)", fpCheck, VitaArenaScriptCuts.Run) != 0)

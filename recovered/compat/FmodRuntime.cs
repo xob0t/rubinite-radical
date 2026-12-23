@@ -178,13 +178,77 @@ namespace RubFmod
         // firing in 1-2 frames) so quieter/duplicate spawns are coalesced BEFORE allocating voices or
         // stealing ambience/active voices. Disabled by default on PC (RUBINITE_FMOD_BURST_COALESCE=1|0).
         internal const double OneshotBurstCoalesceWindow = 0.05;
+        // Heavy multi-placement (>= 4 placements) non-Music/non-Env/non-PlayerFeedback SFX (e.g.,
+        // GP_Puppet_Attack_Bow_ArrowFallDown_Hit [6 pl] and GP_Puppet_MagicSound [5 pl]) use a wider
+        // coalesce window and a tighter active-instance cap on Vita so rapid barrages cannot overflow
+        // the 28-voice pool or starve audio worker threads.
+        internal const int HeavyPlacementThreshold = 4;
+        internal const double HeavyOneshotBurstCoalesceWindow = 0.14;
+        internal const int HeavyOneshotMaxActive = 2;
+        // Global Vita short-window voice-open-rate budget (zero-alloc fixed ring buffer; disabled on PC):
+        // protects audio worker threads and voice pool from multi-event storms while exempting Music,
+        // Player, SkillHit/SlashHit, and UI buses. Past SoftBudget opens in 100 ms, revivals and secondary
+        // layered placements (#2..#N of an instance that already has a voice) are shed while primary
+        // voices of fresh sounds still play up to HardBudget.
+        internal const double VitaVoiceOpenWindow = 0.10;
+        internal const int VitaVoiceOpenSoftBudget = 10;
+        internal const int VitaVoiceOpenHardBudget = 16;
         internal static bool BurstCoalesceEnabled;
+        static readonly double[] recentSfxOpens = new double[VitaVoiceOpenHardBudget];
+        static int recentSfxOpenCursor;
+        static int recentSfxOpenCount;
+        static double lastSfxOpenDsp = -1e9;
+
+        internal static void ResetSfxOpenBudget()
+        {
+            for (int i = 0; i < recentSfxOpens.Length; i++) recentSfxOpens[i] = -1e9;
+            recentSfxOpenCursor = 0;
+            recentSfxOpenCount = 0;
+            lastSfxOpenDsp = -1e9;
+        }
+
+        internal static double OneshotBurstWindowFor(FmodEvent ev)
+        {
+            if (ev != null && ev.Data != null && ev.Data.placements != null &&
+                ev.Data.placements.Length >= HeavyPlacementThreshold)
+                return HeavyOneshotBurstCoalesceWindow;
+            return OneshotBurstCoalesceWindow;
+        }
 
         internal static bool UsesOneshotBurstCoalesce(FmodEvent ev, bool standbyCap, bool isChild)
         {
             if (!BurstCoalesceEnabled || isChild || standbyCap || ev == null || ev.Data == null) return false;
-            return !ev.IsMusic && !ev.IsEnvironment && !ev.IsPlayerFeedback &&
-                   ev.Data.oneshot && ev.Data.maxInstances >= 2;
+            if (ev.IsMusic || ev.IsEnvironment || ev.IsPlayerFeedback || !ev.Data.oneshot) return false;
+            return ev.Data.maxInstances >= 2 ||
+                   (ev.Data.maxInstances == 0 && ev.Data.placements != null &&
+                    ev.Data.placements.Length >= HeavyPlacementThreshold);
+        }
+
+        internal static bool ShouldShedByOpenBudget(
+            double now, int tier, bool isPlayerFeedback, bool reviving, int ownerVoiceCount, bool firstAudibility)
+        {
+            if (!BurstCoalesceEnabled || tier < TierSfxActive || isPlayerFeedback) return false;
+            if (now < lastSfxOpenDsp) ResetSfxOpenBudget();
+            int recent = 0;
+            for (int i = 0; i < recentSfxOpenCount; i++)
+            {
+                double age = now - recentSfxOpens[i];
+                if (age >= 0.0 && age < VitaVoiceOpenWindow) recent++;
+            }
+            if (recent >= VitaVoiceOpenHardBudget) return true;
+            if (recent >= VitaVoiceOpenSoftBudget && ((reviving && !firstAudibility) || ownerVoiceCount >= 1)) return true;
+            return false;
+        }
+
+        internal static void RecordSfxOpen(double now, int tier, bool isPlayerFeedback)
+        {
+            if (!BurstCoalesceEnabled || tier < TierSfxActive || isPlayerFeedback) return;
+            if (now < lastSfxOpenDsp) ResetSfxOpenBudget();
+            lastSfxOpenDsp = now;
+            recentSfxOpens[recentSfxOpenCursor] = now;
+            recentSfxOpenCursor++;
+            if (recentSfxOpenCursor >= recentSfxOpens.Length) recentSfxOpenCursor = 0;
+            if (recentSfxOpenCount < recentSfxOpens.Length) recentSfxOpenCount++;
         }
 
         internal static double ComputeEffectiveCooldown(FmodEvent ev, int maxActive, int activeLive, bool standbyCap, bool isChild)
@@ -669,6 +733,7 @@ namespace RubFmod
             Events = new FmodEvent[Data.events.Length];
             for (int i = 0; i < Events.Length; i++) Events[i] = MakeEvent(Data.events[i], i);
             standbyEvents.Clear();
+            ResetSfxOpenBudget();
             scenePinnedClips.Clear();
             scenePreloadedSamples = 0;
             scenePreloadedStreams = 0;
@@ -824,6 +889,7 @@ namespace RubFmod
             usedVoices.Clear();
             freeVoices.Clear();
             streams = 0;
+            ResetSfxOpenBudget();
             host = null;
             if (!Quitting) Debug.Log("RUB_FMOD voice pool destroyed: will recreate on next sound");
         }
@@ -850,11 +916,32 @@ namespace RubFmod
 
         internal static int EffectiveMaxActiveInstances(FmodEvent ev)
         {
-            if (ev == null || ev.Data == null || ev.Data.maxInstances <= 0) return 0;
+            return EffectiveMaxActiveInstances(ev, false);
+        }
+
+        internal static int EffectiveMaxActiveInstances(FmodEvent ev, bool isChild)
+        {
+            if (ev == null || ev.Data == null) return 0;
             if (ev.Clips == null && Data != null) EventClips(ev);
-            if (ev.Streams && !ev.IsMusic && !ev.Data.oneshot && ev.StreamPlacements >= 2 && ev.Data.maxInstances > 1)
-                return Math.Min(ev.Data.maxInstances, MaxStreams <= 8 ? 1 : 2);
-            return ev.Data.maxInstances;
+            int maxInst = ev.Data.maxInstances;
+            if (ev.Streams && !ev.IsMusic && !ev.Data.oneshot && ev.StreamPlacements >= 2 && maxInst > 1)
+                return Math.Min(maxInst, MaxStreams <= 8 ? 1 : 2);
+            if (!isChild && BurstCoalesceEnabled && !ev.IsMusic && !ev.IsEnvironment && !ev.IsPlayerFeedback &&
+                ev.Data.placements != null && ev.Data.placements.Length >= HeavyPlacementThreshold)
+            {
+                if (ev.Data.oneshot)
+                {
+                    if (maxInst == 0 || maxInst > HeavyOneshotMaxActive)
+                        return HeavyOneshotMaxActive;
+                }
+                else
+                {
+                    int loopCap = (ev.Streams && MaxStreams <= 8) ? 1 : HeavyOneshotMaxActive;
+                    if (maxInst == 0 || maxInst > loopCap)
+                        return loopCap;
+                }
+            }
+            return maxInst > 0 ? maxInst : 0;
         }
 
         static bool CollectClips(FmodEvent ev, List<int> found, HashSet<int> seen, int depth)
@@ -869,7 +956,7 @@ namespace RubFmod
         static bool CollectInstrument(FmodInstrumentData instrument, List<int> found, HashSet<int> seen, int depth)
         {
             bool anyStream = false;
-            if (instrument.clip >= 0)
+            if (instrument.clip >= 0 && Data != null && Data.clips != null && instrument.clip < Data.clips.Length)
             {
                 if (seen.Add(instrument.clip)) found.Add(instrument.clip);
                 anyStream |= Data.clips[instrument.clip].stream;
@@ -1105,7 +1192,23 @@ namespace RubFmod
 
         internal static FmodVoice Allocate(bool stream, int tier, float gain, bool reviving)
         {
+            bool shed;
+            return Allocate(stream, tier, gain, reviving, false, 0, false, out shed);
+        }
+
+        internal static FmodVoice Allocate(
+            bool stream, int tier, float gain, bool reviving, bool isPlayerFeedback, int ownerVoiceCount, bool firstAudibility, out bool shedByBudget)
+        {
+            shedByBudget = false;
             if (Quitting) return null;
+            double now = AudioSettings.dspTime;
+            if (ShouldShedByOpenBudget(now, tier, isPlayerFeedback, reviving, ownerVoiceCount, firstAudibility))
+            {
+                shedByBudget = true;
+                if (!reviving && FmodNative.Tracing)
+                    Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice open-budget shed (t=" + tier + " gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
+                return null;
+            }
             if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) BuildPool();
             FmodVoice voice = null;
             if (!(stream && streams >= MaxStreams) && freeVoices.Count > 0)
@@ -1130,6 +1233,7 @@ namespace RubFmod
             }
             usedVoices.Add(voice);
             if (stream) streams++;
+            RecordSfxOpen(now, tier, isPlayerFeedback);
             return voice;
         }
 

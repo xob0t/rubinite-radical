@@ -58,8 +58,14 @@ namespace RubCompat
         const int ScanBatchSize = 256;
         const int CameraRecheckEvery = 240;
 
-        // Fast zero-overhead flag checked by Cecil-injected ObjectPooler / BasicEnemyCore hooks.
+        // Fast zero-overhead flag checked by Cecil-redirected Object.Instantiate wrappers.
         public static bool s_Active;
+
+        // O(1) cache of prefab template instance IDs confirmed to contain no cuttable ParticleSystems
+        // (cleared on scene load/unload, RevertLow, and A/B toggles) so clean prefabs (bullets, UI,
+        // hitboxes, non-PS prefabs) skip GetComponentsInChildren completely with zero allocations.
+        static readonly HashSet<int> s_CleanPrefabIds = new HashSet<int>();
+        static readonly List<ParticleSystem> s_LatePsBuf = new List<ParticleSystem>(16);
 
         static bool s_Installed;
         static bool s_IsVita;
@@ -590,6 +596,7 @@ namespace RubCompat
                 if (s_Suspended)
                 {
                     s_Suspended = false;
+                    s_CleanPrefabIds.Clear();
                     SyncSwitchThrottleFlags(null);
                     if (s_Config.PartsText != "off")
                         ScheduleLoadScan();
@@ -597,6 +604,7 @@ namespace RubCompat
                 }
                 return;
             }
+            s_CleanPrefabIds.Clear();
             if (string.Equals(scene.name, FlatLightDefaultScene, StringComparison.OrdinalIgnoreCase) &&
                 s_Config.Light == "flat-nestling")
             {
@@ -633,6 +641,7 @@ namespace RubCompat
             }
 
             s_Suspended = false;
+            s_CleanPrefabIds.Clear();
             RestoreOverlayCull();
             PruneDeadTracked();
             string effLight = EffectiveLightMode(scene.name);
@@ -1122,21 +1131,119 @@ namespace RubCompat
             return b;
         }
 
-        // Called from Cecil-hooked ObjectPooler.SpawnFromPool (fresh mid-fight pool instantiations only,
-        // NOT queue dequeues) and BasicEnemyCore.Awake (late-instantiated enemies like Ghost_Puppet Variant)
-        // so dynamically spawned objects receive the same particle cuts as scene-load objects.
+        // Universal UnityEngine.Object.Instantiate wrappers redirected across Assembly-CSharp,
+        // Assembly-CSharp-firstpass, and PugTool so NO dynamic spawner (ObjectPooler, SpawnerByDistance,
+        // SpawnOnEnable, FXManager, GhostBullet2, etc.) can bypass Vita low particle cuts.
+        public static T Instantiate<T>(T original) where T : UnityEngine.Object
+        {
+            T clone = UnityEngine.Object.Instantiate(original);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static T Instantiate<T>(T original, Transform parent) where T : UnityEngine.Object
+        {
+            T clone = UnityEngine.Object.Instantiate(original, parent);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static T Instantiate<T>(T original, Transform parent, bool worldPositionStays) where T : UnityEngine.Object
+        {
+            T clone = UnityEngine.Object.Instantiate(original, parent, worldPositionStays);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation) where T : UnityEngine.Object
+        {
+            T clone = UnityEngine.Object.Instantiate(original, position, rotation);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static T Instantiate<T>(T original, Vector3 position, Quaternion rotation, Transform parent) where T : UnityEngine.Object
+        {
+            T clone = UnityEngine.Object.Instantiate(original, position, rotation, parent);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static UnityEngine.Object Instantiate(UnityEngine.Object original)
+        {
+            UnityEngine.Object clone = UnityEngine.Object.Instantiate(original);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static UnityEngine.Object Instantiate(UnityEngine.Object original, Transform parent)
+        {
+            UnityEngine.Object clone = UnityEngine.Object.Instantiate(original, parent);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static UnityEngine.Object Instantiate(UnityEngine.Object original, Transform parent, bool instantiateInWorldSpace)
+        {
+            UnityEngine.Object clone = UnityEngine.Object.Instantiate(original, parent, instantiateInWorldSpace);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static UnityEngine.Object Instantiate(UnityEngine.Object original, Vector3 position, Quaternion rotation)
+        {
+            UnityEngine.Object clone = UnityEngine.Object.Instantiate(original, position, rotation);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
+        public static UnityEngine.Object Instantiate(UnityEngine.Object original, Vector3 position, Quaternion rotation, Transform parent)
+        {
+            UnityEngine.Object clone = UnityEngine.Object.Instantiate(original, position, rotation, parent);
+            if (s_Active) OnLateSpawnObject(original, clone);
+            return clone;
+        }
+
         public static void OnLateSpawn(GameObject go)
         {
-            if (!s_Active || go == null) return;
+            OnLateSpawnObject(null, go);
+        }
+
+        public static void OnLateSpawnObject(UnityEngine.Object original, UnityEngine.Object clone)
+        {
+            if (!s_Active || ReferenceEquals(clone, null)) return;
             bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts;
             if (!needPs) return;
-            ParticleSystem[] systems = go.GetComponentsInChildren<ParticleSystem>(true);
-            if (systems == null) return;
-            for (int i = 0; i < systems.Length; i++)
+
+            int origId = !ReferenceEquals(original, null) ? original.GetInstanceID() : 0;
+            if (origId != 0 && s_CleanPrefabIds.Contains(origId)) return;
+
+            GameObject go = clone as GameObject;
+            if (ReferenceEquals(go, null))
             {
-                if (systems[i] != null)
-                    ProcessParticleSystem(systems[i]);
+                Component comp = clone as Component;
+                if (!ReferenceEquals(comp, null)) go = comp.gameObject;
             }
+            if (ReferenceEquals(go, null))
+            {
+                if (origId != 0) s_CleanPrefabIds.Add(origId);
+                return;
+            }
+
+            s_LatePsBuf.Clear();
+            go.GetComponentsInChildren<ParticleSystem>(true, s_LatePsBuf);
+            int count = s_LatePsBuf.Count;
+            bool anyCut = false;
+            for (int i = 0; i < count; i++)
+            {
+                ParticleSystem ps = s_LatePsBuf[i];
+                if (ps != null && ProcessParticleSystem(ps))
+                    anyCut = true;
+            }
+            s_LatePsBuf.Clear();
+
+            if (ShouldCacheCleanPrefab(origId, count, anyCut, !ReferenceEquals(go.transform.parent, null)))
+                s_CleanPrefabIds.Add(origId);
         }
 
         static ParticleSystem.MinMaxCurve ClampMinMaxCurve(ParticleSystem.MinMaxCurve curve, float maxVal)
@@ -1158,17 +1265,17 @@ namespace RubCompat
             return c;
         }
 
-        static void ProcessParticleSystem(ParticleSystem ps)
+        static bool ProcessParticleSystem(ParticleSystem ps)
         {
-            if (ps == null) return;
+            if (ps == null) return false;
             int id = ps.GetInstanceID();
-            if (s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)) return;
+            if (s_CutPsIds.Contains(id) || s_StoppedPsIds.Contains(id) || s_MeshPsCapIds.Contains(id)) return true;
 
             string psName = ps.name;
             if (CanSkipParticleEarly(psName, s_Config.Ambient, s_Config.Particles, s_Config.Bursts))
-                return;
+                return false;
 
-            if (ps.gameObject.layer == 5) return;
+            if (ps.gameObject.layer == 5) return false;
 
             Transform self = ps.transform;
             string parentName = self.parent != null ? self.parent.name : "";
@@ -1176,7 +1283,7 @@ namespace RubCompat
             string ancestorPath = BuildPathScratch(self, out rootName);
 
             if (IsTelegraphParticlePath(psName, parentName, ancestorPath))
-                return;
+                return false;
 
             bool hasExcludedName = false;
             bool hasFireAncestor = false;
@@ -1212,7 +1319,7 @@ namespace RubCompat
                 }
             }
 
-            if (isUiOrCanvas || hasGameplayScript) return;
+            if (isUiOrCanvas || hasGameplayScript) return false;
 
             ParticleSystemRenderer psr = ps.GetComponent<ParticleSystemRenderer>();
             Material mat = psr != null ? psr.sharedMaterial : null;
@@ -1262,7 +1369,7 @@ namespace RubCompat
                 hasEffectBump,
                 distortionBlend);
 
-            if (kind == ParticleCutKind.None) return;
+            if (kind == ParticleCutKind.None) return false;
 
             ParticleSystem.EmissionModule emission = ps.emission;
             if (kind == ParticleCutKind.StopAmbient || kind == ParticleCutKind.StopUndrawable)
@@ -1298,7 +1405,7 @@ namespace RubCompat
                 if (sosp != null) DisableBehaviour(sosp, false, true);
                 s_StoppedPs.Add(st);
                 s_StoppedPsIds.Add(id);
-                return;
+                return true;
             }
 
             if (kind == ParticleCutKind.CapSingle || kind == ParticleCutKind.CapShortBurnt)
@@ -1311,7 +1418,7 @@ namespace RubCompat
                     clampedLife.constantMin != origLife.constantMin ||
                     clampedLife.constantMax != origLife.constantMax ||
                     clampedLife.curveMultiplier != origLife.curveMultiplier);
-                if (main.maxParticles <= 1 && !lifeChanged) return;
+                if (main.maxParticles <= 1 && !lifeChanged) return false;
                 ParticleSystem.NoiseModule capNoise = ps.noise;
                 var capCut = new CutPs
                 {
@@ -1329,7 +1436,7 @@ namespace RubCompat
                 if (lifeChanged) main.startLifetime = clampedLife;
                 s_CutPs.Add(capCut);
                 s_CutPsIds.Add(id);
-                return;
+                return true;
             }
 
             float share = (kind == ParticleCutKind.CutBurst) ? s_BurstShare : s_Share;
@@ -1364,6 +1471,7 @@ namespace RubCompat
             if (cut.Noise) noise.enabled = false;
             s_CutPs.Add(cut);
             s_CutPsIds.Add(id);
+            return true;
         }
 
         static void KeepCameraOff(Camera c, bool isAimGate, bool isLightCam)
@@ -1812,6 +1920,7 @@ namespace RubCompat
         static void RevertLow()
         {
             s_Active = false;
+            s_CleanPrefabIds.Clear();
             VitaSwitchCuts.LowForceLightMaskOff = false;
             VitaSwitchCuts.LowDisableShadowMasks = false;
             VitaSwitchCuts.LowPoisonMaskEvery = 0;
@@ -1844,7 +1953,8 @@ namespace RubCompat
                         main.playOnAwake = s.OrigPlayOnAwake;
                         main.stopAction = s.OrigStopAction;
                     }
-                    if (s.WasPlaying && s.Ps.gameObject.activeInHierarchy)
+                    if (ShouldReplayStoppedPsOnRevert(
+                            s.WasPlaying, s.WasInactiveAtCut, s.ModifiedStopState && s.OrigPlayOnAwake, s.Ps.gameObject.activeInHierarchy))
                         s.Ps.Play(false);
                 }
             }

@@ -924,6 +924,23 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.TryParsePreset("aim", out aimCfg), "Parse aim");
         Assert(VitaLowCuts.NeedsPeriodicCameraRecheck(aimCfg, "game", false, false), "Opt-in aim retains periodic camera check");
 
+        // Universal Object.Instantiate O(1) clean-prefab cache rules (strictly zero-particle templates only).
+        Assert(!VitaLowCuts.ShouldCacheCleanPrefab(0, 0, false, false), "origId==0 never cached");
+        Assert(!VitaLowCuts.ShouldCacheCleanPrefab(42, 3, true, false), "cuttable prefab never cached as clean");
+        Assert(VitaLowCuts.ShouldCacheCleanPrefab(42, 0, false, false), "0-PS root prefab cached as clean");
+        Assert(VitaLowCuts.ShouldCacheCleanPrefab(42, 0, false, true), "0-PS parented prefab cached as clean");
+        Assert(!VitaLowCuts.ShouldCacheCleanPrefab(42, 2, false, false), "particle-bearing root prefab must NOT be cached across parent contexts");
+        Assert(!VitaLowCuts.ShouldCacheCleanPrefab(42, 2, false, true), "particle-bearing parented prefab must NOT be cached");
+
+        // Stopped ParticleSystem A/B revert replay rules (including inactive playOnAwake clones activated under Low,
+        // while never spuriously restarting an active-at-cut playOnAwake emitter that had already finished before cut).
+        Assert(VitaLowCuts.ShouldReplayStoppedPsOnRevert(true, false, false, true), "playing-at-cut active PS replays on revert");
+        Assert(VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, true, true), "inactive-at-cut playOnAwake clone activated under Low replays on revert");
+        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, false, true, true), "active-at-cut already-finished playOnAwake PS must NOT spuriously restart on revert");
+        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, true, false), "still-inactive playOnAwake clone waits for activation on revert");
+        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, false, true), "non-playOnAwake idle PS must not spuriously start on revert");
+        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(true, false, true, false), "inactive GO never calls Play on revert");
+
         Console.WriteLine("VITA_LOW_CUTS_UNIT_OK");
         return 0;
     }
@@ -972,6 +989,10 @@ class VitaLowCutsTest(unittest.TestCase):
         )
         self.assertIn("WasInactiveAtCut = !ps.gameObject.activeInHierarchy", src)
         self.assertIn("ShouldRestoreStoppedRendererOnRevert(", src)
+        self.assertIn("ShouldReplayStoppedPsOnRevert(", src)
+        bench_src = (REPO / "recovered" / "compat" / "RubFightBench.cs").read_text(encoding="utf-8")
+        self.assertIn("if (ghostBowMode) TrackGhostBowPuppet(boss);", bench_src)
+        self.assertIn("if (!ghostBowMode) return;", bench_src)
         # RevertLow must restore stopped ParticleSystemRenderers BEFORE re-enabling tracked behaviours
         # (such as SortOrderSetterParticle) so synchronous OnEnable() -> Set() sees psr.enabled == true.
         revert_low_body = src.split("static void RevertLow()", 1)[1]

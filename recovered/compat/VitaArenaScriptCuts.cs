@@ -1037,7 +1037,8 @@ namespace RubCompat
             if (self.OnUpdate != null) self.OnUpdate.Invoke();
         }
 
-        // Handles the steady HP-bar update portion of BossUI.Update (before the `if (animator)` section).
+        // Handles the steady HP-bar update portion of BossUI.Update (before the `if (animator)` section)
+        // plus WorldSpace BossUI Canvas sleep & late CanvasScaler freezing.
         // Returns true if handled (caller jumps straight to `if (animator)`), false to run original IL from start.
         public static bool TryBossUiHpUpdate(
             BossUI self,
@@ -1046,8 +1047,13 @@ namespace RubCompat
             float addSpeed,
             ref float lastValue,
             ref float afterValue,
-            int index)
+            int index,
+            Animator animator,
+            float alpha,
+            float hideSpeed,
+            ref object canvasCache)
         {
+            VitaBossScriptCuts.HandleBossUIUpdateCanvas(self, animator, alwaysHide, alpha, hideSpeed, ref canvasCache);
             if (alwaysHide || self.isFilling) return false;
             List<BossHPUIDetail> details = self.hPDetails;
             if (details == null || index < 0 || index >= details.Count) return false;

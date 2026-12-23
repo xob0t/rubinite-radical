@@ -187,7 +187,7 @@ static class VitaBossScriptCuts
         {
             MethodReference fn = MakeCompat(compat, "HandleFocusItemSetAlpha", module.TypeSystem.Void,
                 t, fIcon.FieldType, fThrottle.FieldType, new ByReferenceType(module.TypeSystem.Single),
-                module.TypeSystem.Single, module.TypeSystem.Single);
+                module.TypeSystem.Single, module.TypeSystem.Single, new ByReferenceType(module.TypeSystem.Object));
             Instruction first = setAlpha.Body.Instructions[0];
             Prepend(setAlpha,
                 Instruction.Create(OpCodes.Ldsfld, flag),
@@ -198,6 +198,7 @@ static class VitaBossScriptCuts
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fAlpha),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fIconOrig),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fCountOrig),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
                 Instruction.Create(OpCodes.Call, fn),
                 Instruction.Create(OpCodes.Ret));
             sites++;
@@ -271,7 +272,30 @@ static class VitaBossScriptCuts
             }
         }
 
-        if (sites > 0) log.Add("VITABOSSSCRIPT: FocusItem (" + sites + ")");
+        // ImageColorSetter.LateUpdate: write Image.color only when RGBA differs from current color.
+        TypeDefinition icsType = module.GetType("ImageColorSetter");
+        MethodDefinition icsLate = icsType == null ? null : icsType.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        FieldDefinition fIcsImage = icsType == null ? null : icsType.Fields.FirstOrDefault(f => f.Name == "image");
+        if (icsLate == null || fIcsImage == null)
+        {
+            errors.Add("VitaBossScriptCuts: ImageColorSetter.LateUpdate or image field not found");
+        }
+        else if (!HasCallTo(icsLate, "HandleImageColorSetterLateUpdate"))
+        {
+            MethodReference fn = MakeCompat(compat, "HandleImageColorSetterLateUpdate", module.TypeSystem.Void,
+                icsType, fIcsImage.FieldType);
+            Instruction first = icsLate.Body.Instructions[0];
+            Prepend(icsLate,
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, first),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fIcsImage),
+                Instruction.Create(OpCodes.Call, fn),
+                Instruction.Create(OpCodes.Ret));
+            sites++;
+        }
+
+        if (sites > 0) log.Add("VITABOSSSCRIPT: FocusItem/ImageColorSetter (" + sites + ")");
         return sites;
     }
 
