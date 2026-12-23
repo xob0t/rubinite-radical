@@ -1,21 +1,20 @@
-// Shader Graphs/Fire_BakedNoise vertex program for the Vita: fire.vert.cg's transform, plus what the fragment
-// program would otherwise work out at every pixel from uniforms alone. Those are constant over a draw, so they are the
-// same at every vertex and reach the fragment program through the interpolators, at no instruction there:
-//   TEXCOORD0 = (uv0 scaled and offset by _Scale and _Offset, uv0.y, the phase seed uv1.z + _Seed + colour.r)
-//   TEXCOORD1 = (cos and sin of _Angle, 1 / _Size)
-//   TEXCOORD2 = (_Color converted to sRGB, per-instance _YStretch multiplier from colour.g; a float interpolator:
-//               HDR colours such as Nestling's candle, (47, 0.43, 0), reach 5.2 in sRGB, beyond what a COLOR
-//               interpolator may carry, and colour.g stays full float precision; default white colour.g = 1.0 leaves
-//               _YStretch unchanged)
-// The phase seed is linear in the vertex inputs, so interpolating the sum is interpolating its parts.
-// The material's constants aren't in the game's vertex shader (its reflection data has the two matrices only), so
-// they aren't under HAS_ guards: Radical reads a vertex uniform its own stage lacks from the fragment program's
-// constants (Radical docs/vita-shaders.md, "Constants only the fragment stage has").
+// Shader Graphs/Fire_BakedNoise vertex program for the Vita: transforms position and hoists every
+// draw-constant or vertex-linear quantity out of the fragment shader via interpolators:
+//   TEXCOORD0 (float3): (uv0 scaled & offset by _Scale/_Offset * pix, (screenPhase + phaseSeed) * -0.5)
+//   TEXCOORD1 (half4):  (cos*invPix, -sin*invPix, sin*invPix, cos*invPix) pre-scaled rotation basis
+//   TEXCOORD2 (half4):  (lin_to_srgb(_Color.rgb) * 0.333333, _YStretch * color.y; color.g carries the
+//                        per-instance _YStretch multiplier from VitaSwitchCuts, default white 1.0)
+//   TEXCOORD3 (half4):  (2 / _Size, 1 / _Size) clamped for FP16 safety
+//   TEXCOORD4 (half4):  (rotOff.xy, texcoord0.y, color.a)
+// Material constants are read via Radical's CrossUniform path (docs/vita-shaders.md).
 uniform float4 unity_ObjectToWorld[4];
 uniform float4 unity_MatrixVP[4];
+uniform float4 _ProjectionParams;
 uniform float4 _Color;
 uniform float _Seed;
 uniform float _Angle;
+uniform float _PixelateAmount;
+uniform float _YStretch;
 uniform float2 _Size;
 uniform float2 _Scale;
 uniform float2 _Offset;
@@ -27,8 +26,8 @@ float3 lin_to_srgb(float3 c) {
 }
 
 void main(float3 position : POSITION, float4 texcoord0 : TEXCOORD0, float4 texcoord1 : TEXCOORD1, float4 color : COLOR,
-          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_rot : TEXCOORD1,
-          out float4 o_color : COLOR0, out float4 o_srgb : TEXCOORD2) {
+          out float4 o_position : POSITION, out float3 o_uv : TEXCOORD0, out float4 o_rotXY : TEXCOORD1,
+          out float4 o_srgbYs : TEXCOORD2, out float4 o_invSizeOff : TEXCOORD3, out float4 o_rotOffUvyA : TEXCOORD4) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
@@ -38,11 +37,34 @@ void main(float3 position : POSITION, float4 texcoord0 : TEXCOORD0, float4 texco
     c = unity_MatrixVP[2] * w.z + c;
     c = unity_MatrixVP[3] * w.w + c;
     o_position = c;
+
+    float pix = max(_PixelateAmount, 1.0);
+    float invPix = 1.0 / pix;
     float2 invScale = 1.0 / max(_Scale, float2(0.0001, 0.0001));
     float2 baseOff = (invScale - 1.0) * float2(-0.5, 2.0) + _Offset;
-    o_uv = float4(texcoord0.xy * invScale + baseOff, texcoord0.y, texcoord1.z + _Seed + color.x);
+    float2 uvPix = (texcoord0.xy * invScale + baseOff) * pix;
+
+    // Screen phase matches ((sp.x + (1 - sp.y)) * 1.111111 - 0.66) * 0.8 under GXM's D3D viewport
+    // (sp.x = 0.5 + 0.5*ndc.x, sp.y = 0.5 - 0.5*ndc.y, flipped when _ProjectionParams.x < 0).
+    float invW = (abs(c.w) > 1e-6) ? (1.0 / c.w) : 1.0;
+    float2 ndc = c.xy * invW;
+    float signY = (_ProjectionParams.x < 0.0) ? -1.0 : 1.0;
+    float screenPhase = 0.360889 + 0.4444445 * (ndc.x + signY * ndc.y);
+    float tyBase = (screenPhase + texcoord1.z + _Seed + color.x) * -0.5;
+    o_uv = float3(uvPix, tyBase);
+
     float rad = _Angle * 0.017444;
-    o_rot = float4(cos(rad), sin(rad), 1.0 / max(_Size, float2(0.0001, 0.0001)));
-    o_color = color;
-    o_srgb = float4(lin_to_srgb(_Color.rgb), color.y);
+    float cs = cos(rad);
+    float sn = sin(rad);
+    o_rotXY = float4(cs * invPix, -sn * invPix, sn * invPix, cs * invPix);
+
+    // Pre-multiply sRGB colour by 1/3 (0.333333) so fragment only multiplies by integer band,
+    // and hoist _YStretch * color.y (per-instance crop stretch).
+    o_srgbYs = float4(lin_to_srgb(_Color.rgb) * 0.333333, _YStretch * color.y);
+
+    float2 invSize = min(1.0 / max(_Size, float2(0.0001, 0.0001)), float2(30000.0, 30000.0));
+    o_invSizeOff = float4(invSize * 2.0, invSize);
+
+    float2 rotOff = float2(0.5 - 0.5 * (cs + sn), 0.5 - 0.5 * (-sn + cs));
+    o_rotOffUvyA = float4(rotOff, texcoord0.y, color.a);
 }

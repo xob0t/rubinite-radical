@@ -131,10 +131,10 @@ def dxbc_chromaberr(sample_fn, uv, vtx_color, ca_amount, ca_alpha=0.4, main_uv=N
 
 
 def eval_fade(c_rgba, base_alpha, fade_tex_r, burn_rgba, fade_amount, burn_width=0.025, burn_trans=0.075, burn_col=(1.0, 1.0, 0.0, 1.0), burn_glow=2.0):
-    """Exact evaluation of FADE_ON matching allin1.frag.cg, returning (rgba, sampled_fade, sampled_burn)."""
+    """Exact evaluation of FP32-normalized + half2-smoothstep FADE_ON matching allin1.frag.cg, returning (rgba, sampled_fade, sampled_burn)."""
     ftr = max(f32(f32(burn_trans) - f32(0.01)), f32(0.002))
-    fade_inv_ftr = f32(f32(1.0) / ftr)
-    fade_lo_scaled = f32(f32(f32(fade_amount) + f32(0.01)) / ftr)
+    inv_ftr = f32(f32(1.0) / ftr)
+    fade_lo_scaled = f32(f32(f32(fade_amount) + f32(0.01)) * inv_ftr)
     burn_lo_scaled = f32(f32(f32(fade_amount) - f32(burn_width)) * f32(10.0))
     burn_tint = [
         f16(f32(burn_col[0]) * f32(burn_glow)),
@@ -146,15 +146,16 @@ def eval_fade(c_rgba, base_alpha, fade_tex_r, burn_rgba, fade_amount, burn_width
     if f32(fade_amount) <= f32(f32(-0.01) - ftr):
         return tuple(c), False, False
     ft = f32(fade_tex_r)
-    ft1 = sat(f32(f32(ft * fade_inv_ftr) - fade_lo_scaled))
-    fa = f16(ft1 * ft1 * (3.0 - 2.0 * ft1))
+    ft1 = f16(sat(f32(f32(ft * inv_ftr) - fade_lo_scaled)))
+    fa = f16(f16(ft1 * ft1) * f16(f16(3.0) - f16(f16(2.0) * ft1)))
     out_a = f16(c[3] * fa)
     c[3] = out_a
     if f32(fade_amount) <= f32(0.0):
         return tuple(c), True, False
-    bt0 = sat(f32(f32(ft * f32(10.0)) - burn_lo_scaled))
-    bm = f16(sat(f32(f32(bt0 * bt0 * f32(3.0 - 2.0 * bt0)) * f32(fade_amount))))
-    burn_w = f16(f16(bm * f16(base_alpha)) * f16(f16(1.0) - out_a))
+    bt0 = f16(sat(f32(f32(ft * f32(10.0)) - burn_lo_scaled)))
+    bm = min(f16(f16(f16(bt0 * bt0) * f16(f16(3.0) - f16(f16(2.0) * bt0))) * f16(fade_amount)), f16(1.0))
+    ba = f16(base_alpha)
+    burn_w = f16(bm * f16(ba - f16(ba * out_a)))
     btex = [f16(x) for x in burn_rgba]
     out = [f16(c[i] + f16(f16(btex[i] * burn_tint[i]) * burn_w)) for i in range(4)]
     return tuple(out), True, True
@@ -223,16 +224,28 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
             self.assertNotIn("_FadeBurnTex", re.sub(r"//.*", "", before_burn), f"{fname} must not sample _FadeBurnTex before _FadeAmount > 0.0")
             self.assertIn("fadeBaseAlpha", after_burn, f"{fname} must compute fadeBaseAlpha inside _FadeAmount > 0.0 guard")
 
-            # ATLAS_ON reciprocal for FADE_ON must stay inside if (_FadeAmount > -0.01 - ftr) with a defensive
-            # zero-span guard so inactive fades never evaluate 1.0 / 0.0.
+            # When DISTORT_ON is off, FADE_ON + ATLAS_ON UV normalization is hoisted into allin1.vert.cg
+            # with a defensive zero-span guard; when DISTORT_ON is on, it stays inside if (_FadeAmount > -0.01 - ftr)
+            # in allin1.frag.cg with the same zero-span guard.
+            vert_src = (CG_DIR / "allin1.vert.cg").read_text(encoding="utf-8")
+            va_pp = preprocess_cg(vert_src, {"FADE_ON", "ATLAS_ON", "HAS__MainTex_ST"})
+            self.assertIn("max(float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV), float2(1e-6, 1e-6))", va_pp,
+                          "allin1.vert.cg FADE_ON ATLAS_ON must guard zero-span UV divisions")
             fa_pp = preprocess_cg(src, {
                 "FADE_ON", "ATLAS_ON", "HAS__FadeAmount", "HAS__FadeBurnTransition",
                 "HAS__MinXUV", "HAS__MaxXUV", "HAS__MinYUV", "HAS__MaxYUV",
             })
-            fa_before, fa_after = fa_pp.split("if (_FadeAmount > -0.01 - ftr)", 1)
-            self.assertNotIn("fadeAtlasInv", re.sub(r"//.*", "", fa_before), f"{fname} must keep ATLAS_ON division inside FADE_ON guard")
-            self.assertIn("max(float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV), float2(1e-6, 1e-6))", fa_after,
-                          f"{fname} FADE_ON ATLAS_ON must guard zero-span UV divisions")
+            self.assertNotIn("fadeAtlasInv", re.sub(r"//.*", "", fa_pp),
+                             f"{fname} non-DISTORT FADE_ON ATLAS_ON must hoist atlas UV math to vertex stage")
+            fad_pp = preprocess_cg(src, {
+                "DISTORT_ON", "FADE_ON", "ATLAS_ON", "HAS__FadeAmount", "HAS__FadeBurnTransition",
+                "HAS__MinXUV", "HAS__MaxXUV", "HAS__MinYUV", "HAS__MaxYUV",
+            })
+            fad_before, fad_after = fad_pp.split("if (_FadeAmount > -0.01 - ftr)", 1)
+            self.assertNotIn("fadeAtlasInv", re.sub(r"//.*", "", fad_before),
+                             f"{fname} DISTORT_ON must keep ATLAS_ON division inside FADE_ON guard")
+            self.assertIn("max(float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV), float2(1e-6, 1e-6))", fad_after,
+                          f"{fname} DISTORT_ON FADE_ON ATLAS_ON must guard zero-span UV divisions")
 
             # Plain variant (no keywords): no baseAlpha declaration, no glitchHash12, no extra tex2D.
             plain_pp = preprocess_cg(src, {"HAS__Color", "HAS__Alpha"})
@@ -376,6 +389,17 @@ class AllIn1GlitchCaFadeParityTest(unittest.TestCase):
             self.assertTrue(sf_act and sb_act, "active fade must evaluate both dissolve and burn")
             for a, b in zip(out_act, ref_act):
                 self.assertAlmostEqual(a, b, delta=3e-3, msg=f"active fade parity mismatch at amt={fade_amt} ft={ft}")
+
+        # Narrow dissolve transition interior sweep (WaterGround_R_Color2: _FadeAmount=0.592, _FadeBurnWidth=0.0,
+        # _FadeBurnTransition=0.01 -> ftr=0.002, 1/ftr=500) across bilinearly filtered texels in [0.602, 0.604],
+        # including ft=0.6032 and seamlessNoise ft=0.603170956 where FP16 ft would drift by ~0.16 alpha.
+        narrow_fts = [0.602 + i * 0.0001 for i in range(21)] + [0.6032, 0.603170956]
+        for ft in narrow_fts:
+            out_n, sf_n, sb_n = eval_fade(base_col, 1.0, ft, (1.0, 0.5, 0.0, 1.0), 0.592, 0.0, 0.01)
+            ref_n = dxbc_fade(base_col, 1.0, ft, (1.0, 0.5, 0.0, 1.0), 0.592, 0.0, 0.01)
+            self.assertTrue(sf_n and sb_n)
+            for a, b in zip(out_n, ref_n):
+                self.assertAlmostEqual(a, b, delta=3e-3, msg=f"narrow transition drift at ft={ft}: {out_n} vs {ref_n}")
         out_act0, _, _ = eval_fade(base_col, 1.0, 0.3, (1.0, 0.5, 0.0, 1.0), 0.4)
         self.assertLess(out_act0[3], f16(1.0), "active fade reduces alpha where fadeTex < fadeAmount")
 
@@ -404,10 +428,10 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
         #   - Mira_InfiniteCorridor (low preset): BLURISHD_ON + BLUR_ON + GLITCH_ON
         #   - Mira_InfiniteCorridor (full): BLURISHD_ON + BLUR_ON + DISTORT_ON + GLITCH_ON
         cases = [
-            ("allin1.frag.cg", base_u, 4, 1),
-            ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + base_u + fade_u + atlas_u, 43, 3),
-            ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON"] + base_u + ca_u + fade_u, 62, 3),
-            ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 118, 3),
+            ("allin1.frag.cg", base_u, 3, 1),
+            ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + base_u + fade_u + atlas_u, 31, 3),
+            ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON"] + base_u + ca_u + fade_u, 52, 3),
+            ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 108, 3),
             ("allin1.frag.cg", ["BLURISHD_ON", "BLUR_ON", "GLITCH_ON"] + base_u + blur_u + glitch_u, 40, 1),
             ("allin1.frag.cg", ["DISTORT_ON"] + base_u + dist_u, 10, 2),
             ("allin1.frag.cg", ["DISTORT_ON", "CHROMABERR_ON", "COLORRAMP_ON"] + base_u + dist_u + ca_u, 10, 2),
@@ -435,8 +459,8 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
 
             # Also verify shipping precompile_shaders.py flags (-nofastmath -nofastint) stay within budget.
             ship_cases = [
-                ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + base_u + fade_u + atlas_u, 44, 3),
-                ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 117, 3),
+                ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + base_u + fade_u + atlas_u, 28, 3),
+                ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 106, 3),
             ]
             for fname, defs, max_instr, exp_samp in ship_cases:
                 out = Path(td) / "out_ship.gxp"

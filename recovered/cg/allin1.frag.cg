@@ -57,7 +57,7 @@ uniform float4 _MainTex_TexelSize;
 #else
 #define _MainTex_TexelSize float4(1.0, 1.0, 1.0, 1.0)
 #endif
-#ifdef ATLAS_ON
+#if defined(ATLAS_ON) && (defined(DISTORT_ON) || defined(GLITCH_ON))
 #ifdef HAS__MinXUV
 uniform float _MinXUV;
 #else
@@ -323,6 +323,7 @@ uniform float4 _GradBotRightCol;
 #ifdef FADE_ON
 uniform sampler2D _FadeTex;
 uniform sampler2D _FadeBurnTex;
+#ifdef DISTORT_ON
 #ifdef HAS__FadeTex_ST
 uniform float4 _FadeTex_ST;
 #else
@@ -332,6 +333,7 @@ uniform float4 _FadeTex_ST;
 uniform float4 _FadeBurnTex_ST;
 #else
 #define _FadeBurnTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
 #endif
 #ifdef HAS__FadeAmount
 uniform float _FadeAmount;
@@ -400,8 +402,8 @@ float glitchHash12(float2 p) {
     return frac((p3.x + p3.y) * p3.z);
 }
 #endif
-half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #ifdef DISTORT_ON
+half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float2 scroll = signed_frac((_Time.x + _RandomSeed) * float2(_DistortTexXSpeed, _DistortTexYSpeed));
     float2 duv = texcoord.zw;
 #ifdef ATLAS_ON
@@ -409,7 +411,11 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #endif
     float distOff = (tex2D(_DistortTex, duv + scroll).r - 0.5) * 0.2 * _DistortAmount;
     float2 uv = texcoord.xy + distOff;
+#elif defined(FADE_ON)
+half4 main(float2 texcoord : TEXCOORD0, float2 fadeuv : TEXCOORD1, float2 fadebuv : TEXCOORD2, half4 color : COLOR0) : COLOR {
+    float2 uv = texcoord.xy;
 #else
+half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float2 uv = texcoord.xy;
 #endif
 #ifdef GLITCH_ON
@@ -597,10 +603,13 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     // fa is 1; and _FadeAmount <= 0 makes bm (and the burn colour) 0. Skip both texture reads then (a branch on a
     // uniform, so every pixel of a draw takes the same side). Large sprites keep FADE_ON at rest for a dissolve a
     // script may start later (Rubinite's DarkRubyLevel veins, SetDissolveFX).
+    // When DISTORT_ON is off, fuv/buv are hoisted into allin1.vert.cg (TEXCOORD1/TEXCOORD2). _FadeTex
+    // sampling and linear normalization stay in float32 so narrow transitions (e.g. _FadeBurnTransition=0.01,
+    // 1/ftr=500) remain bit-faithful on bilinearly filtered texels, while the cubic smoothstep and burn blend
+    // execute in vectorized half2/half4.
     float ftr = max(_FadeBurnTransition - 0.01, 0.002);
     if (_FadeAmount > -0.01 - ftr) {
-        float fadeInvFtr = 1.0 / ftr;
-        float fadeLoScaled = (_FadeAmount + 0.01) * fadeInvFtr;
+#ifdef DISTORT_ON
 #ifdef ATLAS_ON
         float2 fadeAtlasMin = float2(_MinXUV, _MinYUV);
         float2 fadeAtlasInv = 1.0 / max(float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV), float2(1e-6, 1e-6));
@@ -608,21 +617,29 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #else
         float2 fuv = uv * _FadeTex_ST.xy + _FadeTex_ST.zw;
 #endif
+#else
+        float2 fuv = fadeuv;
+#endif
         float ft = tex2D(_FadeTex, fuv).r;
-        float ft1 = saturate(ft * fadeInvFtr - fadeLoScaled);
-        half fa = (half)(ft1 * ft1 * (3.0 - 2.0 * ft1));
-        half outA = c.a * fa;
-        c.a = outA;
+        float invFtr = 1.0 / ftr;
+        float2 fScale = float2(invFtr, 10.0);
+        float2 fLoScaled = float2((_FadeAmount + 0.01) * invFtr, (_FadeAmount - _FadeBurnWidth) * 10.0);
+        half2 fT = (half2)saturate(ft * fScale - fLoScaled);
+        half2 fS = fT * fT * (half2(3.0, 3.0) - half2(2.0, 2.0) * fT);
+        c *= half4((half)1.0, (half)1.0, (half)1.0, fS.x);
         // When _FadeAmount <= 0 (e.g. WhiteRoom WaterColor_2_2 at -0.03 with _FadeBurnTransition=0.5),
         // bm = saturate(smoothstep(...) * _FadeAmount) is identically 0, so skip the _FadeBurnTex fetch and burn ALU.
         if (_FadeAmount > 0.0) {
+#ifdef DISTORT_ON
 #ifdef ATLAS_ON
             float2 buv = uv * (_FadeBurnTex_ST.xy * fadeAtlasInv) + (_FadeBurnTex_ST.zw - fadeAtlasMin) * fadeAtlasInv;
 #else
             float2 buv = uv * _FadeBurnTex_ST.xy + _FadeBurnTex_ST.zw;
 #endif
-            float bt0 = saturate(ft * 10.0 - (_FadeAmount - _FadeBurnWidth) * 10.0);
-            half bm = (half)saturate(bt0 * bt0 * (3.0 - 2.0 * bt0) * _FadeAmount);
+#else
+            float2 buv = fadebuv;
+#endif
+            half bm = min(fS.y * (half)_FadeAmount, (half)1.0);
 #ifdef OUTBASE_ON
             half fadeBaseAlpha = baseAlpha;
 #elif defined(GLITCH_ON)
@@ -630,7 +647,7 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #else
             half fadeBaseAlpha = raw.a;
 #endif
-            half burnW = bm * fadeBaseAlpha * (half(1.0) - outA);
+            half burnW = bm * (fadeBaseAlpha - fadeBaseAlpha * c.a);
             half4 btex = (half4)tex2D(_FadeBurnTex, buv);
             half4 burnTint = half4((half3)(_FadeBurnColor.rgb * _FadeBurnGlow), (half)_FadeBurnColor.a);
             c += (btex * burnTint) * burnW;
@@ -641,13 +658,13 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     half3 emission = c.rgb * (c.a * c.a * (half3)(_Glow * _GlowColor.rgb));
     c.rgb = c.rgb * (half)_GlowGlobal + emission;
 #endif
-    c.a *= (half)_Alpha;
-    c *= (half4)_Color;
+    c *= half4((half3)_Color.rgb, (half)(_Color.a * _Alpha));
 #if defined(OUTBASE_ON) || defined(INNEROUTLINE_ON) || defined(FADE_ON) || defined(GLOW_ON) || defined(GHOST_ON) || defined(HITEFFECT_ON) || defined(CHANGECOLOR_ON) || defined(HSV_ON)
     // Preserve hue on Vita's 8-bit UCHAR4 target (no Bloom): saturated HDR colors like purple
     // (11.7, 0.82, 19.4) would otherwise clamp channel-wise to pale whitish-lavender, while
     // white flashes (5, 5, 5) still normalize to pure white and LDR pixels are untouched.
-    half hdrPeak = max(half(1.0), max(c.r, max(c.g, c.b)));
+    half2 hdrMax2 = max(half2((half)1.0, c.r), c.gb);
+    half hdrPeak = max(hdrMax2.x, hdrMax2.y);
     c.rgb /= hdrPeak;
 #endif
     return c;

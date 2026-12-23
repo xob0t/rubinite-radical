@@ -28,7 +28,7 @@ program	Shader Graphs/TrailShader	0	-	shadergraph-unlit.vert.cg	trail-shader.fra
 program	Shader Graphs/AxisMove	0	-	shadergraph-unlit.vert.cg	axis-move.frag.cg
 program	Shader Graphs/SpriteDissolve	0	-	shadergraph-unlit.vert.cg	sprite-dissolve.frag.cg
 program	Shader Graphs/SliceScreenFX	0	-	shadergraph-unlit.vert.cg	slice-screen-fx.frag.cg
-program	Shader Graphs/WaterCaustic	0	-	shadergraph-unlit.vert.cg	water-caustic.frag.cg
+program	Shader Graphs/WaterCaustic	0	-	water-caustic.vert.cg	water-caustic.frag.cg
 program	Shader Graphs/UI_WaterCaustic	0	-	ui-shadergraph.vert.cg	ui-water-caustic.frag.cg
 program	Shader Graphs/SaveSlot_FrameEffect_NGPlus	0	-	ui-shadergraph.vert.cg	saveslot-fire.frag.cg
 program	Shader Graphs/WaterReflection	0	-	shadergraph-unlit.vert.cg	water-reflection.frag.cg
@@ -56,8 +56,8 @@ program	TextMeshPro/Bitmap	0	-	tmp-bitmap.vert.cg	tmp-bitmap.frag.cg
 program	Particles/Standard Unlit	1	-	particles-unlit.vert.cg	particles-unlit.frag.cg
 program	Legacy Shaders/Particles/Additive (Soft)	0	-	particles-unlit.vert.cg	particles-add-soft.frag.cg
 program	Focus/Particles/Alpha Blended (Instanced)	0	-	particles-unlit.vert.cg	particles-alpha-simple.frag.cg
-program	Hovl/Particles/Blend_CenterGlow	0	-	hovl-particles.vert.cg	hovl-blend-centerglow.frag.cg
-program	Hovl/Particles/Add_CenterGlow	0	-	hovl-particles.vert.cg	hovl-add-centerglow.frag.cg
+program	Hovl/Particles/Blend_CenterGlow	0	-	hovl-centerglow.vert.cg	hovl-blend-centerglow.frag.cg
+program	Hovl/Particles/Add_CenterGlow	0	-	hovl-centerglow.vert.cg	hovl-add-centerglow.frag.cg
 program	Hovl/Particles/AddTrail	0	-	hovl-particles.vert.cg	hovl-add-trail.frag.cg
 program	Hovl/Particles/Blend_TwoSides	0	-	hovl-twosides.vert.cg	hovl-blend-twosides.frag.cg
 program	Custom/TilemapMaskWriter	0	-	custom-mask.vert.cg	tilemap-mask-writer.frag.cg

@@ -1,35 +1,7 @@
 // Hovl/Particles/Add_CenterGlow fragment program (from the game's DXBC): additive flow-distorted
 // _MainTex * _Noise premultiplied by combined alpha, with optional centre-glow mask and _Emission.
-#ifdef HAS__Time
-uniform float4 _Time;
-#else
-#define _Time float4(0.0, 0.0, 0.0, 0.0)
-#endif
-#ifdef HAS__MainTex_ST
-uniform float4 _MainTex_ST;
-#else
-#define _MainTex_ST float4(1.0, 1.0, 0.0, 0.0)
-#endif
-#ifdef HAS__Noise_ST
-uniform float4 _Noise_ST;
-#else
-#define _Noise_ST float4(1.0, 1.0, 0.0, 0.0)
-#endif
-#ifdef HAS__Flow_ST
-uniform float4 _Flow_ST;
-#else
-#define _Flow_ST float4(1.0, 1.0, 0.0, 0.0)
-#endif
-#ifdef HAS__Mask_ST
-uniform float4 _Mask_ST;
-#else
-#define _Mask_ST float4(1.0, 1.0, 0.0, 0.0)
-#endif
-#ifdef HAS__SpeedMainTexUVNoiseZW
-uniform float4 _SpeedMainTexUVNoiseZW;
-#else
-#define _SpeedMainTexUVNoiseZW float4(0.0, 0.0, 0.0, 0.0)
-#endif
+// Affine UVs are hoisted into hovl-centerglow.vert.cg so _Noise, _Flow, and _Mask execute as
+// 0-cycle non-dependent PA pre-fetches in half precision (30 cyc / 10 temps -> ~15 cyc / 0 temps).
 #ifdef HAS__DistortionSpeedXYPowerZ
 uniform float4 _DistortionSpeedXYPowerZ;
 #else
@@ -55,25 +27,21 @@ uniform sampler2D _Noise;
 uniform sampler2D _Flow;
 uniform sampler2D _Mask;
 
-half4 main(half4 color : COLOR0, float4 uv : TEXCOORD0) : COLOR {
-    float2 uvFlow = uv.xy * _Flow_ST.xy + _Flow_ST.zw + _Time.y * _DistortionSpeedXYPowerZ.xy;
-    float4 flow = tex2D(_Flow, uvFlow);
+half4 main(half4 color : COLOR0, float2 uvNoise : TEXCOORD0, float2 uvFlow : TEXCOORD1,
+           float2 uvMask : TEXCOORD2, float2 uvMainBase : TEXCOORD3, half cgOneMinusZ : TEXCOORD4) : COLOR {
+    half4 noise = (half4)tex2D(_Noise, uvNoise);
+    half2 flow = (half2)tex2D(_Flow, uvFlow).xy;
+    half4 mask = (half4)tex2D(_Mask, uvMask);
 
-    float2 uvMask = uv.xy * _Mask_ST.xy + _Mask_ST.zw;
-    float4 mask = tex2D(_Mask, uvMask);
-
-    float2 uvMain = uv.xy * _MainTex_ST.xy + _MainTex_ST.zw + _Time.y * _SpeedMainTexUVNoiseZW.xy;
-    uvMain -= (flow.xy * mask.xy) * _DistortionSpeedXYPowerZ.z;
+    float2 uvMain = uvMainBase - float2(flow * mask.xy) * _DistortionSpeedXYPowerZ.z;
     half4 mainCol = (half4)tex2D(_MainTex, uvMain);
 
-    float2 uvNoise = uv.xy * _Noise_ST.xy + _Noise_ST.zw + _Time.y * _SpeedMainTexUVNoiseZW.zw;
-    half4 noise = (half4)tex2D(_Noise, uvNoise);
-
-    half4 tint = (half4)_Color;
-    half4 c = mainCol * noise * tint * color;
-    c *= mainCol.a * noise.a * tint.a * color.a;
-    half4 hmask = (half4)mask;
-    half4 cg = saturate(saturate(hmask - (half(1.0) - (half)uv.z)) * hmask);
-    c = lerp(c, c * cg, (half)_Usecenterglow);
-    return c * (half)_Emission;
+    half4 c = (mainCol * noise) * ((half4)_Color * color);
+    c *= c.a * (half)_Emission;
+    if (_Usecenterglow != 0.0) {
+        // mask is UNORM [0, 1], so saturate(mask - cgOneMinusZ) * mask is already in [0, 1].
+        half4 cg = saturate(mask - cgOneMinusZ) * mask;
+        c = lerp(c, c * cg, (half)_Usecenterglow);
+    }
+    return c;
 }

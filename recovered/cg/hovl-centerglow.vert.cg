@@ -1,0 +1,31 @@
+// Hovl/Particles/{Blend,Add}_CenterGlow vertex program for the Vita: transforms position, passes
+// vertex colour, and hoists all four affine texture-coordinate transforms plus (1 - texcoord.z)
+// into dedicated TEXCOORD0..4 slots so _Noise, _Flow, and _Mask become 0-cycle non-dependent PA
+// pre-fetches on SGX543 (each non-dependent fetch requires its own TEXCOORDn.xy). Material
+// constants are read via Radical's CrossUniform path (docs/vita-shaders.md).
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+uniform float4 _Time;
+uniform float4 _MainTex_ST;
+uniform float4 _Noise_ST;
+uniform float4 _Flow_ST;
+uniform float4 _Mask_ST;
+uniform float4 _SpeedMainTexUVNoiseZW;
+uniform float4 _DistortionSpeedXYPowerZ;
+
+void main(float3 position : POSITION, float4 color : COLOR, float4 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float4 o_color : COLOR0,
+          out float2 o_uvNoise : TEXCOORD0, out float2 o_uvFlow : TEXCOORD1,
+          out float2 o_uvMask : TEXCOORD2, out float2 o_uvMain : TEXCOORD3,
+          out float o_cg : TEXCOORD4) {
+    float4 w = unity_ObjectToWorld[0] * position.x + unity_ObjectToWorld[1] * position.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+    o_position = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+                 unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    o_color = color;
+    o_uvNoise = texcoord.xy * _Noise_ST.xy + _Noise_ST.zw + _Time.y * _SpeedMainTexUVNoiseZW.zw;
+    o_uvFlow = texcoord.xy * _Flow_ST.xy + _Flow_ST.zw + _Time.y * _DistortionSpeedXYPowerZ.xy;
+    o_uvMask = texcoord.xy * _Mask_ST.xy + _Mask_ST.zw;
+    o_uvMain = texcoord.xy * _MainTex_ST.xy + _MainTex_ST.zw + _Time.y * _SpeedMainTexUVNoiseZW.xy;
+    o_cg = 1.0 - texcoord.z;
+}
