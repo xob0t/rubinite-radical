@@ -4385,6 +4385,127 @@ namespace RubFmod
                     "GP_Ghost_SummonBullet_Buddies_Collect under 10 recent opens MUST play all 4 voices once window clears, got " +
                     VoicesOf(child1).Count);
             }
+
+            // (5) Fully stolen zero-voice ArrowFallDown_Hit siblings:
+            //     (5a) 2 fully stolen ArrowFallDown_Hit instances (0 voices) MUST NOT saturate the 50 ms cooldown floor,
+            //          allowing a fresh audible hit 20 ms later;
+            //     (5b) PickEvictionVictim MUST evict a fully stolen newer sibling ahead of a genuinely audible older sibling!
+            {
+                SetupPool(28, data, clips);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                FmodRuntime.ListenerSet = true;
+                FmodRuntime.ListenerPosition = UnityEngine.Vector3.zero;
+                try
+                {
+                    // Start 2 ArrowFallDown_Hit instances spaced past the 140 ms burst window (t=0.0 and t=0.20).
+                    UnityEngine.Time.frameCount = 1;
+                    UnityEngine.AudioSettings.dspTime = 0.0;
+                    FmodRuntime.Update();
+                    var s1 = new FmodInstance(); s1.Reset(FmodRuntime.Events[3]); s1.Position = UnityEngine.Vector3.zero; s1.Start();
+                    FmodRuntime.LateTick();
+                    UnityEngine.Time.frameCount = 10;
+                    UnityEngine.AudioSettings.dspTime = 0.20;
+                    FmodRuntime.Update();
+                    var s2 = new FmodInstance(); s2.Reset(FmodRuntime.Events[3]); s2.Position = UnityEngine.Vector3.zero; s2.Start();
+                    FmodRuntime.LateTick();
+                    Assert(VoicesOf(s1).Count == 6 && VoicesOf(s2).Count == 6, "both ArrowFallDown_Hit active with 6 voices");
+
+                    // At t=0.21s, steal ALL 12 voices with 28 Music blockers -> s1 and s2 become 0-voice shells (MidTailStolen=true).
+                    UnityEngine.Time.frameCount = 11;
+                    UnityEngine.AudioSettings.dspTime = 0.21;
+                    FmodRuntime.Update();
+                    var blockers = new FmodInstance[28];
+                    for (int b = 0; b < 28; b++) blockers[b] = StartEvent(6, 0.21);
+                    Assert(s1.State == FmodInstance.PLAYING && VoicesOf(s1).Count == 0 &&
+                           s2.State == FmodInstance.PLAYING && VoicesOf(s2).Count == 0,
+                        "s1 and s2 are fully stolen 0-voice PLAYING shells");
+
+                    // Free 6 slots, request fresh hit at t=0.22s (+20 ms after s2 < 50 ms saturation floor) -> MUST NOT be
+                    // rejected (plays 4 voices up to SoftBudget=10 alongside s2's 6 recent opens, then all 6 once window clears)!
+                    for (int b = 0; b < 6; b++) blockers[b].Stop(true);
+                    UnityEngine.Time.frameCount = 12;
+                    UnityEngine.AudioSettings.dspTime = 0.22;
+                    FmodRuntime.Update();
+                    var fresh = new FmodInstance(); fresh.Reset(FmodRuntime.Events[3]); fresh.Position = UnityEngine.Vector3.zero; fresh.Start();
+                    FmodRuntime.LateTick();
+                    Assert(fresh.State == FmodInstance.PLAYING && VoicesOf(fresh).Count == 4,
+                        "2 fully stolen 0-voice ArrowFallDown_Hit shells MUST allow audible hit 20 ms later (4v up to SoftBudget=10), got state=" +
+                        fresh.State + " voices=" + VoicesOf(fresh).Count);
+                    UnityEngine.Time.frameCount = 20;
+                    UnityEngine.AudioSettings.dspTime = 0.31;
+                    FmodRuntime.Update();
+                    FmodRuntime.LateTick();
+                    Assert(VoicesOf(fresh).Count == 6,
+                        "fresh ArrowFallDown_Hit revives remaining 2 voices to 6/6 once 100 ms window clears, got " + VoicesOf(fresh).Count);
+
+                    // (5b) Audible older (aOld at t=1.0, loud) + fully stolen newer (aNew at t=1.20, quieter so blockers
+                    //      steal ONLY aNew's 6 voices!) -> fresh hit at t=1.40 MUST evict stolen aNew and keep audible aOld!
+                    SetupPool(28, data, clips);
+                    FmodRuntime.BurstCoalesceEnabled = true;
+                    UnityEngine.Time.frameCount = 50;
+                    UnityEngine.AudioSettings.dspTime = 1.00;
+                    FmodRuntime.Update();
+                    var aOld = new FmodInstance(); aOld.Reset(FmodRuntime.Events[3]); aOld.Position = UnityEngine.Vector3.zero; aOld.Volume = 1f; aOld.Start();
+                    FmodRuntime.LateTick();
+
+                    UnityEngine.Time.frameCount = 60;
+                    UnityEngine.AudioSettings.dspTime = 1.20;
+                    FmodRuntime.Update();
+                    var aNew = new FmodInstance(); aNew.Reset(FmodRuntime.Events[3]); aNew.Position = UnityEngine.Vector3.zero; aNew.Volume = 0.2f; aNew.Start();
+                    FmodRuntime.LateTick();
+                    Assert(VoicesOf(aOld).Count == 6 && VoicesOf(aNew).Count == 6, "aOld (loud) and aNew (quieter) both playing");
+
+                    // Spawn 22 Music blockers (28 - 6 = 22): steals ALL 6 voices of quieter aNew while leaving all 6 of louder aOld!
+                    UnityEngine.Time.frameCount = 61;
+                    UnityEngine.AudioSettings.dspTime = 1.21;
+                    FmodRuntime.Update();
+                    var blockers2 = new FmodInstance[22];
+                    for (int b = 0; b < 22; b++) blockers2[b] = StartEvent(6, 1.21);
+                    Assert(VoicesOf(aOld).Count == 6 && aNew.State == FmodInstance.PLAYING && VoicesOf(aNew).Count == 0,
+                        "blockers stole only quieter aNew (0v) while keeping audible aOld (6v)");
+
+                    for (int b = 0; b < 6; b++) blockers2[b].Stop(true);
+                    UnityEngine.Time.frameCount = 70;
+                    UnityEngine.AudioSettings.dspTime = 1.40;
+                    FmodRuntime.Update();
+                    var aFresh = new FmodInstance(); aFresh.Reset(FmodRuntime.Events[3]); aFresh.Position = UnityEngine.Vector3.zero; aFresh.Start();
+                    FmodRuntime.LateTick();
+                    Assert(aOld.State == FmodInstance.PLAYING && VoicesOf(aOld).Count == 6 &&
+                           aFresh.State == FmodInstance.PLAYING && VoicesOf(aFresh).Count == 6 &&
+                           aNew.State == FmodInstance.STOPPED,
+                        "PickEvictionVictim MUST evict fully stolen newer sibling (aNew) ahead of audible older sibling (aOld)");
+                }
+                finally
+                {
+                    FmodRuntime.ListenerSet = false;
+                }
+            }
+
+            // (6) PC default (BurstCoalesceEnabled == false) MUST retain origin/main's exact CountActivePlaying and
+            //     oldest-eviction policy (2 paused SlashHit saturate maxInstances=2 and reject a 20 ms retrigger).
+            {
+                SetupPool(28, data, clips);
+                Assert(!FmodRuntime.BurstCoalesceEnabled, "PC default keeps BurstCoalesceEnabled == false");
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodRuntime.Update();
+                var sp1 = new FmodInstance(); sp1.Reset(FmodRuntime.Events[1]); sp1.SetPaused(true); sp1.Start();
+                FmodRuntime.LateTick();
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.005;
+                FmodRuntime.Update();
+                var sp2 = new FmodInstance(); sp2.Reset(FmodRuntime.Events[1]); sp2.SetPaused(true); sp2.Start();
+                FmodRuntime.LateTick();
+                Assert(FmodRuntime.Events[1].Playing.Count == 2, "2 paused SlashHit registered on PC default");
+
+                UnityEngine.Time.frameCount = 3;
+                UnityEngine.AudioSettings.dspTime = 0.025; // +20 ms < 50 ms SaturatedRetriggerFloor
+                FmodRuntime.Update();
+                var sp3 = new FmodInstance(); sp3.Reset(FmodRuntime.Events[1]); sp3.Start();
+                FmodRuntime.LateTick();
+                Assert(sp3.State == FmodInstance.STOPPED && VoicesOf(sp3).Count == 0,
+                    "PC default (BurstCoalesceEnabled==false) MUST retain origin/main behavior: 2 paused SlashHit reject 20 ms retrigger");
+            }
         }
 
         static int Main()

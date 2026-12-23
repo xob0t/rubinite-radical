@@ -377,7 +377,7 @@ namespace RubFmod
             return activeCount;
         }
 
-        static int CountAudibleActivePlaying(FmodEvent ev, FmodInstance exclude)
+        static int CountAudibleActivePlaying(FmodEvent ev, FmodInstance exclude, double now)
         {
             int activeCount = 0;
             for (int i = 0; i < ev.Playing.Count; i++)
@@ -389,6 +389,7 @@ namespace RubFmod
                 {
                     if (inst.pendingStart && !inst.skipCooldown) continue;
                     if (inst.ComputeBurstAudibleGain(false) <= MinAudibleGain) continue;
+                    if (!inst.pendingStart && !inst.HasActiveOrUpcomingBurstAudio(now)) continue;
                     activeCount++;
                 }
                 else if (inst.State == STOPPING)
@@ -400,7 +401,7 @@ namespace RubFmod
             return activeCount;
         }
 
-        static FmodInstance PickEvictionVictim(FmodEvent ev, FmodInstance exclude)
+        static FmodInstance PickEvictionVictim(FmodEvent ev, FmodInstance exclude, double now)
         {
             FmodInstance oldestAny = null;
             for (int i = 0; i < ev.Playing.Count; i++)
@@ -408,7 +409,9 @@ namespace RubFmod
                 FmodInstance inst = ev.Playing[i];
                 if (inst == exclude || inst.standby) continue;
                 if (oldestAny == null) oldestAny = inst;
-                if (inst.WantsPause() || inst.virtualVoices || inst.ComputeBurstAudibleGain(true) <= MinAudibleGain)
+                if (inst.WantsPause() || inst.virtualVoices ||
+                    inst.ComputeBurstAudibleGain(true) <= MinAudibleGain ||
+                    (!inst.pendingStart && !inst.HasActiveOrUpcomingBurstAudio(now)))
                     return inst;
             }
             return oldestAny;
@@ -773,8 +776,9 @@ namespace RubFmod
             bool standbyCap = UseStandbyCap(Event);
             bool isChild = Parent != null;
             int maxActive = FmodRuntime.EffectiveMaxActiveInstances(Event, isChild);
+            bool useAudibleCap = !standbyCap && FmodRuntime.BurstCoalesceEnabled;
             int activeLive = maxActive > 0
-                ? (standbyCap ? CountActivePlaying(Event, this) : CountAudibleActivePlaying(Event, this))
+                ? (useAudibleCap ? CountAudibleActivePlaying(Event, this, now) : CountActivePlaying(Event, this))
                 : 0;
             double cd = FmodRuntime.ComputeEffectiveCooldown(Event, maxActive, activeLive, standbyCap, isChild);
             if (cd > 0.0 && now - Event.LastStart < cd) return;
@@ -794,7 +798,9 @@ namespace RubFmod
             {
                 while (Event.Playing.Count >= maxActive)
                 {
-                    FmodInstance victim = PickEvictionVictim(Event, this);
+                    FmodInstance victim = FmodRuntime.BurstCoalesceEnabled
+                        ? PickEvictionVictim(Event, this, now)
+                        : Event.Playing[0];
                     if (victim == null) break;
                     victim.Stop(true);
                     Event.Playing.Remove(victim);
@@ -919,8 +925,9 @@ namespace RubFmod
             bool standbyCap = UseStandbyCap(Event);
             bool isChild = Parent != null;
             int maxActive = FmodRuntime.EffectiveMaxActiveInstances(Event, isChild);
+            bool useAudibleCap = !standbyCap && FmodRuntime.BurstCoalesceEnabled;
             int activeLive = maxActive > 0
-                ? (standbyCap ? CountActivePlaying(Event, this) : CountAudibleActivePlaying(Event, this))
+                ? (useAudibleCap ? CountAudibleActivePlaying(Event, this, now) : CountActivePlaying(Event, this))
                 : 0;
             if (!promoted)
             {
@@ -983,13 +990,27 @@ namespace RubFmod
             }
             else if (maxActive > 0)
             {
-                while (Event.Playing.Count > maxActive)
+                if (FmodRuntime.BurstCoalesceEnabled)
                 {
-                    FmodInstance victim = PickEvictionVictim(Event, this);
-                    if (victim == null) break;
-                    if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " steal " + data.path);
-                    victim.Stop(true);
-                    Event.Playing.Remove(victim);
+                    while (Event.Playing.Count > maxActive)
+                    {
+                        FmodInstance victim = PickEvictionVictim(Event, this, now);
+                        if (victim == null) break;
+                        if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " steal " + data.path);
+                        victim.Stop(true);
+                        Event.Playing.Remove(victim);
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < Event.Playing.Count && Event.Playing.Count > maxActive; )
+                    {
+                        FmodInstance oldest = Event.Playing[i];
+                        if (oldest == this || oldest.standby) { i++; continue; }
+                        if (FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " steal " + data.path);
+                        oldest.Stop(true);
+                        Event.Playing.Remove(oldest);
+                    }
                 }
             }
             FmodRuntime.LoadClips(Event);

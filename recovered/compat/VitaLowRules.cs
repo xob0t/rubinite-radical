@@ -1058,12 +1058,17 @@ namespace RubCompat
             return originalInstanceId != 0 && !anyCut && particleSystemCount == 0;
         }
 
-        // On RevertLow(), restart a stopped ParticleSystem if its GameObject is currently active in hierarchy
-        // and either it was already playing when cut OR its original main.playOnAwake was true (e.g. an
-        // inactive playOnAwake clone cut while inactive and later activated under Low).
-        public static bool ShouldReplayStoppedPsOnRevert(bool wasPlaying, bool origPlayOnAwake, bool activeInHierarchy)
+        // On RevertLow(), restart a stopped ParticleSystem only if its GameObject is currently active in hierarchy
+        // and either it was already playing when cut OR it was inactive at cut with playOnAwake=true (which we
+        // cleared under Low, so activating it later under Low left it stopped). An active-at-cut playOnAwake
+        // emitter that had already finished/stopped before the cut MUST NOT be spuriously restarted.
+        public static bool ShouldReplayStoppedPsOnRevert(
+            bool wasPlaying,
+            bool wasInactiveAtCut,
+            bool origPlayOnAwake,
+            bool activeInHierarchy)
         {
-            return activeInHierarchy && (wasPlaying || origPlayOnAwake);
+            return activeInHierarchy && (wasPlaying || (wasInactiveAtCut && origPlayOnAwake));
         }
     }
 }

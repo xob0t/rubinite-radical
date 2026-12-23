@@ -932,12 +932,14 @@ static class VitaLowCutsUnitDriver
         Assert(!VitaLowCuts.ShouldCacheCleanPrefab(42, 2, false, false), "particle-bearing root prefab must NOT be cached across parent contexts");
         Assert(!VitaLowCuts.ShouldCacheCleanPrefab(42, 2, false, true), "particle-bearing parented prefab must NOT be cached");
 
-        // Stopped ParticleSystem A/B revert replay rules (including inactive playOnAwake clones activated under Low).
-        Assert(VitaLowCuts.ShouldReplayStoppedPsOnRevert(true, false, true), "playing-at-cut active PS replays on revert");
-        Assert(VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, true), "inactive-at-cut playOnAwake clone activated under Low replays on revert");
-        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, false), "still-inactive playOnAwake clone waits for activation on revert");
-        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, false, true), "non-playOnAwake idle PS must not spuriously start on revert");
-        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(true, true, false), "inactive GO never calls Play on revert");
+        // Stopped ParticleSystem A/B revert replay rules (including inactive playOnAwake clones activated under Low,
+        // while never spuriously restarting an active-at-cut playOnAwake emitter that had already finished before cut).
+        Assert(VitaLowCuts.ShouldReplayStoppedPsOnRevert(true, false, false, true), "playing-at-cut active PS replays on revert");
+        Assert(VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, true, true), "inactive-at-cut playOnAwake clone activated under Low replays on revert");
+        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, false, true, true), "active-at-cut already-finished playOnAwake PS must NOT spuriously restart on revert");
+        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, true, false), "still-inactive playOnAwake clone waits for activation on revert");
+        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, false, true), "non-playOnAwake idle PS must not spuriously start on revert");
+        Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(true, false, true, false), "inactive GO never calls Play on revert");
 
         Console.WriteLine("VITA_LOW_CUTS_UNIT_OK");
         return 0;
