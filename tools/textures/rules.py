@@ -35,8 +35,9 @@ What differs, because this is substitution at run time and not a Unity project b
   Clamp wrap, whereas POT >= 8x8 P8_ABGR uses `InitSwizzled` and supports Repeat wrap. Non-Sprite Point textures that
   genuinely rely on Repeat wrap (`wrap_repeat=True`, e.g. WaterShader caustics, AxisMove/Tentacle scrolling textures)
   only emit P8_ABGR when already POT >= 8x8 and otherwise fall back to swizzled POT DXT.
-- Point-filtered textures that still need resizing (e.g. water-splash 512 cap, 1024 UI frames / painted backdrops,
-  > 2048 POT DXT fallback) use NEAREST resampling instead of Lanczos so pixel edges and palettes stay sharp.
+- Point-filtered textures that still need resizing (e.g. water-splash 512 cap, 1024 painted backdrops / memory
+  screenshots, > 4096, or POT DXT fallback) use NEAREST resampling instead of Lanczos so pixel edges and palettes
+  stay sharp.
 - Formats: Alpha8 assets stay A8 (R8 ones R8); eligible Point pixel-art sheets use P4_ABGR/P8_ABGR;
   everything else is DXT1 (no texel below 255 alpha), DXT1A (binary alpha) or DXT5, or RGBA8 at a smooth factor of 4
   or 8 (2018.2's RGBA32/RGB24, which Radical stores as RGBA8).
@@ -64,31 +65,27 @@ if sys.platform == 'emscripten':
     except ImportError:
         pass
 
-# rubinite-vita asset_rules.py (bilinear textures cap at 1024; POT DXT Point fallbacks cap at 2048 so > 2560 px
-# sheets never round up to 4 MiB 4096x2048 / 2048x4096 textures while crisp pixel-art sheets keep native NPOT
-# P4_ABGR/P8_ABGR up to PALETTED_MAX_SIDE = 4096 within 4 MiB).
+# rubinite-vita asset_rules.py (POINT sprite cap is 2048 by default, promoted to GXM's 4096 max for
+# wide/tall pixel-art sprite sheets >= 2560 px where 2048 would crush frames below 0.80x, while never
+# emitting 4096x4096 = 8-16 MiB single textures).
 VITA_MAX_TEXTURE = 1024
 VITA_MAX_POINT_TEXTURE = 2048
+VITA_MAX_POINT_HUGE_TEXTURE = 4096
+VITA_POINT_4096_MIN_SIDE = 2560
 VITA_MAX_ALPHA8 = 2048
 VITA_TEXTURE_CAPS = [
     # 114 translucent splash VFX frames (76 in WitchLevel = 20.82 MiB at 1024px, 37 in resources.assets = 7.63 MiB):
     # halving to 512px cuts CDRAM by ~21.6 MiB (15.14 MiB in WitchLevel + 5.72 MiB in resources.assets + 0.75 MiB in
     # PlagueRootLevel) with negligible visual difference in motion on 960x544.
     ('water-splash', re.compile(r'^T_Water_Splash_', re.IGNORECASE), 512),
-    # 1080p decorative UI frames / full-screen menu backdrops (imported Point + soft alpha / >256 colors) displayed
-    # on the Vita's 960x544 screen: capping at 1024 matches native display resolution and saves ~10 MiB (~7 MiB in
-    # globally prewarmed resources.assets alone). Excludes crisp HUD icons, glyphs, and title logos.
-    ('ui-frame', re.compile(
-        r'^UI_(?:SkillBook_v2|MapSelect_Frame|Skill|FrameConner_Dec|SkillDecoration_|LevelWinMenu|MapSelect)$'
-    ), 1024),
-    # Oversized painted arena backdrops / sketches / skies / shadows (imported Point + partial alpha, 2-4 MiB each at
-    # 2048px or native P8): capping at 1024 matches VITA_MAX_TEXTURE for painted artwork and saves 26 MiB across
-    # arenas (8 MiB in WitchLevel alone) while keeping pixel-art boss/character sheets and defeat masks untouched.
+    # Verified pure painted arena backdrops / sketches / skies / shadows (imported Point + partial alpha, 2-4 MiB each,
+    # audited against Rubinite_Data to confirm zero OUTBASEPIXELPERF_ON / pixel-outline shaders and zero crisp UI /
+    # character sub-sprites): capping at 1024 matches VITA_MAX_TEXTURE for painted artwork and saves 20.5 MiB across
+    # arenas (8 MiB in WitchLevel alone) while keeping UI sheets, character/boss sheets, and defeat masks untouched.
     ('painted-backdrop', re.compile(
-        r'^(?:ThroneRoom_(?:Curtain|Sketch|Ground)|Sanctuary_(?:WitchLevel|WallFloor)|QueenLevel_Sketch'
-        r'|PrinceLevel_Sky_FarView_Extention_|MasterLevel_Scenes_Expansion_Bridge|Corridor_2|Garden_Sketch'
-        r'|EyeTreeLevel_Shadow|NestlingLevel_(?:Foreground|Sketch)|Memory_AlcinaInWoods_FrontView'
-        r'|FirstEnd_RubyInSea_[RW])$'
+        r'^(?:ThroneRoom_(?:Curtain|Sketch|Ground)|Sanctuary_WitchLevel|QueenLevel_Sketch'
+        r'|PrinceLevel_Sky_FarView_Extention_|Corridor_2|Garden_Sketch'
+        r'|EyeTreeLevel_Shadow|NestlingLevel_(?:Foreground|Sketch)|Memory_AlcinaInWoods_FrontView)$'
     ), 1024),
     # Full-screen 1080p memory screenshots (21 are already bilinear->1024x512; the remaining 28 were imported Point
     # and bloated 4x to 2048x1024 = 1 MiB each): cap uniformly at 1024 (1024x512 DXT1 = 0.25 MiB, -21 MiB total,
@@ -135,9 +132,10 @@ SWIZZLED_REPEAT_PATTERNS = re.compile(r'^Magma2_Texture$')
 # Unmipped > 256-color Point sheets within the GXM P8 budget use PSNR-gated deterministic median-cut quantized
 # P8_ABGR ('p8-quant') when full RGBA8 PSNR >= 42.0 dB AND >= POT DXT PSNR + 3.0 dB (with alpha==0 normalized to
 # (0, 0, 0, 0)), keeping photographic/painterly CGs on POT DXT while upgrading pixel-art UI/logos/boss sheets.
-# Cap single paletted textures at P8 <= 4M px (4 MiB, keeping Alcina_Attack3 4.31M, Master_Execution_MasterOnly
-# 4.41M, Beast_Execution_Ruby 4.33M, DragonBreath_Tongue 4.66M and Beast_Opening 8.56M on <= 2 MiB POT DXT)
-# and P4 <= 8M px (4 MiB) — well below GxmHeap's 8 MiB dedicated-kernel-block threshold.
+# Cap single paletted textures at P8 <= 4.6M px (4.39 MiB, keeping lossless/high-PSNR boss, execution and logo sheets
+# such as Alcina_Attack3 4.31M, Beast_Execution_Ruby 4.33M, Master_Execution_MasterOnly 4.41M and
+# CupDogGamesLogo_OpenAni 4.45M on native P8_ABGR while keeping GhostLevel's DragonBreath_Tongue 4.66M and
+# Beast_Opening 8.56M on DXT) and P4 <= 8M px (4 MiB) — well below GxmHeap's 8 MiB dedicated-kernel-block threshold.
 # On GXM, only POT >= 8x8 P8_ABGR is swizzled and supports hardware Repeat wrap.
 P4_MAX_COLORS = 16
 P8_MAX_COLORS = 256
@@ -147,7 +145,7 @@ P4_MIP_DROP_MAX_COLORS = 2
 P4_MIP_DROP_MAX_PIXELS = 256 * 256
 PALETTED_MAX_SIDE = 4096
 P4_MAX_PIXELS = 8 * 1024 * 1024
-P8_MAX_PIXELS = 4 * 1024 * 1024
+P8_MAX_PIXELS = 4_600_000
 P8_SWIZZLED_MIN_SIDE = 8
 
 TF_ALPHA8, TF_RGB24, TF_R8 = 1, 3, 63
@@ -468,7 +466,10 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
             if pal is not None:
                 return pal
             return 'RGBA8', width, height, _mips(width, height, mips_wanted), 'glyph-icon' if icon_hit else 'small-point'
-    cap_limit = VITA_MAX_POINT_TEXTURE if filter_mode == POINT else VITA_MAX_TEXTURE
+    if filter_mode == POINT:
+        cap_limit = VITA_MAX_POINT_HUGE_TEXTURE if max(width, height) >= VITA_POINT_4096_MIN_SIDE else VITA_MAX_POINT_TEXTURE
+    else:
+        cap_limit = VITA_MAX_TEXTURE
     is_light_fade = filter_mode != POINT and bool(LIGHT_FADE_PATTERNS.search(name))
     if is_light_fade:
         mips_wanted = True
@@ -506,6 +507,9 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
         pw, ph = biased_pot_size(w, h, cap_limit)
     else:
         pw, ph = pot(w, h, cap_limit)
+    if pw == VITA_MAX_POINT_HUGE_TEXTURE and ph == VITA_MAX_POINT_HUGE_TEXTURE:
+        # Never emit a 4096x4096 single texture (8 MiB DXT1A / 16 MiB DXT5): step both axes down cleanly.
+        pw = ph = VITA_MAX_POINT_TEXTURE
     if min(pw, ph) < 4:
         # Smaller than a 4x4 block on a side (White1px, palette strips): D3D11 makes block textures only of whole
         # blocks, and the bytes are few anyway.
