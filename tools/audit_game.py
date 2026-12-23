@@ -621,9 +621,14 @@ def audit_monobehaviour_messages(managed_dir, radical_root, script_instance_coun
 # 3. Pure-Python fast Unity format-22 asset store
 # ====================================================================================================
 
-def _read_cstr_mm(buf, pos):
-    end = buf.find(b"\0", pos)
-    return buf[pos:end].decode("utf-8", "replace"), end + 1
+def _read_cstr_mm(buf, pos, limit=None):
+    hi = len(buf) if limit is None else min(limit, len(buf))
+    if pos < 0 or pos >= hi:
+        raise ValueError("cstr start out of bounds")
+    end = buf.find(b"\0", pos, hi)
+    if end < 0:
+        raise ValueError("unterminated cstr")
+    return bytes(buf[pos:end]).decode("utf-8", "replace"), end + 1
 
 
 def _read_aligned_str(buf, pos):
@@ -637,57 +642,103 @@ def _read_aligned_str(buf, pos):
 
 
 def _parse_f22_header(buf):
-    """Parse Unity format-22 SerializedFile index: returns (unity_ver_str, objs, exts) or None."""
-    if len(buf) < 48:
+    """Parse Unity format-22 SerializedFile index with strict bounds checks: returns (unity_ver_str, objs, exts) or None."""
+    buf_len = len(buf)
+    if buf_len < 48:
         return None
-    ver = struct.unpack_from(">I", buf, 8)[0]
-    if ver != 22:
-        return None
-    data_off = struct.unpack_from(">Q", buf, 32)[0]
-    pos = 48
-    unity_ver, pos = _read_cstr_mm(buf, pos)
-    pos += 4  # target_platform
-    has_tt = buf[pos] != 0
-    pos += 1
-    type_count = struct.unpack_from("<i", buf, pos)[0]
-    pos += 4
-    types = []
-    for _ in range(type_count):
-        cid = struct.unpack_from("<i", buf, pos)[0]
+    try:
+        ver = struct.unpack_from(">I", buf, 8)[0]
+        if ver != 22:
+            return None
+        meta_size, file_size, data_off = struct.unpack_from(">IQQ", buf, 20)
+        if meta_size == 0 or file_size == 0 or file_size > buf_len:
+            return None
+        if data_off < 48 or data_off > file_size:
+            return None
+        meta_end = 48 + meta_size
+        if meta_end > data_off or meta_end > buf_len:
+            return None
+
+        pos = 48
+        unity_ver, pos = _read_cstr_mm(buf, pos, meta_end)
+        if not unity_ver or not re.match(r"^\d+\.\d+", unity_ver):
+            return None
+        if pos + 9 > meta_end:
+            return None
+        pos += 4  # target_platform
+        has_tt = buf[pos] != 0
+        pos += 1
+        type_count = struct.unpack_from("<i", buf, pos)[0]
         pos += 4
-        pos += 3  # is_stripped(1) + script_type_index(2)
-        if cid == 114:
-            pos += 16
-        pos += 16  # old_type_hash
-        if has_tt:
-            nc, ss = struct.unpack_from("<ii", buf, pos)
-            pos += 8
-            pos += nc * 32 + ss
-            dc = struct.unpack_from("<i", buf, pos)[0]
-            pos += 4
-            pos += dc * 4
-        types.append(cid)
-    obj_count = struct.unpack_from("<i", buf, pos)[0]
-    pos += 4
-    pos = (pos + 3) & ~3
-    rec = struct.Struct("<qQIi")
-    objs = []
-    for _ in range(obj_count):
-        pid, bstart, bsize, tidx = rec.unpack_from(buf, pos)
-        pos += 24
-        objs.append((pid, data_off + bstart, bsize, types[tidx]))
-    sc = struct.unpack_from("<i", buf, pos)[0]
-    pos += 4
-    pos += sc * 12
-    ec = struct.unpack_from("<i", buf, pos)[0]
-    pos += 4
-    exts = []
-    for _ in range(ec):
-        _, pos = _read_cstr_mm(buf, pos)
-        pos += 20  # guid(16) + type(4)
-        ep, pos = _read_cstr_mm(buf, pos)
-        exts.append(os.path.basename(ep).lower())
-    return unity_ver, objs, exts
+        if type_count < 0:
+            return None
+        types = []
+        for _ in range(type_count):
+            if pos + 7 > meta_end:
+                return None
+            cid = struct.unpack_from("<i", buf, pos)[0]
+            pos += 7  # class_id(4) + is_stripped(1) + script_type_index(2)
+            pos += 32 if cid == 114 else 16  # [script_id(16)] + old_type_hash(16)
+            if pos > meta_end:
+                return None
+            if has_tt:
+                if pos + 8 > meta_end:
+                    return None
+                nc, ss = struct.unpack_from("<ii", buf, pos)
+                pos += 8
+                if nc < 0 or ss < 0 or pos + nc * 32 + ss + 4 > meta_end:
+                    return None
+                pos += nc * 32 + ss
+                dc = struct.unpack_from("<i", buf, pos)[0]
+                pos += 4
+                if dc < 0 or pos + dc * 4 > meta_end:
+                    return None
+                pos += dc * 4
+            types.append(cid)
+
+        if pos + 4 > meta_end:
+            return None
+        obj_count = struct.unpack_from("<i", buf, pos)[0]
+        pos += 4
+        if obj_count < 0:
+            return None
+        pos = (pos + 3) & ~3
+        if pos + obj_count * 24 > meta_end:
+            return None
+        rec = struct.Struct("<qQIi")
+        objs = []
+        for _ in range(obj_count):
+            pid, bstart, bsize, tidx = rec.unpack_from(buf, pos)
+            pos += 24
+            if tidx < 0 or tidx >= len(types):
+                return None
+            obj_off = data_off + bstart
+            if obj_off + bsize > file_size:
+                return None
+            objs.append((pid, obj_off, bsize, types[tidx]))
+
+        if pos + 4 > meta_end:
+            return None
+        sc = struct.unpack_from("<i", buf, pos)[0]
+        pos += 4
+        if sc < 0 or pos + sc * 12 + 4 > meta_end:
+            return None
+        pos += sc * 12
+        ec = struct.unpack_from("<i", buf, pos)[0]
+        pos += 4
+        if ec < 0:
+            return None
+        exts = []
+        for _ in range(ec):
+            _, pos = _read_cstr_mm(buf, pos, meta_end)
+            if pos + 20 > meta_end:
+                return None
+            pos += 20  # guid(16) + type(4)
+            ep, pos = _read_cstr_mm(buf, pos, meta_end)
+            exts.append(os.path.basename(ep).lower())
+        return unity_ver, objs, exts
+    except (IndexError, struct.error, ValueError):
+        return None
 
 
 def _resolve_pptr(fname, exts, fid, pid):

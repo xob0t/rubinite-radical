@@ -778,6 +778,17 @@ class TestBinaryParsersAndMarkdown(unittest.TestCase):
             self.assertEqual(
                 ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "materials", "--check"]), 2
             )
+            # Zero-filled level0 with format=22 at offset 8 across truncated/corrupt sizes (48, 64, 96 bytes)
+            # must all reject cleanly with exit 2 (never raise IndexError/struct.error or return exit 0).
+            for sz in (48, 64, 96):
+                buf = bytearray(sz)
+                struct.pack_into(">I", buf, 8, 22)
+                self.assertIsNone(ag._parse_f22_header(bytes(buf)))
+                (empty_dir / "level0").write_bytes(bytes(buf))
+                self.assertEqual(
+                    ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "materials", "--check"]),
+                    2,
+                )
 
         # Unicode asset names render safely to UTF-8 Markdown without raising UnicodeEncodeError
         report = {
