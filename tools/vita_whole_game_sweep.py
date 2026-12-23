@@ -400,7 +400,9 @@ _BENCH_INIT_SCENE_RE = re.compile(r"RUB_BENCH_FIGHT\s+init\s+scene=(\S+)")
 _BENCH_PHASES_DONE_RE = re.compile(r"RUB_PERF_PHASES\s+scene=(\S+)")
 _BENCH_SUMMARY_RE = re.compile(r"RUB_PERF_SUMMARY\s+scene=(\S+)")
 _QUAL_WARP_RE = re.compile(r"RUB_QUAL_WARP\s+loading\s+scene=(\S+)")
-_ENGINE_LOAD_SCENE_RE = re.compile(r"\bLoadScene\(\d+\s+'([^']+)'")
+_ENGINE_LOAD_SCENE_RE = re.compile(
+    r"\bLoadScene\(\d+\s+'([^']+)',\s*mode=(?:Single|Additive)\)\s*->\s*handle\s+\d+"
+)
 _MEM_SCENE_LOADED_RE = re.compile(r"\bscene\s+'([^']+)'\s+loaded:")
 _RUB_RT_UI_SCENE_RE = re.compile(r"\bRUB_(?:RT|UI)\s+\[([^\]]+)\]")
 _BENCH_SCENE_ARROW_RE = re.compile(r"\bRUB_BENCH_FIGHT\s+scene\s+\S*\s*->\s*(\S+)")
@@ -903,12 +905,10 @@ def _has_any_run_artifact(d: Path) -> bool:
 
 
 def _dir_latest_mtime(d: Path) -> float:
-    best = d.stat().st_mtime
-    for name in _RUN_ARTIFACT_NAMES:
-        fp = d / name
-        if fp.is_file():
-            best = max(best, fp.stat().st_mtime)
-    return best
+    art_mtimes = [(d / name).stat().st_mtime for name in _RUN_ARTIFACT_NAMES if (d / name).is_file()]
+    if art_mtimes:
+        return max(art_mtimes)
+    return d.stat().st_mtime
 
 
 def locate_scene_run_dir(
@@ -916,17 +916,21 @@ def locate_scene_run_dir(
     *,
     ignore_names: set[str] | None = None,
 ) -> Path | None:
-    """Select the newest run attempt directory FIRST (including crashed/partial runs).
+    """Select the newest run attempt directory FIRST (including flat dir and crashed/partial subdirs).
 
-    Never skips a newer crashed run directory to fall back to an older passing directory.
+    Compares the flat scene directory (if it directly holds run artifacts) alongside child run
+    subdirectories by `(latest_artifact_mtime, name)` so a newer crashed subdir is NEVER shadowed
+    by an older flat run or older passing subdir.
     """
     if not scene_dir.is_dir():
         return None
-    if not ignore_names and ((scene_dir / "radical.log").is_file() or (scene_dir / "frames.tsv").is_file()):
-        return scene_dir
 
-    sub_cands: list[Path] = []
+    cands: list[Path] = []
     seen: set[Path] = set()
+    if not ignore_names and ((scene_dir / "radical.log").is_file() or (scene_dir / "frames.tsv").is_file()):
+        seen.add(scene_dir)
+        cands.append(scene_dir)
+
     for child in scene_dir.iterdir():
         if ignore_names and child.name in ignore_names:
             continue
@@ -935,18 +939,18 @@ def locate_scene_run_dir(
         if child.name == "run" or child.name.endswith("-console") or _has_any_run_artifact(child):
             if child not in seen:
                 seen.add(child)
-                sub_cands.append(child)
+                cands.append(child)
         else:
             for art in ("radical.log", "frames.tsv"):
                 for found in child.rglob(art):
                     parent = found.parent
                     if parent not in seen:
                         seen.add(parent)
-                        sub_cands.append(parent)
-    if not sub_cands:
+                        cands.append(parent)
+    if not cands:
         return None
-    sub_cands.sort(key=lambda p: (_dir_latest_mtime(p), p.name), reverse=True)
-    return sub_cands[0]
+    cands.sort(key=lambda p: (_dir_latest_mtime(p), p.name), reverse=True)
+    return cands[0]
 
 
 def _extract_logged_scenes(log_text: str) -> dict[str, set[str]]:
@@ -1006,16 +1010,13 @@ def _parse_phase_segments_safe(log_text: str) -> tuple[list[dict[str, Any]], str
     return segs, None
 
 
-def _is_vita_run_dir(
+def _detect_telemetry_is_vita(
     run_dir: Path,
     rows: list[dict[str, float]],
     log_text: str,
-    is_vita: bool | None,
 ) -> bool:
-    if is_vita is not None:
-        return bool(is_vita)
     first_keys = set(rows[0].keys()) if rows else set()
-    if {"disp_missed", "cdram_used_mib", "gpu_wait_ms"} & first_keys:
+    if {"disp_missed", "cdram_used_mib", "gpu_wait_ms", "kernel_cdram_free_mib"} & first_keys:
         return True
     if run_dir.name.endswith("-console"):
         return True
@@ -1028,14 +1029,21 @@ def _check_segment_frame_coverage(
     hi: int,
     label: str,
 ) -> str | None:
-    """Verify frames.tsv actually covers a claimed [lo, hi) segment range."""
+    """Verify frames.tsv densely covers a claimed [lo, hi) segment range (not just endpoints)."""
+    expected = hi - lo
     sel = [int(r["frame"]) for r in rows if lo <= int(r["frame"]) < hi]
     if not sel:
         return f"frames.tsv has 0 rows covering {label} range {lo}-{hi}"
     if sel[0] > lo + 2 or sel[-1] < hi - 3:
         return (
             f"frames.tsv truncated for {label} range {lo}-{hi} "
-            f"(covered {sel[0]}-{sel[-1]}, {len(sel)} rows)"
+            f"(covered {sel[0]}-{sel[-1]}, {len(sel)}/{expected} rows)"
+        )
+    min_dense = max(1, expected - 2)
+    if len(sel) < min_dense:
+        return (
+            f"frames.tsv sparse for {label} range {lo}-{hi} "
+            f"({len(sel)}/{expected} rows, need >= {min_dense})"
         )
     return None
 
@@ -1049,11 +1057,12 @@ def validate_completed_run(
     window_frames: int = 50,
     warmup_frames: int = 10,
 ) -> tuple[bool, str]:
-    """Strictly verify a run directory is valid, complete, matches spec.scene, and covers claimed frames.
+    """Strictly verify a run directory is valid, complete, matches spec.scene, platform, and dense frame coverage.
 
-    - Vita runs MUST end with `RESULT exit 0` (the Vita host emits it).
+    - Enforces platform match when is_vita is specified (PC rejects Vita telemetry; Vita requires RESULT exit 0).
+    - Rejects ANY non-zero RESULT exit line anywhere in radical.log.
     - Desktop PC runs do NOT emit `RESULT exit 0`, so they are validated via clean frames.tsv,
-      absence of `RESULT exit != 0` / fatal `F` lines, actual scene load, and driver completion markers.
+      absence of `RESULT exit != 0` / fatal `F` lines, actual scene load, and dense driver completion markers.
     """
     frames_path = run_dir / "frames.tsv"
     log_path = run_dir / "radical.log"
@@ -1078,12 +1087,17 @@ def validate_completed_run(
         )
 
     text = log_path.read_text(encoding="utf-8", errors="replace")
-    detected_vita = _is_vita_run_dir(run_dir, rows, text, is_vita)
+    detected_vita = _detect_telemetry_is_vita(run_dir, rows, text)
+    if is_vita is False and detected_vita:
+        return False, f"platform mismatch: expected PC telemetry for {spec.scene}, found Vita console telemetry"
+    if is_vita is True and not detected_vita:
+        return False, f"platform mismatch: expected Vita console telemetry for {spec.scene}, found PC telemetry"
 
     res_codes = _RESULT_EXIT_RE.findall(text)
-    if res_codes and res_codes[-1] != "0":
-        return False, f"radical.log ended with RESULT exit {res_codes[-1]} (expected 0)"
-    if detected_vita and not res_codes:
+    bad_codes = [c for c in res_codes if c != "0"]
+    if bad_codes:
+        return False, f"radical.log contains non-zero RESULT exit {bad_codes[0]} (expected only 0)"
+    if (is_vita is True or detected_vita) and not res_codes:
         return False, "Vita radical.log missing terminal RESULT exit 0 line"
     if _FATAL_LOG_LINE_RE.search(text):
         return False, "radical.log contains fatal (F) error line"
@@ -1131,13 +1145,14 @@ def validate_completed_run(
         segs, seg_err = _parse_phase_segments_safe(text)
         if seg_err is not None:
             return False, seg_err
-        fight_segs = [s for s in segs if s.get("kind") == "phase" and s.get("scene") == spec.scene]
+        scene_segs = [s for s in segs if s.get("scene") == spec.scene]
+        fight_segs = [s for s in scene_segs if s.get("kind") == "phase"]
         if not fight_segs:
             return False, f"incomplete phase bench: no completed fight phase segment (kind=phase) for {spec.scene}"
-        for seg in fight_segs:
-            cov_err = _check_segment_frame_coverage(
-                rows, seg["lo"], seg["hi"], f"phase {seg.get('phase', '?')}"
-            )
+        # Verify dense frame coverage for EVERY claimed segment (phase, transition, AND death).
+        for seg in scene_segs:
+            seg_label = f"{seg.get('kind', 'seg')} {seg.get('phase', '?')}"
+            cov_err = _check_segment_frame_coverage(rows, seg["lo"], seg["hi"], seg_label)
             if cov_err is not None:
                 return False, cov_err
     elif spec.driver == "bench_walk":
@@ -1174,27 +1189,21 @@ def validate_completed_run(
     elif spec.driver == "quality_warp":
         if spec.measure_window is not None:
             lo, hi = spec.measure_window
-            m_sb = _SCOREBOARD_END_RE.search(text)
-            if m_sb and m_sb.group(1) == spec.scene:
-                sb_lo, sb_hi = int(m_sb.group(2)), int(m_sb.group(3))
-                cov_err = _check_segment_frame_coverage(rows, sb_lo, sb_hi, "scoreboard")
-                if cov_err is not None:
-                    return False, cov_err
-            else:
-                if first_frame > lo or last_frame < hi:
-                    return (
-                        False,
-                        f"quality_warp frames.tsv ({first_frame}-{last_frame}) does not cover "
-                        f"full measurement window f{lo}-{hi}",
-                    )
-                in_win = sum(1 for r in rows if lo <= int(r["frame"]) <= hi)
-                min_win_rows = int((hi - lo + 1) * 0.9)
-                if in_win < min_win_rows:
-                    return (
-                        False,
-                        f"quality_warp frames.tsv sparse in measurement window f{lo}-{hi} "
-                        f"({in_win} rows, need >= {min_win_rows})",
-                    )
+            if first_frame > lo or last_frame < hi:
+                return (
+                    False,
+                    f"quality_warp frames.tsv ({first_frame}-{last_frame}) does not cover "
+                    f"full measurement window f{lo}-{hi}",
+                )
+            expected_win = hi - lo + 1
+            in_win = sum(1 for r in rows if lo <= int(r["frame"]) <= hi)
+            min_win_rows = max(1, expected_win - 2)
+            if in_win < min_win_rows:
+                return (
+                    False,
+                    f"quality_warp frames.tsv sparse in measurement window f{lo}-{hi} "
+                    f"({in_win}/{expected_win} rows, need >= {min_win_rows})",
+                )
 
     return True, "ok"
 

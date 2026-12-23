@@ -722,6 +722,132 @@ class TestStrictValidationNewerCrashAndCoverage(unittest.TestCase):
             self.assertEqual(sb["resumed_scenes"], ["BeastLevel"])
             self.assertEqual(sb["status"], "PASS")
 
+    def test_platform_mismatch_sparse_death_early_scoreboard_failed_load_flat_vs_subdir_and_dual_exit(self):
+        """Regression suite for platform mismatch, dense segment/death coverage, early scoreboard, failed LoadScene,
+        flat-vs-subdir recency, and non-zero RESULT exit followed by RESULT exit 0."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ghost_spec = sweep.MANIFEST_BY_NAME["GhostLevel"]
+            white_spec = sweep.MANIFEST_BY_NAME["WhiteRoom"]
+
+            # 1. PC resume MUST reject Vita console telemetry (with or without RESULT exit 0)
+            d_vita_with = tmp_path / "vita_with_res" / "20261223-100000-console"
+            _make_vita_run_fixture(d_vita_with, scene="GhostLevel", driver="bench_phases", result_exit=0)
+            ok, why = sweep.validate_completed_run(ghost_spec, d_vita_with, is_vita=False)
+            self.assertFalse(ok)
+            self.assertIn("platform mismatch", why)
+            self.assertIsNone(sweep.is_scene_run_complete(ghost_spec, d_vita_with.parent, is_vita=False))
+
+            d_vita_no_res = tmp_path / "vita_no_res" / "20261223-100500-console"
+            _make_vita_run_fixture(d_vita_no_res, scene="GhostLevel", driver="bench_phases", result_exit=None)
+            ok, why = sweep.validate_completed_run(ghost_spec, d_vita_no_res, is_vita=False)
+            self.assertFalse(ok)
+            self.assertIn("platform mismatch", why)
+
+            # And Vita mode MUST reject PC telemetry
+            d_pc = tmp_path / "pc_for_vita"
+            _make_pc_run_fixture(d_pc, scene="GhostLevel", driver="bench_phases")
+            ok, why = sweep.validate_completed_run(ghost_spec, d_pc / "run", is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("platform mismatch", why)
+
+            # 2a. Sparse 60-row frames.tsv hitting endpoints of two 110-frame phases -> REJECTED!
+            d_sparse = tmp_path / "sparse_phases"
+            _make_vita_run_fixture(d_sparse, scene="GhostLevel", driver="bench_phases", total_frames=260)
+            sparse_frames = sorted(set(list(range(0, 260, 5)) + [20, 129, 140, 249, 259]))
+            _write_frames_tsv(
+                d_sparse / "frames.tsv",
+                [{"frame": f, "work_ms": 12.0, "frame_ms": 16.68, "disp_missed": 0} for f in sparse_frames],
+            )
+            ok, why = sweep.validate_completed_run(ghost_spec, d_sparse, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("sparse", why)
+
+            # 2b. Missing death-segment rows (death claims frames=250-300, frames.tsv ends at 259) -> REJECTED!
+            d_death = tmp_path / "missing_death"
+            _make_vita_run_fixture(d_death, scene="GhostLevel", driver="bench_phases", total_frames=260)
+            death_log = (d_death / "radical.log").read_text(encoding="utf-8").replace(
+                "RESULT exit 0",
+                "I script   RUB_PERF_SEG seg=3 scene=GhostLevel cut=phases kind=death phase=d of=2 "
+                "range=dead state=Final frames=250-300 n=50 game_s=10.0 fps=59.9 p50=16.6 p99=17.0 max=18.0\n"
+                "RESULT exit 0",
+            )
+            (d_death / "radical.log").write_text(death_log, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(ghost_spec, d_death, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("death d", why)
+
+            # 3. Early RUB_SCOREBOARD_END at f1440 for WhiteRoom MUST NOT bypass full f1600-2199 check!
+            d_early_sb = tmp_path / "early_scoreboard"
+            d_early_sb.mkdir()
+            _write_frames_tsv(
+                d_early_sb / "frames.tsv",
+                [{"frame": f, "work_ms": 12.0, "frame_ms": 16.68, "disp_missed": 0} for f in range(1450)],
+            )
+            (d_early_sb / "radical.log").write_text(
+                "\n".join(
+                    [
+                        "I host     startup ok",
+                        "I script   RUB_QUAL_WARP loading scene=WhiteRoom via ApplicationCore.LoadLevel at frame=774",
+                        "I scene    LoadScene(43 'WhiteRoom', mode=Single) -> handle 3 (500 GameObjects, 40 scripts) [frame 775]",
+                        "I script   RUB_SCOREBOARD_END scene=WhiteRoom start_frame=840 end_frame=1440 frames=600 dt=10.00s avg_ms=16.67 fps=60.0",
+                        "RESULT exit 0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ok, why = sweep.validate_completed_run(white_spec, d_early_sb, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("full measurement window f1600-2199", why)
+
+            # 4. Failed LoadScene line MUST NOT count as actual scene-load evidence!
+            d_failed_load = tmp_path / "failed_load"
+            d_failed_load.mkdir()
+            _write_frames_tsv(
+                d_failed_load / "frames.tsv",
+                [{"frame": f, "work_ms": 12.0, "frame_ms": 16.68, "disp_missed": 0} for f in range(2200)],
+            )
+            (d_failed_load / "radical.log").write_text(
+                "\n".join(
+                    [
+                        "I host     startup ok",
+                        "I script   RUB_QUAL_WARP loading scene=WhiteRoom via ApplicationCore.LoadLevel at frame=774",
+                        "E scene    LoadScene(43 'WhiteRoom'): assets::load_scene failed",
+                        "RESULT exit 0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ok, why = sweep.validate_completed_run(white_spec, d_failed_load, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("missing actual scene load evidence", why)
+
+            # 5. Older flat scene_dir vs newer crashed subdir -> must select newer crashed subdir!
+            d_flat_vs_sub = tmp_path / "flat_vs_sub"
+            _make_vita_run_fixture(d_flat_vs_sub, scene="GhostLevel", driver="bench_phases")
+            old_t = (d_flat_vs_sub / "radical.log").stat().st_mtime - 120.0
+            os.utime(d_flat_vs_sub / "radical.log", (old_t, old_t))
+            os.utime(d_flat_vs_sub / "frames.tsv", (old_t, old_t))
+            newer_sub = d_flat_vs_sub / "20261223-120000-console"
+            newer_sub.mkdir()
+            (newer_sub / "radical.log").write_text("I host startup\nRESULT exit 1\n", encoding="utf-8")
+            self.assertEqual(sweep.locate_scene_run_dir(d_flat_vs_sub), newer_sub)
+            self.assertIsNone(sweep.is_scene_run_complete(ghost_spec, d_flat_vs_sub, is_vita=True))
+
+            # 6. RESULT exit 1 followed later by RESULT exit 0 -> REJECTED!
+            d_dual_exit = tmp_path / "dual_exit"
+            _make_vita_run_fixture(d_dual_exit, scene="GhostLevel", driver="bench_phases", result_exit=0)
+            dual_log = (d_dual_exit / "radical.log").read_text(encoding="utf-8").replace(
+                "RESULT exit 0",
+                "RESULT exit 1\nRESULT exit 0",
+            )
+            (d_dual_exit / "radical.log").write_text(dual_log, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(ghost_spec, d_dual_exit, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("non-zero RESULT exit 1", why)
+
 
 class TestMockedVitaEarlyQuitAndRestFailure(unittest.TestCase):
     def _make_fake_radical(self, root: Path) -> Path:
