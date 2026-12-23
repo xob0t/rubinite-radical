@@ -4971,6 +4971,394 @@ namespace RubFmod
             Assert(memAfter == memBefore, "hot-path FMOD predicates MUST allocate 0 bytes, allocated " + (memAfter - memBefore));
         }
 
+        // Scenario 36: Regression tests for Vita InstanceVoiceCap() edge cases:
+        // (1A) Equal4HardLoop: 4-placement hard loop wrap during lookahead (EndDsp == dsp) does not block incoming or prematurely kill outgoing;
+        // (1B) Shipped GP_SecondPhase_FireCracking & GP_Puppet_Item_Fire_Loop_Space crossfade loops during 0.50s StreamLookahead
+        //      never prematurely kill outgoing voices or permanently degrade voice/envStream counts across wraps;
+        // (1C) Sequential4Then4: 4->4 sequential timeline phases play all 4 phase-2 voices seamlessly;
+        // (1D) Sheet6: parameter-sheet switch at voices==4 replaces deactivated non-looping tails (and revives cleanly if budget-shed);
+        // (2)  MixedEnv5 & MixedSfx5: at MaxEnvStreams/MaxStreams cap, incoming stream replaces a matching local stream voice
+        //      instead of double-evicting a non-stream voice + a local stream voice, and quieter streams do not kill non-streams.
+        static void TestVitaInstanceCapLoopsCrossfadesPhasesSheetsAndMixedStreams()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_Environment"",""parent"":1,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":1,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay"",""parent"":3,""volume"":0},
+                    {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Enemy"",""parent"":4,""volume"":0}
+                ],
+                ""parameters"":[
+                    {""name"":""Mode"",""minimum"":0,""maximum"":2,""defaultValue"":0,""discrete"":true,""global"":false,""distance"":false}
+                ],
+                ""clips"":[
+                    {""samples"":240000,""rate"":48000,""channels"":2,""stream"":false},
+                    {""samples"":1521600,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":4200000,""rate"":48000,""channels"":2,""stream"":true},
+                    {""samples"":96000,""rate"":48000,""channels"":2,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":2,""loopCount"":0,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":-1,""volume"":0,""probability"":100},
+                    {""kind"":0,""clip"":3,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/Equal4HardLoop"",""snapshot"":-1,""length"":96000,""bus"":5,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":0}
+                     ],
+                     ""transitions"":[
+                        {""start"":96000,""end"":96000,""destination"":0,""chance"":100,""fadeOut"":0,""fadeIn"":0}
+                     ]},
+                    {""path"":""event:/GP_SecondPhase_FireCracking_Shipped"",""snapshot"":-1,""length"":242880,""bus"":2,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":235680,""async"":false,""volume"":-5.5},
+                        {""instrument"":0,""start"":115200,""length"":120480,""async"":false,""volume"":-18.5},
+                        {""instrument"":0,""start"":0,""length"":168000,""async"":false,""volume"":-18.5},
+                        {""instrument"":1,""start"":0,""length"":235680,""async"":false,""volume"":-12.5},
+                        {""instrument"":2,""start"":0,""length"":235680,""async"":false,""volume"":1.5},
+                        {""instrument"":0,""start"":0,""length"":242880,""async"":false,""volume"":-2.5}
+                     ],
+                     ""transitions"":[
+                        {""start"":230400,""end"":230400,""destination"":0,""chance"":100,""fadeOut"":12000,""fadeIn"":12000}
+                     ]},
+                    {""path"":""event:/GP_Puppet_Item_Fire_Loop_Space_Shipped"",""snapshot"":-1,""length"":124800,""bus"":5,""maxInstances"":4,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":124800,""async"":false,""volume"":-1},
+                        {""instrument"":1,""start"":0,""length"":96000,""async"":false,""volume"":-3},
+                        {""instrument"":1,""start"":62400,""length"":62400,""async"":false,""volume"":-3},
+                        {""instrument"":2,""start"":0,""length"":124800,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":48000,""async"":false,""volume"":-10}
+                     ],
+                     ""transitions"":[
+                        {""start"":120000,""end"":120000,""destination"":0,""chance"":100,""fadeOut"":4800,""fadeIn"":4800}
+                     ]},
+                    {""path"":""event:/Sequential4Then4"",""snapshot"":-1,""length"":48000,""bus"":5,""oneshot"":true,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":24000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":24000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":24000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":0,""length"":24000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":24000,""length"":24000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":24000,""length"":24000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":24000,""length"":24000,""async"":false,""volume"":0},
+                        {""instrument"":0,""start"":24000,""length"":24000,""async"":false,""volume"":0}
+                     ]},
+                    {""path"":""event:/Sheet6"",""snapshot"":-1,""length"":96000,""bus"":5,""oneshot"":false,""volume"":0,""parameters"":[0],
+                     ""placements"":[
+                        {""instrument"":4,""start"":0,""length"":0,""async"":true,""sheet"":true,""volume"":3,""parameters"":[0],""minimum"":[0],""maximum"":[1]},
+                        {""instrument"":4,""start"":0,""length"":0,""async"":true,""sheet"":true,""volume"":3,""parameters"":[0],""minimum"":[0],""maximum"":[1]},
+                        {""instrument"":4,""start"":0,""length"":0,""async"":true,""sheet"":true,""volume"":3,""parameters"":[0],""minimum"":[0],""maximum"":[1]},
+                        {""instrument"":4,""start"":0,""length"":0,""async"":true,""sheet"":true,""volume"":3,""parameters"":[0],""minimum"":[0],""maximum"":[1]},
+                        {""instrument"":3,""start"":0,""length"":0,""async"":true,""sheet"":true,""volume"":-6,""parameters"":[0],""minimum"":[1],""maximum"":[2]},
+                        {""instrument"":3,""start"":0,""length"":0,""async"":true,""sheet"":true,""volume"":-8,""parameters"":[0],""minimum"":[1],""maximum"":[2]}
+                     ]},
+                    {""path"":""event:/MixedEnv5"",""snapshot"":-1,""length"":96000,""bus"":2,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-12},
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-10},
+                        {""instrument"":1,""start"":0,""length"":96000,""async"":false,""volume"":0},
+                        {""instrument"":2,""start"":0,""length"":96000,""async"":false,""volume"":3},
+                        {""instrument"":1,""start"":14400,""length"":81600,""async"":false,""volume"":6},
+                        {""instrument"":2,""start"":28800,""length"":67200,""async"":false,""volume"":-2}
+                     ]},
+                    {""path"":""event:/MixedSfx5"",""snapshot"":-1,""length"":96000,""bus"":5,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-12},
+                        {""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":-10},
+                        {""instrument"":1,""start"":0,""length"":96000,""async"":false,""volume"":0},
+                        {""instrument"":2,""start"":0,""length"":96000,""async"":false,""volume"":3},
+                        {""instrument"":1,""start"":14400,""length"":81600,""async"":false,""volume"":6}
+                     ]},
+                    {""path"":""event:/EnemyFiller"",""snapshot"":-1,""length"":48000,""bus"":5,""oneshot"":true,""volume"":-12,
+                     ""placements"":[{""instrument"":4,""start"":0,""length"":48000,""async"":false,""volume"":0}]}
+                ]
+            }");
+            var clips = new[]
+            {
+                new UnityEngine.AudioClip { samples = 240000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 1521600, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 4200000, frequency = 48000 },
+                new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+            };
+
+            // (1A) Equal4HardLoop: 4-placement equal-gain hard loop across 2 wraps on Vita.
+            {
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance loop = StartEvent(0, 0.0);
+                Assert(VoicesOf(loop).Count == 4, "Equal4HardLoop starts with 4 voices");
+
+                // At t=1.90s (lookahead 0.12s -> 2.02s >= 2.00s): outgoing 4 voices MUST stay alive (not prematurely cut)
+                // AND all 4 incoming voices MUST be scheduled at 2.00s!
+                UnityEngine.Time.frameCount = 96;
+                UnityEngine.AudioSettings.dspTime = 1.90;
+                FmodRuntime.Update();
+                int outgoingAlive = 0, incomingSched = 0;
+                for (int i = 0; i < VoicesOf(loop).Count; i++)
+                {
+                    if (VoicesOf(loop)[i].StartDsp < 1.90) outgoingAlive++;
+                    else if (Math.Abs(VoicesOf(loop)[i].StartDsp - 2.0) < 0.002) incomingSched++;
+                }
+                Assert(outgoingAlive == 4 && incomingSched == 4,
+                    "Equal4HardLoop lookahead at 1.90s must keep 4 outgoing + schedule 4 incoming, got out=" + outgoingAlive + " in=" + incomingSched);
+
+                // Past wrap (t=2.02s and t=4.05s): outgoing reaped, all 4 new voices playing seamlessly!
+                for (int step = 1; step <= 110; step++)
+                {
+                    double t = 1.90 + step * 0.02;
+                    UnityEngine.Time.frameCount = 96 + step;
+                    UnityEngine.AudioSettings.dspTime = t;
+                    FmodRuntime.Update();
+                }
+                Assert(loop.State == FmodInstance.PLAYING && VoicesOf(loop).Count == 4,
+                    "Equal4HardLoop MUST stay at 4 playing voices across multiple wraps, got state=" + loop.State + " voices=" + VoicesOf(loop).Count);
+            }
+
+            // (1B-1) Shipped GP_SecondPhase_FireCracking crossfade loop across 3 wraps on Vita (MaxEnvStreams=2).
+            {
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance fc = StartEvent(1, 0.0);
+                Assert(VoicesOf(fc).Count == 4 && FmodRuntime.ActiveEnvStreams == 2,
+                    "FireCracking starts with 4 voices (pl 4,5,0,3) and 2 envStreams, got v=" + VoicesOf(fc).Count + " env=" + FmodRuntime.ActiveEnvStreams);
+
+                // Step to t=4.32s (inside 0.50s StreamLookahead of 4.80s crossfade): outgoing non-stream pl[5], pl[0] and loud pl[4]
+                // MUST NOT be prematurely killed before 4.80s!
+                for (int f = 2; f <= 217; f++)
+                {
+                    double t = (f - 1) * 0.02;
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = t;
+                    FmodRuntime.Update();
+                }
+                bool outPl4Alive = false, outPl5Alive = false, outPl0Alive = false;
+                for (int i = 0; i < VoicesOf(fc).Count; i++)
+                {
+                    FmodVoice v = VoicesOf(fc)[i];
+                    if (v.StartDsp < 4.0)
+                    {
+                        if (v.Placement == 4) outPl4Alive = true;
+                        if (v.Placement == 5) outPl5Alive = true;
+                        if (v.Placement == 0) outPl0Alive = true;
+                    }
+                }
+                Assert(outPl4Alive && outPl5Alive && outPl0Alive,
+                    "FireCracking outgoing pl[4], pl[5], pl[0] MUST NOT be killed 0.50s early during StreamLookahead");
+
+                // Step through 3 full crossfade loop wraps (to t=15.40s) and verify after each wrap that FireCracking
+                // recovers ALL 4 top voices (pl 4,5,0,3) AND ActiveEnvStreams == 2!
+                double[] checkTimes = { 5.30, 10.10, 14.90 };
+                int curFrame = 217;
+                double curT = 4.32;
+                for (int c = 0; c < checkTimes.Length; c++)
+                {
+                    while (curT < checkTimes[c])
+                    {
+                        curFrame++;
+                        curT += 0.02;
+                        UnityEngine.Time.frameCount = curFrame;
+                        UnityEngine.AudioSettings.dspTime = curT;
+                        FmodRuntime.Update();
+                    }
+                    Assert(VoicesOf(fc).Count == 4 && FmodRuntime.ActiveEnvStreams == 2,
+                        "FireCracking MUST retain 4 voices & 2 envStreams after wrap #" + (c + 1) + " (t=" + curT.ToString("F2") + "), got v=" +
+                        VoicesOf(fc).Count + " env=" + FmodRuntime.ActiveEnvStreams);
+                }
+            }
+
+            // (1B-2) Shipped GP_Puppet_Item_Fire_Loop_Space crossfade loop across 2 wraps on Vita.
+            {
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance fire = StartEvent(2, 0.0);
+                Assert(VoicesOf(fire).Count == 4, "Fire_Loop_Space starts with 4 voices");
+                for (int f = 2; f <= 302; f++)
+                {
+                    double t = (f - 1) * 0.02;
+                    UnityEngine.Time.frameCount = f;
+                    UnityEngine.AudioSettings.dspTime = t;
+                    FmodRuntime.Update();
+                }
+                Assert(fire.State == FmodInstance.PLAYING && VoicesOf(fire).Count == 4,
+                    "Fire_Loop_Space stays at 4 active voices across 2+ crossfade wraps, got v=" + VoicesOf(fire).Count);
+            }
+
+            // (1C) Sequential4Then4: 4->4 sequential timeline phases ([0..0.5s] -> [0.5..1.0s]).
+            {
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance seq = StartEvent(3, 0.0);
+                Assert(VoicesOf(seq).Count == 4, "Sequential4Then4 phase 1 has 4 voices");
+
+                // At t=0.40s (lookahead 0.12s -> 0.52s >= 0.50s): all 4 phase-1 voices stay alive AND all 4 phase-2 schedule!
+                UnityEngine.Time.frameCount = 21;
+                UnityEngine.AudioSettings.dspTime = 0.40;
+                FmodRuntime.Update();
+                int p1 = 0, p2 = 0;
+                for (int i = 0; i < VoicesOf(seq).Count; i++)
+                {
+                    if (VoicesOf(seq)[i].Placement < 4) p1++;
+                    else p2++;
+                }
+                Assert(p1 == 4 && p2 == 4, "Sequential4Then4 at 0.40s must keep 4 phase-1 + schedule 4 phase-2, got p1=" + p1 + " p2=" + p2);
+
+                // At t=0.52s: phase-1 reaped, ALL 4 phase-2 voices playing!
+                UnityEngine.Time.frameCount = 27;
+                UnityEngine.AudioSettings.dspTime = 0.52;
+                FmodRuntime.Update();
+                p1 = 0; p2 = 0;
+                for (int i = 0; i < VoicesOf(seq).Count; i++)
+                {
+                    if (VoicesOf(seq)[i].Placement < 4) p1++;
+                    else p2++;
+                }
+                Assert(p1 == 0 && p2 == 4, "Sequential4Then4 at 0.52s MUST have all 4 phase-2 voices playing, got p1=" + p1 + " p2=" + p2);
+            }
+
+            // (1D) Sheet6 parameter-sheet switch at voices==4 (normal + under saturated open-rate budget).
+            {
+                // Subcase 1: Normal parameter switch from 4 loud non-looping sheet placements (Mode=0) to 2 quieter looping ones (Mode=1).
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance sheet = StartEvent(4, 0.0);
+                Assert(VoicesOf(sheet).Count == 4, "Sheet6 Mode=0 starts with 4 non-looping sheet voices");
+
+                // Switch Mode 0 -> 1 at t=0.12s (past open budget window): pl[4] (-6 dB) and pl[5] (-8 dB) MUST immediately
+                // replace deactivated tails even though Mode=0 tails were +3 dB!
+                UnityEngine.Time.frameCount = 7;
+                UnityEngine.AudioSettings.dspTime = 0.12;
+                sheet.SetParameter(0, 1f);
+                FmodRuntime.Update();
+                bool hasPl4 = false, hasPl5 = false;
+                for (int i = 0; i < VoicesOf(sheet).Count; i++)
+                {
+                    if (VoicesOf(sheet)[i].Placement == 4) hasPl4 = true;
+                    if (VoicesOf(sheet)[i].Placement == 5) hasPl5 = true;
+                }
+                Assert(hasPl4 && hasPl5 && VoicesOf(sheet).Count <= 4,
+                    "Sheet6 switch to Mode=1 MUST start quieter looping pl[4] & pl[5] over deactivated tails, got v=" + VoicesOf(sheet).Count);
+
+                // Subcase 2: Switch while 100 ms open-rate budget is saturated at HardBudget (10):
+                // pl[4] & pl[5] shed at t=0.12s, mark needsRevive, and revive cleanly once 100 ms window clears!
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance sheet2 = StartEvent(4, 0.0);
+                Assert(VoicesOf(sheet2).Count == 4, "Sheet6 #2 starts with 4 Mode=0 voices");
+                UnityEngine.Time.frameCount = 7;
+                UnityEngine.AudioSettings.dspTime = 0.12;
+                for (int k = 0; k < FmodRuntime.VitaVoiceOpenHardBudget; k++)
+                {
+                    var fill = StartEvent(7, 0.12);
+                    fill.Stop(true);
+                }
+                sheet2.SetParameter(0, 1f);
+                FmodRuntime.Update();
+                // Advance past 100 ms window (t=0.24s): Mode=1 looping placements MUST revive!
+                UnityEngine.Time.frameCount = 13;
+                UnityEngine.AudioSettings.dspTime = 0.24;
+                FmodRuntime.Update();
+                hasPl4 = false; hasPl5 = false;
+                for (int i = 0; i < VoicesOf(sheet2).Count; i++)
+                {
+                    if (VoicesOf(sheet2)[i].Placement == 4) hasPl4 = true;
+                    if (VoicesOf(sheet2)[i].Placement == 5) hasPl5 = true;
+                }
+                Assert(hasPl4 && hasPl5,
+                    "Sheet6 Mode=1 placements shed during open-rate storm MUST revive cleanly once 100 ms window clears");
+            }
+
+            // (2) Mixed stream + non-stream double-eviction guard:
+            // (2a) MixedEnv5 at MaxEnvStreams=2: holds 2 non-stream (-12, -10) + 2 EnvStream (0, +3).
+            //      At t=0.30s, +6 dB EnvStream (pl[4]) MUST replace ONLY 0 dB EnvStream (pl[2]), keeping 4 voices & 2 envStreams!
+            //      At t=0.60s, quieter -2 dB EnvStream (pl[5]) MUST NOT kill any non-stream voice!
+            {
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodInstance mix = StartEvent(5, 0.0);
+                Assert(VoicesOf(mix).Count == 4 && FmodRuntime.ActiveEnvStreams == 2,
+                    "MixedEnv5 starts with 4 voices (2 non-stream + 2 envStream)");
+
+                // Advance to t=0.25s (StreamLookahead 0.50 -> horizon 0.75s crosses BOTH pl[4]@0.30s (+6 dB) and pl[5]@0.60s (-2 dB)!):
+                // pl[4] (+6 dB) replaces pl[2] (0 dB stream), keeping pl[0] (-12), pl[1] (-10), pl[3] (+3 stream), pl[4] (+6 stream) = 4 voices!
+                // pl[5] (-2 dB stream) is quieter than both +3 and +6 streams -> MUST NOT kill pl[0] or pl[1]!
+                UnityEngine.Time.frameCount = 14;
+                UnityEngine.AudioSettings.dspTime = 0.25;
+                FmodRuntime.Update();
+                Assert(VoicesOf(mix).Count == 4 && FmodRuntime.ActiveEnvStreams == 2,
+                    "MixedEnv5 MUST stay at 4 voices & 2 envStreams (ZERO double-eviction!), got v=" +
+                    VoicesOf(mix).Count + " env=" + FmodRuntime.ActiveEnvStreams);
+                bool has0 = false, has1 = false, has2 = false, has3 = false, has4 = false;
+                for (int i = 0; i < VoicesOf(mix).Count; i++)
+                {
+                    int pl = VoicesOf(mix)[i].Placement;
+                    if (pl == 0) has0 = true;
+                    if (pl == 1) has1 = true;
+                    if (pl == 2) has2 = true;
+                    if (pl == 3) has3 = true;
+                    if (pl == 4) has4 = true;
+                }
+                Assert(has0 && has1 && !has2 && has3 && has4,
+                    "MixedEnv5 MUST keep pl[0], pl[1], pl[3], pl[4] and replace ONLY pl[2]");
+            }
+
+            // (2b) MixedSfx5 at global MaxStreams=2: non-Env SFX holds 2 non-stream (-12, -10) + 2 Stream (0, +3).
+            //      Louder +6 dB Stream (pl[4]) replaces ONLY 0 dB Stream (pl[2]) -> 4 voices, 2 streams, ZERO double-eviction!
+            {
+                SetupPool(24, data, clips);
+                Field(typeof(FmodRuntime), "isVita").SetValue(null, true);
+                Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 2);
+                FmodRuntime.BurstCoalesceEnabled = true;
+                try
+                {
+                    UnityEngine.Time.frameCount = 1;
+                    UnityEngine.AudioSettings.dspTime = 0.0;
+                    FmodInstance sfx = StartEvent(6, 0.0);
+                    Assert(VoicesOf(sfx).Count == 4 && (int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 2,
+                        "MixedSfx5 starts with 4 voices (2 non-stream + 2 stream)");
+
+                    UnityEngine.Time.frameCount = 14;
+                    UnityEngine.AudioSettings.dspTime = 0.25;
+                    FmodRuntime.Update();
+                    Assert(VoicesOf(sfx).Count == 4 && (int)Field(typeof(FmodRuntime), "streams").GetValue(null) == 2,
+                        "MixedSfx5 at global MaxStreams MUST stay at 4 voices & 2 streams (ZERO double-eviction!), got v=" +
+                        VoicesOf(sfx).Count + " streams=" + (int)Field(typeof(FmodRuntime), "streams").GetValue(null));
+                }
+                finally
+                {
+                    Field(typeof(FmodRuntime), "maxStreamsOverride").SetValue(null, 0);
+                }
+            }
+        }
+
         static int Main()
         {
             try
@@ -5010,6 +5398,7 @@ namespace RubFmod
                 TestPlayerFeedbackStealTierAndSourcePriority();
                 TestVitaMaxVoicesStreamsAndEnvStreamCap();
                 TestVitaPerInstanceVoiceFanOutCapAndZeroHotPathAlloc();
+                TestVitaInstanceCapLoopsCrossfadesPhasesSheetsAndMixedStreams();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }

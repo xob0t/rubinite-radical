@@ -175,6 +175,8 @@ namespace RubFmod
         static int maxEnvStreamsOverride = -1;
         internal static int MaxEnvStreams { get { return maxEnvStreamsOverride >= 0 ? maxEnvStreamsOverride : (isVita ? VitaMaxEnvStreams : 0); } }
         internal static int ActiveEnvStreams { get { return envStreams; } }
+        internal static bool IsStreamCapReached { get { return streams >= MaxStreams; } }
+        internal static bool IsEnvStreamCapReached { get { int cap = MaxEnvStreams; return cap > 0 && envStreams >= cap; } }
         // On Vita, cap simultaneous active voices per single non-Music, non-PlayerFeedback, non-UI event instance
         // so heavy multi-placement enemy events (e.g., 25-37 placement boss explosions) cannot burst 10-18 opens
         // in a single frame. Unlimited on PC (gated on BurstCoalesceEnabled).
@@ -1284,10 +1286,24 @@ namespace RubFmod
         static bool RevivalRequiresFreeSlot(bool stream, int tier)
         {
             // Music (Tier 0/1) may always reclaim a slot from lower tiers.
-            // Non-Music streaming voices (Tier 2+) and all Environment ambience (Tier 3+) must wait for
+            // Non-Music streaming voices (Tier 2+) and all Environment ambience (Tier 4+) must wait for
             // a genuinely free voice/stream slot rather than stealing another voice just to ping-pong back.
             if (tier <= TierMusicFading) return false;
             return stream || tier >= TierEnvActive;
+        }
+
+        internal static bool CanStealExternalStream(
+            FmodInstance excludeOwner, bool stream, bool isEnvironment, int tier, float gain, bool reviving)
+        {
+            if (Quitting || !stream) return false;
+            bool envStream = isEnvironment;
+            int envCap = MaxEnvStreams;
+            bool envStreamFull = envStream && envCap > 0 && envStreams >= envCap;
+            bool streamFull = streams >= MaxStreams;
+            if (!envStreamFull && !streamFull) return true;
+            if (reviving && RevivalRequiresFreeSlot(true, tier)) return false;
+            FmodVoice victim = FindVictim(streamFull, envStreamFull);
+            return victim != null && victim.Owner != excludeOwner && CanSteal(victim, tier, gain, reviving);
         }
 
         internal static FmodVoice Allocate(bool stream, int tier, float gain, bool reviving)
