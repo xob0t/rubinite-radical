@@ -1570,6 +1570,7 @@ def load_game_assets(data_dir):
         return scenes.get(file_key, file_key)
 
     return {
+        "parsed_file_count": len(file_indices),
         "scenes": scenes,
         "sorting_layers": sorting_layers,
         "scripts": scripts,
@@ -2800,14 +2801,23 @@ def run_audit(game_dir, radical_root, repo_root=REPO, sections=None):
         raise FileNotFoundError(f"No Unity serialized data files (*.assets / level*) found in: {data_dir}")
 
     if "messages" in wanted:
-        if not managed_dir.is_dir() or not any(managed_dir.glob("*.dll")):
-            raise FileNotFoundError(f"Managed assemblies (*.dll) not found in: {managed_dir}")
+        primary_present = managed_dir.is_dir() and any(
+            (managed_dir / dll).is_file() for dll in ("Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll")
+        )
+        if not primary_present:
+            raise FileNotFoundError(
+                f"Primary game assembly (Assembly-CSharp.dll / Assembly-CSharp-firstpass.dll) not found in: {managed_dir}"
+            )
 
     radical_root = Path(radical_root)
     if (wanted & {"messages", "materials"}) and not (radical_root / "runtime").is_dir():
         raise FileNotFoundError(f"Radical runtime directory not found: {radical_root / 'runtime'}")
 
     assets = load_game_assets(data_dir) if has_unity_data else None
+    if (wanted & {"materials", "rt", "prefabs", "timeline"}) and (
+        assets is None or assets.get("parsed_file_count", 0) == 0
+    ):
+        raise ValueError(f"No valid Unity format-22 serialized files could be parsed in: {data_dir}")
 
     report = {
         "elapsed_seconds": 0.0,

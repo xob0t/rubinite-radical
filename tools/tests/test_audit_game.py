@@ -763,10 +763,20 @@ class TestBinaryParsersAndMarkdown(unittest.TestCase):
             self.assertEqual(
                 ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "materials", "--check"]), 2
             )
-            # Existing directory with empty Managed/ (no .dlls) must exit 2 for messages section
+            # Existing directory with empty Managed/ (no Assembly-CSharp*.dll) must exit 2 for messages section
             (empty_dir / "Managed").mkdir()
             self.assertEqual(
                 ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "messages", "--check"]), 2
+            )
+            # Managed/ with only an arbitrary Foo.dll (still no Assembly-CSharp*.dll) must also exit 2
+            (empty_dir / "Managed" / "Foo.dll").write_bytes(b"not a game assembly")
+            self.assertEqual(
+                ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "messages", "--check"]), 2
+            )
+            # Bogus/corrupt level0 matching filename but failing format-22 parse must exit 2 for asset sections
+            (empty_dir / "level0").write_bytes(b"corrupt data that is not a Unity format-22 serialized file" * 2)
+            self.assertEqual(
+                ag.main(["--game", str(empty_dir), "--radical", str(rad_dir), "--sections", "materials", "--check"]), 2
             )
 
         # Unicode asset names render safely to UTF-8 Markdown without raising UnicodeEncodeError
