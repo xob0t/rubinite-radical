@@ -3762,6 +3762,90 @@ namespace RubFmod
                 Assert(quiet.State == FmodInstance.STOPPED && VoicesOf(quiet).Count == 0,
                     "quieter 3D instance 10 ms after louder active instance IS coalesced");
             }
+
+            // Part I: Fully stolen short oneshot shell (GP_Puppet_Attack_Bow_ArrowFallDown, 28-voice Vita pool):
+            // both original voices stolen mid-tail at 5 ms (MidTailStolen=true, voices.Count==0, LiveChildren()==0),
+            // 2 slots freed, replacement requested at 10 ms -> replacement MUST NOT be suppressed and must hold
+            // 2 audible voices at 40 ms!
+            {
+                var arrowData = FmodJson.Deserialize(@"{
+                    ""buses"":[
+                        {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                        {""path"":""bus:/Music"",""parent"":0,""volume"":0},
+                        {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                        {""path"":""bus:/SFX/SFX_ExceptUI"",""parent"":2,""volume"":0},
+                        {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay"",""parent"":3,""volume"":0},
+                        {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Enemy"",""parent"":4,""volume"":0},
+                        {""path"":""bus:/SFX/SFX_ExceptUI/GamePlay/Enemy/Ghost"",""parent"":5,""volume"":0}
+                    ],
+                    ""clips"":[
+                        {""samples"":96000,""rate"":48000,""channels"":1,""stream"":false},
+                        {""samples"":96000,""rate"":48000,""channels"":1,""stream"":false}
+                    ],
+                    ""instruments"":[
+                        {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100},
+                        {""kind"":0,""clip"":1,""loopCount"":0,""volume"":0,""probability"":100}
+                    ],
+                    ""events"":[
+                        {""path"":""event:/2D/SoundEvents/Enemy/GhostPrince/GP_Puppet/Attack/GP_Puppet_Attack_Bow_ArrowFallDown"",
+                         ""snapshot"":-1,""length"":31200,""bus"":6,""maxInstances"":5,""cooldown"":0.0001,""oneshot"":true,""volume"":-6,
+                         ""placements"":[
+                             {""instrument"":0,""start"":0,""length"":16800,""async"":false,""volume"":0},
+                             {""instrument"":1,""start"":0,""length"":31200,""async"":false,""volume"":0}
+                         ]},
+                        {""path"":""event:/MusicBlocker"",""snapshot"":-1,""length"":96000,""bus"":1,""maxInstances"":0,""cooldown"":0,""oneshot"":false,""volume"":0,
+                         ""placements"":[{""instrument"":0,""start"":0,""length"":96000,""async"":false,""volume"":0}]}
+                    ]
+                }");
+                var arrowClips = new[]
+                {
+                    new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+                    new UnityEngine.AudioClip { samples = 96000, frequency = 48000 },
+                };
+                SetupPool(28, arrowData, arrowClips);
+                FmodRuntime.BurstCoalesceEnabled = true;
+
+                // t=0.0: start original ArrowFallDown (2 voices).
+                UnityEngine.Time.frameCount = 1;
+                UnityEngine.AudioSettings.dspTime = 0.0;
+                FmodRuntime.Update();
+                var orig = new FmodInstance(); orig.Reset(FmodRuntime.Events[0]); orig.Start();
+                FmodRuntime.LateTick();
+                Assert(orig.State == FmodInstance.PLAYING && VoicesOf(orig).Count == 2,
+                    "original ArrowFallDown starts with 2 voices, got " + VoicesOf(orig).Count);
+
+                // t=0.005 (5 ms): fill all 28 voices with higher-tier Music blockers to steal BOTH ArrowFallDown voices mid-tail.
+                UnityEngine.Time.frameCount = 2;
+                UnityEngine.AudioSettings.dspTime = 0.005;
+                FmodRuntime.Update();
+                var blockers = new FmodInstance[28];
+                for (int b = 0; b < 28; b++) blockers[b] = StartEvent(1, 0.005);
+                Assert(orig.State == FmodInstance.PLAYING && VoicesOf(orig).Count == 0,
+                    "original ArrowFallDown remains PLAYING shell with 0 voices after mid-tail steal");
+
+                // Free 2 voice slots before requesting replacement at 10 ms.
+                blockers[0].Stop(true);
+                blockers[1].Stop(true);
+
+                // t=0.010 (10 ms): request replacement ArrowFallDown within 50 ms burst window -> MUST NOT be suppressed!
+                UnityEngine.Time.frameCount = 3;
+                UnityEngine.AudioSettings.dspTime = 0.010;
+                FmodRuntime.Update();
+                var repl = new FmodInstance(); repl.Reset(FmodRuntime.Events[0]); repl.Start();
+                FmodRuntime.LateTick();
+                Assert(repl.State == FmodInstance.PLAYING && VoicesOf(repl).Count == 2,
+                    "stolen mid-tail ArrowFallDown shell MUST NOT suppress audible replacement at 10 ms, got state=" +
+                    repl.State + " voices=" + VoicesOf(repl).Count);
+
+                // t=0.040 (40 ms): verify replacement stays audible with 2 live voices.
+                UnityEngine.Time.frameCount = 5;
+                UnityEngine.AudioSettings.dspTime = 0.040;
+                FmodRuntime.Update();
+                FmodRuntime.LateTick();
+                Assert(repl.State == FmodInstance.PLAYING && VoicesOf(repl).Count == 2 &&
+                       VoicesOf(repl)[0].Source.isPlaying && VoicesOf(repl)[1].Source.isPlaying,
+                    "replacement ArrowFallDown must still have 2 audible playing voices at 40 ms, got " + VoicesOf(repl).Count);
+            }
         }
 
         static int Main()

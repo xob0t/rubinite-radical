@@ -808,6 +808,32 @@ namespace RubFmod
             return g;
         }
 
+        bool HasActiveOrUpcomingBurstAudio(double now)
+        {
+            if (voices.Count > 0 || LiveChildren() > 0) return true;
+            if (virtualVoices) return false;
+            FmodPlacementData[] placements = Event.Data.placements;
+            if (placements == null || placements.Length == 0) return false;
+            if (!timelineDone)
+            {
+                for (int i = 0; i < placements.Length; i++)
+                {
+                    FmodPlacementData p = placements[i];
+                    if (!p.sheet && !placementState[i].Triggered && p.start >= planPos)
+                        return true;
+                }
+            }
+            if (needsRevive)
+            {
+                for (int i = 0; i < placements.Length; i++)
+                {
+                    if (IsPlacementLiveForRevive(i, now) && IsRevivable(i))
+                        return true;
+                }
+            }
+            return false;
+        }
+
         static bool ShouldCoalesceBurstOneshot(FmodEvent ev, FmodInstance incoming, double now, float incomingGain)
         {
             if (ev == null) return false;
@@ -819,6 +845,8 @@ namespace RubFmod
                     other.stopping || other.State != PLAYING)
                     continue;
                 if (now - other.startDsp >= FmodRuntime.OneshotBurstCoalesceWindow)
+                    continue;
+                if (!other.HasActiveOrUpcomingBurstAudio(now))
                     continue;
                 float otherGain = other.ComputeBurstAudibleGain(false);
                 if (otherGain <= MinAudibleGain)
