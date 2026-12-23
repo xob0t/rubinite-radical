@@ -27,10 +27,15 @@ namespace RubCompat
         static readonly Color[] s_Colors = new Color[4];
         static readonly int[] s_Triangles = new int[] { 0, 1, 2, 2, 3, 0 };
         static int s_PropMainTex = -1;
+        // Monotonic generation bumped whenever an uncached UpdateVertex/UpdateMeshAndUV path writes
+        // to a Mesh directly, so cached helpers never serve stale mesh state after uncached writes.
+        static int s_UncachedGen;
 
         public sealed class USpriteCache
         {
             public Mesh LastMesh;
+            public int SeenUncachedGen;
+            public int SeenMainTexUncachedGen;
             public bool HasMeshInit;
             public bool HasVerts;
             public readonly Vector3[] LastVerts = new Vector3[4];
@@ -43,6 +48,24 @@ namespace RubCompat
             public MeshRenderer CachedMr;
             public MeshFilter CachedMf;
             public Transform CachedTr;
+        }
+
+        public static void InvalidateAllCaches()
+        {
+            s_UncachedGen++;
+        }
+
+        static void SyncCacheMesh(USpriteCache c, Mesh mesh)
+        {
+            if (!ReferenceEquals(mesh, c.LastMesh) || c.SeenUncachedGen != s_UncachedGen)
+            {
+                c.LastMesh = mesh;
+                c.SeenUncachedGen = s_UncachedGen;
+                c.HasMeshInit = false;
+                c.HasVerts = false;
+                c.HasUVs = false;
+                c.HasColor = false;
+            }
         }
 
         static USpriteCache GetCache(ref object cacheObj)
@@ -198,6 +221,7 @@ namespace RubCompat
             float perspectiveRange)
         {
             if (mesh == null) return;
+            s_UncachedGen++;
             if (sprite == null)
             {
                 s_Verts[0] = Vector3.zero;
@@ -272,14 +296,7 @@ namespace RubCompat
         {
             if (mesh == null) return false;
             USpriteCache c = GetCache(ref cacheObj);
-            if (!ReferenceEquals(mesh, c.LastMesh))
-            {
-                c.LastMesh = mesh;
-                c.HasMeshInit = false;
-                c.HasVerts = false;
-                c.HasUVs = false;
-                c.HasColor = false;
-            }
+            SyncCacheMesh(c, mesh);
 
             if (sprite == null)
             {
@@ -343,14 +360,7 @@ namespace RubCompat
         {
             if (mesh == null) mesh = new Mesh();
             USpriteCache c = GetCache(ref cacheObj);
-            if (!ReferenceEquals(mesh, c.LastMesh))
-            {
-                c.LastMesh = mesh;
-                c.HasMeshInit = false;
-                c.HasVerts = false;
-                c.HasUVs = false;
-                c.HasColor = false;
-            }
+            SyncCacheMesh(c, mesh);
 
             bool vertsChanged = UpdateVertexCached(
                 self, sprite, mesh, pivot, skewX, skewY, rotatePerspective, perspectiveRange, ref cacheObj);
@@ -403,14 +413,7 @@ namespace RubCompat
         {
             if (mesh == null) return false;
             USpriteCache c = GetCache(ref cacheObj);
-            if (!ReferenceEquals(mesh, c.LastMesh))
-            {
-                c.LastMesh = mesh;
-                c.HasMeshInit = false;
-                c.HasVerts = false;
-                c.HasUVs = false;
-                c.HasColor = false;
-            }
+            SyncCacheMesh(c, mesh);
             if (c.HasColor && ColorExact(color, c.LastColor))
                 return false;
 
@@ -427,7 +430,10 @@ namespace RubCompat
         public static bool HasAppliedColor(object cacheObj, Mesh mesh, Color color)
         {
             var c = cacheObj as USpriteCache;
-            return c != null && c.HasColor && ReferenceEquals(mesh, c.LastMesh) && ColorExact(color, c.LastColor);
+            return c != null && c.HasColor &&
+                   c.SeenUncachedGen == s_UncachedGen &&
+                   ReferenceEquals(mesh, c.LastMesh) &&
+                   ColorExact(color, c.LastColor);
         }
 
         public static bool ApplyMainTexIfChanged(
@@ -438,6 +444,11 @@ namespace RubCompat
         {
             if (mr == null) return false;
             USpriteCache c = GetCache(ref cacheObj);
+            if (c.SeenMainTexUncachedGen != s_UncachedGen)
+            {
+                c.SeenMainTexUncachedGen = s_UncachedGen;
+                c.HasMainTex = false;
+            }
             if (c.HasMainTex && block != null && ReferenceEquals(c.LastMainTex, tex))
                 return false;
             if (block == null) block = new MaterialPropertyBlock();

@@ -159,8 +159,7 @@ namespace RubCompat
             {
                 if (ReferenceEquals(s_EnemyHurts[i].Hurt, hurt))
                 {
-                    if (s_EnemyHurts[i].Colliders == null || s_EnemyHurts[i].Colliders.Length == 0)
-                        s_EnemyHurts[i].Colliders = hurt.GetComponentsInChildren<Collider2D>(true);
+                    s_EnemyHurts[i].Colliders = hurt.GetComponentsInChildren<Collider2D>(true);
                     found = true;
                     break;
                 }
@@ -177,48 +176,26 @@ namespace RubCompat
             if (enemy != null) TrackEnemy(enemy);
         }
 
+        static void TrackEnemyInList(List<EnemyColEntry> list, EnemyCoreBase enemy)
+        {
+            Collider2D[] cols = enemy.GetComponentsInChildren<Collider2D>(true);
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (ReferenceEquals(list[i].Enemy, enemy))
+                {
+                    list[i].Colliders = cols;
+                    return;
+                }
+            }
+            list.Add(new EnemyColEntry { Enemy = enemy, Colliders = cols });
+        }
+
         public static void TrackEnemy(EnemyCoreBase enemy)
         {
             if (enemy == null) return;
-            if (enemy is NestlingCore)
-            {
-                bool found = false;
-                for (int i = 0; i < s_Nestlings.Count; i++)
-                    if (s_Nestlings[i].Enemy == enemy) { found = true; break; }
-                if (!found)
-                {
-                    s_Nestlings.Add(new EnemyColEntry {
-                        Enemy = enemy,
-                        Colliders = enemy.GetComponentsInChildren<Collider2D>(true)
-                    });
-                }
-            }
-            if (enemy.combustion_Debuff != null)
-            {
-                bool found = false;
-                for (int i = 0; i < s_BurnEnemies.Count; i++)
-                    if (s_BurnEnemies[i].Enemy == enemy) { found = true; break; }
-                if (!found)
-                {
-                    s_BurnEnemies.Add(new EnemyColEntry {
-                        Enemy = enemy,
-                        Colliders = enemy.GetComponentsInChildren<Collider2D>(true)
-                    });
-                }
-            }
-            if (enemy.poison_Debuff != null)
-            {
-                bool found = false;
-                for (int i = 0; i < s_PoisonEnemies.Count; i++)
-                    if (s_PoisonEnemies[i].Enemy == enemy) { found = true; break; }
-                if (!found)
-                {
-                    s_PoisonEnemies.Add(new EnemyColEntry {
-                        Enemy = enemy,
-                        Colliders = enemy.GetComponentsInChildren<Collider2D>(true)
-                    });
-                }
-            }
+            if (enemy is NestlingCore) TrackEnemyInList(s_Nestlings, enemy);
+            if (enemy.combustion_Debuff != null) TrackEnemyInList(s_BurnEnemies, enemy);
+            if (enemy.poison_Debuff != null) TrackEnemyInList(s_PoisonEnemies, enemy);
         }
 
         public static void RegisterLavaTrigger(

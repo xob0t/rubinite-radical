@@ -846,14 +846,6 @@ namespace RubCompat
             return s_RingTolerance;
         }
 
-        // Prepended to EllipsePolygonCollider.Awake() before InitializeArray() so the collider's
-        // pointsArray, dirty checks, and RebuildCollider all share the clamped Vita ThetaScale.
-        public static void ClampRingThetaScale(ref float thetaScale)
-        {
-            EnsureInit();
-            thetaScale = ComputeEffectiveRingThetaScale(s_RingTolerance, thetaScale);
-        }
-
         // Called by SwitchParticleCroppedQuad.Awake (added by the pass; the component's code is compiled out of the PC
         // build). The Switch build drew these particles (the Witch's FlameCircle and FireRipple fire, ~2,000 flames of
         // 5 units on Shader Graphs/Fire_BakedNoise) as the component's mesh: a quad cropped to the flame's part of the

@@ -369,7 +369,8 @@ namespace RubCompat
             if (!VitaSwitchCuts.LowForceLightMaskOff &&
                 s_FlatMasks.Count == 0 &&
                 s_OffCameras.Count == 0 &&
-                s_OffBehaviours.Count == 0)
+                s_OffBehaviours.Count == 0 &&
+                s_StoppedPs.Count == 0)
                 return;
 
             VitaSwitchCuts.LowForceLightMaskOff = false;
@@ -388,17 +389,8 @@ namespace RubCompat
                 s_OffCameras.RemoveAt(i);
             }
 
-            for (int i = s_OffBehaviours.Count - 1; i >= 0; i--)
-            {
-                TrackedBehaviour tb = s_OffBehaviours[i];
-                if (!tb.IsLight) continue;
-                if (tb.Behaviour != null && ShouldRestoreOnRevert(true, tb.Behaviour.enabled, tb.Behaviour.gameObject.activeInHierarchy, tb.WasInactive))
-                    tb.Behaviour.enabled = true;
-                s_OffBehaviourIds.Remove(tb.Id);
-                s_OffBehaviours.RemoveAt(i);
-            }
-
-            // Restore any Layer-12 particle systems stopped because LightMaskCamera was off.
+            // Restore Layer-12 particle renderers BEFORE re-enabling tracked light behaviours
+            // (e.g. SortOrderSetterParticle) so OnEnable() -> Set() sees psr.enabled == true.
             for (int i = s_StoppedPs.Count - 1; i >= 0; i--)
             {
                 StoppedPs s = s_StoppedPs[i];
@@ -406,6 +398,16 @@ namespace RubCompat
                 RestoreStoppedPs(s);
                 s_StoppedPsIds.Remove(s.Id);
                 s_StoppedPs.RemoveAt(i);
+            }
+
+            for (int i = s_OffBehaviours.Count - 1; i >= 0; i--)
+            {
+                TrackedBehaviour tb = s_OffBehaviours[i];
+                if (!tb.IsLight) continue;
+                if (tb.Behaviour != null && ShouldRestoreTrackedBehaviourOnRevert(true, tb.Behaviour.enabled))
+                    tb.Behaviour.enabled = true;
+                s_OffBehaviourIds.Remove(tb.Id);
+                s_OffBehaviours.RemoveAt(i);
             }
 
             RefreshCameraKeepWork();
@@ -1446,7 +1448,7 @@ namespace RubCompat
                 }
                 if (st.Renderer != null) st.Renderer.enabled = false;
                 SortOrderSetterParticle sosp = ps.GetComponent<SortOrderSetterParticle>();
-                if (sosp != null) DisableBehaviour(sosp, false, true);
+                if (sosp != null) DisableBehaviour(sosp, st.StoppedForLightMask, true);
                 s_StoppedPs.Add(st);
                 s_StoppedPsIds.Add(id);
                 return true;

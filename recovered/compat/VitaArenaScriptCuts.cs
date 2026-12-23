@@ -284,7 +284,6 @@ namespace RubCompat
         {
             public Transform CurveTr;
             public int Frame = -1;
-            public int SyncFrame = -1;
             public bool PointsTracked;
             public BezierPoint[] TrackedPoints;
             public Transform[] PointTrs;
@@ -350,11 +349,6 @@ namespace RubCompat
 
             int n = points.Length;
             bool dirty = curve.dirty;
-            int frame = FrameClock.Count;
-
-            if (!dirty && c.PointsTracked && c.SyncFrame == frame &&
-                c.TrackedPoints != null && c.TrackedPoints.Length == n)
-                return;
 
             if (c.TrackedPoints == null || c.TrackedPoints.Length != n)
             {
@@ -390,7 +384,6 @@ namespace RubCompat
                 }
             }
             c.PointsTracked = true;
-            c.SyncFrame = frame;
             if (!dirty && moved)
             {
                 curve.SetDirty();

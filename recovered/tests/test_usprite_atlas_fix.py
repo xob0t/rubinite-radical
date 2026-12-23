@@ -502,6 +502,44 @@ static class GeomDriver
             Assert(mr.setPropCalls == 1, "unchanged MainTex skipped");
             USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex2, ref cache);
             Assert(mr.setPropCalls == 2 && ReferenceEquals(mpb.lastTex, tex2), "changed MainTex written");
+
+            // Regression: sp1 (cached) -> sp2 (uncached) -> sp1 (cached) on the SAME mesh MUST re-upload sp1!
+            var meshUnc = new Mesh();
+            var mfUnc = new MeshFilter();
+            object cacheUnc = null;
+            var rA = new Rect(0f, 0f, 64f, 64f);
+            var rB = new Rect(64f, 0f, 32f, 48f);
+            var spA = new Sprite { texture = tex1, rect = rA, textureRect = rA, textureRectOffset = Vector2.zero };
+            var spB = new Sprite { texture = tex1, rect = rB, textureRect = rB, textureRectOffset = Vector2.zero };
+            USpriteAtlasFix.UpdateMeshAndUVCached(go, spA, meshUnc, mfUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cacheUnc);
+            USpriteAtlasFix.UpdateVertexColorCached(meshUnc, c1, ref cacheUnc);
+            USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex1, ref cacheUnc);
+            int vBefore = meshUnc.verticesSetCalls;
+            int uvBefore = meshUnc.uvSetCalls;
+            int colBefore = meshUnc.colorsSetCalls;
+            int mpbBefore = mr.setPropCalls;
+            // External uncached write overwrites meshUnc with spB!
+            USpriteAtlasFix.UpdateMeshAndUV(go, spB, meshUnc, mfUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f);
+            Assert(Near(meshUnc.uvsCopy[2].x, 64f / 128f, 1e-6f), "uncached write applied spB UVs");
+            Assert(!USpriteAtlasFix.HasAppliedColor(cacheUnc, meshUnc, c1), "uncached write invalidates HasAppliedColor");
+            // Cached write back to spA must NOT think spA is still on meshUnc!
+            USpriteAtlasFix.UpdateMeshAndUVCached(go, spA, meshUnc, mfUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cacheUnc);
+            Assert(meshUnc.verticesSetCalls == vBefore + 2 && meshUnc.uvSetCalls == uvBefore + 2,
+                "cached spA after uncached spB must re-upload both vertices and UVs");
+            Assert(Near(meshUnc.uvsCopy[2].x, 0f, 1e-6f) && Near(meshUnc.uvsCopy[0].x, 64f / 128f, 1e-6f),
+                "meshUnc UVs restored to spA after uncached spB");
+            Assert(USpriteAtlasFix.UpdateVertexColorCached(meshUnc, c1, ref cacheUnc) && meshUnc.colorsSetCalls == colBefore + 1,
+                "cached color re-uploads after uncached invalidation");
+            Assert(USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex1, ref cacheUnc) && mr.setPropCalls == mpbBefore + 1,
+                "cached MainTex re-uploads after uncached invalidation");
+            Assert(!USpriteAtlasFix.ApplyMainTexIfChanged(mr, ref mpb, tex1, ref cacheUnc) && mr.setPropCalls == mpbBefore + 1,
+                "repeated cached MainTex skips after re-upload");
+            // Same regression for UpdateVertexCached after uncached UpdateVertex:
+            int vBefore2 = meshUnc.verticesSetCalls;
+            USpriteAtlasFix.UpdateVertex(go, spB, meshUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f);
+            Assert(USpriteAtlasFix.UpdateVertexCached(go, spA, meshUnc, new Vector2(0.5f, 0.5f), 0f, 0f, false, 1f, ref cacheUnc),
+                "UpdateVertexCached re-uploads spA after uncached UpdateVertex(spB)");
+            Assert(meshUnc.verticesSetCalls == vBefore2 + 2, "UpdateVertexCached restored spA vertices");
         }
 
         Console.WriteLine("USPRITE_ATLAS_FIX_GEOM_OK");

@@ -171,24 +171,6 @@ static class Harness
         Assert(VitaSwitchCuts.ComputeGameOverCinemachineMask(false, mainMask, 0, 0) == mainMask,
             "post-restore Main Camera cullingMask untouched");
 
-        // EllipsePolygonCollider Vita ring ThetaScale floor (12-gon exact 2*pi closure).
-        Assert(Math.Abs(VitaSwitchCuts.ComputeEffectiveRingThetaScale(true, 0.02f) - (1f / 12f)) < 1e-6f,
-            "RingTolerance ON raises fine 0.02 ThetaScale to 1/12");
-        Assert(Math.Abs(VitaSwitchCuts.ComputeEffectiveRingThetaScale(true, 0.125f) - 0.125f) < 1e-6f,
-            "RingTolerance ON preserves coarser ThetaScale > 1/12");
-        Assert(Math.Abs(VitaSwitchCuts.ComputeEffectiveRingThetaScale(false, 0.02f) - 0.02f) < 1e-6f,
-            "RingTolerance OFF preserves original 0.02 ThetaScale");
-        {
-            float ts = VitaSwitchCuts.ComputeEffectiveRingThetaScale(true, 0.02f);
-            int size = (int)((1f / ts) + 1f);
-            Assert(size == 13, "12-gon produces exactly 13 loop points (start==end), got " + size);
-            double theta = 0.0;
-            double x0r = Math.Cos(0.0), y0r = Math.Sin(0.0);
-            for (int i = 0; i < size - 1; i++) theta += 2.0 * Math.PI * ts;
-            Assert(Math.Abs(Math.Cos(theta) - x0r) < 1e-4 && Math.Abs(Math.Sin(theta) - y0r) < 1e-4,
-                "12-gon closes loop seamlessly at 2*pi");
-        }
-
         Console.WriteLine("VITA_SWITCH_CUTS_UNIT_OK");
         return 0;
     }
@@ -239,7 +221,7 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("s_GameOverMainCam", src)
         self.assertIn("!effectCamera.isActiveAndEnabled", src)
         self.assertIn("PrepareSceneForLoad(", src)
-        self.assertIn("ClampRingThetaScale(", src)
+        self.assertNotIn("ClampRingThetaScale", src)
         ss_src = (REPO / "recovered" / "compat" / "VitaStaticSprites.cs").read_text(encoding="utf-8")
         self.assertIn("VitaSwitchCuts.PrepareSceneForLoad(scene);", ss_src)
         self.assertIn("c is ParallaxObject", ss_src)

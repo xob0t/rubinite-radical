@@ -94,7 +94,7 @@ static class PassTestDriver
             int viSites = RunPass("VitaInput(Assembly-CSharp)", mod, VitaInput.Run);
             if (viSites != 5) throw new Exception("Expected 5 VitaInput sites on Assembly-CSharp, got " + viSites);
             int vsSites = RunPass("VitaSwitchCuts(Assembly-CSharp)", mod, VitaSwitchCuts.Run);
-            if (vsSites != 20) throw new Exception("Expected 20 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
+            if (vsSites != 19) throw new Exception("Expected 19 VitaSwitchCuts sites on Assembly-CSharp, got " + vsSites);
             int scSites = RunPass("VitaScriptCuts(Assembly-CSharp)", mod, VitaScriptCuts.Run);
             if (scSites < 13) throw new Exception("Expected >= 13 VitaScriptCuts sites on Assembly-CSharp, got " + scSites);
             int vrSites = RunPass("VitaRenderCuts(Assembly-CSharp)", mod, VitaRenderCuts.Run);
@@ -412,10 +412,7 @@ static class PassTestDriver
                 MethodDefinition ehtAwake = check.GetType("EnemyHurtTrigger").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
                 if (!ehtAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "TrackEnemyHurtTrigger"))
                     throw new Exception("EnemyHurtTrigger.Awake missing VitaArenaScriptCuts.TrackEnemyHurtTrigger call");
-                // 2b. EllipsePolygonCollider.Awake -> ClampRingThetaScale; EllipseParticleCountControl.SetEmission -> s_Active-guarded ScaleEllipseEmission.
-                MethodDefinition epcAwake = check.GetType("EllipsePolygonCollider").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
-                if (!epcAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "ClampRingThetaScale"))
-                    throw new Exception("EllipsePolygonCollider.Awake missing VitaSwitchCuts.ClampRingThetaScale call");
+                // 2b. EllipseParticleCountControl.SetEmission -> s_Active-guarded ScaleEllipseEmission.
                 MethodDefinition epccSet = check.GetType("EllipseParticleCountControl").Methods.Single(m => m.Name == "SetEmission" && m.Parameters.Count == 1);
                 {
                     var ins = epccSet.Body.Instructions;

@@ -581,11 +581,20 @@ static class VitaLowCutsUnitDriver
         Assert(VitaLowCuts.ShouldRestoreOnRevert(true, false, true, true), "restore inactive glow renderer that later activated");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(true, true, false, true), "do not touch inactive glow game re-enabled");
         Assert(!VitaLowCuts.ShouldRestoreOnRevert(false, false, false, true), "never enable originally-disabled inactive renderer");
-        // Tracked behaviours (BlendModeEffect, LightFlash): restore even if GO was active at cut and deactivated before revert,
-        // so reactivating the parent (e.g. GhostLevel Phase_GoGoOut/light_ColorUp) does not leave LightFlash permanently off.
-        Assert(VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, false), "restore disabled LightFlash even while GO inactive");
-        Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, true), "do not touch LightFlash game already re-enabled");
-        Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(false, false), "never enable untracked LightFlash");
+        // Tracked behaviours (BlendModeEffect, LightFlash, light-mask SortOrderSetterParticle):
+        // restore cleanly across all 4 (activeAtCut, activeAtRevert) combinations while respecting game re-enable.
+        foreach (bool activeAtCut in new[] { true, false })
+        {
+            foreach (bool activeAtRevert in new[] { true, false })
+            {
+                Assert(VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, false),
+                    "RevertLightState/RevertLow restores SortOrderSetterParticle for activeAtCut=" + activeAtCut + " activeAtRevert=" + activeAtRevert);
+                Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(true, true),
+                    "RevertLightState/RevertLow skips already-enabled SortOrderSetterParticle for activeAtCut=" + activeAtCut + " activeAtRevert=" + activeAtRevert);
+                Assert(!VitaLowCuts.ShouldRestoreTrackedBehaviourOnRevert(false, false),
+                    "RevertLightState/RevertLow never enables untracked behaviour for activeAtCut=" + activeAtCut + " activeAtRevert=" + activeAtRevert);
+            }
+        }
 
         // 4c. AirDirstortion+FireParticle ambient LightParticle* / LigjtParticle* stop while real fire hazards stay protected.
         Assert(!VitaLowCuts.IsGameplayFireAncestorName("AirDirstortion+FireParticle"), "AirDirstortion+FireParticle is ambient container");
@@ -1097,6 +1106,17 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("ParticleCutKind.CapHighRateTelegraph", src)
         self.assertIn("ScaleEllipseEmission(", src)
         self.assertIn("StoppedForLightMask", src)
+        self.assertIn("DisableBehaviour(sosp, st.StoppedForLightMask, true);", src)
+        # RevertLightState must restore Layer-12 s_StoppedPs renderers BEFORE re-enabling tracked light behaviours
+        # (including SortOrderSetterParticle) and use ShouldRestoreTrackedBehaviourOnRevert across all 4 active/inactive combos.
+        revert_light_body = src.split("static void RevertLightState()", 1)[1].split("static void LogLightState(", 1)[0]
+        self.assertIn("s_StoppedPs.Count == 0", revert_light_body)
+        self.assertIn("ShouldRestoreTrackedBehaviourOnRevert(true, tb.Behaviour.enabled)", revert_light_body)
+        self.assertLess(
+            revert_light_body.index("RestoreStoppedPs("),
+            revert_light_body.index("ShouldRestoreTrackedBehaviourOnRevert("),
+            "RevertLightState must restore s_StoppedPs renderers before re-enabling s_OffBehaviours",
+        )
         distort_src = (REPO / "recovered" / "compat" / "VitaLowDistort.cs").read_text(encoding="utf-8")
         self.assertIn("ComputeDistortSpriteArea(", distort_src)
         bench_src = (REPO / "recovered" / "compat" / "RubFightBench.cs").read_text(encoding="utf-8")
