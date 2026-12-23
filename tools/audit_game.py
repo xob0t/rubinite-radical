@@ -1991,39 +1991,125 @@ def parse_vita_quality_rules(repo_root):
     return shown_min, half_masks, slice_name
 
 
+def _extract_cs_method_body(text, signature_re):
+    """Return (match, body_text) for a C# method matching signature_re (ending at '{'), using balanced braces."""
+    m = re.search(signature_re, text, re.S)
+    if not m:
+        return None, None
+    i = m.end()
+    depth = 1
+    n = len(text)
+    while i < n and depth > 0:
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return m, text[m.end():i]
+        i += 1
+    return None, None
+
+
 def parse_vita_quality_caps_effective_half_masks(repo_root):
-    """Return True if VitaQuality.MaskScaleOf enforces <= 0.5x on effective scale (scale * quality)
-    even for ignoreGraphicQuality=true resizers on Vita Low/Medium."""
+    """Return True if VitaQuality.MaskScale propagates effective quality (`qualityApplies ? CurrentRenderScale() : 1f`)
+    into MaskScaleOf and MaskScaleOf enforces `return 0.5f / quality` when `scale * quality > 0.5f` for HalfMaskNames."""
     p = Path(repo_root) / "recovered" / "compat" / "VitaQuality.cs"
     if not p.is_file():
         return False
-    text = p.read_text(encoding="utf-8", errors="ignore")
-    mm = re.search(r"static\s+float\s+MaskScaleOf\s*\(([^)]*)\)\s*\{(.*?)\n\s*\}", text, re.S)
-    if not mm:
+    text = _C_COMMENT_RE.sub("", p.read_text(encoding="utf-8", errors="ignore"))
+
+    # 1. Verify MaskScale computes qualityApplies (!resizer.ignoreGraphicQuality || resizer.switchOnly),
+    #    derives quality = qualityApplies ? CurrentRenderScale() : 1f, and passes it to MaskScaleOf.
+    m_caller, caller_body = _extract_cs_method_body(
+        text, r"public\s+static\s+float\s+MaskScale\s*\(([^)]*)\)\s*\{"
+    )
+    if m_caller is None:
         return False
-    params, body = mm.group(1), mm.group(2)
-    has_quality_param = bool(re.search(r"\bfloat\s+quality\b", params))
-    has_effective_cap = bool(re.search(r"scale\s*\*\s*quality\s*>\s*0\.5f", body))
-    has_early_crs_return = bool(re.search(r"CurrentRenderScale\s*\(\s*\)\s*<=\s*0\.5f", body))
-    return has_quality_param and has_effective_cap and not has_early_crs_return
+    qa_m = re.search(
+        r"\bbool\s+(\w+)\s*=\s*resizer\s*==\s*null\s*\|\|\s*!\s*resizer\.ignoreGraphicQuality\s*\|\|\s*resizer\.switchOnly\s*;",
+        caller_body,
+    )
+    if not qa_m:
+        return False
+    qa_var = re.escape(qa_m.group(1))
+    q_m = re.search(
+        rf"\bfloat\s+(\w+)\s*=\s*{qa_var}\s*\?\s*CurrentRenderScale\s*\(\s*\)\s*:\s*1(?:\.0)?f\s*;",
+        caller_body[qa_m.end():],
+    )
+    if not q_m:
+        return False
+    q_var = re.escape(q_m.group(1))
+    call_m = re.search(
+        rf"\bMaskScaleOf\s*\(\s*scale\s*,\s*rt\s*,\s*{q_var}\s*\)",
+        caller_body[qa_m.end() + q_m.end():],
+    )
+    if not call_m:
+        return False
+
+    # 2. Verify MaskScaleOf accepts `float <q>` and returns `0.5f / <q>` when `scale * <q> > 0.5f && IsHalfMask(rt)`
+    #    with no unconditional early return on `CurrentRenderScale() <= 0.5f`.
+    m_callee, callee_body = _extract_cs_method_body(
+        text, r"static\s+float\s+MaskScaleOf\s*\(([^)]*)\)\s*\{"
+    )
+    if m_callee is None:
+        return False
+    qp_m = re.search(r",\s*float\s+(\w+)\s*$", m_callee.group(1).strip())
+    if not qp_m:
+        return False
+    qp = re.escape(qp_m.group(1))
+    if re.search(r"CurrentRenderScale\s*\(\s*\)\s*<=\s*0\.5f", callee_body):
+        return False
+    cap_m = re.search(
+        rf"\bif\s*\([^;{{}}]*\bscale\s*\*\s*{qp}\s*>\s*0\.5f[^;{{}}]*\bIsHalfMask\s*\(\s*rt\s*\)[^;{{}}]*\)\s*(?:\{{\s*)?return\s+0\.5f\s*/\s*{qp}\s*;",
+        callee_body,
+        re.S,
+    )
+    return bool(cap_m)
 
 
 def _extra_scale_value(enum_val):
     return {0: 1.0, 1: 0.5, 2: 0.25}.get(enum_val, 1.0)
 
 
+def _align_up(val, align):
+    return (int(val) + align - 1) & ~(align - 1)
+
+
+def _estimate_rt_vita_memory_mib(w, h, color_fmt, depth_fmt):
+    """Estimate Vita GXM RenderTexture memory matching Radical runtime/gfx/gxm/device_gxm.cpp:
+    - Color surface lives in CDRAM, 32x32 tiled (align32(w) * align32(h) * bpp; R8 linear fallback align64(w) * h).
+      Non-R8 color formats are rendered as RGBA8 (4 bpp).
+    - Depth/stencil surface lives in LPDDR (`depth_heap_ = 1`), 32x32 tiled (align32(w) * align32(h) * dbpp;
+      D16 = 2 bpp, S8D24 / DF32 = 4 bpp, None = 0).
+    Returns (cdram_color_mib, lpddr_depth_mib)."""
+    cbpp = RT_COLOR_BPP.get(color_fmt, 4)
+    if cbpp != 1:
+        cbpp = 4  # device_gxm.cpp draws all non-R8 render targets as RGBA8 (4 bpp)
+    aw = _align_up(max(1, w), 32)
+    ah = _align_up(max(1, h), 32)
+    if cbpp == 1 and (aw % 64) != 0:
+        color_bytes = _align_up(max(1, w), 64) * max(1, h)
+    else:
+        color_bytes = aw * ah * cbpp
+
+    dbpp = RT_DEPTH_BPP.get(depth_fmt, 4 if depth_fmt else 0)
+    if dbpp > 4:
+        dbpp = 4  # D32FS8 -> D24S8 downgrade on Vita
+    depth_bytes = (aw * ah * dbpp) if dbpp > 0 else 0
+    return color_bytes / float(1024 * 1024), depth_bytes / float(1024 * 1024)
+
+
 def _estimate_rt_cdram_mib(w, h, color_fmt, depth_fmt, is_vita=True):
+    """Estimate RenderTexture CDRAM footprint in MiB (color surface only on Vita GXM)."""
+    if is_vita:
+        return _estimate_rt_vita_memory_mib(w, h, color_fmt, depth_fmt)[0]
     cbpp = RT_COLOR_BPP.get(color_fmt, 4)
     dbpp = RT_DEPTH_BPP.get(depth_fmt, 4 if depth_fmt else 0)
-    if is_vita:
-        if cbpp > 4:  # RGBA16F -> RGBA8 downgrade in VitaQuality
-            cbpp = 4
-        if dbpp > 4:  # D32FS8 -> D24S8 downgrade in VitaQuality
-            dbpp = 4
     return (w * h * (cbpp + dbpp)) / float(1024 * 1024)
 
 
-def audit_render_textures(assets, repo_root, cdram_warn_mib=2.0):
+def audit_render_textures(assets, repo_root, cdram_warn_mib=1.5):
     """Audit all RenderTextures, RawImage display targets, resizer settings, and Vita CDRAM footprint."""
     shown_min, half_masks, _slice_name = parse_vita_quality_rules(repo_root)
     half_mask_caps_effective = parse_vita_quality_caps_effective_half_masks(repo_root)
@@ -2105,7 +2191,7 @@ def audit_render_textures(assets, repo_root, cdram_warn_mib=2.0):
             eff_scale = min(eff_w / float(vita_sw), eff_h / float(vita_sh)) if (orig_w >= vita_sw or orig_h >= vita_sh) else min(eff_w / float(max(orig_w, 1)), eff_h / float(max(orig_h, 1)))
             sizing_mode = "fixed-asset"
 
-        cdram_mib = _estimate_rt_cdram_mib(eff_w, eff_h, rt["color_fmt"], rt["depth_fmt"], is_vita=True)
+        cdram_mib, lpddr_depth_mib = _estimate_rt_vita_memory_mib(eff_w, eff_h, rt["color_fmt"], rt["depth_fmt"])
         entry = {
             "name": name,
             "file": rt["file"],
@@ -2113,6 +2199,7 @@ def audit_render_textures(assets, repo_root, cdram_warn_mib=2.0):
             "vita_size": f"{eff_w}x{eff_h}",
             "vita_scale": round(eff_scale, 3),
             "cdram_mib": round(cdram_mib, 2),
+            "lpddr_depth_mib": round(lpddr_depth_mib, 2),
             "is_shown": is_shown,
             "is_half_mask": is_half,
             "sizing_mode": sizing_mode,
@@ -3077,13 +3164,13 @@ def format_report_markdown(report):
             f"(`VitaQuality.ShownMinScale={rt['shown_min_scale_rule']}`, `{rt['half_mask_names_count']}` half-mask names)."
         )
         lines.append("")
-        lines.append("| RenderTexture | Orig | Vita (Low) | Scale | CDRAM (MiB) | Shown (`RawImage`) | Mode |")
-        lines.append("|---|---|---|---:|---:|---|---|")
+        lines.append("| RenderTexture | Orig | Vita (Low) | Scale | CDRAM (MiB) | LPDDR Depth (MiB) | Shown (`RawImage`) | Mode |")
+        lines.append("|---|---|---|---:|---:|---:|---|---|")
         for r in rt["all_render_textures"]:
             shown_str = f"YES ({r['raw_image_count']})" if r["is_shown"] else "no"
             lines.append(
                 f"| `{r['name']}` | {r['orig_size']} | {r['vita_size']} | {r['vita_scale']:.2f}x | "
-                f"{r['cdram_mib']:.2f} | {shown_str} | {r['sizing_mode']} |"
+                f"{r['cdram_mib']:.2f} | {r.get('lpddr_depth_mib', 0.0):.2f} | {shown_str} | {r['sizing_mode']} |"
             )
         lines.append("")
         if rt["directly_shown_below_native"]:
