@@ -225,7 +225,7 @@ namespace RubFmod
         }
 
         internal static bool ShouldShedByOpenBudget(
-            double now, int tier, bool isPlayerFeedback, bool reviving, int ownerVoiceCount)
+            double now, int tier, bool isPlayerFeedback, bool reviving, int ownerVoiceCount, bool firstAudibility)
         {
             if (!BurstCoalesceEnabled || tier < TierSfxActive || isPlayerFeedback) return false;
             if (now < lastSfxOpenDsp) ResetSfxOpenBudget();
@@ -236,7 +236,7 @@ namespace RubFmod
                 if (age >= 0.0 && age < VitaVoiceOpenWindow) recent++;
             }
             if (recent >= VitaVoiceOpenHardBudget) return true;
-            if (recent >= VitaVoiceOpenSoftBudget && (reviving || ownerVoiceCount >= 1)) return true;
+            if (recent >= VitaVoiceOpenSoftBudget && ((reviving && !firstAudibility) || ownerVoiceCount >= 1)) return true;
             return false;
         }
 
@@ -916,12 +916,17 @@ namespace RubFmod
 
         internal static int EffectiveMaxActiveInstances(FmodEvent ev)
         {
+            return EffectiveMaxActiveInstances(ev, false);
+        }
+
+        internal static int EffectiveMaxActiveInstances(FmodEvent ev, bool isChild)
+        {
             if (ev == null || ev.Data == null) return 0;
             if (ev.Clips == null && Data != null) EventClips(ev);
             int maxInst = ev.Data.maxInstances;
             if (ev.Streams && !ev.IsMusic && !ev.Data.oneshot && ev.StreamPlacements >= 2 && maxInst > 1)
                 return Math.Min(maxInst, MaxStreams <= 8 ? 1 : 2);
-            if (BurstCoalesceEnabled && !ev.IsMusic && !ev.IsEnvironment && !ev.IsPlayerFeedback &&
+            if (!isChild && BurstCoalesceEnabled && !ev.IsMusic && !ev.IsEnvironment && !ev.IsPlayerFeedback &&
                 ev.Data.placements != null && ev.Data.placements.Length >= HeavyPlacementThreshold)
             {
                 if (ev.Data.oneshot)
@@ -1188,16 +1193,16 @@ namespace RubFmod
         internal static FmodVoice Allocate(bool stream, int tier, float gain, bool reviving)
         {
             bool shed;
-            return Allocate(stream, tier, gain, reviving, false, 0, out shed);
+            return Allocate(stream, tier, gain, reviving, false, 0, false, out shed);
         }
 
         internal static FmodVoice Allocate(
-            bool stream, int tier, float gain, bool reviving, bool isPlayerFeedback, int ownerVoiceCount, out bool shedByBudget)
+            bool stream, int tier, float gain, bool reviving, bool isPlayerFeedback, int ownerVoiceCount, bool firstAudibility, out bool shedByBudget)
         {
             shedByBudget = false;
             if (Quitting) return null;
             double now = AudioSettings.dspTime;
-            if (ShouldShedByOpenBudget(now, tier, isPlayerFeedback, reviving, ownerVoiceCount))
+            if (ShouldShedByOpenBudget(now, tier, isPlayerFeedback, reviving, ownerVoiceCount, firstAudibility))
             {
                 shedByBudget = true;
                 if (!reviving && FmodNative.Tracing)

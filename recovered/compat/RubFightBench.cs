@@ -895,7 +895,7 @@ namespace RubCompat
             if (target == null && player != null && !sensorWarped && nowSec - sceneLoadedAt > 1.5f)
                 WarpToSensor(player);
             TrackPriestWindSwirls(boss, player);
-            TrackGhostBowPuppet(boss);
+            if (ghostBowMode) TrackGhostBowPuppet(boss);
             bool inFight = player != null && target != null && target.gameObject.activeInHierarchy && !target.isDead;
             if (inFight && fullKit)
             {
@@ -1338,6 +1338,7 @@ namespace RubCompat
 
         void TrackGhostBowPuppet(EnemyCoreBase boss)
         {
+            if (!ghostBowMode) return;
             var ghost = boss as GhostCore;
             if (ghost == null) return;
             GhostPuppetCore cur = ghost.currentPupet;

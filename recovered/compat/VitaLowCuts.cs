@@ -1953,7 +1953,7 @@ namespace RubCompat
                         main.playOnAwake = s.OrigPlayOnAwake;
                         main.stopAction = s.OrigStopAction;
                     }
-                    if (s.WasPlaying && s.Ps.gameObject.activeInHierarchy)
+                    if (ShouldReplayStoppedPsOnRevert(s.WasPlaying, s.OrigPlayOnAwake, s.Ps.gameObject.activeInHierarchy))
                         s.Ps.Play(false);
                 }
             }
