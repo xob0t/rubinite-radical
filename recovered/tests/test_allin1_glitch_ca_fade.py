@@ -131,12 +131,11 @@ def dxbc_chromaberr(sample_fn, uv, vtx_color, ca_amount, ca_alpha=0.4, main_uv=N
 
 
 def eval_fade(c_rgba, base_alpha, fade_tex_r, burn_rgba, fade_amount, burn_width=0.025, burn_trans=0.075, burn_col=(1.0, 1.0, 0.0, 1.0), burn_glow=2.0):
-    """Exact evaluation of half2 FADE_ON matching allin1.frag.cg, returning (rgba, sampled_fade, sampled_burn)."""
+    """Exact evaluation of FP32-normalized + half2-smoothstep FADE_ON matching allin1.frag.cg, returning (rgba, sampled_fade, sampled_burn)."""
     ftr = max(f32(f32(burn_trans) - f32(0.01)), f32(0.002))
-    scale_f = f16(f32(1.0) / ftr)
-    scale_b = f16(10.0)
-    lo_f = f16(f32(fade_amount) + f32(0.01))
-    lo_b = f16(f32(fade_amount) - f32(burn_width))
+    inv_ftr = f32(f32(1.0) / ftr)
+    fade_lo_scaled = f32(f32(f32(fade_amount) + f32(0.01)) * inv_ftr)
+    burn_lo_scaled = f32(f32(f32(fade_amount) - f32(burn_width)) * f32(10.0))
     burn_tint = [
         f16(f32(burn_col[0]) * f32(burn_glow)),
         f16(f32(burn_col[1]) * f32(burn_glow)),
@@ -146,14 +145,14 @@ def eval_fade(c_rgba, base_alpha, fade_tex_r, burn_rgba, fade_amount, burn_width
     c = [f16(x) for x in c_rgba]
     if f32(fade_amount) <= f32(f32(-0.01) - ftr):
         return tuple(c), False, False
-    ft = f16(fade_tex_r)
-    ft1 = f16(sat(f16(f16(ft - lo_f) * scale_f)))
+    ft = f32(fade_tex_r)
+    ft1 = f16(sat(f32(f32(ft * inv_ftr) - fade_lo_scaled)))
     fa = f16(f16(ft1 * ft1) * f16(f16(3.0) - f16(f16(2.0) * ft1)))
     out_a = f16(c[3] * fa)
     c[3] = out_a
     if f32(fade_amount) <= f32(0.0):
         return tuple(c), True, False
-    bt0 = f16(sat(f16(f16(ft - lo_b) * scale_b)))
+    bt0 = f16(sat(f32(f32(ft * f32(10.0)) - burn_lo_scaled)))
     bm = min(f16(f16(f16(bt0 * bt0) * f16(f16(3.0) - f16(f16(2.0) * bt0))) * f16(fade_amount)), f16(1.0))
     ba = f16(base_alpha)
     burn_w = f16(bm * f16(ba - f16(ba * out_a)))
@@ -389,7 +388,18 @@ class AllIn1GlitchCaFadeParityTest(unittest.TestCase):
             ref_act = dxbc_fade(base_col, 1.0, ft, (1.0, 0.5, 0.0, 1.0), fade_amt, bw, bt)
             self.assertTrue(sf_act and sb_act, "active fade must evaluate both dissolve and burn")
             for a, b in zip(out_act, ref_act):
-                self.assertAlmostEqual(a, b, delta=4e-3, msg=f"active fade parity mismatch at amt={fade_amt} ft={ft}")
+                self.assertAlmostEqual(a, b, delta=3e-3, msg=f"active fade parity mismatch at amt={fade_amt} ft={ft}")
+
+        # Narrow dissolve transition interior sweep (WaterGround_R_Color2: _FadeAmount=0.592, _FadeBurnWidth=0.0,
+        # _FadeBurnTransition=0.01 -> ftr=0.002, 1/ftr=500) across bilinearly filtered texels in [0.602, 0.604],
+        # including ft=0.6032 and seamlessNoise ft=0.603170956 where FP16 ft would drift by ~0.16 alpha.
+        narrow_fts = [0.602 + i * 0.0001 for i in range(21)] + [0.6032, 0.603170956]
+        for ft in narrow_fts:
+            out_n, sf_n, sb_n = eval_fade(base_col, 1.0, ft, (1.0, 0.5, 0.0, 1.0), 0.592, 0.0, 0.01)
+            ref_n = dxbc_fade(base_col, 1.0, ft, (1.0, 0.5, 0.0, 1.0), 0.592, 0.0, 0.01)
+            self.assertTrue(sf_n and sb_n)
+            for a, b in zip(out_n, ref_n):
+                self.assertAlmostEqual(a, b, delta=3e-3, msg=f"narrow transition drift at ft={ft}: {out_n} vs {ref_n}")
         out_act0, _, _ = eval_fade(base_col, 1.0, 0.3, (1.0, 0.5, 0.0, 1.0), 0.4)
         self.assertLess(out_act0[3], f16(1.0), "active fade reduces alpha where fadeTex < fadeAmount")
 
@@ -449,7 +459,7 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
 
             # Also verify shipping precompile_shaders.py flags (-nofastmath -nofastint) stay within budget.
             ship_cases = [
-                ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + base_u + fade_u + atlas_u, 29, 3),
+                ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + base_u + fade_u + atlas_u, 28, 3),
                 ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 106, 3),
             ]
             for fname, defs, max_instr, exp_samp in ship_cases:

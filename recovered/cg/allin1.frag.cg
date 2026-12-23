@@ -603,8 +603,10 @@ half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     // fa is 1; and _FadeAmount <= 0 makes bm (and the burn colour) 0. Skip both texture reads then (a branch on a
     // uniform, so every pixel of a draw takes the same side). Large sprites keep FADE_ON at rest for a dissolve a
     // script may start later (Rubinite's DarkRubyLevel veins, SetDissolveFX).
-    // When DISTORT_ON is off, fuv/buv are hoisted into allin1.vert.cg (TEXCOORD1/TEXCOORD2). Both fade and burn
-    // smoothsteps are vectorized in half2 (f16) using (ft - lo) * scale to avoid FP16 cancellation at small ftr.
+    // When DISTORT_ON is off, fuv/buv are hoisted into allin1.vert.cg (TEXCOORD1/TEXCOORD2). _FadeTex
+    // sampling and linear normalization stay in float32 so narrow transitions (e.g. _FadeBurnTransition=0.01,
+    // 1/ftr=500) remain bit-faithful on bilinearly filtered texels, while the cubic smoothstep and burn blend
+    // execute in vectorized half2/half4.
     float ftr = max(_FadeBurnTransition - 0.01, 0.002);
     if (_FadeAmount > -0.01 - ftr) {
 #ifdef DISTORT_ON
@@ -618,10 +620,11 @@ half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
 #else
         float2 fuv = fadeuv;
 #endif
-        half ft = (half)tex2D(_FadeTex, fuv).r;
-        half2 fScale = half2((half)(1.0 / ftr), (half)10.0);
-        half2 fLo = half2((half)(_FadeAmount + 0.01), (half)(_FadeAmount - _FadeBurnWidth));
-        half2 fT = saturate((half2(ft, ft) - fLo) * fScale);
+        float ft = tex2D(_FadeTex, fuv).r;
+        float invFtr = 1.0 / ftr;
+        float2 fScale = float2(invFtr, 10.0);
+        float2 fLoScaled = float2((_FadeAmount + 0.01) * invFtr, (_FadeAmount - _FadeBurnWidth) * 10.0);
+        half2 fT = (half2)saturate(ft * fScale - fLoScaled);
         half2 fS = fT * fT * (half2(3.0, 3.0) - half2(2.0, 2.0) * fT);
         c *= half4((half)1.0, (half)1.0, (half)1.0, fS.x);
         // When _FadeAmount <= 0 (e.g. WhiteRoom WaterColor_2_2 at -0.03 with _FadeBurnTransition=0.5),

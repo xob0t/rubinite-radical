@@ -116,6 +116,41 @@ class ManifestAndSourceInvariantsTest(unittest.TestCase):
         self.assertIn("o_fadeuv : TEXCOORD1", pp_fade)
         self.assertIn("o_fadebuv : TEXCOORD2", pp_fade)
         self.assertIn("max(float2(_MaxXUV - _MinXUV, _MaxYUV - _MinYUV), float2(1e-6, 1e-6))", pp_fade)
+        # Fragment stage must keep _FadeTex sampling and linear normalization in float32 (no FP16 narrow-transition drift).
+        frag_src = (CG_DIR / "allin1.frag.cg").read_text(encoding="utf-8")
+        pp_frag = strip_comments(preprocess_cg(frag_src, {"FADE_ON", "ATLAS_ON", "HAS__FadeAmount", "HAS__FadeBurnTransition", "HAS__FadeBurnWidth"}))
+        self.assertIn("float ft = tex2D(_FadeTex, fuv).r;", pp_frag)
+        self.assertIn("half2 fT = (half2)saturate(ft * fScale - fLoScaled);", pp_frag)
+
+
+class AllIn1FadeNarrowTransitionParityTest(unittest.TestCase):
+    def test_narrow_transition_bilinear_interior_matches_f32(self):
+        # WaterGround_R_Color2 shipped params: _FadeAmount=0.592, _FadeBurnWidth=0.0, _FadeBurnTransition=0.01
+        # -> ftr = 0.002, 1/ftr = 500. Sweep [0.602, 0.604] including exact bilinear sample 0.603170956.
+        amt, bw, bt = 0.592, 0.0, 0.01
+        ftr = max(f32(f32(bt) - f32(0.01)), f32(0.002))
+        inv_ftr = f32(1.0 / ftr)
+        lo_f = f32(f32(amt + 0.01) * inv_ftr)
+        lo_b = f32(f32(amt - bw) * 10.0)
+        samples = [0.602 + i * 0.00005 for i in range(41)] + [0.6032, 0.603170956]
+        max_fa_err = 0.0
+        max_bm_err = 0.0
+        for ft_raw in samples:
+            ft = f32(ft_raw)
+            # DXBC FP32 reference
+            ft1_ref = sat(f32((ft - f32(amt + 0.01)) / ftr))
+            fa_ref = f32(ft1_ref * ft1_ref * (3.0 - 2.0 * ft1_ref))
+            bt0_ref = sat(f32((ft - f32(amt - bw)) * 10.0))
+            bm_ref = sat(f32(bt0_ref * bt0_ref * (3.0 - 2.0 * bt0_ref) * amt))
+            # Optimized FP32 normalize + half2 smoothstep
+            ft1_h = f16(sat(f32(f32(ft * inv_ftr) - lo_f)))
+            fa_opt = f16(f16(ft1_h * ft1_h) * f16(f16(3.0) - f16(f16(2.0) * ft1_h)))
+            bt0_h = f16(sat(f32(f32(ft * 10.0) - lo_b)))
+            bm_opt = min(f16(f16(f16(bt0_h * bt0_h) * f16(f16(3.0) - f16(f16(2.0) * bt0_h))) * f16(amt)), f16(1.0))
+            max_fa_err = max(max_fa_err, abs(fa_opt - fa_ref))
+            max_bm_err = max(max_bm_err, abs(bm_opt - bm_ref))
+        self.assertLess(max_fa_err, 3e-3, f"narrow fade transition alpha drift too high: {max_fa_err}")
+        self.assertLess(max_bm_err, 3e-3, f"narrow fade transition burn drift too high: {max_bm_err}")
 
 
 class WaterCausticParityTest(unittest.TestCase):
@@ -420,8 +455,8 @@ class VitaShaderPerfBudgetTest(unittest.TestCase):
 
         # (filename, defines, max_cycles, max_temps, expected_tex_substr)
         frag_budgets = [
-            ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + fade_u + atlas_u, 25.0, 0, "1 non-dependent, dependent: 0 unconditional, 2 conditional"),
-            ("allin1.frag.cg", ["FADE_ON"] + fade_u, 25.0, 0, "1 non-dependent, dependent: 0 unconditional, 2 conditional"),
+            ("allin1.frag.cg", ["FADE_ON", "ATLAS_ON"] + fade_u + atlas_u, 24.0, 4, "1 non-dependent, dependent: 0 unconditional, 2 conditional"),
+            ("allin1.frag.cg", ["FADE_ON"] + fade_u, 24.0, 4, "1 non-dependent, dependent: 0 unconditional, 2 conditional"),
             ("water-caustic.frag.cg", wc_u, 16.0, 0, "0 non-dependent, dependent: 0 unconditional, 0 conditional"),
             ("hovl-blend-centerglow.frag.cg", hovl_u, 15.0, 2, "3 non-dependent, dependent: 1 unconditional, 0 conditional"),
             ("hovl-add-centerglow.frag.cg", hovl_u, 16.0, 0, "3 non-dependent, dependent: 1 unconditional, 0 conditional"),
