@@ -1,0 +1,2059 @@
+{
+  "format": 1,
+  "description": "Reviewed non-implemented Unity icalls referenced by Rubinite's dn2cpp build (Unity 6.3, 2D port with RADICAL_PHYSICS3D=OFF and RADICAL_NAVMESH=OFF). Excludes all P0/P1 icalls implemented in radical#935 so regressions fail immediately. Any new unreviewed stub or any PC-only (#ifndef __vita__) icall hit fails preflight.",
+  "build_flags": {
+    "physics3d": false,
+    "navmesh": false
+  },
+  "groups": {
+    "Benign-DebugEditor": {
+      "tier": "Benign",
+      "summary": "Editor/Debug-only drawing, developer console, or isDebugBuild checks.",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-DynamicTMP-TextCore": {
+      "tier": "Benign",
+      "summary": "Dynamic TMP FontEngine & TextCore IMGUI TextSelectionService; all Rubinite fonts are static pre-baked SDF/bitmap atlases (verified in VitaFontAtlases.cs).",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-GpuHint": {
+      "tier": "Benign",
+      "summary": "Optional tile-GPU load/store hints in AmplifyColorBase (safe no-op).",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-Humanoid3D": {
+      "tier": "Benign",
+      "summary": "3D Humanoid Avatar / AvatarMask (unused in 2D Rubinite).",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-IME-TouchKeyboard": {
+      "tier": "Benign",
+      "summary": "IME composition / mobile TouchScreenKeyboard / multi-touch toggle (only hit by BugReportUI TMP_InputField & ApplicationCore.Awake).",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-IMGUI": {
+      "tier": "Benign",
+      "summary": "Legacy IMGUI debug/editor/demo overlays (DemoShooting, EventInvokerGUI, I2 RealTimeTranslation, FMOD debug overlay, InControl TestInputManager, InputField).",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-MiscDeadOrNoop": {
+      "tier": "Benign",
+      "summary": "Editor-only MarkDirty, legacy OnMouse camera eventMask, obsolete TMP TextContainer.set_hasChanged, job-thread checks (single-threaded), GC finalizers/dead engine helpers.",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-PCUtility-BugReporter": {
+      "tier": "Benign",
+      "summary": "PC browser URL launcher (OpenUrl), DPI scaling in DemoShooting, or offline-disabled BugReportUI / XPostProcessingUtility RT dumper.",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-Physics3D": {
+      "tier": "Benign",
+      "summary": "Unused 3D PhysX physics (RADICAL_PHYSICS3D=OFF on both PC & Vita). Rubinite is a 2D game (0 Rigidbody3D in engine-classes.txt; AmplifyColorTriggerProxy/CinemachineCollider/DemoShooting/ProjectileMover/DOTweenModulePhysics/FMOD To3DAttributes 3D-RB overload are unused or short-circuited by VitaHotScriptCuts).",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-Profiler": {
+      "tier": "Benign",
+      "summary": "Profiler markers / memory diagnostic logging (LevelLoader.UnloadUnusedAssets logs 0 MB freed; uGUI profiler markers are no-ops).",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-SwitchDeadBranch": {
+      "tier": "Benign",
+      "summary": "Dead Nintendo Switch-only branch: SliceScreenCore::ApplySwitchSliceTextureFormat is an empty body on non-Switch builds, so f_formatOverriddenTexture is always null and RestoreSliceTextureFormat returns immediately.",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "Benign-WebRequest": {
+      "tier": "Benign",
+      "summary": "Offline port (UniTask UnityWebRequest awaiter boilerplate; no runtime HTTP calls).",
+      "impact": "No gameplay or visual impact on Rubinite."
+    },
+    "P2-03": {
+      "tier": "P2",
+      "summary": "CinemachineBrain::PushStateToUnityCamera (physical camera branch)",
+      "impact": "Guarded by Camera.usePhysicalProperties; 2D ortho Rubinite cameras do not use physical lens mode."
+    },
+    "P2-04": {
+      "tier": "P2",
+      "summary": "_2dxFX_Pixel8bits*::XUpdate / _2dxFX_AL_Pixel*::XUpdate (8 scripts)",
+      "impact": "Subtle mip-bias sharpness tweak only if a mipmapped texture is used with 2DxFX pixel shaders."
+    },
+    "P2-05": {
+      "tier": "P2",
+      "summary": "UnityEngine.UI.Image::IsRaycastLocationValid (alphaHitTestMinimumThreshold > 0)",
+      "impact": "Auto-stub returns alpha=0 -> would reject hits on UI Images with alphaHitTestMinimumThreshold > 0 (0 callers set this property in Rubinite)."
+    },
+    "P2-06": {
+      "tier": "P2",
+      "summary": "UnityEngine.UI.Text::AssignDefaultFont / AssignDefaultFontIfNecessary",
+      "impact": "Only hit by legacy uGUI Text components missing an assigned Font (Rubinite uses TextMeshPro)."
+    },
+    "P2-08": {
+      "tier": "P2",
+      "summary": "CameraConfinerPostClamp::BuildFromComposite",
+      "impact": "Defensive branch; 0 CompositeCollider2D objects in Rubinite_Data."
+    },
+    "P2-09": {
+      "tier": "P2",
+      "summary": "PugTool DrawMesh::DrawMeshByCollider",
+      "impact": "0 callers in compiled game code (debug collider visualization helper)."
+    },
+    "P2-11": {
+      "tier": "P2",
+      "summary": "UnityEngine.EventSystems.Physics2DRaycaster::Raycast",
+      "impact": "0 SortingGroup components in Rubinite_Data."
+    },
+    "P2-12": {
+      "tier": "P2",
+      "summary": "UnityEngine.UI.Image::RebuildImage",
+      "impact": "0 SpriteAtlas assets in Rubinite_Data (confirmed by engine-classes.txt)."
+    },
+    "P2-13": {
+      "tier": "P2",
+      "summary": "I2.Loc.LocalizeTarget_UnityStandard_TextMesh",
+      "impact": "0 legacy 3D TextMesh components in Rubinite_Data (engine-classes.txt confirms)."
+    },
+    "P2-14": {
+      "tier": "P2",
+      "summary": "UniTask UnityAsyncExtensions.WaitAsync(JobHandle)",
+      "impact": "0 callers from Assembly-CSharp / RubCompat."
+    },
+    "P2-TimelinePlayables": {
+      "tier": "P2",
+      "summary": "Managed PlayableGraph / Timeline / CinemachineTrack / FMODEventTrack / SignalTrack / ControlTrack",
+      "impact": "Radical runs ActivationTrack and AnimationTrack natively, and RubCompat replaces CinemachineTrack (TimelineCameras.cs) and FMODEventTrack (TimelineFmod.cs). Remaining risk: SignalTrack/SignalEmitter, ControlTrack/DirectorControlPlayable, or Unity AudioTrack if any cutscene uses them."
+    }
+  },
+  "entries": {
+    "Unity.Jobs.JobHandle::ScheduleBatchedJobsAndComplete(Unity.Jobs.JobHandle&)": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "Unity.Jobs.JobHandle::ScheduleBatchedJobsAndIsCompleted(Unity.Jobs.JobHandle&)": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "Unity.Jobs.LowLevel.Unsafe.JobsUtility::get_IsExecutingJob()": {
+      "tier": "Benign",
+      "group": "Benign-MiscDeadOrNoop",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "Unity.Jobs.LowLevel.Unsafe.JobsUtility::get_ThreadIndex()": {
+      "tier": "Benign",
+      "group": "Benign-MiscDeadOrNoop",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "Unity.Jobs.LowLevel.Unsafe.JobsUtility::get_ThreadIndexCount()": {
+      "tier": "Benign",
+      "group": "Benign-MiscDeadOrNoop",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "Unity.Profiling.LowLevel.Unsafe.ProfilerUnsafeUtility::BeginSample(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-Profiler",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "Unity.Profiling.LowLevel.Unsafe.ProfilerUnsafeUtility::CreateMarker_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.UInt16,Unity.Profiling.LowLevel.MarkerFlags,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-Profiler",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "Unity.Profiling.LowLevel.Unsafe.ProfilerUnsafeUtility::EndSample(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-Profiler",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.AnimationClip::Internal_CreateAnimationClip(UnityEngine.AnimationClip)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationClipPlayable::CreateHandleInternal_Injected(UnityEngine.Playables.PlayableGraph&,System.IntPtr,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationClipPlayable::SetApplyFootIKInternal(UnityEngine.Playables.PlayableHandle&,System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationClipPlayable::SetLoopTimeInternal(UnityEngine.Playables.PlayableHandle&,System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationClipPlayable::SetOverrideLoopTimeInternal(UnityEngine.Playables.PlayableHandle&,System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationClipPlayable::SetRemoveStartOffsetInternal(UnityEngine.Playables.PlayableHandle&,System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationLayerMixerPlayable::CreateHandleInternal_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationLayerMixerPlayable::SetLayerMaskFromAvatarMaskInternal_Injected(UnityEngine.Playables.PlayableHandle&,System.UInt32,System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationLayerMixerPlayable::SetSingleLayerOptimizationInternal(UnityEngine.Playables.PlayableHandle&,System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationMixerPlayable::CreateHandleInternal_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationMotionXToDeltaPlayable::CreateHandleInternal_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationMotionXToDeltaPlayable::SetAbsoluteMotionInternal(UnityEngine.Playables.PlayableHandle&,System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationOffsetPlayable::CreateHandleInternal_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Vector3&,UnityEngine.Quaternion&,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationPlayableExtensions::SetAnimatedPropertiesInternal_Injected(UnityEngine.Playables.PlayableHandle&,System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationPlayableGraphExtensions::InternalCreateAnimationOutput_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Playables.PlayableOutputHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationPlayableOutput::InternalGetTarget_Injected(UnityEngine.Playables.PlayableOutputHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationPlayableOutput::InternalSetTarget_Injected(UnityEngine.Playables.PlayableOutputHandle&,System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Animations.AnimationRemoveScalePlayable::CreateHandleInternal_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Application::OpenURL_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-PCUtility-BugReporter",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.AssetBundleCreateRequest::get_assetBundle_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.AssetBundleRequest::get_allAssets_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioClipPlayable::InternalCreateAudioClipPlayable_Injected(UnityEngine.Playables.PlayableGraph&,System.IntPtr,System.Boolean,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioClipPlayable::SetPauseDelayInternal(UnityEngine.Playables.PlayableHandle&,System.Double)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioClipPlayable::SetSpatialBlendInternal(UnityEngine.Playables.PlayableHandle&,System.Single)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioClipPlayable::SetStartDelayInternal(UnityEngine.Playables.PlayableHandle&,System.Double)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioClipPlayable::SetStereoPanInternal(UnityEngine.Playables.PlayableHandle&,System.Single)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioClipPlayable::SetVolumeInternal(UnityEngine.Playables.PlayableHandle&,System.Single)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioMixerPlayable::CreateAudioMixerPlayableInternal(UnityEngine.Playables.PlayableGraph&,System.Boolean,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioPlayableGraphExtensions::InternalCreateAudioOutput_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Playables.PlayableOutputHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioPlayableOutput::InternalSetEvaluateOnSeek(UnityEngine.Playables.PlayableOutputHandle&,System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Audio.AudioPlayableOutput::InternalSetTarget_Injected(UnityEngine.Playables.PlayableOutputHandle&,System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Avatar::get_humanDescription_Injected(System.IntPtr,UnityEngine.HumanDescription&)": {
+      "tier": "Benign",
+      "group": "Benign-Humanoid3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.AvatarMask::GetHumanoidBodyPartActive_Injected(System.IntPtr,UnityEngine.AvatarMaskBodyPart)": {
+      "tier": "Benign",
+      "group": "Benign-Humanoid3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.AvatarMask::GetTransformPath_Injected(System.IntPtr,System.Int32,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-Humanoid3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.AvatarMask::GetTransformWeight_Injected(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-Humanoid3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.AvatarMask::get_transformCount_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-Humanoid3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Awaitable::CancelNativeAwaitable(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Awaitable::IsNativeAwaitableCompleted(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Awaitable::ReleaseNativeAwaitable(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Awaitable::WireupNextFrameAndEndOfFrameCallbacks()": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Camera::FieldOfViewToFocalLength(System.Single,System.Single)": {
+      "tier": "P2",
+      "group": "P2-03",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Camera::set_eventMask_Injected(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-MiscDeadOrNoop",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Camera::set_focalLength_Injected(System.IntPtr,System.Single)": {
+      "tier": "P2",
+      "group": "P2-03",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Camera::set_focusDistance_Injected(System.IntPtr,System.Single)": {
+      "tier": "P2",
+      "group": "P2-03",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Camera::set_gateFit_Injected(System.IntPtr,UnityEngine.Camera/GateFitMode)": {
+      "tier": "P2",
+      "group": "P2-03",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Camera::set_pixelRect_Injected(System.IntPtr,UnityEngine.Rect&)": {
+      "tier": "P2",
+      "group": "P2-03",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Camera::set_sensorSize_Injected(System.IntPtr,UnityEngine.Vector2&)": {
+      "tier": "P2",
+      "group": "P2-03",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Collider2D::CreateMesh_Injected(System.IntPtr,System.Boolean,System.Boolean,System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-09",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Collider::Raycast_Injected(System.IntPtr,UnityEngine.Ray&,System.Single,System.Boolean&,UnityEngine.RaycastHit&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Collider::get_attachedRigidbody_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.CompositeCollider2D::GetPathArray_Internal_Injected(System.IntPtr,System.Int32,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "P2",
+      "group": "P2-08",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.CompositeCollider2D::get_pathCount_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-08",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.CompositeCollider2D::get_pointCount_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-08",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Cubemap::get_isReadable_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-MiscDeadOrNoop",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Debug::DrawLine_Injected(UnityEngine.Vector3&,UnityEngine.Vector3&,UnityEngine.Color&,System.Single,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Debug::get_isDebugBuild()": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Debug::set_developerConsoleVisible(System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::GetTypeForControl_Injected(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::Internal_Create(System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::Internal_Destroy(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::Internal_Use_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::PopEvent_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_Internal_keyCode_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_button_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_character_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_clickCount_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_commandName_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_delta_Injected(System.IntPtr,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_modifiers_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_mousePosition_Injected(System.IntPtr,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_pointerType_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_rawType_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Event::get_type_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::DragWindow_Injected(UnityEngine.Rect&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::GrabMouseControl(System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::HasMouseControl(System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::InternalRepaintEditorWindow()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::Internal_DoWindow_Injected(System.Int32,System.Int32,UnityEngine.Rect&,UnityEngine.GUI/WindowFunction,UnityEngine.GUIContent,UnityEngine.GUIStyle,System.Object,System.Boolean,UnityEngine.Rect&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::ReleaseMouseControl()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::get_backgroundColor_Injected(UnityEngine.Color&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::get_color_Injected(UnityEngine.Color&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::get_usePageScrollbars()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::set_backgroundColor_Injected(UnityEngine.Color&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::set_changed(System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUI::set_color_Injected(UnityEngine.Color&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIClip::Internal_Pop()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIClip::Internal_Push_Injected(UnityEngine.Rect&,UnityEngine.Vector2&,UnityEngine.Vector2&,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIClip::UnclipToWindow_Vector2_Injected(UnityEngine.Vector2&,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIClip::get_visibleRect_Injected(UnityEngine.Rect&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUISettings::Internal_GetCursorFlashSpeed()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::GetDefaultFont_Injected()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::GetRectOffsetPtr_Injected(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::GetStyleStatePtr_Injected(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_CalcSizeWithConstraints_Injected(System.IntPtr,UnityEngine.GUIContent,UnityEngine.Vector2&,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_CalcSize_Injected(System.IntPtr,UnityEngine.GUIContent,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_Create(UnityEngine.GUIStyle)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_Destroy(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_DestroyTextGenerator(System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_Draw2_Injected(System.IntPtr,UnityEngine.Rect&,UnityEngine.GUIContent,System.Int32,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_DrawCursor_Injected(System.IntPtr,UnityEngine.Rect&,UnityEngine.GUIContent,UnityEngine.Vector2&,UnityEngine.Color&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_DrawWithTextSelection_Injected(System.IntPtr,UnityEngine.Rect&,UnityEngine.GUIContent,System.Boolean,System.Boolean,System.Boolean,System.Boolean,System.Boolean,UnityEngine.Vector2&,UnityEngine.Vector2&,UnityEngine.Color&,UnityEngine.Color&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_Draw_Injected(System.IntPtr,UnityEngine.Rect&,UnityEngine.GUIContent,System.Boolean,System.Boolean,System.Boolean,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_GetCursorFlashOffset()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::Internal_GetTextRectOffset_Injected(System.IntPtr,UnityEngine.Rect&,UnityEngine.GUIContent,UnityEngine.Vector2&,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::IsTooltipActive_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::SetDefaultFont_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::SetMouseTooltip_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Rect&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_Internal_clipOffset_Injected(System.IntPtr,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_alignment_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_clipping_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_contentOffset_Injected(System.IntPtr,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_fixedHeight_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_fixedWidth_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_fontSize_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_fontStyle_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_font_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_imagePosition_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_rawName_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_richText_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_stretchHeight_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_stretchWidth_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::get_wordWrap_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::set_Internal_clipOffset_Injected(System.IntPtr,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::set_contentOffset_Injected(System.IntPtr,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::set_fontSize_Injected(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::set_rawName_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::set_stretchHeight_Injected(System.IntPtr,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyle::set_stretchWidth_Injected(System.IntPtr,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyleState::Cleanup_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIStyleState::set_textColor_Injected(System.IntPtr,UnityEngine.Color&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::Internal_GetControlID_Injected(System.Int32,UnityEngine.FocusType,UnityEngine.Rect&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::Internal_GetHotControl()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::Internal_GetKeyboardControl()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::Internal_SetHotControl(System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::Internal_SetKeyboardControl(System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::get_compositionString_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::get_guiDepth()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::get_pixelsPerPoint()": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::get_systemCopyBuffer_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::set_compositionCursorPos_Injected(UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::set_mouseUsed(System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::set_systemCopyBuffer_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.GUIUtility::set_textFieldInput(System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IMGUI",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Gizmos::DrawCube_Injected(UnityEngine.Vector3&,UnityEngine.Vector3&)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Gizmos::DrawLine_Injected(UnityEngine.Vector3&,UnityEngine.Vector3&)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Gizmos::DrawSphere_Injected(UnityEngine.Vector3&,System.Single)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Gizmos::DrawWireCube_Injected(UnityEngine.Vector3&,UnityEngine.Vector3&)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Gizmos::DrawWireSphere_Injected(UnityEngine.Vector3&,System.Single)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Gizmos::set_color_Injected(UnityEngine.Color&)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Gizmos::set_matrix_Injected(UnityEngine.Matrix4x4&)": {
+      "tier": "Benign",
+      "group": "Benign-DebugEditor",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.ImageConversion::EncodeToPNG_Injected(System.IntPtr,UnityEngine.Bindings.BlittableArrayWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-PCUtility-BugReporter",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Input::get_compositionCursorPos_Injected(UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Input::get_imeCompositionMode()": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Input::set_compositionCursorPos_Injected(UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Input::set_imeCompositionMode(UnityEngine.IMECompositionMode)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.LowLevelPhysics2D.PhysicsLowLevelScripting2D::PhysicsRotate_IsValid_Injected(UnityEngine.LowLevelPhysics2D.PhysicsRotate&)": {
+      "tier": "Benign",
+      "group": "Benign-MiscDeadOrNoop",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.DownloadHandler::GetContentType_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.UnityWebRequest::Abort_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.UnityWebRequest::GetError_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.UnityWebRequest::GetHTTPStatusString_Injected(System.Int64,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.UnityWebRequest::GetResponseHeaderKeys_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.UnityWebRequest::GetResponseHeader_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.UnityWebRequest::GetWebErrorString_Injected(UnityEngine.Networking.UnityWebRequest/UnityWebRequestError,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.UnityWebRequest::get_responseCode_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Networking.UnityWebRequest::get_result_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-WebRequest",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Physics::GetBodyByInstanceID_Injected(UnityEngine.EntityId&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Physics::GetColliderByInstanceID_Injected(UnityEngine.EntityId&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Physics::Internal_RaycastAll_Injected(UnityEngine.PhysicsScene&,UnityEngine.Ray&,System.Single,System.Int32,UnityEngine.QueryTriggerInteraction,UnityEngine.Bindings.BlittableArrayWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": false,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Physics::Query_ComputePenetration_Injected(System.IntPtr,UnityEngine.Vector3&,UnityEngine.Quaternion&,System.IntPtr,UnityEngine.Vector3&,UnityEngine.Quaternion&,UnityEngine.Vector3&,System.Single&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.PhysicsScene::Internal_RaycastNonAlloc_Injected(UnityEngine.PhysicsScene&,UnityEngine.Ray&,UnityEngine.Bindings.ManagedSpanWrapper&,System.Single,System.Int32,UnityEngine.QueryTriggerInteraction)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.PhysicsScene::Internal_Raycast_Injected(UnityEngine.PhysicsScene&,UnityEngine.Ray&,System.Single,UnityEngine.RaycastHit&,System.Int32,UnityEngine.QueryTriggerInteraction)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.PhysicsScene::Internal_SphereCastNonAlloc_Injected(UnityEngine.PhysicsScene&,UnityEngine.Vector3&,System.Single,UnityEngine.Vector3&,UnityEngine.Bindings.ManagedSpanWrapper&,System.Single,System.Int32,UnityEngine.QueryTriggerInteraction)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.PhysicsScene::OverlapSphereNonAlloc_Internal_Injected(UnityEngine.PhysicsScene&,UnityEngine.Vector3&,System.Single,UnityEngine.Collider[],System.Int32,UnityEngine.QueryTriggerInteraction)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableDirector::PlayOnFrame_Injected(System.IntPtr,UnityEngine.Playables.FrameRate&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableGraph::ConnectInternal_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Playables.PlayableHandle&,System.Int32,UnityEngine.Playables.PlayableHandle&,System.Int32)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableGraph::CreatePlayableHandle_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableGraph::CreateScriptOutputInternal_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Playables.PlayableOutputHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableGraph::GetFrameRate_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Playables.FrameRate&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableGraph::GetResolver()": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableGraph::IsMatchFrameRateEnabled()": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableGraph::SynchronizeEvaluation_Injected(UnityEngine.Playables.PlayableGraph&,UnityEngine.Playables.PlayableGraph&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::GetInputHandle_Injected(UnityEngine.Playables.PlayableHandle&,System.Int32,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::GetInputWeightFromIndex(System.Int32)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::GetPlayableType()": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::GetPreviousTime()": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::GetScriptInstance()": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetDone(System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetDuration(System.Double)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetInputCount(System.Int32)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetInputWeightFromIndex(System.Int32,System.Single)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetInputWeight_Injected(UnityEngine.Playables.PlayableHandle&,UnityEngine.Playables.PlayableHandle&,System.Single)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetPropagateSetTime(System.Boolean)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetScriptInstance(System.Object)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetTimeWrapMode(UnityEngine.Playables.DirectorWrapMode)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableHandle::SetTraversalMode(UnityEngine.Playables.PlayableTraversalMode)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::AddNotificationReceiver(UnityEngine.Playables.INotificationReceiver)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::GetPlayableOutputType()": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::GetSourceOutputPort()": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::GetSourcePlayable_Injected(UnityEngine.Playables.PlayableOutputHandle&,UnityEngine.Playables.PlayableHandle&)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::IsValid()": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::PushNotification_Injected(UnityEngine.Playables.PlayableOutputHandle&,UnityEngine.Playables.PlayableHandle&,UnityEngine.Playables.INotification,System.Object)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::SetReferenceObject_Injected(UnityEngine.Playables.PlayableOutputHandle&,System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::SetSourcePlayable_Injected(UnityEngine.Playables.PlayableOutputHandle&,UnityEngine.Playables.PlayableHandle&,System.Int32)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::SetUserData(UnityEngine.Object)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Playables.PlayableOutputHandle::SetWeight(System.Single)": {
+      "tier": "P2",
+      "group": "P2-TimelinePlayables",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Profiling.Profiler::GetTotalAllocatedMemoryLong()": {
+      "tier": "Benign",
+      "group": "Benign-Profiler",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.RenderTexture::DiscardContents_Injected(System.IntPtr,System.Boolean,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-GpuHint",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.RenderTexture::MarkRestoreExpected_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-GpuHint",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.RenderTexture::get_depthStencilFormat_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-SwitchDeadBranch",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.RenderTexture::get_sRGB_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-SwitchDeadBranch",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Renderer::get_sortingGroupID_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-11",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Renderer::get_sortingGroupOrder_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-11",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rendering.AsyncGPUReadbackRequest::HasError()": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rendering.AsyncGPUReadbackRequest::IsDone()": {
+      "tier": "P2",
+      "group": "P2-14",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rendering.SortingGroup::GetSortingGroupByIndex_Injected(System.Int32)": {
+      "tier": "P2",
+      "group": "P2-11",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rendering.SortingGroup::get_invalidSortingGroupID()": {
+      "tier": "P2",
+      "group": "P2-11",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rendering.SortingGroup::get_sortingLayerID_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-11",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rendering.SortingGroup::get_sortingOrder_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-11",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Resources::GetBuiltinResource_Injected(System.Type,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "P2",
+      "group": "P2-06",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rigidbody::MovePosition_Injected(System.IntPtr,UnityEngine.Vector3&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Rigidbody::MoveRotation_Injected(System.IntPtr,UnityEngine.Quaternion&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": false,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Rigidbody::get_linearVelocity_Injected(System.IntPtr,UnityEngine.Vector3&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rigidbody::get_mass_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Rigidbody::get_position_Injected(System.IntPtr,UnityEngine.Vector3&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Rigidbody::get_rotation_Injected(System.IntPtr,UnityEngine.Quaternion&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Rigidbody::set_constraints_Injected(System.IntPtr,UnityEngine.RigidbodyConstraints)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rigidbody::set_detectCollisions_Injected(System.IntPtr,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Rigidbody::set_isKinematic_Injected(System.IntPtr,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Rigidbody::set_linearVelocity_Injected(System.IntPtr,UnityEngine.Vector3&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Rigidbody::set_rotation_Injected(System.IntPtr,UnityEngine.Quaternion&)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Rigidbody::set_useGravity_Injected(System.IntPtr,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "feature_guarded_off:physics3d"
+    },
+    "UnityEngine.Screen::get_dpi()": {
+      "tier": "Benign",
+      "group": "Benign-PCUtility-BugReporter",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.ScreenCapture::CaptureScreenshotAsTexture_Injected(System.Int32,UnityEngine.ScreenCapture/StereoScreenCaptureMode)": {
+      "tier": "Benign",
+      "group": "Benign-PCUtility-BugReporter",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.SphereCollider::set_radius_Injected(System.IntPtr,System.Single)": {
+      "tier": "Benign",
+      "group": "Benign-Physics3D",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.SystemInfo::GetProcessorType_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-PCUtility-BugReporter",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetAllLigatureSubstitutionRecords()": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetAllMarkToBaseAdjustmentRecords_Injected(UnityEngine.Bindings.BlittableArrayWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetAllMarkToMarkAdjustmentRecords_Injected(UnityEngine.Bindings.BlittableArrayWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetAllPairAdjustmentRecords_Injected(UnityEngine.Bindings.BlittableArrayWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetFaceInfo_Internal(UnityEngine.TextCore.FaceInfo&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetFontFaces_Internal()": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetGlyphIndex(System.UInt32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetLigatureSubstitutionRecordsFromMarshallingArray(UnityEngine.TextCore.LowLevel.LigatureSubstitutionRecord[])": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetMarkToBaseAdjustmentRecordsFromMarshallingArray_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetMarkToMarkAdjustmentRecordsFromMarshallingArray_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetPairAdjustmentRecordsFromMarshallingArray_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::GetVariantGlyphIndex(System.UInt32,System.UInt32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::IsColorFontFace()": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::LoadFontFace_Internal_Injected(UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::LoadFontFace_With_Size_And_FaceIndex_Internal_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.Int32,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::LoadFontFace_With_Size_and_FaceIndex_FromFont_Internal_Injected(System.IntPtr,System.Int32,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::LoadFontFace_With_Size_by_FamilyName_and_StyleName_Internal_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Bindings.ManagedSpanWrapper&,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::PopulateLigatureSubstitutionRecordMarshallingArray_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::PopulateMarkToBaseAdjustmentRecordMarshallingArray_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::PopulateMarkToMarkAdjustmentRecordMarshallingArray_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::PopulatePairAdjustmentRecordMarshallingArray_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::PopulatePairAdjustmentRecordMarshallingArray_from_KernTable_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::ResetAtlasTexture_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::SetTextureUploadMode(System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::TryAddGlyphToTexture_Internal_Injected(System.UInt32,System.Int32,UnityEngine.TextCore.LowLevel.GlyphPackingMode,UnityEngine.Bindings.BlittableArrayWrapper&,System.Int32&,UnityEngine.Bindings.BlittableArrayWrapper&,System.Int32&,UnityEngine.TextCore.LowLevel.GlyphRenderMode,System.IntPtr,UnityEngine.TextCore.LowLevel.GlyphMarshallingStruct&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::TryAddGlyphsToTexture_Internal_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.Int32,UnityEngine.TextCore.LowLevel.GlyphPackingMode,UnityEngine.Bindings.BlittableArrayWrapper&,System.Int32&,UnityEngine.Bindings.BlittableArrayWrapper&,System.Int32&,UnityEngine.TextCore.LowLevel.GlyphRenderMode,System.IntPtr,UnityEngine.Bindings.BlittableArrayWrapper&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::TryGetGlyphWithIndexValue_Internal(System.UInt32,UnityEngine.TextCore.LowLevel.GlyphLoadFlags,UnityEngine.TextCore.LowLevel.GlyphMarshallingStruct&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::TryGetGlyphWithUnicodeValue_Internal(System.UInt32,UnityEngine.TextCore.LowLevel.GlyphLoadFlags,UnityEngine.TextCore.LowLevel.GlyphMarshallingStruct&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::TryGetSystemFontReference_Internal_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.TextCore.LowLevel.FontReference&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.LowLevel.FontEngine::UnloadFontFace_Internal()": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.FontAsset::Create_Injected(UnityEngine.TextCore.FaceInfo&,System.IntPtr,System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.EntityId&,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.TextCore.LowLevel.GlyphRenderMode,System.Byte,System.Single,System.Int32,System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.FontAsset::UpdateFaceInfo_Injected(System.IntPtr,UnityEngine.TextCore.FaceInfo&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextGenerationInfo::Destroy(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextLib::GetCharacterCount(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextLib::IsMainDirectionRTL(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::GetCursorLogicalIndexFromPosition_Injected(System.IntPtr,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::GetCursorPositionFromLogicalIndex_Injected(System.IntPtr,System.Int32,UnityEngine.Vector2&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::GetEndOfPreviousWord(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::GetFirstCharacterIndexOnLine(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::GetLastCharacterIndexOnLine(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::GetStartOfNextWord(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::LineDownCharacterPosition(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::LineUpCharacterPosition(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::NextCodePointIndex(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::PreviousCodePointIndex(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::SelectCurrentParagraph(System.IntPtr,System.Int32&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::SelectCurrentWord(System.IntPtr,System.Int32,System.Int32&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::SelectToEndOfParagraph(System.IntPtr,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::SelectToNextParagraph(System.IntPtr,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::SelectToPreviousParagraph(System.IntPtr,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::SelectToStartOfParagraph(System.IntPtr,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextCore.Text.TextSelectionService::Substring_Injected(System.IntPtr,System.Int32,System.Int32,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-DynamicTMP-TextCore",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextMesh::get_alignment_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-13",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextMesh::get_font_Injected(System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-13",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextMesh::get_text_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "P2",
+      "group": "P2-13",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextMesh::set_alignment_Injected(System.IntPtr,UnityEngine.TextAlignment)": {
+      "tier": "P2",
+      "group": "P2-13",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextMesh::set_font_Injected(System.IntPtr,System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-13",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TextMesh::set_text_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "P2",
+      "group": "P2-13",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Texture2D::GetPixelBilinearImpl_Injected(System.IntPtr,System.Int32,System.Int32,System.Single,System.Single,UnityEngine.Color&)": {
+      "tier": "P2",
+      "group": "P2-05",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Texture2D::Internal_CreateEmptyImpl(UnityEngine.Texture2D)": {
+      "tier": "Benign",
+      "group": "Benign-PCUtility-BugReporter",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.Texture::set_mipMapBias_Injected(System.IntPtr,System.Single)": {
+      "tier": "P2",
+      "group": "P2-04",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::GetSelection(System.Int32&,System.Int32&)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::Internal_Destroy(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::IsInPlaceEditingAllowed()": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::SetSelection(System.Int32,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::TouchScreenKeyboard_InternalConstructorHelper_Injected(UnityEngine.TouchScreenKeyboard_InternalConstructorHelperArguments&,UnityEngine.Bindings.ManagedSpanWrapper&,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::get_active_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::get_canGetSelection_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::get_canSetSelection_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::get_status_Injected(System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::get_text_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::set_active_Injected(System.IntPtr,System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::set_characterLimit_Injected(System.IntPtr,System.Int32)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::set_hideInput(System.Boolean)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.TouchScreenKeyboard::set_text_Injected(System.IntPtr,UnityEngine.Bindings.ManagedSpanWrapper&)": {
+      "tier": "Benign",
+      "group": "Benign-IME-TouchKeyboard",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.U2D.SpriteAtlas::CanBindTo_Injected(System.IntPtr,System.IntPtr)": {
+      "tier": "P2",
+      "group": "P2-12",
+      "reachable": false,
+      "state": "unimplemented"
+    },
+    "UnityEngine.UISystemProfilerApi::AddMarker_Injected(UnityEngine.Bindings.ManagedSpanWrapper&,System.IntPtr)": {
+      "tier": "Benign",
+      "group": "Benign-Profiler",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.UISystemProfilerApi::BeginSample(UnityEngine.UISystemProfilerApi/SampleType)": {
+      "tier": "Benign",
+      "group": "Benign-Profiler",
+      "reachable": true,
+      "state": "unimplemented"
+    },
+    "UnityEngine.UISystemProfilerApi::EndSample(UnityEngine.UISystemProfilerApi/SampleType)": {
+      "tier": "Benign",
+      "group": "Benign-Profiler",
+      "reachable": true,
+      "state": "unimplemented"
+    }
+  }
+}
