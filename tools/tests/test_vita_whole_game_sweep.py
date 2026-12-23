@@ -1595,6 +1595,132 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
             self.assertEqual(res["status"], "FAIL")
             self.assertEqual(res["severity"], "CRITICAL")
 
+    def test_astra_rereview_edge_cases_summaries_teardown_boundary_missing_row_and_load_frame(self):
+        """Regression tests for all 4 Astra re-review edge cases (summaries, teardown digits, missing TSV row, load frame)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            beast_spec = sweep.MANIFEST_BY_NAME["BeastLevel"]
+            church_spec = sweep.MANIFEST_BY_NAME["NamelessChurch"]
+
+            # 1a. Truncated RUB_PERF_PHASES omitting p2 from phase list (despite phases=2 / of=2) -> FAIL CLOSED!
+            d_trunc_sum = tmp_path / "trunc_phases_summary"
+            _make_vita_run_fixture(d_trunc_sum, scene="BeastLevel", driver="bench_phases", total_frames=260)
+            tlog = (d_trunc_sum / "radical.log").read_text(encoding="utf-8").replace(
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0",
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0 | p1(First) fps=59.9",
+            )
+            (d_trunc_sum / "radical.log").write_text(tlog, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(beast_spec, d_trunc_sum, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("p2", why)
+
+            # 1b. Truncated RUB_PERF_PHASES omitting phases=/segments=/n= -> FAIL CLOSED!
+            d_bare_sum = tmp_path / "bare_phases_summary"
+            _make_vita_run_fixture(d_bare_sum, scene="BeastLevel", driver="bench_phases", total_frames=260)
+            blog = (d_bare_sum / "radical.log").read_text(encoding="utf-8").replace(
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0",
+                "I script   RUB_PERF_PHASES scene=BeastLevel",
+            )
+            (d_bare_sum / "radical.log").write_text(blog, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(beast_spec, d_bare_sum, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("missing phases=", why)
+
+            # 1c. Duplicated or malformed ON(n=...) in bench_walk RUB_PERF_SUMMARY -> FAIL CLOSED!
+            d_dup_walk = tmp_path / "dup_walk_summary"
+            _make_vita_run_fixture(d_dup_walk, scene="NamelessChurch", driver="bench_walk", total_frames=260)
+            wlog = (d_dup_walk / "radical.log").read_text(encoding="utf-8").replace(
+                "ON(n=220 mean=16.50 p50=16.50 p95=16.60)",
+                "ON(n=220 mean=16.50) ON(n=220 mean=16.50)",
+            )
+            (d_dup_walk / "radical.log").write_text(wlog, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(church_spec, d_dup_walk, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("duplicate ON", why)
+
+            d_bad_walk = tmp_path / "bad_walk_summary"
+            _make_vita_run_fixture(d_bad_walk, scene="NamelessChurch", driver="bench_walk", total_frames=260)
+            wlog2 = (d_bad_walk / "radical.log").read_text(encoding="utf-8").replace(
+                "ON(n=220 mean=16.50 p50=16.50 p95=16.60)",
+                "ON(mean=16.50)",
+            )
+            (d_bad_walk / "radical.log").write_text(wlog2, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(church_spec, d_bad_walk, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("malformed ON", why)
+
+            # 2. Exact numeric boundary on teardown matching: `stopping after frame 2590` MUST NOT match frame 259!
+            seg_259 = {"kind": "death", "state": "left", "lo": 250, "hi": 260, "n_int": 9}
+            self.assertFalse(
+                sweep._is_death_left_teardown_frame(seg_259, "I player Application.Quit was called: stopping after frame 2590\n")
+            )
+            self.assertFalse(
+                sweep._is_death_left_teardown_frame(seg_259, "W app Application.Quit(0) [frame 2590 Update]\n")
+            )
+            self.assertTrue(
+                sweep._is_death_left_teardown_frame(seg_259, "I player Application.Quit was called: stopping after frame 259, as Unity would\n")
+            )
+
+            # 3. Missing single row 129 in frames.tsv with RUB_FMOD_EV f=130 drop -> MUST FAIL CLOSED!
+            d_drop_row = tmp_path / "missing_row_129"
+            _make_vita_run_fixture(d_drop_row, scene="BeastLevel", driver="bench_phases", total_frames=260)
+            tsv_lines = (d_drop_row / "frames.tsv").read_text(encoding="utf-8").splitlines()
+            filtered_tsv = [l for l in tsv_lines if not l.startswith("129\t")]
+            (d_drop_row / "frames.tsv").write_text("\n".join(filtered_tsv) + "\n", encoding="utf-8")
+            log_130 = (d_drop_row / "radical.log").read_text(encoding="utf-8").replace(
+                "RESULT exit 0",
+                "I script   RUB_FMOD_EV f=130 voice dropped (t=2 gain 0.5000, 16 busy)\nRESULT exit 0",
+            )
+            (d_drop_row / "radical.log").write_text(log_130, encoding="utf-8")
+            ok, why = sweep.validate_completed_run(beast_spec, d_drop_row, is_vita=True)
+            self.assertFalse(ok)
+            self.assertIn("phase p1", why)
+            with self.assertRaises(ValueError):
+                sweep.score_scene_run(beast_spec, d_drop_row, is_vita_log=True)
+
+            # 4a. _find_target_scene_first_load MUST capture [frame 12] from LoadScene even before/after NRE!
+            #     An f=15 NRE preceding LoadScene [frame 12] MUST be rejected (err_frame=15 >= load_frame=12)!
+            lines_order_flip = [
+                "I Debug    Try to load object pool by ActiveScene Name :GameStartup",
+                "E managed  exception in ObjectPooler.Start [frame 15 ObjectPooler.Start]: "
+                "System.NullReferenceException: Object reference not set to an instance of an object.",
+                "E managed    managed stack:",
+                "  (empty)",
+                "I scene    LoadScene(9 'BeastLevel', mode=Single) -> handle 2 (1000 GameObjects, 100 scripts) [frame 12]",
+            ]
+            load_ln, load_fr = sweep._find_target_scene_first_load(lines_order_flip, "BeastLevel")
+            self.assertEqual(load_ln, 5)
+            self.assertEqual(load_fr, 12)
+            g_flip, ig_flip = sweep.classify_runtime_errors(
+                [{"line": 2, "text": lines_order_flip[1]}, {"line": 3, "text": lines_order_flip[2]}],
+                driver="bench_phases",
+                scene="BeastLevel",
+                log_lines=lines_order_flip,
+            )
+            self.assertEqual(len(g_flip), 2)
+            self.assertEqual(ig_flip, [])
+
+            # 4b. Bench scene-change marker at f=12 (without engine LoadScene line) also blocks post-load f=15 NRE!
+            lines_bench_arrow = [
+                "I script   RUB_BENCH_FIGHT scene GameStartup -> BeastLevel at f=12 rt=0.5",
+                "I Debug    Try to load object pool by ActiveScene Name :GameStartup",
+                "E managed  exception in ObjectPooler.Start [frame 15 ObjectPooler.Start]: "
+                "System.NullReferenceException: Object reference not set to an instance of an object.",
+                "E managed    managed stack:",
+                "  (empty)",
+            ]
+            load_ln2, load_fr2 = sweep._find_target_scene_first_load(lines_bench_arrow, "BeastLevel")
+            self.assertEqual(load_ln2, 1)
+            self.assertEqual(load_fr2, 11)
+            g_arr, ig_arr = sweep.classify_runtime_errors(
+                [{"line": 3, "text": lines_bench_arrow[2]}, {"line": 4, "text": lines_bench_arrow[3]}],
+                driver="bench_phases",
+                scene="BeastLevel",
+                log_lines=lines_bench_arrow,
+            )
+            self.assertEqual(len(g_arr), 2)
+            self.assertEqual(ig_arr, [])
+
     def test_sustained_low_fps_boss_outranks_high_fps_boss_with_single_audio_delay(self):
         """A capped au_start_delay weight ensures 45 FPS combat + audio gaps outranks 59 FPS + 1.5s first-decode delay."""
         low_fps_score, _ = sweep._compute_severity_score(

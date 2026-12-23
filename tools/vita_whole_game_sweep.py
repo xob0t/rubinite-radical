@@ -414,12 +414,18 @@ _NONPHASE_SEG_RE = re.compile(r"RUB_PERF_SEG\s+(.*)")
 _DECODE_PRESENT_RE = re.compile(r"decoded once:.*?\d+\s+let go|decode_cache[^\n]*?evict\w*[\s:=]+\d+", re.IGNORECASE)
 _FMOD_EV_PRESENT_RE = re.compile(r"RUB_FMOD_EV\s+f=\d+\s+")
 _ENGINE_LOAD_FRAME_RE = re.compile(
-    r"\bLoadScene\(\d+\s+'([^']+)',\s*mode=(?:Single|Additive)\)\s*->\s*handle\s+\d+[^\n]*?(?:\[frame\s+(\d+)\])?"
+    r"\bLoadScene\(\d+\s+'([^']+)',\s*mode=(?:Single|Additive)\)\s*->\s*handle\s+\d+"
+)
+_BRACKET_FRAME_RE = re.compile(r"\[frame\s+(\d+)\]")
+_BENCH_SCENE_ARROW_FRAME_RE = re.compile(
+    r"\bRUB_BENCH_FIGHT\s+scene\s+\S*\s*->\s*(\S+)(?:\s+at\s+f=(\d+))?"
 )
 _RUB_PERF_PHASES_LINE_RE = re.compile(r"\bRUB_PERF_PHASES\s+([^\r\n]+)")
 _RUB_PERF_SUMMARY_LINE_RE = re.compile(r"\bRUB_PERF_SUMMARY\s+([^\r\n]+)")
 _SUMMARY_PHASE_TOKEN_RE = re.compile(r"\b(p\d+)\(")
-_SUMMARY_STATE_N_RE = re.compile(r"\b(ON|OFF)\(n=(\d+)\b")
+_SUMMARY_STATE_BLOCK_RE = re.compile(r"\b(ON|OFF)\(([^)\r\n]*)\)")
+_SUMMARY_STATE_OPEN_RE = re.compile(r"\b(?:ON|OFF)\(")
+_SUMMARY_N_PARAM_RE = re.compile(r"(?:^|\s)n=(\d+)(?:\s|$)")
 _LOG_LINE_PREFIX_RE = re.compile(r"^(?:[IWEF]\s+\S+|\[[IWEF]\]|RESULT\s+exit\b)")
 # Narrowly-matched benign fresh-sandbox / test-harness error lines (never mask genuine runtime bugs):
 # 1) Fresh empty sandbox save directory (--clear-saves): DataSaver primary read falls back cleanly when
@@ -1050,7 +1056,7 @@ def _parse_phase_segments_safe(log_text: str) -> tuple[list[dict[str, Any]], str
 
 
 def _parse_phases_summary_safe(log_text: str, scene: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Parse RUB_PERF_PHASES summary line for `scene` safely."""
+    """Parse RUB_PERF_PHASES summary line for `scene` safely, failing closed on truncation/duplication."""
     matches: list[dict[str, Any]] = []
     for lineno, line in enumerate(log_text.splitlines(), 1):
         m = _RUB_PERF_PHASES_LINE_RE.search(line)
@@ -1061,21 +1067,27 @@ def _parse_phases_summary_safe(log_text: str, scene: str) -> tuple[dict[str, Any
         kv = dict(t.split("=", 1) for t in head.split() if "=" in t)
         if kv.get("scene") != scene:
             continue
-        parsed: dict[str, Any] = {"lineno": lineno, "scene": scene}
+        parsed: dict[str, Any] = {"lineno": lineno, "scene": scene, "has_phase_list": bool(rest)}
         for key in ("phases", "segments", "n"):
             raw = kv.get(key)
             if raw is None:
-                parsed[key] = None
-                continue
+                return None, f"incomplete RUB_PERF_PHASES at line {lineno}: missing {key}="
             try:
-                parsed[key] = int(raw)
+                val = int(raw)
             except ValueError:
                 return None, f"malformed RUB_PERF_PHASES at line {lineno}: non-integer {key}={raw!r}"
+            if val <= 0:
+                return None, f"malformed RUB_PERF_PHASES at line {lineno}: non-positive {key}={val}"
+            parsed[key] = val
         listed_phases: list[str] = []
         for part in rest:
             pm = _SUMMARY_PHASE_TOKEN_RE.search(part)
-            if pm:
-                listed_phases.append(pm.group(1))
+            if not pm:
+                return None, f"malformed/truncated RUB_PERF_PHASES phase entry at line {lineno}: {part.strip()!r}"
+            pname = pm.group(1)
+            if pname in listed_phases:
+                return None, f"duplicate phase {pname} in RUB_PERF_PHASES at line {lineno}"
+            listed_phases.append(pname)
         parsed["listed_phases"] = listed_phases
         matches.append(parsed)
     if not matches:
@@ -1121,7 +1133,7 @@ def _parse_walk_segments_safe(log_text: str, scene: str) -> tuple[list[dict[str,
 
 
 def _parse_walk_summary_safe(log_text: str, scene: str) -> tuple[dict[str, int] | None, str | None]:
-    """Parse RUB_PERF_SUMMARY ON(n=...) / OFF(n=...) totals for `scene` safely."""
+    """Parse RUB_PERF_SUMMARY ON(n=...) / OFF(n=...) totals for `scene` safely, failing closed on duplicates or malformed blocks."""
     found: list[dict[str, int]] = []
     for lineno, line in enumerate(log_text.splitlines(), 1):
         m = _RUB_PERF_SUMMARY_LINE_RE.search(line)
@@ -1132,9 +1144,23 @@ def _parse_walk_summary_safe(log_text: str, scene: str) -> tuple[dict[str, int] 
         kv = dict(t.split("=", 1) for t in tokens if "=" in t and "(" not in t)
         if kv.get("scene") != scene:
             continue
+        open_cnt = len(_SUMMARY_STATE_OPEN_RE.findall(body))
+        blocks = list(_SUMMARY_STATE_BLOCK_RE.finditer(body))
+        if len(blocks) != open_cnt or not blocks:
+            return None, f"malformed/truncated RUB_PERF_SUMMARY state block at line {lineno} for {scene}"
         counts: dict[str, int] = {}
-        for sm in _SUMMARY_STATE_N_RE.finditer(body):
-            counts[sm.group(1)] = int(sm.group(2))
+        for bm in blocks:
+            st_key = bm.group(1)
+            st_body = bm.group(2)
+            if st_key in counts:
+                return None, f"duplicate {st_key}(...) block in RUB_PERF_SUMMARY at line {lineno} for {scene}"
+            n_matches = list(_SUMMARY_N_PARAM_RE.finditer(st_body))
+            if len(n_matches) != 1:
+                return None, f"malformed {st_key}(...) n= count in RUB_PERF_SUMMARY at line {lineno} for {scene}"
+            n_val = int(n_matches[0].group(1))
+            if n_val <= 0:
+                return None, f"non-positive {st_key}(n={n_val}) in RUB_PERF_SUMMARY at line {lineno} for {scene}"
+            counts[st_key] = n_val
         found.append(counts)
     if not found:
         return None, None
@@ -1146,7 +1172,7 @@ def _parse_walk_summary_safe(log_text: str, scene: str) -> tuple[dict[str, int] 
 def _is_death_left_teardown_frame(seg: dict[str, Any], log_text: str) -> bool:
     """Return True iff `seg` is a `death` (`state=left`) segment whose final frame `hi-1` is an
     uncounted SceneTransition / Application.Quit(0) teardown frame (`hi - lo == n + 1` plus positive
-    log evidence on that exact terminal frame). Never trims a real measured gameplay frame."""
+    log evidence with exact numeric boundaries on that terminal frame). Never trims a real gameplay frame."""
     if seg.get("kind") != "death" or seg.get("state") != "left":
         return False
     lo, hi = seg["lo"], seg["hi"]
@@ -1155,9 +1181,9 @@ def _is_death_left_teardown_frame(seg: dict[str, Any], log_text: str) -> bool:
         return False
     term_f = hi - 1
     if (
-        f"Application.Quit(0) [frame {term_f} " in log_text
-        or f"stopping after frame {term_f}" in log_text
-        or re.search(rf"RUB_BENCH_PHASE\s+death:\s+the level left for\s+\S+\s+at\s+f={hi}\b", log_text)
+        re.search(rf"Application\.Quit\(0\)\s+\[frame\s+(?<!\d){term_f}(?!\d)\b", log_text)
+        or re.search(rf"stopping after frame\s+(?<!\d){term_f}(?!\d)\b", log_text)
+        or re.search(rf"RUB_BENCH_PHASE\s+death:\s+the level left for\s+\S+\s+at\s+f=(?<!\d){hi}(?!\d)\b", log_text)
     ):
         return True
     return False
@@ -1167,19 +1193,32 @@ def _find_target_scene_first_load(
     log_lines: list[str],
     scene: str,
 ) -> tuple[int | None, int | None]:
-    """Return (1-based lineno, optional load frame) of the first actual load of `scene`."""
+    """Return (1-based lineno, optional 0-based load frame) of the first load/entry of `scene`."""
     first_line: int | None = None
     first_frame: int | None = None
     for idx, line in enumerate(log_lines, 1):
         m = _ENGINE_LOAD_FRAME_RE.search(line)
         if m and m.group(1) == scene:
             first_line = idx if first_line is None else min(first_line, idx)
-            if m.group(2) is not None:
-                fr = int(m.group(2))
+            fm = _BRACKET_FRAME_RE.search(line[m.end():])
+            if fm is not None:
+                fr = int(fm.group(1))
+                first_frame = fr if first_frame is None else min(first_frame, fr)
+            continue
+        m_arrow = _BENCH_SCENE_ARROW_FRAME_RE.search(line)
+        if m_arrow and m_arrow.group(1) == scene:
+            first_line = idx if first_line is None else min(first_line, idx)
+            if m_arrow.group(2) is not None:
+                # RUB_BENCH_FIGHT logs 1-based Time.frameCount; convert to 0-based engine frame.
+                fr = max(0, int(m_arrow.group(2)) - 1)
                 first_frame = fr if first_frame is None else min(first_frame, fr)
             continue
         m2 = _MEM_SCENE_LOADED_RE.search(line)
         if m2 and m2.group(1) == scene:
+            first_line = idx if first_line is None else min(first_line, idx)
+            continue
+        m3 = _RUB_RT_UI_SCENE_RE.search(line)
+        if m3 and m3.group(1) == scene:
             first_line = idx if first_line is None else min(first_line, idx)
     return first_line, first_frame
 
@@ -1317,21 +1356,20 @@ def _check_segment_frame_coverage(
     hi: int,
     label: str,
 ) -> str | None:
-    """Verify frames.tsv densely covers a claimed [lo, hi) segment range (not just endpoints)."""
+    """Verify frames.tsv completely and contiguously covers every integer frame in [lo, hi)."""
     expected = hi - lo
     sel = [int(r["frame"]) for r in rows if lo <= int(r["frame"]) < hi]
     if not sel:
         return f"frames.tsv has 0 rows covering {label} range {lo}-{hi}"
-    if sel[0] > lo + 2 or sel[-1] < hi - 3:
+    if sel[0] != lo or sel[-1] != hi - 1:
         return (
             f"frames.tsv truncated for {label} range {lo}-{hi} "
             f"(covered {sel[0]}-{sel[-1]}, {len(sel)}/{expected} rows)"
         )
-    min_dense = max(1, expected - 2)
-    if len(sel) < min_dense:
+    if len(sel) != expected:
         return (
-            f"frames.tsv sparse for {label} range {lo}-{hi} "
-            f"({len(sel)}/{expected} rows, need >= {min_dense})"
+            f"frames.tsv sparse/incomplete for {label} range {lo}-{hi} "
+            f"({len(sel)}/{expected} rows, need all {expected} contiguous frames)"
         )
     return None
 
@@ -1504,33 +1542,34 @@ def validate_completed_run(
                         f"RUB_PERF_PHASES phases={summary['phases']} for {spec.scene}",
                     )
 
-        expected_phases = summary.get("phases")
-        if expected_phases is not None:
-            if expected_phases <= 0:
-                return False, f"invalid RUB_PERF_PHASES phases={expected_phases} for {spec.scene}"
-            expected_names = {f"p{i}" for i in range(1, expected_phases + 1)}
-            actual_names = {str(s.get("phase", "")) for s in fight_segs}
-            if actual_names != expected_names:
-                missing_p = sorted(expected_names - actual_names)
-                extra_p = sorted(actual_names - expected_names)
+        expected_phases = summary["phases"]
+        expected_names = {f"p{i}" for i in range(1, expected_phases + 1)}
+        actual_names = {str(s.get("phase", "")) for s in fight_segs}
+        if actual_names != expected_names:
+            missing_p = sorted(expected_names - actual_names)
+            extra_p = sorted(actual_names - expected_names)
+            return (
+                False,
+                f"incomplete/inconsistent fight phases for {spec.scene}: "
+                f"missing={missing_p}, extra={extra_p} (summary claims phases={expected_phases})",
+            )
+        if summary.get("has_phase_list"):
+            listed_set = set(summary["listed_phases"])
+            if listed_set != expected_names:
+                missing_l = sorted(expected_names - listed_set)
+                extra_l = sorted(listed_set - expected_names)
                 return (
                     False,
-                    f"incomplete/inconsistent fight phases for {spec.scene}: "
-                    f"missing={missing_p}, extra={extra_p} (summary claims phases={expected_phases})",
+                    f"incomplete/inconsistent RUB_PERF_PHASES phase list for {spec.scene}: "
+                    f"missing={missing_l}, extra={extra_l} (expected {sorted(expected_names)})",
                 )
-        for listed_p in summary.get("listed_phases", []):
-            if not any(s.get("phase") == listed_p for s in fight_segs):
-                return (
-                    False,
-                    f"missing fight phase segment {listed_p} listed in RUB_PERF_PHASES for {spec.scene}",
-                )
-        if summary.get("segments") is not None and len(scene_segs) != summary["segments"]:
+        if len(scene_segs) != summary["segments"]:
             return (
                 False,
                 f"phase segment count mismatch for {spec.scene}: found {len(scene_segs)} RUB_PERF_SEG line(s), "
                 f"RUB_PERF_PHASES claims segments={summary['segments']}",
             )
-        if summary.get("n") is not None and total_seg_n != summary["n"]:
+        if total_seg_n != summary["n"]:
             return (
                 False,
                 f"phase frame count mismatch for {spec.scene}: segment sum n={total_seg_n}, "
@@ -1596,6 +1635,12 @@ def validate_completed_run(
         if walk_sum_err is not None:
             return False, walk_sum_err
         if walk_summary is not None:
+            if set(walk_summary.keys()) != set(state_totals.keys()):
+                return (
+                    False,
+                    f"bench_walk state mismatch for {spec.scene}: "
+                    f"segments have {sorted(state_totals.keys())}, RUB_PERF_SUMMARY has {sorted(walk_summary.keys())}",
+                )
             for st_key, sum_n in walk_summary.items():
                 seg_n = state_totals.get(st_key, 0)
                 if seg_n != sum_n:
@@ -1615,12 +1660,11 @@ def validate_completed_run(
                 )
             expected_win = hi - lo + 1
             in_win = sum(1 for r in rows if lo <= int(r["frame"]) <= hi)
-            min_win_rows = max(1, expected_win - 2)
-            if in_win < min_win_rows:
+            if in_win != expected_win:
                 return (
                     False,
-                    f"quality_warp frames.tsv sparse in measurement window f{lo}-{hi} "
-                    f"({in_win}/{expected_win} rows, need >= {min_win_rows})",
+                    f"quality_warp frames.tsv sparse/incomplete in measurement window f{lo}-{hi} "
+                    f"({in_win}/{expected_win} rows, need all {expected_win} contiguous frames)",
                 )
 
     return True, "ok"
