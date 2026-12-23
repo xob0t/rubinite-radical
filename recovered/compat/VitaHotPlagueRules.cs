@@ -59,6 +59,14 @@ namespace RubCompat
             return true;
         }
 
+        // Exact PlagueRootBody.SetFlip sign: +1 for x > 0, -1 for x < 0, 0 for 0 and NaN (matching shipped IL).
+        public static int ComputePlagueFlipSign(float x)
+        {
+            if (x > 0f) return 1;
+            if (x < 0f) return -1;
+            return 0;
+        }
+
         // Exact PlagueRootBody.LateUpdate() sleep check (compare frame count before touching Animator.enabled).
         public static bool ShouldSleepPlagueAnimator(int frameCount, int animatorWakeFrame)
         {

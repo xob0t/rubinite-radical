@@ -222,6 +222,13 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("!effectCamera.isActiveAndEnabled", src)
         self.assertIn("PrepareSceneForLoad(", src)
         self.assertNotIn("ClampRingThetaScale", src)
+        # MaskThrottleEntry must guard against Unity fake-null RenderTexture before querying width/height (PR #234 review).
+        mte_idx = src.index("public static void MaskThrottleEntry(")
+        mte_end = src.index("\n        }\n", mte_idx)
+        mte_body = src[mte_idx:mte_end]
+        self.assertIn("if (t != null)", mte_body)
+        self.assertLess(mte_body.index("if (t != null)"), mte_body.index("int w = t.width;"))
+        self.assertIn("lastTarget = null;", mte_body)
         ss_src = (REPO / "recovered" / "compat" / "VitaStaticSprites.cs").read_text(encoding="utf-8")
         self.assertIn("VitaSwitchCuts.PrepareSceneForLoad(scene);", ss_src)
         self.assertIn("c is ParallaxObject", ss_src)

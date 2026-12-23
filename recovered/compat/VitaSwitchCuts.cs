@@ -836,13 +836,23 @@ namespace RubCompat
             {
                 if (!ReferenceEquals(t, null) && ((frame + index) & 31) == 0)
                 {
-                    int w = t.width;
-                    int h = t.height;
-                    changed = (w != lastWidth || h != lastHeight);
-                    if (changed)
+                    if (t != null)
                     {
-                        lastWidth = w;
-                        lastHeight = h;
+                        int w = t.width;
+                        int h = t.height;
+                        changed = (w != lastWidth || h != lastHeight);
+                        if (changed)
+                        {
+                            lastWidth = w;
+                            lastHeight = h;
+                        }
+                    }
+                    else
+                    {
+                        changed = (lastWidth != 0 || lastHeight != 0 || !ReferenceEquals(lastTarget, null));
+                        lastTarget = null;
+                        lastWidth = 0;
+                        lastHeight = 0;
                     }
                 }
                 else

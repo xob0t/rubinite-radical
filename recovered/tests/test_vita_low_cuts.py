@@ -155,6 +155,12 @@ static class VitaLowCutsUnitDriver
             "Player/Sword/Trail", 0.10f, out trailTarget),
             "Player sword trail MUST stay untouched");
 
+        // 2d. SpriteMask revert symmetry (active-at-cut + inactive-at-revert MUST still re-enable; PR #234 review).
+        Assert(VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, false, false, false),
+            "SpriteMask cut while active and reverted while parent inactive MUST restore enabled=true");
+        Assert(!VitaLowCuts.ShouldRestoreStoppedRendererOnRevert(true, true, false, false),
+            "SpriteMask already re-enabled by game is not touched");
+
         // 3. Hierarchy name exclusions.
         Assert(VitaLowCuts.IsExcludedHierarchyName("PoisonSmoke(Clone)"), "(Clone) excluded");
         Assert(VitaLowCuts.IsExcludedHierarchyName("ObjectpoolPoint"), "Objectpool excluded");
@@ -1397,6 +1403,7 @@ static class PlanAudit {
         # Source-level revert-symmetry checks for new sprite-masks and trails parts.
         low_src = (REPO / "recovered" / "compat" / "VitaLowCuts.cs").read_text(encoding="utf-8")
         self.assertIn("s_OffSpriteMasks.Clear();", low_src)
+        self.assertIn("ShouldRestoreStoppedRendererOnRevert(true, sm.Mask.enabled, sm.Mask.gameObject.activeInHierarchy, sm.WasInactive)", low_src)
         self.assertIn("s_TrimmedTrails.Clear();", low_src)
         self.assertIn("tt.Trail.minVertexDistance == tt.TargetMinVertexDistance", low_src)
         self.assertIn("ShouldCacheCleanPrefab(origId, count + trailCount", low_src)

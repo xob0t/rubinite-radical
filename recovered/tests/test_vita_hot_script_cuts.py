@@ -526,10 +526,26 @@ static class SortParticleDriver
         late = handler_body(src, "HandlePlagueBodyLateUpdate")
         self.assertLess(late.index("ShouldSleepPlagueAnimator"), late.index("anim.enabled"))
 
+        # HandlePlagueBodyUpdate must short-circuit !isMoveing BEFORE dereferencing self.bodyManager (PR #234 review).
+        body_upd = handler_body(src, "HandlePlagueBodyUpdate")
+        self.assertIn("if (!isMoveing || (moveSpeed = self.bodyManager.moveSpeed) == 0f)", body_upd)
+
+        # SetPlagueBodyFlipCached must guard NaN identically to shipped IL via ComputePlagueFlipSign.
+        self.assertIn("int sign = ComputePlagueFlipSign(x);", src)
+
         # VitaSwitchCuts must clear camera-kind reference cache and logged owner on scene load.
         sw_src = (REPO / "recovered" / "compat" / "VitaSwitchCuts.cs").read_text(encoding="utf-8")
         self.assertIn("s_MaskCamRefCount = 0;", sw_src)
         self.assertIn("s_MaskLoggedOwner = null;", sw_src)
+
+        # first-use.txt: Round (resources.assets:662) must be prewarmed via `tex` rows (not `obj` rows),
+        # and 8 MiB defeat-screen BlackBlockAround_MissionFailed (resources.assets:280) must NOT be prewarmed in WitchLevel.
+        fu_lines = (REPO / "recovered" / "first-use.txt").read_text(encoding="utf-8").splitlines()
+        fu_set = set(fu_lines)
+        for sc in ("BeastLevel", "CultLevel", "DarkRubyLevel", "EyesTreeLevel", "PlagueRootLevel", "WitchLevel", "Witch_FirstRunLevel"):
+            self.assertIn(f"{sc}\ttex\tresources.assets\t662\tL\t28\t144\tRound", fu_set, f"{sc} missing Round tex prewarm")
+            self.assertNotIn(f"{sc}\tobj\tresources.assets\t662\tL\t28\t144\tRound", fu_set, f"{sc} must not use obj L row for Round")
+        self.assertNotIn("WitchLevel\ttex\tresources.assets\t280\tL\t28\t168\tBlackBlockAround_MissionFailed", fu_set)
 
         csc = find_csc()
         if csc is None:
@@ -582,10 +598,15 @@ static class PlagueRulesDriver
         Assert(VitaHotScriptCuts.ComputeMoveOnWaterRotationZ(0f, 1f, out deg) && Math.Abs(deg - 90f) < 1e-4f, "+Y -> 90 deg");
         Assert(VitaHotScriptCuts.ComputeMoveOnWaterRotationZ(-1f, -1f, out deg) && Math.Abs(deg - (-135f)) < 1e-3f, "-X,-Y -> -135 deg");
 
-        // 4. PlagueRootBody.LateUpdate animator sleep check.
+        // 4. PlagueRootBody.LateUpdate animator sleep check & SetFlip NaN guard.
         Assert(!VitaHotScriptCuts.ShouldSleepPlagueAnimator(50, 50), "same frame stays awake");
         Assert(!VitaHotScriptCuts.ShouldSleepPlagueAnimator(49, 50), "earlier frame stays awake");
         Assert(VitaHotScriptCuts.ShouldSleepPlagueAnimator(51, 50), "next frame sleeps");
+        Assert(VitaHotScriptCuts.ComputePlagueFlipSign(1.5f) == 1, "+x -> +1");
+        Assert(VitaHotScriptCuts.ComputePlagueFlipSign(-0.25f) == -1, "-x -> -1");
+        Assert(VitaHotScriptCuts.ComputePlagueFlipSign(0f) == 0, "+0 -> 0");
+        Assert(VitaHotScriptCuts.ComputePlagueFlipSign(-0f) == 0, "-0 -> 0");
+        Assert(VitaHotScriptCuts.ComputePlagueFlipSign(float.NaN) == 0, "NaN must be a no-op");
 
         // 5. Single-pass SamplePathSpacing matches naive per-segment walk.
         float[] xs = { 0f, 1f, 1f, 4f };

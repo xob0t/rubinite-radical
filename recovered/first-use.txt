@@ -559,7 +559,7 @@ BeastLevel	obj	resources.assets	23333	-	4	68
 BeastLevel	obj	resources.assets	15550	-	1	79	Particle System
 BeastLevel	obj	resources.assets	26697	-	198	7360	
 BeastLevel	obj	resources.assets	3153	-	213	832	Round
-BeastLevel	obj	resources.assets	662	L	28	144	Round
+BeastLevel	obj	resources.assets	662	-	28	144	Round
 BeastLevel	obj	resources.assets	27243	-	199	308	
 BeastLevel	obj	resources.assets	61407	-	114	40	
 BeastLevel	obj	resources.assets	69464	-	114	32	
@@ -918,6 +918,7 @@ BeastLevel	tex	resources.assets	332	L	28	148	frame0005
 BeastLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 BeastLevel	tex	resources.assets	472	L	28	160	WCH03_Idle_2_EffectMask
 BeastLevel	tex	resources.assets	557	L	28	148	WCH03_Idle_2
+BeastLevel	tex	resources.assets	662	L	28	144	Round
 BloodSea	tex	sharedassets1.assets	165	LP	28	152	light_fade1
 BloodSea	tex	resources.assets	191	LP	28	708	_ColorRampTexGradientTex{"mode":0,"colorKeys":[{"color":{"r":0.0,"g":0.0,"b":0.0
 BloodSea	tex	sharedassets1.assets	75	LP	28	160	Wichiwi_Common_Idle
@@ -1419,7 +1420,7 @@ CultLevel	obj	resources.assets	23333	-	4	68
 CultLevel	obj	resources.assets	15550	-	1	79	Particle System
 CultLevel	obj	resources.assets	26697	-	198	7360	
 CultLevel	obj	resources.assets	3153	-	213	832	Round
-CultLevel	obj	resources.assets	662	L	28	144	Round
+CultLevel	obj	resources.assets	662	-	28	144	Round
 CultLevel	obj	resources.assets	27243	-	199	308	
 CultLevel	obj	resources.assets	61407	-	114	40	
 CultLevel	obj	resources.assets	69464	-	114	32	
@@ -2062,6 +2063,7 @@ CultLevel	tex	resources.assets	204	L	28	156	UI_Dia_ChooseMunu
 CultLevel	tex	resources.assets	265	L	28	144	AllBlack
 CultLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 CultLevel	tex	resources.assets	459	L	28	144	Thorns
+CultLevel	tex	resources.assets	662	L	28	144	Round
 DarkRubyLevel	tex	sharedassets1.assets	78	LP	28	152	Water_Tile
 DarkRubyLevel	tex	sharedassets1.assets	229	LP	28	160	Water_Tile_FoamBlur
 DarkRubyLevel	tex	sharedassets1.assets	231	LP	28	152	Water_Sheet
@@ -2440,7 +2442,7 @@ DarkRubyLevel	obj	resources.assets	24149	-	4	68
 DarkRubyLevel	obj	resources.assets	15995	-	1	71	Front1
 DarkRubyLevel	obj	resources.assets	26722	-	198	7300	
 DarkRubyLevel	obj	resources.assets	3153	-	213	832	Round
-DarkRubyLevel	obj	resources.assets	662	L	28	144	Round
+DarkRubyLevel	obj	resources.assets	662	-	28	144	Round
 DarkRubyLevel	obj	resources.assets	27318	-	199	308	
 DarkRubyLevel	obj	resources.assets	58	-	21	692	RoyKnige
 DarkRubyLevel	obj	resources.assets	67609	-	114	40	
@@ -3080,6 +3082,7 @@ DarkRubyLevel	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
 DarkRubyLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 DarkRubyLevel	tex	resources.assets	228	L	28	152	FireNoise_Baked
 DarkRubyLevel	tex	resources.assets	265	L	28	144	AllBlack
+DarkRubyLevel	tex	resources.assets	662	L	28	144	Round
 EndingSea	tex	sharedassets1.assets	235	LP	28	152	amp_dark2
 EndingSea	tex	sharedassets48.assets	6	LP	28	160	Turnsound_1400x1400
 EndingSea	tex	sharedassets48.assets	10	LP	28	180	GameWorks_Identity_logo-Horizon-White
@@ -3613,7 +3616,7 @@ EyesTreeLevel	obj	resources.assets	23333	-	4	68
 EyesTreeLevel	obj	resources.assets	15550	-	1	79	Particle System
 EyesTreeLevel	obj	resources.assets	26697	-	198	7360	
 EyesTreeLevel	obj	resources.assets	3153	-	213	832	Round
-EyesTreeLevel	obj	resources.assets	662	L	28	144	Round
+EyesTreeLevel	obj	resources.assets	662	-	28	144	Round
 EyesTreeLevel	obj	resources.assets	27243	-	199	308	
 EyesTreeLevel	obj	resources.assets	61407	-	114	40	
 EyesTreeLevel	obj	resources.assets	69464	-	114	32	
@@ -4138,6 +4141,7 @@ EyesTreeLevel	tex	resources.assets	265	L	28	144	AllBlack
 EyesTreeLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 EyesTreeLevel	tex	resources.assets	307	L	28	148	frame0000
 EyesTreeLevel	tex	resources.assets	274	L	28	148	frame0002
+EyesTreeLevel	tex	resources.assets	662	L	28	144	Round
 FirstRunEnding	tex	sharedassets1.assets	235	LP	28	152	amp_dark2
 FirstRunEnding	tex	resources.assets	334	LP	28	168	Ghost_Prince_Track_Bullet_Summon
 FirstRunEnding	tex	sharedassets41.assets	4	L	28	160	MoonlightFortress
@@ -13400,7 +13404,7 @@ PlagueRootLevel	obj	resources.assets	23333	-	4	68
 PlagueRootLevel	obj	resources.assets	15550	-	1	79	Particle System
 PlagueRootLevel	obj	resources.assets	26697	-	198	7360	
 PlagueRootLevel	obj	resources.assets	3153	-	213	832	Round
-PlagueRootLevel	obj	resources.assets	662	L	28	144	Round
+PlagueRootLevel	obj	resources.assets	662	-	28	144	Round
 PlagueRootLevel	obj	resources.assets	27243	-	199	308	
 PlagueRootLevel	obj	resources.assets	61407	-	114	40	
 PlagueRootLevel	obj	resources.assets	69464	-	114	32	
@@ -13878,6 +13882,7 @@ PlagueRootLevel	tex	resources.assets	265	L	28	144	AllBlack
 PlagueRootLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 PlagueRootLevel	tex	resources.assets	512	L	28	160	Wichihat_Bullet_Hit_FX
 PlagueRootLevel	tex	resources.assets	566	L	28	152	WCH03_SwingIdle
+PlagueRootLevel	tex	resources.assets	662	L	28	144	Round
 Prologue	tex	resources.assets	275	LP	28	144	amp_dark
 Prologue	tex	sharedassets3.assets	25	LP	28	156	Prologue_Arms
 Prologue	tex	sharedassets1.assets	165	LP	28	152	light_fade1
@@ -17950,7 +17955,7 @@ WitchLevel	obj	resources.assets	23333	-	4	68
 WitchLevel	obj	resources.assets	15550	-	1	79	Particle System
 WitchLevel	obj	resources.assets	26697	-	198	7360	
 WitchLevel	obj	resources.assets	3153	-	213	832	Round
-WitchLevel	obj	resources.assets	662	L	28	144	Round
+WitchLevel	obj	resources.assets	662	-	28	144	Round
 WitchLevel	obj	resources.assets	27243	-	199	308	
 WitchLevel	obj	resources.assets	61407	-	114	40	
 WitchLevel	obj	resources.assets	69464	-	114	32	
@@ -19032,8 +19037,8 @@ WitchLevel	tex	resources.assets	532	L	28	148	Ruby_Shoot_B
 WitchLevel	tex	resources.assets	289	L	28	95380	Ruby_GetUp
 WitchLevel	tex	resources.assets	518	L	28	319332	Ruby_Counter_Kick_2
 WitchLevel	tex	resources.assets	694	L	28	122432	Ruby_Bloodmist_F
-WitchLevel	tex	resources.assets	280	L	28	168	BlackBlockAround_MissionFailed
 WitchLevel	tex	resources.assets	607	L	28	164	Ruby_DashAttack_Recovery_F
+WitchLevel	tex	resources.assets	662	L	28	144	Round
 WitchRoom	tex	sharedassets4.assets	92	LP	28	160	Sprite Shape Fill
 WitchRoom	tex	sharedassets22.assets	9	LP	28	152	P2_Lut_dark
 WitchRoom	tex	sharedassets39.assets	12	LP	28	160	WitchRoom_Prospect
@@ -19548,7 +19553,7 @@ Witch_FirstRunLevel	obj	resources.assets	23333	-	4	68
 Witch_FirstRunLevel	obj	resources.assets	15550	-	1	79	Particle System
 Witch_FirstRunLevel	obj	resources.assets	26697	-	198	7360	
 Witch_FirstRunLevel	obj	resources.assets	3153	-	213	832	Round
-Witch_FirstRunLevel	obj	resources.assets	662	L	28	144	Round
+Witch_FirstRunLevel	obj	resources.assets	662	-	28	144	Round
 Witch_FirstRunLevel	obj	resources.assets	27243	-	199	308	
 Witch_FirstRunLevel	obj	resources.assets	61407	-	114	40	
 Witch_FirstRunLevel	obj	resources.assets	69464	-	114	32	
@@ -20294,3 +20299,4 @@ Witch_FirstRunLevel	tex	resources.assets	334	L	28	168	Ghost_Prince_Track_Bullet_
 Witch_FirstRunLevel	tex	resources.assets	274	L	28	148	frame0002
 Witch_FirstRunLevel	tex	resources.assets	352	L	28	164	Alcina_FlyingSickle_White
 Witch_FirstRunLevel	tex	resources.assets	542	L	28	160	UI_DistanceWarningArc
+Witch_FirstRunLevel	tex	resources.assets	662	L	28	144	Round

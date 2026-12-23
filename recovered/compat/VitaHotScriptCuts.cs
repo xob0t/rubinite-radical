@@ -1040,7 +1040,8 @@ namespace RubCompat
 
         static void SetPlagueBodyFlipCached(PlagueRootBody self, PlagueBodyCache c, float x)
         {
-            if (x == 0f) return;
+            int sign = ComputePlagueFlipSign(x);
+            if (sign == 0) return;
             Animator anim = self.animator;
             if (!ReferenceEquals(anim, c.LastAnimator) || (object)c.AnimatorTransform == null)
             {
@@ -1049,7 +1050,7 @@ namespace RubCompat
             }
             Transform at = c.AnimatorTransform;
             if (at == null) return;
-            Vector3 target = x > 0f ? new Vector3(1f, 1f, 1f) : new Vector3(-1f, 1f, 1f);
+            Vector3 target = sign > 0 ? new Vector3(1f, 1f, 1f) : new Vector3(-1f, 1f, 1f);
             if (at.localScale != target)
                 at.localScale = target;
         }
@@ -1150,8 +1151,8 @@ namespace RubCompat
             ref Vector2 lastAnimatorDirection,
             ref object cacheObj)
         {
-            float moveSpeed = self.bodyManager.moveSpeed;
-            if (!isMoveing || moveSpeed == 0f)
+            float moveSpeed = 0f;
+            if (!isMoveing || (moveSpeed = self.bodyManager.moveSpeed) == 0f)
             {
                 isMoveing = false;
                 self.rigidbody.linearVelocity = Vector2.zero;

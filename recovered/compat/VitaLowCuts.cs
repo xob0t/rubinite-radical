@@ -2144,7 +2144,7 @@ namespace RubCompat
             for (int i = 0; i < s_OffSpriteMasks.Count; i++)
             {
                 TrackedSpriteMask sm = s_OffSpriteMasks[i];
-                if (sm.Mask != null && ShouldRestoreOnRevert(true, sm.Mask.enabled, sm.Mask.gameObject.activeInHierarchy, sm.WasInactive))
+                if (sm.Mask != null && ShouldRestoreStoppedRendererOnRevert(true, sm.Mask.enabled, sm.Mask.gameObject.activeInHierarchy, sm.WasInactive))
                     sm.Mask.enabled = true;
             }
             s_OffSpriteMasks.Clear();
