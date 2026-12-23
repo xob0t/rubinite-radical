@@ -66,6 +66,7 @@ namespace RubCompat
         // hitboxes, non-PS prefabs) skip GetComponentsInChildren completely with zero allocations.
         static readonly HashSet<int> s_CleanPrefabIds = new HashSet<int>();
         static readonly List<ParticleSystem> s_LatePsBuf = new List<ParticleSystem>(16);
+        static readonly List<TrailRenderer> s_LateTrailBuf = new List<TrailRenderer>(8);
 
         static bool s_Installed;
         static bool s_IsVita;
@@ -117,6 +118,19 @@ namespace RubCompat
             public int Id;
             public bool WasInactive;
         }
+        struct TrackedSpriteMask
+        {
+            public SpriteMask Mask;
+            public int Id;
+            public bool WasInactive;
+        }
+        struct TrackedTrail
+        {
+            public TrailRenderer Trail;
+            public int Id;
+            public float OrigMinVertexDistance;
+            public float TargetMinVertexDistance;
+        }
         struct TrackedBehaviour
         {
             public Behaviour Behaviour;
@@ -126,6 +140,10 @@ namespace RubCompat
         }
         static readonly List<TrackedRenderer> s_OffRenderers = new List<TrackedRenderer>();
         static readonly HashSet<int> s_OffRendererIds = new HashSet<int>();
+        static readonly List<TrackedSpriteMask> s_OffSpriteMasks = new List<TrackedSpriteMask>();
+        static readonly HashSet<int> s_OffSpriteMaskIds = new HashSet<int>();
+        static readonly List<TrackedTrail> s_TrimmedTrails = new List<TrackedTrail>();
+        static readonly HashSet<int> s_TrimmedTrailIds = new HashSet<int>();
         static readonly List<TrackedBehaviour> s_OffBehaviours = new List<TrackedBehaviour>();
         static readonly HashSet<int> s_OffBehaviourIds = new HashSet<int>();
 
@@ -677,6 +695,22 @@ namespace RubCompat
                     s_OffRenderers.RemoveAt(i);
                 }
             }
+            for (int i = s_OffSpriteMasks.Count - 1; i >= 0; i--)
+            {
+                if (s_OffSpriteMasks[i].Mask == null)
+                {
+                    s_OffSpriteMaskIds.Remove(s_OffSpriteMasks[i].Id);
+                    s_OffSpriteMasks.RemoveAt(i);
+                }
+            }
+            for (int i = s_TrimmedTrails.Count - 1; i >= 0; i--)
+            {
+                if (s_TrimmedTrails[i].Trail == null)
+                {
+                    s_TrimmedTrailIds.Remove(s_TrimmedTrails[i].Id);
+                    s_TrimmedTrails.RemoveAt(i);
+                }
+            }
             for (int i = s_OffBehaviours.Count - 1; i >= 0; i--)
             {
                 if (s_OffBehaviours[i].Behaviour == null)
@@ -762,6 +796,15 @@ namespace RubCompat
                     s_OffRenderers.RemoveAt(i);
                 }
             }
+            for (int i = s_OffSpriteMasks.Count - 1; i >= 0; i--)
+            {
+                SpriteMask sm = s_OffSpriteMasks[i].Mask;
+                if (sm == null || sm.enabled)
+                {
+                    s_OffSpriteMaskIds.Remove(s_OffSpriteMasks[i].Id);
+                    s_OffSpriteMasks.RemoveAt(i);
+                }
+            }
             for (int i = s_OffBehaviours.Count - 1; i >= 0; i--)
             {
                 Behaviour b = s_OffBehaviours[i].Behaviour;
@@ -790,7 +833,7 @@ namespace RubCompat
             ClearScanState();
 
             bool needRend = s_Config.Grass || s_Config.Glow || s_Config.Distort || s_Config.SliceWater ||
-                            s_Config.MaskWave || s_MaskTargets.Count > 0;
+                            s_Config.MaskWave || s_Config.Trails || s_MaskTargets.Count > 0;
             if (s_Config.OverlayCull)
                 EnsureOverlayCullHooked();
             if (s_Config.Distort)
@@ -799,6 +842,8 @@ namespace RubCompat
                 PrepareMaskWaveScan();
             if (s_Config.MeshParticles)
                 ScanAllMeshParticles();
+            if (s_Config.SpriteMasks)
+                ScanRedundantSpriteMasks();
             bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts || VitaSwitchCuts.LowForceLightMaskOff;
             if (!needRend && !needPs)
             {
@@ -810,7 +855,7 @@ namespace RubCompat
 
             if (needRend)
             {
-                bool includeInactiveRend = s_Config.Distort || s_Config.Glow || s_Config.MaskWave;
+                bool includeInactiveRend = s_Config.Distort || s_Config.Glow || s_Config.MaskWave || s_Config.Trails;
                 s_ScanRenderers = UnityEngine.Object.FindObjectsByType<Renderer>(
                     includeInactiveRend ? FindObjectsInactive.Include : FindObjectsInactive.Exclude,
                     FindObjectsSortMode.None);
@@ -839,6 +884,8 @@ namespace RubCompat
                 " meshPs=" + MeshParticlesCount() +
                 " maskWave=" + MaskWaveCount() +
                 " distort=" + DistortSwapCount() +
+                " offSM=" + s_OffSpriteMasks.Count +
+                " trails=" + s_TrimmedTrails.Count +
                 " ms=" + ms.ToString("0.00", inv) +
                 " frames=" + frames +
                 " frame=" + FrameClock.Count);
@@ -981,11 +1028,65 @@ namespace RubCompat
             if (lf != null && !lf.IsUsprite) DisableBehaviour(lf, false, allowInactive);
         }
 
+        static void ScanRedundantSpriteMasks()
+        {
+            SpriteMask[] masks = UnityEngine.Object.FindObjectsByType<SpriteMask>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < masks.Length; i++)
+            {
+                SpriteMask sm = masks[i];
+                if (sm == null || !sm.enabled) continue;
+                int id = sm.GetInstanceID();
+                if (s_OffSpriteMaskIds.Contains(id)) continue;
+                Transform tr = sm.transform;
+                string parentName = tr.parent != null ? tr.parent.name : "";
+                string rootName;
+                string path = BuildPathScratch(tr, out rootName);
+                if (!IsRedundantDecorativeSpriteMask(
+                        sm.name, parentName, path, sm.isCustomRangeActive,
+                        sm.frontSortingOrder, sm.backSortingOrder))
+                    continue;
+                bool wasInactive = !sm.gameObject.activeInHierarchy;
+                sm.enabled = false;
+                s_OffSpriteMaskIds.Add(id);
+                s_OffSpriteMasks.Add(new TrackedSpriteMask { Mask = sm, Id = id, WasInactive = wasInactive });
+            }
+        }
+
+        static bool ProcessTrailRenderer(TrailRenderer tr)
+        {
+            if (tr == null) return false;
+            int id = tr.GetInstanceID();
+            if (s_TrimmedTrailIds.Contains(id)) return true;
+            float cur = tr.minVertexDistance;
+            if (cur >= PooledTrailMinVertexThreshold) return false;
+            string rootName;
+            string path = BuildPathScratch(tr.transform, out rootName);
+            float target;
+            if (!TryPlanTrailMinVertexDistance(tr.name, path, cur, out target)) return false;
+            tr.minVertexDistance = target;
+            s_TrimmedTrailIds.Add(id);
+            s_TrimmedTrails.Add(new TrackedTrail
+            {
+                Trail = tr,
+                Id = id,
+                OrigMinVertexDistance = cur,
+                TargetMinVertexDistance = target,
+            });
+            return true;
+        }
+
         static void ProcessRenderer(Renderer r)
         {
             if (r == null || !r.enabled) return;
             int id = r.GetInstanceID();
             if (s_OffRendererIds.Contains(id)) return;
+
+            if (s_Config.Trails)
+            {
+                TrailRenderer trail = r as TrailRenderer;
+                if (trail != null)
+                    ProcessTrailRenderer(trail);
+            }
 
             if (!r.gameObject.activeInHierarchy)
             {
@@ -1227,7 +1328,8 @@ namespace RubCompat
         {
             if (!s_Active || ReferenceEquals(clone, null)) return;
             bool needPs = s_Config.Ambient || s_Config.Particles || s_Config.Bursts || VitaSwitchCuts.LowForceLightMaskOff;
-            if (!needPs) return;
+            bool needTrails = s_Config.Trails;
+            if (!needPs && !needTrails) return;
 
             int origId = !ReferenceEquals(original, null) ? original.GetInstanceID() : 0;
             if (origId != 0 && s_CleanPrefabIds.Contains(origId)) return;
@@ -1244,19 +1346,38 @@ namespace RubCompat
                 return;
             }
 
-            s_LatePsBuf.Clear();
-            go.GetComponentsInChildren<ParticleSystem>(true, s_LatePsBuf);
-            int count = s_LatePsBuf.Count;
+            int count = 0;
             bool anyCut = false;
-            for (int i = 0; i < count; i++)
+            if (needPs)
             {
-                ParticleSystem ps = s_LatePsBuf[i];
-                if (ps != null && ProcessParticleSystem(ps))
-                    anyCut = true;
+                s_LatePsBuf.Clear();
+                go.GetComponentsInChildren<ParticleSystem>(true, s_LatePsBuf);
+                count = s_LatePsBuf.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    ParticleSystem ps = s_LatePsBuf[i];
+                    if (ps != null && ProcessParticleSystem(ps))
+                        anyCut = true;
+                }
+                s_LatePsBuf.Clear();
             }
-            s_LatePsBuf.Clear();
 
-            if (ShouldCacheCleanPrefab(origId, count, anyCut, !ReferenceEquals(go.transform.parent, null)))
+            int trailCount = 0;
+            if (needTrails)
+            {
+                s_LateTrailBuf.Clear();
+                go.GetComponentsInChildren<TrailRenderer>(true, s_LateTrailBuf);
+                trailCount = s_LateTrailBuf.Count;
+                for (int i = 0; i < trailCount; i++)
+                {
+                    TrailRenderer tr = s_LateTrailBuf[i];
+                    if (tr != null && ProcessTrailRenderer(tr))
+                        anyCut = true;
+                }
+                s_LateTrailBuf.Clear();
+            }
+
+            if (ShouldCacheCleanPrefab(origId, count + trailCount, anyCut, !ReferenceEquals(go.transform.parent, null)))
                 s_CleanPrefabIds.Add(origId);
         }
 
@@ -2019,6 +2140,24 @@ namespace RubCompat
             }
             s_OffRenderers.Clear();
             s_OffRendererIds.Clear();
+
+            for (int i = 0; i < s_OffSpriteMasks.Count; i++)
+            {
+                TrackedSpriteMask sm = s_OffSpriteMasks[i];
+                if (sm.Mask != null && ShouldRestoreStoppedRendererOnRevert(true, sm.Mask.enabled, sm.Mask.gameObject.activeInHierarchy, sm.WasInactive))
+                    sm.Mask.enabled = true;
+            }
+            s_OffSpriteMasks.Clear();
+            s_OffSpriteMaskIds.Clear();
+
+            for (int i = 0; i < s_TrimmedTrails.Count; i++)
+            {
+                TrackedTrail tt = s_TrimmedTrails[i];
+                if (tt.Trail != null && tt.Trail.minVertexDistance == tt.TargetMinVertexDistance)
+                    tt.Trail.minVertexDistance = tt.OrigMinVertexDistance;
+            }
+            s_TrimmedTrails.Clear();
+            s_TrimmedTrailIds.Clear();
 
             // Restore stopped ParticleSystemRenderers BEFORE re-enabling tracked behaviours (e.g.
             // SortOrderSetterParticle) so synchronous OnEnable() -> Set() sees psr.enabled == true
