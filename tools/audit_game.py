@@ -1991,6 +1991,23 @@ def parse_vita_quality_rules(repo_root):
     return shown_min, half_masks, slice_name
 
 
+def parse_vita_quality_caps_effective_half_masks(repo_root):
+    """Return True if VitaQuality.MaskScaleOf enforces <= 0.5x on effective scale (scale * quality)
+    even for ignoreGraphicQuality=true resizers on Vita Low/Medium."""
+    p = Path(repo_root) / "recovered" / "compat" / "VitaQuality.cs"
+    if not p.is_file():
+        return False
+    text = p.read_text(encoding="utf-8", errors="ignore")
+    mm = re.search(r"static\s+float\s+MaskScaleOf\s*\(([^)]*)\)\s*\{(.*?)\n\s*\}", text, re.S)
+    if not mm:
+        return False
+    params, body = mm.group(1), mm.group(2)
+    has_quality_param = bool(re.search(r"\bfloat\s+quality\b", params))
+    has_effective_cap = bool(re.search(r"scale\s*\*\s*quality\s*>\s*0\.5f", body))
+    has_early_crs_return = bool(re.search(r"CurrentRenderScale\s*\(\s*\)\s*<=\s*0\.5f", body))
+    return has_quality_param and has_effective_cap and not has_early_crs_return
+
+
 def _extra_scale_value(enum_val):
     return {0: 1.0, 1: 0.5, 2: 0.25}.get(enum_val, 1.0)
 
@@ -2009,6 +2026,7 @@ def _estimate_rt_cdram_mib(w, h, color_fmt, depth_fmt, is_vita=True):
 def audit_render_textures(assets, repo_root, cdram_warn_mib=2.0):
     """Audit all RenderTextures, RawImage display targets, resizer settings, and Vita CDRAM footprint."""
     shown_min, half_masks, _slice_name = parse_vita_quality_rules(repo_root)
+    half_mask_caps_effective = parse_vita_quality_caps_effective_half_masks(repo_root)
     vita_sw, vita_sh = 960, 544
     vita_low_scale = 0.25  # Vita forces GraphicQuality = Low (2) -> 0.25x
 
@@ -2057,7 +2075,10 @@ def audit_render_textures(assets, repo_root, cdram_warn_mib=2.0):
                 # Shipped RenderTextureResizeWithScreen.get_EffectiveExtraScale() returns Full (1.0) off-Switch
                 # whenever switchOnly is true.
                 s = 1.0 if rz["switch_only"] else rz["extra_scale"]
-                # VitaQuality.MaskScale: only halves extraScale on High (q > 0.5); enforces ShownMinScale on shown RTs.
+                # VitaQuality.MaskScaleOf: cap effective scale (s * q) <= 0.5 for HalfMaskNames when implemented.
+                if half_mask_caps_effective and is_half and q > 0.0 and s * q > 0.5:
+                    s = 0.5 / q
+                # VitaQuality.MaskScale: enforce ShownMinScale on directly-shown RTs.
                 if is_shown and q > 0.0 and s * q < shown_min:
                     s = shown_min / q
                 scales.append(s * q)
@@ -2123,14 +2144,16 @@ def audit_render_textures(assets, repo_root, cdram_warn_mib=2.0):
 # ====================================================================================================
 
 def parse_handled_collider_trigger_owners(repo_root):
-    """Parse owner script types handled by VitaArenaScriptCuts.ShouldSkipColliderTrigger."""
-    p = Path(repo_root) / "recovered" / "compat" / "VitaArenaScriptCuts.cs"
+    """Parse owner script types handled by VitaArenaScriptCuts / VitaArenaColliderTrigger."""
+    compat = Path(repo_root) / "recovered" / "compat"
     handled = set()
-    if not p.is_file():
-        return handled
-    text = p.read_text(encoding="utf-8", errors="ignore")
-    for m in re.finditer(r"Register\w+Trigger\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s+\w+\s*,\s*ColliderTrigger", text):
-        handled.add(m.group(1))
+    for fname in ("VitaArenaScriptCuts.cs", "VitaArenaColliderTrigger.cs"):
+        p = compat / fname
+        if not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        for m in re.finditer(r"Register\w+Trigger\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s+\w+\s*,\s*ColliderTrigger", text):
+            handled.add(m.group(1))
     return handled
 
 

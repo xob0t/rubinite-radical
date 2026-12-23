@@ -1,0 +1,6 @@
+// Custom/VignetteBlur pass 1 fragment program (PS Vita / GXM).
+// Defense-in-depth transparent no-op paired with `vignette-blur.vert.cg` and `blend=Zero:One`
+// in cg-programs.txt (Pass 1's own SrcAlpha OneMinusSrcAlpha blend with alpha=0 is also a no-op).
+half4 main() : COLOR {
+    return half4(0.0, 0.0, 0.0, 0.0);
+}

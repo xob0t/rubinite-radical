@@ -414,6 +414,31 @@ class TestRenderTextureAudit(unittest.TestCase):
             self.assertEqual([r["name"] for r in res["half_mask_bypasses"]], ["SliceScreenLightMaskTexture"])
             self.assertEqual([r["name"] for r in res["cdram_alerts"]], ["SliceScreenLightMaskTexture"])
 
+            # When VitaQuality.MaskScaleOf enforces <= 0.5x on effective scale (scale * quality),
+            # SliceScreenLightMaskTexture is capped at 480x272 (0.5x, 1.0 MiB CDRAM) with 0 half_mask_bypasses.
+            (compat / "VitaQuality.cs").write_text(
+                'const float ShownMinScale = 1.0f;\n'
+                'static readonly string[] HalfMaskNames = { "SliceScreenLightMaskTexture", "AimingMask" };\n'
+                'static float MaskScaleOf(float scale, RenderTexture rt, float quality)\n'
+                '{\n'
+                '    if (quality > 0f && scale * quality > 0.5f && IsHalfMask(rt)) return 0.5f / quality;\n'
+                '    return scale;\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            res_fixed = ag.audit_render_textures(assets, root)
+            self.assertEqual(res_fixed["half_mask_bypasses"], [])
+            slice_rt = next(r for r in res_fixed["all_render_textures"] if r["name"] == "SliceScreenLightMaskTexture")
+            self.assertEqual(slice_rt["vita_size"], "480x272")
+            self.assertEqual(slice_rt["vita_scale"], 0.5)
+            self.assertEqual(slice_rt["cdram_mib"], 1.0)
+            char_rt = next(r for r in res_fixed["all_render_textures"] if r["name"] == "CharacterMask")
+            self.assertEqual(char_rt["vita_size"], "960x544")
+            self.assertEqual(char_rt["vita_scale"], 1.0)
+            aim_fixed = next(r for r in res_fixed["all_render_textures"] if r["name"] == "AimingMask")
+            self.assertEqual(aim_fixed["vita_size"], "240x136")
+            self.assertEqual(aim_fixed["vita_scale"], 0.25)
+
 
 class TestPrefabAndSceneTraps(unittest.TestCase):
     def test_collider_triggers_bursts_distortion_fire_and_interleaving(self):
@@ -827,9 +852,12 @@ class TestBinaryParsersAndMarkdown(unittest.TestCase):
 
         shown_min, half_masks, slice_name = ag.parse_vita_quality_rules(repo)
         self.assertGreater(shown_min, 0.0)
-        self.assertIn("CharacterMask", half_masks)
+        self.assertNotIn("CharacterMask", half_masks)
         self.assertIn("SliceScreenLightMaskTexture", half_masks)
+        self.assertIn("AimingMask", half_masks)
         self.assertEqual(slice_name, "SliceScreenTexture")
+        self.assertTrue(ag.parse_vita_quality_caps_effective_half_masks(repo))
+        self.assertIn("Custom/VignetteBlur", cg)
 
         undrawable, thresh = ag.parse_vita_low_rules(repo)
         self.assertIn("Game/Distortion", undrawable)

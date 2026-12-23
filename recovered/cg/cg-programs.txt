@@ -62,6 +62,7 @@ program	Hovl/Particles/AddTrail	0	-	hovl-particles.vert.cg	hovl-add-trail.frag.c
 program	Hovl/Particles/Blend_TwoSides	0	-	hovl-twosides.vert.cg	hovl-blend-twosides.frag.cg
 program	Custom/TilemapMaskWriter	0	-	custom-mask.vert.cg	tilemap-mask-writer.frag.cg
 program	Custom/SpriteMasked	0	-	custom-mask.vert.cg	sprite-masked.frag.cg
+program	Custom/VignetteBlur	1	-	vignette-blur.vert.cg	vignette-blur.frag.cg	blend=Zero:One
 
 # Pug-PostProcessing: EdgeDetectionRoberts (memory transition outline sweep, game over, SpaceParticleEffect).
 # Pass 0 is the 2-tap fast path for _Params.x <= 1.0; pass 1 is the exact 4-tap Roberts cross for _Params.x > 1.0.

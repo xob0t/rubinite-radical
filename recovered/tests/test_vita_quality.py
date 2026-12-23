@@ -367,10 +367,16 @@ static class VitaQualityUnitDriver
         string mode = args.Length > 0 ? args[0] : "vita-default";
 
         // Render textures as in Rubinite's data: CharacterMask shown by a RawImage (the kill silhouette), AimingMask a
-        // mask nothing shows, both with switchOnly + ignoreGraphicQuality resizers (quality applies off the Switch), and
-        // a shown one whose resizer ignores the quality everywhere.
+        // mask nothing shows, both with switchOnly + ignoreGraphicQuality resizers (quality applies off the Switch),
+        // SliceScreenLightMaskTexture (HalfMaskNames with ignoreGraphicQuality=true, switchOnly=false),
+        // SliceScreenTexture (crisp screen slice, NOT in HalfMaskNames, ignoreGraphicQuality=true, switchOnly=false),
+        // LightingMap (HalfMaskNames with ignoreGraphicQuality=false, switchOnly=false),
+        // and a shown one whose resizer ignores the quality everywhere.
         var characterMask = new RenderTexture { name = "CharacterMask", width = 960, height = 544 };
         var aimingMask = new RenderTexture { name = "AimingMask", width = 240, height = 136 };
+        var lightingMap = new RenderTexture { name = "LightingMap", width = 240, height = 136 };
+        var sliceLightMask = new RenderTexture { name = "SliceScreenLightMaskTexture", width = 1920, height = 1080 };
+        var sliceScreen = new RenderTexture { name = "SliceScreenTexture", width = 1920, height = 1080 };
         var shownNoQuality = new RenderTexture { name = "ShownNoQuality", width = 960, height = 544 };
         var rowImage = new GameObject("RowImage").AddComponent<RawImage>();
         rowImage.texture = characterMask;
@@ -386,9 +392,15 @@ static class VitaQualityUnitDriver
         Resources.All.Add(characterCam);
         var characterResizer = MakeResizer(characterMask, true, true);
         var aimingResizer = MakeResizer(aimingMask, true, true);
+        var lightingResizer = MakeResizer(lightingMap, false, false);
+        var sliceLightResizer = MakeResizer(sliceLightMask, true, false);
+        var sliceScreenResizer = MakeResizer(sliceScreen, true, false);
         var noQualityResizer = MakeResizer(shownNoQuality, true, false);
         Resources.All.Add(characterResizer);
         Resources.All.Add(aimingResizer);
+        Resources.All.Add(lightingResizer);
+        Resources.All.Add(sliceLightResizer);
+        Resources.All.Add(sliceScreenResizer);
         Resources.All.Add(noQualityResizer);
 
         // Canvases: a root overlay one holding a Graphic, a world-space one, a nested one, an already pixel-perfect one.
@@ -465,9 +477,14 @@ static class VitaQualityUnitDriver
             Assert(VitaQuality.VSyncOnly(), "Vita forces VSync");
 
             // Low (0.25): the shown CharacterMask keeps 1.0 of the screen (ApplySize multiplies 4 by 0.25 -> 960x544),
-            // the mask nothing shows follows the quality, and a shown resizer that ignores the quality keeps >= 1.0 on its own.
+            // the masks nothing shows follow Low (0.25x -> 240x136), SliceScreenLightMaskTexture (HalfMaskNames with
+            // ignoreGraphicQuality=true) is capped at 0.5x (480x272), SliceScreenTexture (not HalfMaskNames) stays 1.0x
+            // (960x544), and a shown resizer that ignores the quality keeps >= 1.0 on its own.
             Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 4f, "shown CharacterMask -> 1.0x screen on Low");
             Assert(VitaQuality.MaskScale(1f, aimingMask, aimingResizer) == 1f, "AimingMask follows Low (0.25x screen)");
+            Assert(VitaQuality.MaskScale(1f, lightingMap, lightingResizer) == 1f, "LightingMap follows Low (0.25x screen)");
+            Assert(VitaQuality.MaskScale(1f, sliceLightMask, sliceLightResizer) == 0.5f, "SliceScreenLightMaskTexture (ignoreGQ) capped at 0.5x on Low");
+            Assert(VitaQuality.MaskScale(1f, sliceScreen, sliceScreenResizer) == 1f, "SliceScreenTexture stays 1.0x on Low");
             Assert(VitaQuality.MaskScale(1f, shownNoQuality, noQualityResizer) == 1f, "shown, quality ignored: full scale kept");
             Assert(VitaQuality.MaskScale(0.25f, shownNoQuality, noQualityResizer) == 1f, "shown, quality ignored: >= 1.0x");
             Assert(VitaQuality.MaskScale(1f, characterMask, null) == 4f, "no resizer: the quality is taken to apply");
@@ -547,9 +564,12 @@ static class VitaQualityUnitDriver
             Assert(DataSaver.GetGraphicQuality() == GraphicQuality.High, "GetGraphicQuality == High under A/B override");
             Assert(DataSaver.GetRenderScale() == 1.0f, "GetRenderScale == 1.0f under High override");
             // High + RT_HALF=1: CharacterMask is not in HalfMaskNames and ShownMinScale is 1.0x -> 1.0x screen;
-            // non-shown masks (AimingMask) are still halved to 0.5x by RT_HALF.
+            // non-shown masks (AimingMask, SliceScreenLightMaskTexture) are halved to 0.5x by RT_HALF;
+            // SliceScreenTexture stays 1.0x.
             Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 1f, "High: CharacterMask stays 1.0x (not halved by RT_HALF)");
             Assert(VitaQuality.MaskScale(1f, aimingMask, aimingResizer) == 0.5f, "High: AimingMask stays 0.5x (RT_HALF)");
+            Assert(VitaQuality.MaskScale(1f, sliceLightMask, sliceLightResizer) == 0.5f, "High: SliceScreenLightMaskTexture capped at 0.5x");
+            Assert(VitaQuality.MaskScale(1f, sliceScreen, sliceScreenResizer) == 1f, "High: SliceScreenTexture stays 1.0x");
         }
         else if (mode == "vita-high-shown-off")
         {
@@ -563,9 +583,12 @@ static class VitaQualityUnitDriver
             Assert(DataSaver.GetGraphicQuality() == GraphicQuality.Medium, "GetGraphicQuality == Medium");
             Assert(DataSaver.GetRenderScale() == 0.5f, "GetRenderScale == 0.5f");
             // Medium (0.5): shown CharacterMask keeps 1.0x screen (ApplySize multiplies 2 by 0.5 -> 960x544);
-            // non-shown AimingMask follows Medium (1 * 0.5 = 0.5x).
+            // non-shown AimingMask follows Medium (1 * 0.5 = 0.5x); SliceScreenLightMaskTexture (ignoreGQ) is capped at 0.5x;
+            // SliceScreenTexture stays 1.0x.
             Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 2f, "Medium: shown CharacterMask -> 1.0x screen");
             Assert(VitaQuality.MaskScale(1f, aimingMask, aimingResizer) == 1f, "Medium: AimingMask follows Medium (0.5x screen)");
+            Assert(VitaQuality.MaskScale(1f, sliceLightMask, sliceLightResizer) == 0.5f, "Medium: SliceScreenLightMaskTexture (ignoreGQ) capped at 0.5x");
+            Assert(VitaQuality.MaskScale(1f, sliceScreen, sliceScreenResizer) == 1f, "Medium: SliceScreenTexture stays 1.0x");
         }
         else if (mode == "vita-shown-off")
         {
@@ -579,6 +602,8 @@ static class VitaQualityUnitDriver
         else if (mode == "pc-default")
         {
             Assert(VitaQuality.MaskScale(1f, characterMask, characterResizer) == 1f, "PC leaves the shown mask's scale alone");
+            Assert(VitaQuality.MaskScale(1f, sliceLightMask, sliceLightResizer) == 1f, "PC leaves SliceScreenLightMaskTexture scale alone");
+            Assert(VitaQuality.MaskScale(1f, sliceScreen, sliceScreenResizer) == 1f, "PC leaves SliceScreenTexture scale alone");
             characterMask.Create();
             UnityEngine.SceneManagement.SceneManager.LoadScene("Prologue");
             VitaQuality.OnGameWinReset();
