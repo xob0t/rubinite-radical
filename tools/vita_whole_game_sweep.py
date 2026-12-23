@@ -12,7 +12,7 @@ non-boss rooms/hubs either:
 
 Produces ONE ranked Markdown + JSON bottleneck scoreboard (`whole_game_sweep.{md,json}`)
 sorted worst-to-best across every `< 55 FPS` 1-second rolling window, audio gap/storm,
-`> 33 ms` spike, low-CDRAM / texture-spill spot, draw/buffer-write peak, and runtime error.
+`> 33 ms` spike, low-CDRAM / texture-spill spot, draw/buffer-write pressure, and runtime error.
 
 Usage:
     python -I tools/vita_whole_game_sweep.py --mode pc --tier quick --out-dir work/whole-game-sweep/pc
@@ -59,6 +59,19 @@ DEFAULT_TRANSITION_SECONDS = 5.0
 DEFAULT_DEATH_SECONDS = 30.0
 GHOST_EXTENDED_P1_PHASES = "70:5"
 
+# Matches radical/tools/vita-console/run.py:_validate_env_list exactly.
+_VITA_ENV_RE = re.compile(r"RADICAL_[A-Z0-9_]+=[A-Za-z0-9_.,:/=+@-]*")
+_VITA_FORBIDDEN_ENV_PREFIXES = (
+    "RADICAL_RUN_ID=",
+    "RADICAL_INPUT_SCRIPT=",
+    "RADICAL_SAVE_ROOT=",
+)
+# Exact run.py verdict printed when Application.Quit(0) ends a bench before --frames.
+_RUN_PY_FRAME_MISMATCH_RE = re.compile(
+    r"^FAIL:\s+the icall report says (\d+) frames completed, not (\d+)\s*$",
+    re.M,
+)
+
 # Non-playable or alias scene names documented against shipped BuildSettings (Steam build 27284952).
 EXCLUDED_SCENES: dict[str, str] = {
     "Witch2Level": (
@@ -85,9 +98,11 @@ class SceneSpec:
     vita_seconds: int
     bench_phases: str | None = None
     death_seconds: int = 30
-    scoreboard_frames: int = 600
+    measure_window: tuple[int, int] | None = None
     pad_script: str | None = None
     extra_env: tuple[tuple[str, str], ...] = ()
+    pc_frames: int | None = None
+    pc_extra_env: tuple[tuple[str, str], ...] = ()
     notes: str = ""
 
 
@@ -254,6 +269,9 @@ SCENE_MANIFEST: tuple[SceneSpec, ...] = (
         notes="DarkRubyCore: 1-HP duel expanded to 300 bench HP (built-in walk-in, GPU heavy)",
     ),
     # ---- Key heavy non-boss rooms & hubs ----
+    # NamelessChurch uses Stopwatch wall-clock timing in RubFightBench:
+    # - On real Vita (~60 FPS): 3s warmup + 15s segment = ~1,080 frames (+ ~250 load) < 3,000 frame cap.
+    # - On unpaced PC (~400+ FPS): 1s warmup + 5s segment fits comfortably inside pc_frames=20,000.
     SceneSpec(
         scene="NamelessChurch",
         category="heavy_room",
@@ -262,20 +280,29 @@ SCENE_MANIFEST: tuple[SceneSpec, ...] = (
         frames=3000,
         vita_seconds=240,
         extra_env=(
-            ("RADICAL_GAME_BENCH_AB", "none:20:1"),
+            ("RADICAL_GAME_BENCH_AB", "none:15:1"),
             ("RADICAL_GAME_BENCH_WARMUP", "3"),
+            ("RADICAL_GAME_BENCH_SLASH", "0.8"),
+        ),
+        pc_frames=20000,
+        pc_extra_env=(
+            ("RADICAL_GAME_BENCH_AB", "none:5:1"),
+            ("RADICAL_GAME_BENCH_WARMUP", "1"),
             ("RADICAL_GAME_BENCH_SLASH", "0.8"),
         ),
         notes="Main hub (47.5k objects after cuts) with walking + slashing + room reverb audio",
     ),
+    # Heavy rooms follow docs/vita.md bench #4-#6 traversal protocol:
+    # RADICAL_GAME_QUALITY_BENCH=1 + RADICAL_GAME_WARP_SCENE=<scene> (no premature WARP_QUIT_AFTER),
+    # 2,200 frames with bench/traversal.txt (Cross f1000-1485, movement/R1 f1560-2100), window f1600-2199.
     SceneSpec(
         scene="TutorialSpecialAttackLevel",
         category="heavy_room",
         driver="quality_warp",
         tiers=("quick", "all"),
-        frames=2600,
+        frames=2200,
         vita_seconds=240,
-        scoreboard_frames=600,
+        measure_window=(1600, 2199),
         pad_script="tools/reference-capture/routes/bench/traversal.txt",
         notes="Full-screen WaterShader + campfire Fire + ShadowBlurMaster + AllIn1 GPU stress room",
     ),
@@ -284,77 +311,77 @@ SCENE_MANIFEST: tuple[SceneSpec, ...] = (
         category="heavy_room",
         driver="quality_warp",
         tiers=("all",),
-        frames=2600,
+        frames=2200,
         vita_seconds=240,
-        scoreboard_frames=600,
+        measure_window=(1600, 2199),
         pad_script="tools/reference-capture/routes/bench/traversal.txt",
-        notes="Heavy visual/story room (VitaQuality warp + traversal)",
+        notes="Heavy visual/story room (VitaQuality warp + traversal f1600-2199)",
     ),
     SceneSpec(
         scene="ChallengeArea",
         category="heavy_room",
         driver="quality_warp",
         tiers=("all",),
-        frames=2600,
+        frames=2200,
         vita_seconds=240,
-        scoreboard_frames=600,
+        measure_window=(1600, 2199),
         pad_script="tools/reference-capture/routes/bench/traversal.txt",
-        notes="Boss-rush hub with 13 challenge portals",
+        notes="Boss-rush hub with 13 challenge portals (traversal f1600-2199)",
     ),
     SceneSpec(
         scene="MirrorRoom",
         category="heavy_room",
         driver="quality_warp",
         tiers=("all",),
-        frames=2600,
+        frames=2200,
         vita_seconds=240,
-        scoreboard_frames=600,
+        measure_window=(1600, 2199),
         pad_script="tools/reference-capture/routes/bench/traversal.txt",
-        notes="Mirror reflection room (33.3k objects after cuts)",
+        notes="Mirror reflection room (33.3k objects after cuts, traversal f1600-2199)",
     ),
     SceneSpec(
         scene="Garden",
         category="heavy_room",
         driver="quality_warp",
         tiers=("all",),
-        frames=2600,
+        frames=2200,
         vita_seconds=240,
-        scoreboard_frames=600,
+        measure_window=(1600, 2199),
         pad_script="tools/reference-capture/routes/bench/traversal.txt",
-        notes="Dense foliage/GrassFX shader room (22.9k objects after cuts)",
+        notes="Dense foliage/GrassFX shader room (22.9k objects after cuts, traversal f1600-2199)",
     ),
     SceneSpec(
         scene="TutorialLevel",
         category="heavy_room",
         driver="quality_warp",
         tiers=("all",),
-        frames=2600,
+        frames=2200,
         vita_seconds=240,
-        scoreboard_frames=600,
+        measure_window=(1600, 2199),
         pad_script="tools/reference-capture/routes/bench/traversal.txt",
-        notes="Tutorial arena with DimonCore dummy (scoreboard traversal)",
+        notes="Tutorial arena with DimonCore dummy (scoreboard traversal f1600-2199)",
     ),
     SceneSpec(
         scene="Map",
         category="heavy_room",
         driver="quality_warp",
         tiers=("all",),
-        frames=2600,
+        frames=2200,
         vita_seconds=240,
-        scoreboard_frames=600,
+        measure_window=(1600, 2199),
         pad_script="tools/reference-capture/routes/bench/traversal.txt",
-        notes="World map traversal",
+        notes="World map traversal (f1600-2199)",
     ),
     SceneSpec(
         scene="TitleMenu",
         category="heavy_room",
         driver="quality_warp",
         tiers=("all",),
-        frames=1600,
+        frames=1200,
         vita_seconds=240,
-        scoreboard_frames=450,
+        measure_window=(750, 1199),
         pad_script=None,
-        notes="Startup + TitleMenu shader & load baseline",
+        notes="Startup + TitleMenu shader & load baseline (steady window f750-1199)",
     ),
 )
 
@@ -368,11 +395,18 @@ _PEAK_GXM_RE = re.compile(
 _LPDDR_SPILL_LINE_RE = re.compile(r"\bLPDDR spill:", re.IGNORECASE)
 _KERNEL_CDRAM_LOG_RE = re.compile(r"kernel free:\s+user\s+([0-9.]+)\s+MiB,\s+CDRAM\s+([0-9.]+)\s+MiB")
 _RESULT_EXIT_RE = re.compile(r"RESULT\s+exit\s+(-?\d+)")
+_BENCH_INIT_SCENE_RE = re.compile(r"RUB_BENCH_FIGHT\s+init\s+scene=(\S+)")
+_BENCH_PHASES_DONE_RE = re.compile(r"RUB_PERF_PHASES\s+scene=(\S+)")
+_BENCH_SUMMARY_RE = re.compile(r"RUB_PERF_SUMMARY\s+scene=(\S+)")
+_QUAL_WARP_RE = re.compile(r"RUB_QUAL_WARP\s+loading\s+scene=(\S+)")
+_SCENE_LOAD_RE = re.compile(r"(?:RUB_RT\s+\[(\S+)\]|loaded scene\s+'?([^'\s]+)'?|scene\s+\S*\s*->\s*(\S+))")
 _SCOREBOARD_END_RE = re.compile(
     r"RUB_SCOREBOARD_END\s+scene=(\S+)\s+start_frame=(\d+)\s+end_frame=(\d+)\s+"
     r"frames=(\d+)\s+dt=([0-9.]+)s\s+avg_ms=([0-9.]+)\s+fps=([0-9.]+)"
 )
 _NONPHASE_SEG_RE = re.compile(r"RUB_PERF_SEG\s+(.*)")
+_DECODE_PRESENT_RE = re.compile(r"decoded once:.*?\d+\s+let go|decode_cache[^\n]*?evict\w*[\s:=]+\d+", re.IGNORECASE)
+_FMOD_EV_PRESENT_RE = re.compile(r"RUB_FMOD_EV\s+f=\d+\s+")
 _STALE_TELEMETRY_FILES = (
     "frames.tsv",
     "radical.log",
@@ -543,17 +577,19 @@ def validate_manifest_against_game(
 def scene_driver_env(
     spec: SceneSpec,
     *,
+    target_mode: str = "vita",
     phase_seconds_override: float | None = None,
-    transition_seconds: float = DEFAULT_TRANSITION_SECONDS,
+    transition_seconds: float | None = None,
     death_seconds_override: int | None = None,
 ) -> dict[str, str]:
-    """Return the scene-specific Radical/Rubinite test-harness env vars for a SceneSpec."""
+    """Return the scene-specific RADICAL_GAME_* test-harness env vars for a SceneSpec."""
+    trans_sec = DEFAULT_TRANSITION_SECONDS if transition_seconds is None else transition_seconds
     env: dict[str, str] = {}
     if spec.driver == "bench_phases":
         if phase_seconds_override is not None:
-            phases_val = f"{phase_seconds_override:g}:{transition_seconds:g}"
+            phases_val = f"{phase_seconds_override:g}:{trans_sec:g}"
         else:
-            phases_val = spec.bench_phases or f"{DEFAULT_PHASE_SECONDS:g}:{transition_seconds:g}"
+            phases_val = spec.bench_phases or f"{DEFAULT_PHASE_SECONDS:g}:{trans_sec:g}"
         death_val = spec.death_seconds if death_seconds_override is None else death_seconds_override
         env["RADICAL_GAME_BENCH_SCENE"] = spec.scene
         env["RADICAL_GAME_BENCH_PHASES"] = phases_val
@@ -567,13 +603,23 @@ def scene_driver_env(
     elif spec.driver == "quality_warp":
         env["RADICAL_GAME_QUALITY_BENCH"] = "1"
         env["RADICAL_GAME_WARP_SCENE"] = spec.scene
-        env["RADICAL_GAME_WARP_QUIT_AFTER"] = str(spec.scoreboard_frames)
+        # Do NOT set RADICAL_GAME_WARP_QUIT_AFTER: VitaAbHarness would quit ~600 frames after load
+        # (around f1400), before traversal.txt movement at f1560-2100. Run cleanly to --frames.
     else:
         raise ValueError(f"unsupported driver {spec.driver!r} for scene {spec.scene}")
 
-    for k, v in spec.extra_env:
+    extras = spec.pc_extra_env if (target_mode == "pc" and spec.pc_extra_env) else spec.extra_env
+    for k, v in extras:
         env[k] = v
     return env
+
+
+def _effective_scene_frames(spec: SceneSpec, *, mode: str, max_frames: int | None) -> int:
+    base = spec.pc_frames if (mode == "pc" and spec.pc_frames is not None) else spec.frames
+    frames = min(base, max_frames) if max_frames is not None else base
+    if frames <= 0:
+        raise ValueError(f"--frames must be positive, got {frames}")
+    return frames
 
 
 def build_pc_scene_env(
@@ -583,11 +629,17 @@ def build_pc_scene_env(
     *,
     shader_cache: Path | None = None,
     phase_seconds_override: float | None = None,
-    transition_seconds: float = DEFAULT_TRANSITION_SECONDS,
+    transition_seconds: float | None = None,
     death_seconds_override: int | None = None,
 ) -> tuple[dict[str, str], bool]:
-    """Build headless PC Vita-emulated environment reusing preflight_sweep.build_vita_emulated_env."""
-    pad_path = (repo_root / spec.pad_script) if spec.pad_script else None
+    """Build headless PC Vita-emulated environment reusing preflight_sweep.build_vita_emulated_env.
+
+    Resolves all paths to absolute paths so preflight_sweep's chdir(work_dir) never breaks relative paths.
+    """
+    repo_abs = repo_root.resolve()
+    work_abs = work_dir.resolve()
+    cache_abs = shader_cache.resolve() if shader_cache is not None else None
+    pad_path = (repo_abs / spec.pad_script).resolve() if spec.pad_script else None
     if pad_path is not None and not pad_path.is_file():
         raise ValueError(f"missing pad script for {spec.scene}: {pad_path}")
 
@@ -598,24 +650,24 @@ def build_pc_scene_env(
         "pad_script": pad_path if spec.driver == "bench_phases" else None,
         "input_path": None,
         "calls_path": None,
-        "frames": spec.frames,
+        "frames": _effective_scene_frames(spec, mode="pc", max_frames=None),
     }
     driver_env = scene_driver_env(
         spec,
+        target_mode="pc",
         phase_seconds_override=phase_seconds_override,
         transition_seconds=transition_seconds,
         death_seconds_override=death_seconds_override,
     )
     env, gpu_cost_on = ps.build_vita_emulated_env(
-        repo_root,
+        repo_abs,
         route_spec,
-        shader_cache=shader_cache,
+        shader_cache=cache_abs,
         vita_emulated=True,
         bench_phases=driver_env.get("RADICAL_GAME_BENCH_PHASES", "30:5"),
-        work_dir=work_dir,
+        work_dir=work_abs,
     )
 
-    # Clear bench keys before layering non-phase driver env cleanly.
     for key in (
         "RADICAL_GAME_BENCH_SCENE",
         "RADICAL_GAME_BENCH_PHASES",
@@ -633,14 +685,15 @@ def build_pc_scene_env(
         env.pop(key, None)
 
     env.update(driver_env)
-    # Always enforce headless silent PC rules (AGENTS.md).
+    # Enforce headless silent PC rules (AGENTS.md) and enable FMOD trace only on PC.
     env["RADICAL_WINDOW"] = "hidden"
     env["RADICAL_AUDIO"] = "null"
     env["RADICAL_FIXED_DT"] = "50"
+    env["RUBINITE_FMOD_TRACE"] = "1"
 
     if pad_path is not None and spec.driver != "bench_phases":
-        script = work_dir / "bench-input.txt"
-        work_dir.mkdir(parents=True, exist_ok=True)
+        script = (work_abs / "bench-input.txt").resolve()
+        work_abs.mkdir(parents=True, exist_ok=True)
         script.write_text(
             'frame -1 connect joystick1 "PS Vita"\n' + pad_path.read_text(encoding="utf-8"),
             encoding="utf-8",
@@ -648,6 +701,19 @@ def build_pc_scene_env(
         env["RADICAL_INPUT_SCRIPT"] = str(script)
 
     return env, gpu_cost_on
+
+
+def _validate_vita_env_item(item: str) -> None:
+    if "=" not in item:
+        raise ValueError(f"invalid --env value {item!r}: expected RADICAL_NAME=VALUE")
+    k, v = item.split("=", 1)
+    if k.strip() == "RADICAL_VITA_SCREEN" and v.strip().lower() != "off":
+        raise ValueError("refusing RADICAL_VITA_SCREEN override in --mode vita (sweep enforces --screen off)")
+    if not _VITA_ENV_RE.fullmatch(item) or item.startswith(_VITA_FORBIDDEN_ENV_PREFIXES):
+        raise ValueError(
+            f"invalid --env for PS Vita run.py (must match RADICAL_* and exclude "
+            f"RADICAL_RUN_ID/RADICAL_INPUT_SCRIPT/RADICAL_SAVE_ROOT): {item!r}"
+        )
 
 
 def build_vita_lock_command(
@@ -662,42 +728,44 @@ def build_vita_lock_command(
     lock_wait: int = 1800,
     holder: str = "whole-game-sweep",
     phase_seconds_override: float | None = None,
-    transition_seconds: float = DEFAULT_TRANSITION_SECONDS,
+    transition_seconds: float | None = None,
     death_seconds_override: int | None = None,
     max_frames: int | None = None,
     extra_env: list[str] | None = None,
 ) -> list[str]:
-    """Build lock.py + run.py command for a single real PS Vita scene run (--screen off, sandboxed saves)."""
+    """Build lock.py + run.py command for a single real PS Vita scene run (--screen off, sandboxed saves).
+
+    Note: run.py only accepts RADICAL_* keys in --env; RUBINITE_* keys are never passed here.
+    """
     clean_host = (host or "").strip()
     if not clean_host:
         raise ValueError("--host is required in --mode vita (no default host is permitted)")
     if deploy not in VALID_DEPLOY_MODES:
         raise ValueError(f"invalid --deploy {deploy!r} (valid: {', '.join(VALID_DEPLOY_MODES)})")
 
-    lock_py = radical_root / "tools" / "vita-console" / "lock.py"
-    run_py = radical_root / "tools" / "vita-console" / "run.py"
-    frames = min(spec.frames, max_frames) if max_frames else spec.frames
-    if frames <= 0:
-        raise ValueError(f"--frames must be positive, got {frames}")
+    rad_abs = radical_root.resolve()
+    repo_abs = repo_root.resolve()
+    vpk_abs = vpk.resolve()
+    out_abs = scene_out.resolve()
+
+    lock_py = rad_abs / "tools" / "vita-console" / "lock.py"
+    run_py = rad_abs / "tools" / "vita-console" / "run.py"
+    frames = _effective_scene_frames(spec, mode="vita", max_frames=max_frames)
 
     driver_env = scene_driver_env(
         spec,
+        target_mode="vita",
         phase_seconds_override=phase_seconds_override,
         transition_seconds=transition_seconds,
         death_seconds_override=death_seconds_override,
     )
-    run_envs: list[str] = [
-        "RADICAL_FIXED_DT=50",
-        "RUBINITE_FMOD_TRACE=1",
-    ]
+    run_envs: list[str] = ["RADICAL_FIXED_DT=50"]
     for k, v in driver_env.items():
-        run_envs.append(f"{k}={v}")
+        item = f"{k}={v}"
+        _validate_vita_env_item(item)
+        run_envs.append(item)
     for item in extra_env or []:
-        if "=" not in item:
-            raise ValueError(f"invalid --env value {item!r}: expected NAME=VALUE")
-        k, v = item.split("=", 1)
-        if k.strip() == "RADICAL_VITA_SCREEN" and v.strip().lower() != "off":
-            raise ValueError("refusing RADICAL_VITA_SCREEN override in --mode vita (sweep enforces --screen off)")
+        _validate_vita_env_item(item)
         run_envs.append(item)
 
     cmd: list[str] = [
@@ -717,9 +785,9 @@ def build_vita_lock_command(
         clean_host,
         "game",
         "--vpk",
-        str(vpk),
+        str(vpk_abs),
         "--out",
-        str(scene_out),
+        str(out_abs),
         "--deploy",
         deploy,
         "--screen",
@@ -731,7 +799,7 @@ def build_vita_lock_command(
         str(spec.vita_seconds),
     ]
     if spec.pad_script:
-        pad_path = repo_root / spec.pad_script
+        pad_path = (repo_abs / spec.pad_script).resolve()
         if not pad_path.is_file():
             raise ValueError(f"missing pad script for {spec.scene}: {pad_path}")
         cmd.extend(["--input", str(pad_path)])
@@ -741,10 +809,21 @@ def build_vita_lock_command(
 
 
 def _load_vita_device_module(radical_root: Path):
-    device_py = radical_root / "tools" / "vita-console" / "device.py"
+    device_py = radical_root.resolve() / "tools" / "vita-console" / "device.py"
     if not device_py.is_file():
         raise ValueError(f"missing Radical console device helper: {device_py}")
     return _load_module("radical_vita_device", device_py)
+
+
+def _call_wrapper_env(dev: Any, host: str) -> dict[str, str]:
+    """Invoke device.wrapper_env(host), converting device.Failed into fail-closed ValueError."""
+    failed_cls = getattr(dev, "Failed", None)
+    try:
+        return dev.wrapper_env(host)
+    except Exception as exc:
+        if (failed_cls is not None and isinstance(exc, failed_cls)) or type(exc).__name__ == "Failed":
+            raise ValueError(f"console host/lock validation failed for {host!r}: {exc}") from None
+        raise
 
 
 def rest_vita_console(
@@ -755,13 +834,14 @@ def rest_vita_console(
     holder: str = "whole-game-sweep",
     device_mod: Any = None,
 ) -> int:
-    """Best-effort rest (`nosleep on; screen off`) under the host's own lock on exit/error."""
+    """Rest the Vita console display off (`nosleep on; screen off`) under the host's own lock."""
     clean_host = (host or "").strip()
     if not clean_host:
         return 2
-    dev = device_mod if device_mod is not None else _load_vita_device_module(radical_root)
-    lock_py = radical_root / "tools" / "vita-console" / "lock.py"
-    device_py = radical_root / "tools" / "vita-console" / "device.py"
+    rad_abs = radical_root.resolve()
+    dev = device_mod if device_mod is not None else _load_vita_device_module(rad_abs)
+    lock_py = rad_abs / "tools" / "vita-console" / "lock.py"
+    device_py = rad_abs / "tools" / "vita-console" / "device.py"
     rest_code = (
         "import importlib.util, sys; "
         "spec = importlib.util.spec_from_file_location('device', sys.argv[1]); "
@@ -785,54 +865,216 @@ def rest_vita_console(
         str(device_py),
         clean_host,
     ]
-    env = dev.wrapper_env(clean_host)
+    env = _call_wrapper_env(dev, clean_host)
     creationflags = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
     proc = subprocess.run(cmd, env=env, creationflags=creationflags, timeout=max(30, lock_wait + 30))
     return int(proc.returncode)
 
 
 # ====================================================================================================
-# Run Discovery & Resume Support
+# Strict Run Discovery, Completion Validation, & Resume Support
 # ====================================================================================================
 
 
-def locate_scene_run_dir(scene_dir: Path) -> Path | None:
+def locate_scene_run_dir(
+    scene_dir: Path,
+    *,
+    ignore_names: set[str] | None = None,
+) -> Path | None:
     """Locate the telemetry directory containing frames.tsv and radical.log for a scene."""
     if not scene_dir.is_dir():
         return None
-    for cand in (scene_dir, scene_dir / "run"):
-        if (cand / "frames.tsv").is_file() and (cand / "radical.log").is_file():
-            return cand
-    # Vita run.py writes timestamped <YYYYMMDD-HHMMSS-console> subdirs; pick newest valid one.
+    if not ignore_names:
+        for cand in (scene_dir, scene_dir / "run"):
+            if (cand / "frames.tsv").is_file() and (cand / "radical.log").is_file():
+                return cand
     sub_cands: list[Path] = []
-    for log_path in scene_dir.rglob("radical.log"):
-        parent = log_path.parent
-        if (parent / "frames.tsv").is_file():
-            sub_cands.append(parent)
+    for child in scene_dir.iterdir():
+        if ignore_names and child.name in ignore_names:
+            continue
+        if not child.is_dir():
+            continue
+        if (child / "frames.tsv").is_file() and (child / "radical.log").is_file():
+            sub_cands.append(child)
+        else:
+            for log_path in child.rglob("radical.log"):
+                parent = log_path.parent
+                if (parent / "frames.tsv").is_file():
+                    sub_cands.append(parent)
     if not sub_cands:
         return None
     sub_cands.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
     return sub_cands[0]
 
 
-def is_scene_run_complete(scene_dir: Path) -> Path | None:
-    """Return completed run directory if scene_dir already has a finished run for --resume, else None."""
+def _extract_logged_scenes(log_text: str) -> dict[str, set[str]]:
+    """Extract scene identity markers from radical.log across bench and VitaQuality drivers."""
+    bench_init = set(_BENCH_INIT_SCENE_RE.findall(log_text))
+    bench_phases = set(_BENCH_PHASES_DONE_RE.findall(log_text))
+    bench_summary = set(_BENCH_SUMMARY_RE.findall(log_text))
+    qual_warp = set(_QUAL_WARP_RE.findall(log_text))
+    sb_end = {m.group(1) for m in _SCOREBOARD_END_RE.finditer(log_text)}
+    seg_scenes: set[str] = set()
+    for line in log_text.splitlines():
+        m = _NONPHASE_SEG_RE.search(line)
+        if not m:
+            continue
+        kv = dict(t.split("=", 1) for t in m.group(1).split() if "=" in t)
+        if "scene" in kv:
+            seg_scenes.add(kv["scene"])
+    loaded: set[str] = set()
+    for m in _SCENE_LOAD_RE.finditer(log_text):
+        for grp in m.groups():
+            if grp:
+                loaded.add(grp)
+    return {
+        "bench_init": bench_init,
+        "bench_phases": bench_phases,
+        "bench_summary": bench_summary,
+        "qual_warp": qual_warp,
+        "scoreboard_end": sb_end,
+        "seg_scenes": seg_scenes,
+        "loaded": loaded,
+    }
+
+
+def validate_completed_run(
+    spec: SceneSpec,
+    run_dir: Path,
+    *,
+    window_frames: int = 50,
+    warmup_frames: int = 10,
+) -> tuple[bool, str]:
+    """Strictly verify a run directory is valid, complete, matches spec.scene, and ended with RESULT exit 0."""
+    frames_path = run_dir / "frames.tsv"
+    log_path = run_dir / "radical.log"
+    if not frames_path.is_file() or not log_path.is_file():
+        return False, f"missing frames.tsv or radical.log in {run_dir}"
+
+    try:
+        rows = ps.parse_frames_tsv(frames_path)
+    except ValueError as exc:
+        return False, f"invalid frames.tsv: {exc}"
+
+    try:
+        ps.parse_radical_log_telemetry(log_path)
+    except ValueError as exc:
+        return False, f"invalid radical.log: {exc}"
+
+    eval_rows = [r for r in rows if int(r["frame"]) >= warmup_frames]
+    if len(eval_rows) < window_frames:
+        return (
+            False,
+            f"insufficient frames ({len(eval_rows)} after warmup={warmup_frames}, need >= {window_frames})",
+        )
+
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    res_codes = _RESULT_EXIT_RE.findall(text)
+    if not res_codes:
+        return False, "radical.log missing terminal RESULT exit line"
+    if res_codes[-1] != "0":
+        return False, f"radical.log ended with RESULT exit {res_codes[-1]} (expected 0)"
+
+    scenes_seen = _extract_logged_scenes(text)
+    # Cross-driver contamination check: if any explicit scene marker names another scene, reject!
+    explicit_targets = (
+        scenes_seen["bench_init"]
+        | scenes_seen["bench_phases"]
+        | scenes_seen["bench_summary"]
+        | scenes_seen["qual_warp"]
+        | scenes_seen["scoreboard_end"]
+        | scenes_seen["seg_scenes"]
+    )
+    wrong_targets = sorted(s for s in explicit_targets if s != spec.scene)
+    if wrong_targets:
+        return False, f"scene mismatch: expected {spec.scene}, log recorded {', '.join(wrong_targets)}"
+
+    if spec.driver == "bench_phases":
+        if spec.scene not in scenes_seen["bench_init"] and spec.scene not in scenes_seen["bench_phases"]:
+            return False, f"missing RubFightBench scene identity for {spec.scene}"
+        if spec.scene not in scenes_seen["bench_phases"]:
+            return False, f"incomplete phase bench: missing RUB_PERF_PHASES scene={spec.scene}"
+        segs = bp.parse_segments(text)
+        fight_segs = [s for s in segs if s.get("kind") == "phase" and s.get("scene") == spec.scene]
+        if not fight_segs:
+            return False, f"incomplete phase bench: no completed fight phase segment (kind=phase) for {spec.scene}"
+    elif spec.driver == "bench_walk":
+        if spec.scene not in scenes_seen["bench_init"] and spec.scene not in scenes_seen["seg_scenes"]:
+            return False, f"missing bench_walk scene identity for {spec.scene}"
+        nonphase = []
+        for line in text.splitlines():
+            m = _NONPHASE_SEG_RE.search(line)
+            if not m or "cut=phases" in m.group(1):
+                continue
+            kv = dict(t.split("=", 1) for t in m.group(1).split() if "=" in t)
+            if kv.get("scene") == spec.scene:
+                nonphase.append(kv)
+        if not nonphase:
+            return False, f"incomplete bench_walk: missing RUB_PERF_SEG for {spec.scene}"
+        if spec.scene not in scenes_seen["bench_summary"] and "RUB_BENCH_FIGHT done" not in text:
+            return False, f"incomplete bench_walk: missing RUB_PERF_SUMMARY / done marker for {spec.scene}"
+    elif spec.driver == "quality_warp":
+        if spec.scene == "TitleMenu":
+            if (
+                "TitleMenu" not in scenes_seen["loaded"]
+                and "TitleMenu" not in scenes_seen["scoreboard_end"]
+                and "TitleMenu" not in text
+            ):
+                return False, "missing TitleMenu scene confirmation in radical.log"
+        else:
+            if (
+                spec.scene not in scenes_seen["qual_warp"]
+                and spec.scene not in scenes_seen["scoreboard_end"]
+                and spec.scene not in scenes_seen["loaded"]
+            ):
+                return False, f"missing VitaQuality warp/load confirmation for {spec.scene}"
+        if spec.measure_window is not None:
+            last_frame = int(rows[-1]["frame"])
+            lo, _hi = spec.measure_window
+            if last_frame < lo + window_frames - 1 and spec.scene not in scenes_seen["scoreboard_end"]:
+                return (
+                    False,
+                    f"quality_warp ended at frame {last_frame}, before measurement window f{lo}-{_hi}",
+                )
+
+    return True, "ok"
+
+
+def is_scene_run_complete(
+    spec: SceneSpec,
+    scene_dir: Path,
+    *,
+    window_frames: int = 50,
+    warmup_frames: int = 10,
+) -> Path | None:
+    """Return completed run directory iff scene_dir already has a strictly validated finished run for --resume."""
     run_dir = locate_scene_run_dir(scene_dir)
     if run_dir is None:
         return None
-    frames_path = run_dir / "frames.tsv"
-    log_path = run_dir / "radical.log"
-    if frames_path.stat().st_size == 0 or log_path.stat().st_size == 0:
-        return None
-    text = log_path.read_text(encoding="utf-8", errors="replace")
-    m_res = _RESULT_EXIT_RE.findall(text)
-    if m_res:
-        if m_res[-1] != "0":
-            return None
-        return run_dir
-    if any(tok in text for tok in ("RUB_PERF_PHASES", "RUB_PERF_SEG", "RUB_SCOREBOARD_END")):
-        return run_dir
-    return None
+    ok, _ = validate_completed_run(spec, run_dir, window_frames=window_frames, warmup_frames=warmup_frames)
+    return run_dir if ok else None
+
+
+def _is_clean_early_vita_quit(
+    spec: SceneSpec,
+    run_py_output: str,
+    fresh_dir: Path | None,
+    *,
+    requested_frames: int,
+) -> tuple[bool, str]:
+    """Return (True, detail) iff a nonzero run.py exit was strictly a clean early bench quit before --frames."""
+    if fresh_dir is None:
+        return False, "run.py did not produce a fresh run directory"
+    m = _RUN_PY_FRAME_MISMATCH_RE.search(run_py_output or "")
+    if not m:
+        return False, "run.py failure was not a clean frame-count mismatch"
+    done_frames, want_frames = int(m.group(1)), int(m.group(2))
+    if want_frames != requested_frames or done_frames >= want_frames or done_frames <= 0:
+        return False, f"unexpected frame-count verdict ({done_frames} vs {want_frames}, requested {requested_frames})"
+    ok, reason = validate_completed_run(spec, fresh_dir)
+    if not ok:
+        return False, f"early quit failed completion validation: {reason}"
+    return True, f"clean early bench quit at {done_frames}/{want_frames} frames"
 
 
 def _clean_stale_scene_files(scene_dir: Path) -> None:
@@ -853,25 +1095,27 @@ def _merge_frame_episodes(
     *,
     min_key: str,
 ) -> list[dict[str, Any]]:
-    """Merge overlapping stride-1 flagged windows into concise contiguous episodes."""
+    """Merge overlapping/adjacent stride-1 windows into contiguous episodes with exact merged span duration."""
     if not windows:
         return []
     episodes: list[dict[str, Any]] = []
     cur = {
         "start_frame": windows[0]["start_frame"],
         "end_frame": windows[0]["end_frame"],
+        "min_start_ms": windows[0]["start_ms"],
+        "max_end_ms": windows[0]["end_ms"],
         "window_count": 1,
-        "worst_fps": windows[0]["fps"],
-        "duration_s": windows[0]["duration_s"],
+        "worst_fps": windows[0][min_key],
         "worst_own_work_p90_ms": windows[0]["own_work_p90_ms"],
         "worst_gpu_wait_p90_ms": windows[0]["gpu_wait_p90_ms"],
     }
     for w in windows[1:]:
         if w["start_frame"] <= cur["end_frame"] + 1:
             cur["end_frame"] = max(cur["end_frame"], w["end_frame"])
+            cur["min_start_ms"] = min(cur["min_start_ms"], w["start_ms"])
+            cur["max_end_ms"] = max(cur["max_end_ms"], w["end_ms"])
             cur["window_count"] += 1
             cur["worst_fps"] = min(cur["worst_fps"], w[min_key])
-            cur["duration_s"] = round(cur["duration_s"] + max(0.0, w["duration_s"] / max(1, w["frames"])), 3)
             cur["worst_own_work_p90_ms"] = max(cur["worst_own_work_p90_ms"], w["own_work_p90_ms"])
             if w["gpu_wait_p90_ms"] is not None:
                 cur["worst_gpu_wait_p90_ms"] = (
@@ -884,32 +1128,52 @@ def _merge_frame_episodes(
             cur = {
                 "start_frame": w["start_frame"],
                 "end_frame": w["end_frame"],
+                "min_start_ms": w["start_ms"],
+                "max_end_ms": w["end_ms"],
                 "window_count": 1,
                 "worst_fps": w[min_key],
-                "duration_s": w["duration_s"],
                 "worst_own_work_p90_ms": w["own_work_p90_ms"],
                 "worst_gpu_wait_p90_ms": w["gpu_wait_p90_ms"],
             }
     episodes.append(cur)
-    episodes.sort(key=lambda e: (e["worst_fps"], -e["window_count"], e["start_frame"]))
-    return episodes
+
+    cleaned: list[dict[str, Any]] = []
+    for ep in episodes:
+        span_s = round(max(0.0, (ep["max_end_ms"] - ep["min_start_ms"]) / 1000.0), 3)
+        cleaned.append(
+            {
+                "start_frame": ep["start_frame"],
+                "end_frame": ep["end_frame"],
+                "window_count": ep["window_count"],
+                "worst_fps": ep["worst_fps"],
+                "duration_s": span_s,
+                "worst_own_work_p90_ms": ep["worst_own_work_p90_ms"],
+                "worst_gpu_wait_p90_ms": ep["worst_gpu_wait_p90_ms"],
+            }
+        )
+    cleaned.sort(key=lambda e: (e["worst_fps"], -e["window_count"], e["start_frame"]))
+    return cleaned
 
 
 def _parse_extra_log_metrics(log_text: str) -> dict[str, Any]:
-    """Parse buffer_writes, peak CDRAM/LPDDR/tex_spill, kernel CDRAM free, and scoreboard lines from radical.log."""
+    """Parse buffer_writes mean, peak CDRAM/LPDDR/tex_spill, kernel CDRAM free, and presence flags from radical.log."""
     buf_writes_vals = [float(m.group(1)) for m in _BUFFER_WRITES_RE.finditer(log_text)]
     peak_cdram_log: float | None = None
     peak_lpddr_log: float | None = None
-    tex_spill_mib = 0.0
+    tex_spill_mib: float | None = None
+    has_gxm_summary = False
     for m in _PEAK_GXM_RE.finditer(log_text):
+        has_gxm_summary = True
         c = float(m.group(1))
         lp = float(m.group(2))
-        sp = float(m.group(3)) if m.group(3) is not None else 0.0
         peak_cdram_log = c if peak_cdram_log is None else max(peak_cdram_log, c)
         peak_lpddr_log = lp if peak_lpddr_log is None else max(peak_lpddr_log, lp)
-        tex_spill_mib = max(tex_spill_mib, sp)
+        if m.group(3) is not None:
+            sp = float(m.group(3))
+            tex_spill_mib = sp if tex_spill_mib is None else max(tex_spill_mib, sp)
 
-    spill_events = len(_LPDDR_SPILL_LINE_RE.findall(log_text))
+    spill_events_raw = len(_LPDDR_SPILL_LINE_RE.findall(log_text))
+    tex_spill_events: int | None = spill_events_raw if (has_gxm_summary or spill_events_raw > 0) else None
     kernel_cdram_log_vals = [float(m.group(2)) for m in _KERNEL_CDRAM_LOG_RE.finditer(log_text)]
     kernel_user_log_vals = [float(m.group(1)) for m in _KERNEL_CDRAM_LOG_RE.finditer(log_text)]
 
@@ -926,32 +1190,30 @@ def _parse_extra_log_metrics(log_text: str) -> dict[str, Any]:
             "fps": float(m_sb.group(7)),
         }
 
-    nonphase_segs: list[dict[str, Any]] = []
-    for line in log_text.splitlines():
-        m = _NONPHASE_SEG_RE.search(line)
-        if not m or "cut=phases" in m.group(1):
-            continue
-        kv = dict(t.split("=", 1) for t in m.group(1).split() if "=" in t)
-        if "frames" in kv and "-" in kv["frames"]:
-            lo, hi = (int(x) for x in kv["frames"].split("-", 1))
-            kv["lo"], kv["hi"] = lo, hi
-            nonphase_segs.append(kv)
-
     return {
-        "buffer_writes_log_max": max(buf_writes_vals) if buf_writes_vals else None,
+        "buf_writes_mean_max": round(max(buf_writes_vals), 1) if buf_writes_vals else None,
         "peak_cdram_log_mib": peak_cdram_log,
         "peak_lpddr_log_mib": peak_lpddr_log,
-        "tex_spill_mib": round(tex_spill_mib, 3),
-        "tex_spill_events": spill_events,
+        "tex_spill_mib": round(tex_spill_mib, 3) if tex_spill_mib is not None else None,
+        "tex_spill_events": tex_spill_events,
         "min_kernel_cdram_log_mib": min(kernel_cdram_log_vals) if kernel_cdram_log_vals else None,
         "min_kernel_user_log_mib": min(kernel_user_log_vals) if kernel_user_log_vals else None,
         "scoreboard_window": scoreboard_window,
-        "nonphase_segs": nonphase_segs,
+        "has_decode_cache_line": bool(_DECODE_PRESENT_RE.search(log_text)),
+        "has_fmod_trace_lines": bool(_FMOD_EV_PRESENT_RE.search(log_text)),
     }
 
 
-def _compute_severity_score(metrics: dict[str, Any]) -> tuple[float, str]:
-    """Compute a transparent, deterministic worst-to-best bottleneck score (higher = worse)."""
+def _compute_severity_score(
+    metrics: dict[str, Any],
+    *,
+    preflight_failed: bool = False,
+) -> tuple[float, str]:
+    """Compute a transparent, deterministic worst-to-best bottleneck score (higher = worse).
+
+    Failing/breaching scenes (preflight_failed=True or hard flags) are guaranteed to score >= 25.0
+    and never receive severity 'OK'.
+    """
     if metrics.get("execution_failed"):
         return 1000.0, "CRITICAL"
 
@@ -1001,13 +1263,21 @@ def _compute_severity_score(metrics: dict[str, Any]) -> tuple[float, str]:
     score += tex_spill_mib * 20.0 + tex_spill_events * 5.0
 
     draws_p90 = float(metrics.get("device_draws_p90") or 0.0)
-    buf_writes = float(metrics.get("buffer_writes_peak") or 0.0)
+    draws_max = float(metrics.get("device_draws_max") or 0.0)
+    buf_writes_mean = float(metrics.get("buf_writes_mean") or 0.0)
     score += max(0.0, draws_p90 - 300.0) * 0.05
-    score += max(0.0, buf_writes - 300.0) * 0.03
+    score += max(0.0, draws_max - 650.0) * 0.10
+    score += max(0.0, buf_writes_mean - 300.0) * 0.03
+
+    red_flags = int(metrics.get("red_flag_window_count") or 0)
+    score += min(30.0, red_flags * 1.5)
 
     rt_errs = int(metrics.get("runtime_error_count") or 0)
     sh_misses = int(metrics.get("shader_compile_miss_count") or 0)
     score += rt_errs * 40.0 + sh_misses * 35.0
+
+    if preflight_failed:
+        score = max(score, 25.0)
 
     score = round(score, 2)
     has_hard_flag = (
@@ -1016,13 +1286,15 @@ def _compute_severity_score(metrics: dict[str, Any]) -> tuple[float, str]:
         or au_gaps > 0
         or fmod_drops > 0
         or tex_spill_mib > 0.0
+        or tex_spill_events > 0
         or (min_cdram is not None and min_cdram < 10.0)
         or (worst_1s_fps is not None and worst_1s_fps < 45.0)
     )
     if has_hard_flag or score >= 60.0:
         sev = "CRITICAL"
     elif (
-        score >= 25.0
+        preflight_failed
+        or score >= 25.0
         or (worst_1s_fps is not None and worst_1s_fps < SUB_FPS_THRESHOLD)
         or fmod_steals > 5.0
         or (min_cdram is not None and min_cdram < low_cdram_limit)
@@ -1041,33 +1313,55 @@ def score_scene_run(
     *,
     is_vita_log: bool | None = None,
     expect_shader_cache: bool = False,
+    fmod_trace_enabled: bool = False,
     radical_root: Path | None = None,
     window_frames: int = 50,
     warmup_frames: int = 10,
     low_cdram_mib: float = DEFAULT_LOW_CDRAM_MIB,
+    strict_validation: bool = True,
 ) -> dict[str, Any]:
     """Score one scene's run directory using preflight_sweep + bench_phases + whole-game telemetry."""
     resolved = locate_scene_run_dir(run_dir)
     if resolved is None:
         raise ValueError(f"no frames.tsv + radical.log found under {run_dir}")
 
-    perf = ps.evaluate_perf_run(
-        resolved,
-        label=spec.scene,
-        window_frames=window_frames,
-        window_step=1,
-        warmup_frames=warmup_frames,
-        is_vita_log=is_vita_log,
-        expect_shader_cache=expect_shader_cache,
-    )
+    if strict_validation:
+        ok, reason = validate_completed_run(spec, resolved, window_frames=window_frames, warmup_frames=warmup_frames)
+        if not ok:
+            raise ValueError(f"run validation failed for {spec.scene}: {reason}")
+
     rows = ps.parse_frames_tsv(resolved / "frames.tsv")
     log_text = (resolved / "radical.log").read_text(encoding="utf-8", errors="replace")
     extra_log = _parse_extra_log_metrics(log_text)
     gpu_cost = ps.parse_gpu_cost_tsv(resolved / "gpu-cost.tsv", required=False)
 
+    # For quality_warp rooms, honor the active traversal/steady measurement window when present.
+    effective_warmup = warmup_frames
+    window_hi: int | None = None
+    if spec.driver == "quality_warp" and spec.measure_window is not None:
+        lo, hi = spec.measure_window
+        in_win = [r for r in rows if lo <= int(r["frame"]) <= hi]
+        if len(in_win) >= window_frames:
+            effective_warmup = lo
+            window_hi = hi
+
+    perf = ps.evaluate_perf_run(
+        resolved,
+        label=spec.scene,
+        window_frames=window_frames,
+        window_step=1,
+        warmup_frames=effective_warmup,
+        is_vita_log=is_vita_log,
+        expect_shader_cache=expect_shader_cache,
+    )
+
     detected_vita = perf["mode"] == "vita-console"
     first_keys = set(rows[0].keys())
-    eval_rows = [r for r in rows if int(r["frame"]) >= warmup_frames]
+    eval_rows = [
+        r
+        for r in rows
+        if int(r["frame"]) >= effective_warmup and (window_hi is None or int(r["frame"]) <= window_hi)
+    ]
     if not eval_rows:
         eval_rows = rows
 
@@ -1165,8 +1459,9 @@ def score_scene_run(
                     {
                         "start_frame": frame_ids[i],
                         "end_frame": frame_ids[j - 1],
+                        "start_ms": cum_ms[i],
+                        "end_ms": cum_ms[j],
                         "frames": j - i,
-                        "duration_s": round(dur_s, 3),
                         "fps": round(w_fps, 2),
                         "own_work_p90_ms": round(ps.quantile(own_work_vals[i:j], 0.90), 2),
                         "gpu_wait_p90_ms": (
@@ -1176,15 +1471,15 @@ def score_scene_run(
                 )
     else:
         win_len = min(window_frames, n)
-        budget_ms = []
-        for r in eval_rows:
+        cum_budget_ms = [0.0] * (n + 1)
+        for idx, r in enumerate(eval_rows):
             f_id = int(r["frame"])
             w_ms = float(r["work_ms"])
             est_ms = gpu_cost[f_id]["est_ms"] if (gpu_cost and f_id in gpu_cost) else 0.0
-            budget_ms.append(max(VBLANK_MS, w_ms, est_ms))
+            cum_budget_ms[idx + 1] = cum_budget_ms[idx] + max(VBLANK_MS, w_ms, est_ms)
         for i in range(0, max(1, n - win_len + 1)):
             j = min(n, i + win_len)
-            dur_s = sum(budget_ms[i:j]) / 1000.0
+            dur_s = (cum_budget_ms[j] - cum_budget_ms[i]) / 1000.0
             w_fps = (j - i) / max(dur_s, 1e-6)
             if worst_1s_fps is None or w_fps < worst_1s_fps:
                 worst_1s_fps = w_fps
@@ -1194,8 +1489,9 @@ def score_scene_run(
                     {
                         "start_frame": frame_ids[i],
                         "end_frame": frame_ids[j - 1],
+                        "start_ms": cum_budget_ms[i],
+                        "end_ms": cum_budget_ms[j],
                         "frames": j - i,
-                        "duration_s": round(dur_s, 3),
                         "fps": round(w_fps, 2),
                         "own_work_p90_ms": round(ps.quantile(own_work_vals[i:j], 0.90), 2),
                         "gpu_wait_p90_ms": None,
@@ -1204,7 +1500,7 @@ def score_scene_run(
 
     sub_55_episodes = _merge_frame_episodes(sub_55_windows, min_key="fps")
 
-    # Audio metrics
+    # Audio metrics (honest None/n/a when telemetry was not emitted!)
     has_au_delay = "au_start_delay_ms" in first_keys
     has_au_gaps = "au_out_gaps" in first_keys
     au_delay_max = max((float(r["au_start_delay_ms"]) for r in eval_rows), default=0.0) if has_au_delay else None
@@ -1213,6 +1509,15 @@ def score_scene_run(
         for r in eval_rows
         if has_au_gaps and float(r["au_out_gaps"]) > 0.0
     ]
+
+    ww = perf["worst_window"]
+    wr = perf["whole_run"]
+
+    fmod_trace_present = bool(fmod_trace_enabled or extra_log["has_fmod_trace_lines"])
+    fmod_steals_per_sec = ww.get("fmod_steals_per_sec") if fmod_trace_present else None
+    fmod_revives_per_sec = ww.get("fmod_revives_per_sec") if fmod_trace_present else None
+    fmod_drops_total = wr.get("total_fmod_drops") if fmod_trace_present else None
+    decode_cache_evictions = wr.get("decode_cache_evictions") if extra_log["has_decode_cache_line"] else None
 
     # Memory / CDRAM metrics
     def _col_min(col: str, *, non_negative: bool = True) -> float | None:
@@ -1241,27 +1546,24 @@ def score_scene_run(
         min_user_free = extra_log["min_kernel_user_log_mib"]
     max_c_heap = _col_max("c_heap_used_mib")
 
-    # Buffer writes peak (frames.tsv column if present, or radical.log periodic stats summary)
-    buf_writes_col_max = _col_max("buffer_writes")
-    buf_writes_log_max = extra_log["buffer_writes_log_max"]
-    buf_candidates = [v for v in (buf_writes_col_max, buf_writes_log_max) if v is not None]
-    buffer_writes_peak = round(max(buf_candidates), 1) if buf_candidates else None
+    # Buffer writes: distinguish window mean logged by Radical (`buf_writes_mean`) vs per-frame col (`buffer_writes_max`).
+    buffer_writes_max = _col_max("buffer_writes")
+    buf_writes_mean = extra_log["buf_writes_mean_max"]
 
+    tex_spill_mib = extra_log["tex_spill_mib"]
+    tex_spill_events = extra_log["tex_spill_events"]
     low_cdram_spot = bool(
         (min_cdram_free is not None and min_cdram_free < low_cdram_mib)
-        or extra_log["tex_spill_mib"] > 0.0
-        or extra_log["tex_spill_events"] > 0
+        or (tex_spill_mib is not None and tex_spill_mib > 0.0)
+        or (tex_spill_events is not None and tex_spill_events > 0)
     )
-
-    ww = perf["worst_window"]
-    wr = perf["whole_run"]
 
     audio_storm = bool(
         (wr["total_au_out_gaps"] or 0) > 0
-        or (ww["fmod_steals_per_sec"] or 0.0) > 5.0
-        or (ww["fmod_revives_per_sec"] or 0.0) > 5.0
-        or (wr["total_fmod_drops"] or 0) > 0
-        or (wr["decode_cache_evictions"] or 0) > 0
+        or (fmod_steals_per_sec is not None and fmod_steals_per_sec > 5.0)
+        or (fmod_revives_per_sec is not None and fmod_revives_per_sec > 5.0)
+        or (fmod_drops_total is not None and fmod_drops_total > 0)
+        or (decode_cache_evictions is not None and decode_cache_evictions > 0)
         or (wr["fmod_playing_silently"] or 0) > 0
     )
 
@@ -1293,21 +1595,23 @@ def score_scene_run(
             if extra_log["scoreboard_window"]
             else None
         ),
+        "measure_window": [effective_warmup, window_hi] if window_hi is not None else None,
         "spikes_over_33ms_count": len(spikes_33),
         "spikes_over_50ms_count": spikes_50_count,
         "max_interval_ms": round(max(float(r[interval_col]) for r in eval_rows), 2),
         "top_spikes_over_33ms": spikes_33[:10],
         "device_draws_p90": ww.get("device_draws_p90"),
         "device_draws_max": ww.get("device_draws_max"),
-        "buffer_writes_peak": buffer_writes_peak,
+        "buf_writes_mean": buf_writes_mean,
+        "buffer_writes_max": buffer_writes_max,
         "au_out_gaps_total": wr.get("total_au_out_gaps"),
         "au_out_gaps_window_max": ww.get("au_out_gaps_window_max"),
         "au_gap_frames": au_gap_frames[:20],
         "au_start_delay_ms_max": round(au_delay_max, 2) if au_delay_max is not None else None,
-        "decode_cache_evictions": wr.get("decode_cache_evictions", 0),
-        "fmod_steals_per_sec": ww.get("fmod_steals_per_sec", 0.0),
-        "fmod_revives_per_sec": ww.get("fmod_revives_per_sec", 0.0),
-        "fmod_drops_total": wr.get("total_fmod_drops", 0),
+        "decode_cache_evictions": decode_cache_evictions,
+        "fmod_steals_per_sec": fmod_steals_per_sec,
+        "fmod_revives_per_sec": fmod_revives_per_sec,
+        "fmod_drops_total": fmod_drops_total,
         "fmod_playing_silently": wr.get("fmod_playing_silently", 0),
         "audio_storm": audio_storm,
         "min_kernel_cdram_free_mib": min_cdram_free,
@@ -1315,17 +1619,19 @@ def score_scene_run(
         "max_lpddr_used_mib": max_lpddr_used,
         "min_kernel_user_free_mib": min_user_free,
         "max_c_heap_used_mib": max_c_heap,
-        "tex_spill_mib": extra_log["tex_spill_mib"],
-        "tex_spill_events": extra_log["tex_spill_events"],
+        "tex_spill_mib": tex_spill_mib,
+        "tex_spill_events": tex_spill_events,
         "low_cdram_threshold_mib": low_cdram_mib,
         "low_cdram_spot": low_cdram_spot,
         "runtime_error_count": wr.get("runtime_error_count", 0),
         "shader_compile_miss_count": wr.get("shader_compile_miss_count", 0),
         "red_flag_window_count": perf["red_flag_window_count"],
-        "frames_evaluated": wr["eval_frames"],
+        "frames_evaluated": len(eval_rows),
     }
 
-    sev_score, severity = _compute_severity_score(summary_metrics)
+    preflight_failed = perf["status"] == "FAIL"
+    sev_score, severity = _compute_severity_score(summary_metrics, preflight_failed=preflight_failed)
+    status = "FAIL" if (severity in ("CRITICAL", "HIGH") or preflight_failed) else "PASS"
 
     return {
         "scene": spec.scene,
@@ -1334,7 +1640,7 @@ def score_scene_run(
         "notes": spec.notes,
         "run_dir": str(resolved),
         "mode": perf["mode"],
-        "status": "FAIL" if (severity in ("CRITICAL", "HIGH") or perf["status"] == "FAIL") else "PASS",
+        "status": status,
         "severity": severity,
         "severity_score": sev_score,
         "metrics": summary_metrics,
@@ -1370,21 +1676,23 @@ def make_failed_scene_result(spec: SceneSpec, reason: str, *, mode: str, run_dir
         "gpu_bound_phases": [],
         "phases_complete": False if spec.driver == "bench_phases" else None,
         "scoreboard_fps": None,
+        "measure_window": None,
         "spikes_over_33ms_count": 0,
         "spikes_over_50ms_count": 0,
         "max_interval_ms": None,
         "top_spikes_over_33ms": [],
         "device_draws_p90": None,
         "device_draws_max": None,
-        "buffer_writes_peak": None,
+        "buf_writes_mean": None,
+        "buffer_writes_max": None,
         "au_out_gaps_total": None,
         "au_out_gaps_window_max": None,
         "au_gap_frames": [],
         "au_start_delay_ms_max": None,
-        "decode_cache_evictions": 0,
-        "fmod_steals_per_sec": 0.0,
-        "fmod_revives_per_sec": 0.0,
-        "fmod_drops_total": 0,
+        "decode_cache_evictions": None,
+        "fmod_steals_per_sec": None,
+        "fmod_revives_per_sec": None,
+        "fmod_drops_total": None,
         "fmod_playing_silently": 0,
         "audio_storm": False,
         "min_kernel_cdram_free_mib": None,
@@ -1392,8 +1700,8 @@ def make_failed_scene_result(spec: SceneSpec, reason: str, *, mode: str, run_dir
         "max_lpddr_used_mib": None,
         "min_kernel_user_free_mib": None,
         "max_c_heap_used_mib": None,
-        "tex_spill_mib": 0.0,
-        "tex_spill_events": 0,
+        "tex_spill_mib": None,
+        "tex_spill_events": None,
         "low_cdram_threshold_mib": DEFAULT_LOW_CDRAM_MIB,
         "low_cdram_spot": False,
         "runtime_error_count": 0,
@@ -1420,11 +1728,12 @@ def make_failed_scene_result(spec: SceneSpec, reason: str, *, mode: str, run_dir
 
 
 def bottleneck_sort_key(result: dict[str, Any]) -> tuple:
-    """Deterministic worst-to-best sort key for ranked bottleneck scoreboard."""
+    """Deterministic worst-to-best sort key: FAIL scenes ALWAYS rank above PASS scenes."""
     m = result["metrics"]
     worst_fps = m["worst_1s_fps"] if m["worst_1s_fps"] is not None else -1.0
     own_p90 = m["own_work_p90_ms"] if m["own_work_p90_ms"] is not None else -1.0
     return (
+        0 if result["status"] == "FAIL" else 1,
         -float(result["severity_score"]),
         float(worst_fps),
         -float(own_p90),
@@ -1439,6 +1748,7 @@ def build_scoreboard(
     tier: str,
     elapsed_seconds: float = 0.0,
     resumed_scenes: list[str] | None = None,
+    sweep_errors: list[str] | None = None,
 ) -> dict[str, Any]:
     """Rank all evaluated scenes worst-to-best and aggregate global hotspot lists."""
     ranked = sorted(scene_results, key=bottleneck_sort_key)
@@ -1507,14 +1817,16 @@ def build_scoreboard(
         or r["metrics"]["shader_compile_miss_count"] > 0
     ]
 
-    overall_fail = any(r["status"] == "FAIL" for r in ranked)
+    extra_errors = list(sweep_errors or [])
+    overall_fail = bool(extra_errors) or any(r["status"] == "FAIL" for r in ranked)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "mode": mode,
         "tier": tier,
         "status": "FAIL" if overall_fail else "PASS",
         "elapsed_seconds": round(elapsed_seconds, 3),
         "resumed_scenes": list(resumed_scenes or []),
+        "sweep_errors": extra_errors,
         "summary": {
             "scenes_total": len(ranked),
             "scenes_passed": sum(1 for r in ranked if r["status"] == "PASS"),
@@ -1540,7 +1852,7 @@ def build_scoreboard(
     }
 
 
-def _fmt(val: Any, spec: str = "{:.1f}", default: str = "-") -> str:
+def _fmt(val: Any, spec: str = "{:.1f}", default: str = "n/a") -> str:
     if val is None:
         return default
     return spec.format(val)
@@ -1558,29 +1870,31 @@ def format_scoreboard_markdown(scoreboard: dict[str, Any]) -> str:
     ]
     if scoreboard.get("resumed_scenes"):
         lines.append(f"- **Resumed (skipped re-run):** {', '.join(scoreboard['resumed_scenes'])}")
+    for se in scoreboard.get("sweep_errors", []):
+        lines.append(f"- **[SWEEP ERROR]** {se}")
     lines.extend([
         "",
         "## Ranked Bottleneck Scoreboard (Worst -> Best)",
         "",
-        "| # | Scene | Sev | Score | Worst 1s FPS | P1 / P2 FPS | Own work p90 | GPU wait / est p90 | `>33ms` | Draws max / BufW | Audio (gaps / delay / evict / steals) | CDRAM free / used / spill | Err / ShMiss |",
+        "| # | Scene | Sev | Score | Worst 1s FPS | P1 / P2 FPS | Own work p90 | GPU wait / est p90 | `>33ms` | Draws max / BufW mean | Audio (gaps / delay / evict / steals) | CDRAM free / used / spill | Err / ShMiss |",
         "|---:|---|---|---:|---:|---|---:|---|---:|---|---|---|---|",
     ])
 
     for r in scoreboard["scenes"]:
         m = r["metrics"]
-        p12 = f"{_fmt(m['phase1_fps'])} / {_fmt(m['phase2_fps'])}"
+        p12 = f"{_fmt(m['phase1_fps'], default='-')} / {_fmt(m['phase2_fps'], default='-')}"
         if m["phase1_fps"] is None and m["scoreboard_fps"] is not None:
             p12 = f"sb {_fmt(m['scoreboard_fps'])}"
         gpu_col = (
-            f"{_fmt(m['gpu_wait_p90_ms'])} / {_fmt(m['gpu_est_ms_p90'])}"
+            f"{_fmt(m['gpu_wait_p90_ms'], default='-')} / {_fmt(m['gpu_est_ms_p90'], default='-')}"
             if (m["gpu_wait_p90_ms"] is not None or m["gpu_est_ms_p90"] is not None)
-            else "-"
+            else "n/a"
         )
-        draws_buf = f"{_fmt(m['device_draws_max'], '{:.0f}')} / {_fmt(m['buffer_writes_peak'], '{:.0f}')}"
+        draws_buf = f"{_fmt(m['device_draws_max'], '{:.0f}')} / {_fmt(m['buf_writes_mean'], '{:.0f}')}"
         audio_col = (
-            f"{m['au_out_gaps_total'] if m['au_out_gaps_total'] is not None else '-'} / "
+            f"{m['au_out_gaps_total'] if m['au_out_gaps_total'] is not None else 'n/a'} / "
             f"{_fmt(m['au_start_delay_ms_max'], '{:.0f}ms')} / "
-            f"{m['decode_cache_evictions']} / "
+            f"{m['decode_cache_evictions'] if m['decode_cache_evictions'] is not None else 'n/a'} / "
             f"{_fmt(m['fmod_steals_per_sec'], '{:.1f}/s')}"
         )
         cdram_col = (
@@ -1603,7 +1917,7 @@ def format_scoreboard_markdown(scoreboard: dict[str, Any]) -> str:
     else:
         for item in hs["sub_55_fps"]:
             eps = ", ".join(
-                f"f{e['start_frame']}-{e['end_frame']} (min {e['worst_fps']:.1f} fps, own_p90={e['worst_own_work_p90_ms']:.1f}ms)"
+                f"f{e['start_frame']}-{e['end_frame']} ({e['duration_s']:.2f}s, min {e['worst_fps']:.1f} fps, own_p90={e['worst_own_work_p90_ms']:.1f}ms)"
                 for e in item["episodes"][:5]
             )
             lines.append(
@@ -1617,12 +1931,13 @@ def format_scoreboard_markdown(scoreboard: dict[str, Any]) -> str:
     else:
         for item in hs["audio_storms"]:
             lines.append(
-                f"- `{item['scene']}`: gaps={item['au_out_gaps_total']}, "
+                f"- `{item['scene']}`: gaps={item['au_out_gaps_total'] if item['au_out_gaps_total'] is not None else 'n/a'}, "
                 f"max_start_delay={_fmt(item['au_start_delay_ms_max'], '{:.1f}ms')}, "
-                f"decode_evictions={item['decode_cache_evictions']}, "
-                f"steals={item['fmod_steals_per_sec']:.1f}/s, "
-                f"revives={item['fmod_revives_per_sec']:.1f}/s, "
-                f"drops={item['fmod_drops_total']}, silent={item['fmod_playing_silently']}"
+                f"decode_evictions={item['decode_cache_evictions'] if item['decode_cache_evictions'] is not None else 'n/a'}, "
+                f"steals={_fmt(item['fmod_steals_per_sec'], '{:.1f}/s')}, "
+                f"revives={_fmt(item['fmod_revives_per_sec'], '{:.1f}/s')}, "
+                f"drops={item['fmod_drops_total'] if item['fmod_drops_total'] is not None else 'n/a'}, "
+                f"silent={item['fmod_playing_silently']}"
             )
 
     lines.extend(["", "## `> 33 ms` Frame Spikes", ""])
@@ -1647,7 +1962,8 @@ def format_scoreboard_markdown(scoreboard: dict[str, Any]) -> str:
             lines.append(
                 f"- `{item['scene']}`: min kernel CDRAM free={_fmt(item['min_kernel_cdram_free_mib'])} MiB, "
                 f"peak CDRAM used={_fmt(item['max_cdram_used_mib'])} MiB, "
-                f"tex_spill={item['tex_spill_mib']:.2f} MiB ({item['tex_spill_events']} spill event(s))"
+                f"tex_spill={_fmt(item['tex_spill_mib'], '{:.2f}')} MiB "
+                f"({item['tex_spill_events'] if item['tex_spill_events'] is not None else 'n/a'} spill event(s))"
             )
 
     lines.extend(["", "## Runtime Errors & Shader Compile Misses", ""])
@@ -1723,7 +2039,7 @@ def run_sweep(
     extra_env: list[str] | None = None,
     # Timing & scoring options
     phase_seconds: float | None = None,
-    transition_seconds: float = DEFAULT_TRANSITION_SECONDS,
+    transition_seconds: float | None = None,
     death_seconds: int | None = None,
     max_frames: int | None = None,
     timeout: int = 1800,
@@ -1735,69 +2051,99 @@ def run_sweep(
         raise ValueError(f"invalid --mode {mode!r} (valid: {', '.join(VALID_MODES)})")
     if not scenes:
         raise ValueError("no scenes selected for sweep")
+    if transition_seconds is not None and phase_seconds is None:
+        raise ValueError("--transition-seconds requires --phase-seconds")
     if phase_seconds is not None and phase_seconds < 5.0:
         raise ValueError(f"--phase-seconds must be >= 5.0, got {phase_seconds}")
+    if transition_seconds is not None and transition_seconds < 0.0:
+        raise ValueError(f"--transition-seconds must be >= 0.0, got {transition_seconds}")
+    if death_seconds is not None and death_seconds < 0:
+        raise ValueError(f"--death-seconds must be >= 0, got {death_seconds}")
     if max_frames is not None and max_frames <= 0:
         raise ValueError(f"--frames must be positive, got {max_frames}")
     if timeout <= 0:
         raise ValueError(f"--timeout must be positive, got {timeout}")
 
+    # Resolve all paths up front to absolute paths (preflight_sweep chdirs into work_dir).
+    out_abs = out_dir.resolve()
+    repo_abs = repo_root.resolve()
+    rad_abs = radical_root.resolve() if radical_root is not None else None
+    exe_abs = radical_exe.resolve() if radical_exe is not None else None
+    game_abs = game_dir.resolve() if game_dir is not None else None
+    ga_abs = game_assembly.resolve() if game_assembly is not None else None
+    schemas_abs = schemas_dir.resolve() if schemas_dir is not None else None
+    cache_abs = shader_cache.resolve() if shader_cache is not None else None
+    vpk_abs = vpk.resolve() if vpk is not None else None
+
     t0 = time.perf_counter()
-    runs_root = out_dir / "runs"
+    runs_root = out_abs / "runs"
     results: list[dict[str, Any]] = []
     resumed_scenes: list[str] = []
+    sweep_errors: list[str] = []
 
     if mode == "score":
-        if not out_dir.is_dir():
-            raise ValueError(f"--out-dir does not exist for --mode score: {out_dir}")
+        if not out_abs.is_dir():
+            raise ValueError(f"--out-dir does not exist for --mode score: {out_abs}")
+        # Fail closed (exit 2) if any requested scene is missing its run directory / telemetry files.
+        scene_run_dirs: list[tuple[SceneSpec, Path]] = []
+        missing_inputs: list[str] = []
         for spec in scenes:
             sdir = runs_root / spec.scene
-            if not sdir.is_dir() and (out_dir / spec.scene).is_dir():
-                sdir = out_dir / spec.scene
-            if not sdir.is_dir():
-                results.append(make_failed_scene_result(spec, f"missing run directory: {sdir}", mode="score", run_dir=sdir))
-                continue
+            if not sdir.is_dir() and (out_abs / spec.scene).is_dir():
+                sdir = out_abs / spec.scene
+            located = locate_scene_run_dir(sdir) if sdir.is_dir() else None
+            if located is None:
+                missing_inputs.append(f"{spec.scene} ({sdir})")
+            else:
+                scene_run_dirs.append((spec, located))
+        if missing_inputs:
+            raise ValueError(
+                f"missing scene telemetry inputs for --mode score: {', '.join(missing_inputs)}"
+            )
+        for spec, located in scene_run_dirs:
             try:
                 results.append(
                     score_scene_run(
                         spec,
-                        sdir,
-                        radical_root=radical_root,
+                        located,
+                        radical_root=rad_abs,
                         low_cdram_mib=low_cdram_mib,
+                        strict_validation=True,
                     )
                 )
             except Exception as exc:
-                results.append(make_failed_scene_result(spec, str(exc), mode="score", run_dir=sdir))
+                results.append(make_failed_scene_result(spec, str(exc), mode="score", run_dir=located))
     elif mode == "pc":
-        if radical_exe is None or game_dir is None or game_assembly is None or schemas_dir is None:
+        if exe_abs is None or game_abs is None or ga_abs is None or schemas_abs is None:
             raise ValueError(
                 "missing PC runner path(s): --radical-exe, --game, --game-assembly, and --schemas are required in --mode pc"
             )
-        for p, lbl in ((radical_exe, "radical.exe"), (game_assembly, "GameAssembly.dll")):
+        for p, lbl in ((exe_abs, "radical.exe"), (ga_abs, "GameAssembly.dll")):
             if not p.is_file():
                 raise ValueError(f"{lbl} not found: {p}")
-        for p, lbl in ((game_dir, "--game"), (schemas_dir, "--schemas")):
+        for p, lbl in ((game_abs, "--game"), (schemas_abs, "--schemas")):
             if not p.is_dir():
                 raise ValueError(f"{lbl} directory not found: {p}")
-        if shader_cache is not None and not shader_cache.is_file():
-            raise ValueError(f"--shader-cache file not found: {shader_cache}")
+        if cache_abs is not None and not cache_abs.is_file():
+            raise ValueError(f"--shader-cache file not found: {cache_abs}")
 
         runs_root.mkdir(parents=True, exist_ok=True)
         for spec in scenes:
-            sdir = runs_root / spec.scene
-            completed_dir = is_scene_run_complete(sdir) if resume else None
+            sdir = (runs_root / spec.scene).resolve()
+            completed_dir = is_scene_run_complete(spec, sdir) if resume else None
             gpu_cost_on = False
             if completed_dir is not None:
                 resumed_scenes.append(spec.scene)
                 gpu_cost_on = (completed_dir / "gpu-cost.tsv").is_file()
                 print(f"[resume] skipping {spec.scene} ({completed_dir})", flush=True)
+                target_dir = completed_dir
             else:
                 _clean_stale_scene_files(sdir)
                 env, gpu_cost_on = build_pc_scene_env(
                     spec,
-                    repo_root,
+                    repo_abs,
                     sdir,
-                    shader_cache=shader_cache,
+                    shader_cache=cache_abs,
                     phase_seconds_override=phase_seconds,
                     transition_seconds=transition_seconds,
                     death_seconds_override=death_seconds,
@@ -1810,14 +2156,14 @@ def run_sweep(
                 # Always enforce headless silent PC rules even if extra_env tried to override.
                 env["RADICAL_WINDOW"] = "hidden"
                 env["RADICAL_AUDIO"] = "null"
-                frames = min(spec.frames, max_frames) if max_frames else spec.frames
+                frames = _effective_scene_frames(spec, mode="pc", max_frames=max_frames)
                 print(f"[pc] running {spec.scene} ({spec.driver}, frames={frames})...", flush=True)
                 try:
                     rc = ps._run_radical_headless(
-                        radical_exe,
-                        game_dir,
-                        game_assembly,
-                        schemas_dir,
+                        exe_abs,
+                        game_abs,
+                        ga_abs,
+                        schemas_abs,
                         sdir,
                         frames,
                         env,
@@ -1827,75 +2173,70 @@ def run_sweep(
                     results.append(make_failed_scene_result(spec, f"PC run failed: {exc}", mode="pc-vita-emulated", run_dir=sdir))
                     continue
                 if rc != 0:
-                    try:
-                        scored = score_scene_run(
+                    results.append(
+                        make_failed_scene_result(
                             spec,
-                            sdir,
-                            is_vita_log=False,
-                            expect_shader_cache=gpu_cost_on,
-                            radical_root=radical_root,
-                            low_cdram_mib=low_cdram_mib,
+                            f"radical.exe exited with code {rc}",
+                            mode="pc-vita-emulated",
+                            run_dir=sdir,
                         )
-                        scored["errors"].insert(0, f"radical.exe exited with code {rc}")
-                        scored["status"] = "FAIL"
-                        scored["severity"] = "CRITICAL"
-                        scored["severity_score"] = max(scored["severity_score"], 100.0)
-                        results.append(scored)
-                    except Exception as exc:
-                        results.append(
-                            make_failed_scene_result(
-                                spec,
-                                f"radical.exe exited with code {rc} ({exc})",
-                                mode="pc-vita-emulated",
-                                run_dir=sdir,
-                            )
-                        )
+                    )
                     continue
+                target_dir = sdir
             try:
                 results.append(
                     score_scene_run(
                         spec,
-                        sdir,
+                        target_dir,
                         is_vita_log=False,
                         expect_shader_cache=gpu_cost_on,
-                        radical_root=radical_root,
+                        fmod_trace_enabled=True,
+                        radical_root=rad_abs,
                         low_cdram_mib=low_cdram_mib,
+                        strict_validation=True,
                     )
                 )
             except Exception as exc:
-                results.append(make_failed_scene_result(spec, f"scoring failed: {exc}", mode="pc-vita-emulated", run_dir=sdir))
+                results.append(make_failed_scene_result(spec, f"scoring failed: {exc}", mode="pc-vita-emulated", run_dir=target_dir))
     elif mode == "vita":
         clean_host = (host or "").strip()
         if not clean_host:
             raise ValueError("--host <explicit-host> is required in --mode vita (no default host is permitted)")
-        if radical_root is None or not (radical_root / "tools" / "vita-console" / "run.py").is_file():
+        if rad_abs is None or not (rad_abs / "tools" / "vita-console" / "run.py").is_file():
             raise ValueError(
                 "Radical checkout with tools/vita-console/run.py is required in --mode vita (pass --radical)"
             )
-        if vpk is None or not vpk.is_file():
-            raise ValueError(f"--vpk file not found: {vpk}")
+        if vpk_abs is None or not vpk_abs.is_file():
+            raise ValueError(f"--vpk file not found: {vpk_abs}")
         if deploy not in VALID_DEPLOY_MODES:
             raise ValueError(f"invalid --deploy {deploy!r} (valid: {', '.join(VALID_DEPLOY_MODES)})")
 
-        dev = device_mod if device_mod is not None else _load_vita_device_module(radical_root)
+        dev = device_mod if device_mod is not None else _load_vita_device_module(rad_abs)
+        # Validate host/local-config admission up front (fail-closed ValueError -> exit 2).
+        _call_wrapper_env(dev, clean_host)
+
         runs_root.mkdir(parents=True, exist_ok=True)
         touched_console = False
         try:
             for spec in scenes:
-                sdir = runs_root / spec.scene
-                completed_dir = is_scene_run_complete(sdir) if resume else None
+                sdir = (runs_root / spec.scene).resolve()
+                completed_dir = is_scene_run_complete(spec, sdir) if resume else None
                 if completed_dir is not None:
                     resumed_scenes.append(spec.scene)
                     print(f"[resume] skipping {spec.scene} ({completed_dir})", flush=True)
+                    target_dir = completed_dir
                 else:
                     sdir.mkdir(parents=True, exist_ok=True)
+                    # Snapshot existing subdirs before launch so a failed launch can NEVER reuse stale telemetry.
+                    pre_existing = {p.name for p in sdir.iterdir()}
+                    frames = _effective_scene_frames(spec, mode="vita", max_frames=max_frames)
                     cmd = build_vita_lock_command(
                         spec,
                         clean_host,
-                        vpk,
+                        vpk_abs,
                         sdir,
-                        radical_root,
-                        repo_root,
+                        rad_abs,
+                        repo_abs,
                         deploy=deploy,
                         lock_wait=lock_wait,
                         holder=holder,
@@ -1905,7 +2246,7 @@ def run_sweep(
                         max_frames=max_frames,
                         extra_env=extra_env,
                     )
-                    lock_env = dev.wrapper_env(clean_host)
+                    lock_env = _call_wrapper_env(dev, clean_host)
                     creationflags = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
                     print(f"[vita] running {spec.scene} on {clean_host} (--deploy {deploy} --screen off)...", flush=True)
                     touched_console = True
@@ -1913,61 +2254,84 @@ def run_sweep(
                         proc = subprocess.run(
                             cmd,
                             env=lock_env,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
                             creationflags=creationflags,
                             timeout=max(timeout, spec.vita_seconds + lock_wait + 120),
                         )
                         rc = int(proc.returncode)
+                        run_output = getattr(proc, "stdout", None) or ""
+                        if run_output:
+                            print(run_output, end="" if run_output.endswith("\n") else "\n", flush=True)
                     except Exception as exc:
                         results.append(make_failed_scene_result(spec, f"Vita run failed: {exc}", mode="vita-console", run_dir=sdir))
                         continue
+
+                    fresh_dir = locate_scene_run_dir(sdir, ignore_names=pre_existing)
                     if rc != 0:
-                        try:
-                            scored = score_scene_run(
-                                spec,
-                                sdir,
-                                is_vita_log=True,
-                                radical_root=radical_root,
-                                low_cdram_mib=low_cdram_mib,
-                            )
-                            scored["errors"].insert(0, f"run.py exited with code {rc}")
-                            scored["status"] = "FAIL"
-                            scored["severity"] = "CRITICAL"
-                            scored["severity_score"] = max(scored["severity_score"], 100.0)
-                            results.append(scored)
-                        except Exception as exc:
+                        early_ok, early_detail = _is_clean_early_vita_quit(
+                            spec,
+                            run_output,
+                            fresh_dir,
+                            requested_frames=frames,
+                        )
+                        if not early_ok:
                             results.append(
                                 make_failed_scene_result(
                                     spec,
-                                    f"run.py exited with code {rc} ({exc})",
+                                    f"run.py exited with code {rc} ({early_detail})",
                                     mode="vita-console",
-                                    run_dir=sdir,
+                                    run_dir=fresh_dir or sdir,
                                 )
                             )
+                            continue
+                        print(f"[vita] {spec.scene}: accepted {early_detail}", flush=True)
+                    elif fresh_dir is None:
+                        results.append(
+                            make_failed_scene_result(
+                                spec,
+                                "run.py exited 0 but produced no fresh run directory",
+                                mode="vita-console",
+                                run_dir=sdir,
+                            )
+                        )
                         continue
+                    target_dir = fresh_dir
                 try:
                     results.append(
                         score_scene_run(
                             spec,
-                            sdir,
+                            target_dir,
                             is_vita_log=True,
-                            radical_root=radical_root,
+                            fmod_trace_enabled=False,
+                            radical_root=rad_abs,
                             low_cdram_mib=low_cdram_mib,
+                            strict_validation=True,
                         )
                     )
                 except Exception as exc:
-                    results.append(make_failed_scene_result(spec, f"scoring failed: {exc}", mode="vita-console", run_dir=sdir))
+                    results.append(make_failed_scene_result(spec, f"scoring failed: {exc}", mode="vita-console", run_dir=target_dir))
         finally:
             if touched_console:
                 try:
-                    rest_vita_console(
+                    rest_rc = rest_vita_console(
                         clean_host,
-                        radical_root,
+                        rad_abs,
                         lock_wait=min(120, lock_wait),
                         holder=holder,
                         device_mod=dev,
                     )
+                    if rest_rc != 0:
+                        msg = f"console screen-off rest failed with exit code {rest_rc}"
+                        sweep_errors.append(msg)
+                        print(f"[vita] ERROR: {msg}", file=sys.stderr, flush=True)
                 except Exception as rest_exc:
-                    print(f"[vita] warning: failed to rest console display off: {rest_exc}", file=sys.stderr, flush=True)
+                    msg = f"console screen-off rest raised error: {rest_exc}"
+                    sweep_errors.append(msg)
+                    print(f"[vita] ERROR: {msg}", file=sys.stderr, flush=True)
 
     scoreboard = build_scoreboard(
         results,
@@ -1975,8 +2339,9 @@ def run_sweep(
         tier=tier,
         elapsed_seconds=time.perf_counter() - t0,
         resumed_scenes=resumed_scenes,
+        sweep_errors=sweep_errors,
     )
-    write_scoreboard_outputs(scoreboard, out_dir)
+    write_scoreboard_outputs(scoreboard, out_abs)
     return scoreboard
 
 
@@ -2016,7 +2381,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # Timing & threshold overrides
     ap.add_argument("--phase-seconds", type=float, help="override phase duration (default: 70s for GhostLevel, 30s for other bosses)")
-    ap.add_argument("--transition-seconds", type=float, default=DEFAULT_TRANSITION_SECONDS, help="minimum transition seconds (default: 5)")
+    ap.add_argument("--transition-seconds", type=float, default=None, help="minimum transition seconds (requires --phase-seconds)")
     ap.add_argument("--death-seconds", type=int, help="override death/execution segment seconds (default: 30; 0 to disable)")
     ap.add_argument("--frames", type=int, help="optional upper bound on --frames per scene")
     ap.add_argument("--timeout", type=int, default=1800, help="per-scene subprocess timeout seconds (default: 1800)")
@@ -2033,6 +2398,10 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
 
+    if args.transition_seconds is not None and args.phase_seconds is None:
+        print("error: --transition-seconds requires --phase-seconds", file=sys.stderr)
+        return 2
+
     try:
         selected = select_scenes(tier=args.tier, scenes_csv=args.scenes)
     except ValueError as exc:
@@ -2045,8 +2414,10 @@ def main(argv: list[str] | None = None) -> int:
                 cfg = f"phases={s.bench_phases}"
             elif s.driver == "bench_walk":
                 cfg = dict(s.extra_env).get("RADICAL_GAME_BENCH_AB", "walk")
+            elif s.measure_window is not None:
+                cfg = f"window=f{s.measure_window[0]}-{s.measure_window[1]}"
             else:
-                cfg = f"scoreboard={s.scoreboard_frames}f"
+                cfg = f"frames={s.frames}"
             print(f"{s.scene}\t{s.category}\t{s.driver}\t{cfg}\t{s.notes}")
         return 0
 
