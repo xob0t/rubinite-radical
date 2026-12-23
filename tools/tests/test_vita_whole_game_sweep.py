@@ -1645,7 +1645,12 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
                 (
                     "dup_header_phases",
                     "I script   RUB_PERF_PHASES scene=BeastLevel phases=1 phases=2 segments=2 n=220 p99=35.0 god=0 | p1(First) fps=59.9 p99=18.0 | p2(Final) fps=40.0 p99=36.0",
-                    "duplicate phases=",
+                    "duplicate header key(s) phases",
+                ),
+                (
+                    "dup_header_p99_god",
+                    "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 p99=10.0 god=0 god=1 | p1(First) fps=59.9 p99=18.0 | p2(Final) fps=40.0 p99=36.0",
+                    "duplicate header key(s) p99, god",
                 ),
             ):
                 d_bad = tmp_path / label
@@ -1659,10 +1664,11 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
             # 1c. Duplicated or malformed ON(n=...) in bench_walk RUB_PERF_SUMMARY -> ALL FAIL CLOSED!
             for label, bad_on, expected_err in (
                 ("dup_walk_block", "ON(n=220 mean=16.50) ON(n=220 mean=16.50)", "duplicate ON"),
-                ("missing_n_walk", "ON(mean=16.50)", "malformed/duplicate ON"),
-                ("dup_n_walk_adjacent", "ON(n=220 n=1 mean=16.50)", "malformed/duplicate ON"),
-                ("dup_n_walk_oops", "ON(n=220 n=oops mean=16.50)", "malformed/duplicate ON"),
-                ("nonint_n_walk", "ON(n=oops mean=16.50)", "malformed ON"),
+                ("missing_n_walk", "ON(mean=16.50)", "malformed/missing n="),
+                ("mean_eq_n_spoof", "ON(mean=n=220 p50=16.50)", "malformed/missing n="),
+                ("dup_n_walk_adjacent", "ON(n=220 n=1 mean=16.50)", "duplicate key(s) n"),
+                ("dup_n_walk_oops", "ON(n=220 n=oops mean=16.50)", "duplicate key(s) n"),
+                ("nonint_n_walk", "ON(n=oops mean=16.50)", "malformed/missing n="),
             ):
                 d_w = tmp_path / label
                 _make_vita_run_fixture(d_w, scene="NamelessChurch", driver="bench_walk", total_frames=260)

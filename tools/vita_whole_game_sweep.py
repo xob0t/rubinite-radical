@@ -427,7 +427,6 @@ _SUMMARY_PHASE_ENTRY_RE = re.compile(
 )
 _SUMMARY_STATE_BLOCK_RE = re.compile(r"\b(ON|OFF)\(([^)\r\n]*)\)")
 _SUMMARY_STATE_OPEN_RE = re.compile(r"\b(?:ON|OFF)\(")
-_SUMMARY_N_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])n=([^\s)]*)")
 _LOG_LINE_PREFIX_RE = re.compile(r"^(?:[IWEF]\s+\S+|\[[IWEF]\]|RESULT\s+exit\b)")
 # Narrowly-matched benign fresh-sandbox / test-harness error lines (never mask genuine runtime bugs):
 # 1) Fresh empty sandbox save directory (--clear-saves): DataSaver primary read falls back cleanly when
@@ -1076,15 +1075,14 @@ def _parse_phases_summary_safe(log_text: str, scene: str) -> tuple[dict[str, Any
         scene_vals = seen_keys.get("scene", [])
         if scene not in scene_vals:
             continue
-        if len(scene_vals) != 1:
-            return None, f"duplicate scene= in RUB_PERF_PHASES at line {lineno} for {scene}"
+        dup_hkeys = [k for k, vals in seen_keys.items() if len(vals) > 1]
+        if dup_hkeys:
+            return None, f"duplicate header key(s) {', '.join(dup_hkeys)} in RUB_PERF_PHASES at line {lineno}"
         parsed: dict[str, Any] = {"lineno": lineno, "scene": scene, "has_phase_list": True}
         for key in ("phases", "segments", "n"):
             vals = seen_keys.get(key, [])
             if not vals:
                 return None, f"incomplete RUB_PERF_PHASES at line {lineno}: missing {key}="
-            if len(vals) > 1:
-                return None, f"duplicate {key}= in RUB_PERF_PHASES at line {lineno}: {vals!r}"
             raw = vals[0]
             try:
                 val = int(raw)
@@ -1157,10 +1155,17 @@ def _parse_walk_summary_safe(log_text: str, scene: str) -> tuple[dict[str, int] 
         if not m:
             continue
         body = m.group(1)
-        tokens = body.split()
-        kv = dict(t.split("=", 1) for t in tokens if "=" in t and "(" not in t)
-        if kv.get("scene") != scene:
+        head_only = _SUMMARY_STATE_BLOCK_RE.sub("", body)
+        hkeys: dict[str, list[str]] = {}
+        for tok in head_only.split():
+            if "=" in tok and "(" not in tok:
+                hk, hv = tok.split("=", 1)
+                hkeys.setdefault(hk, []).append(hv)
+        if scene not in hkeys.get("scene", []):
             continue
+        dup_whkeys = [hk for hk, hvals in hkeys.items() if len(hvals) > 1]
+        if dup_whkeys:
+            return None, f"duplicate header key(s) {', '.join(dup_whkeys)} in RUB_PERF_SUMMARY at line {lineno} for {scene}"
         open_cnt = len(_SUMMARY_STATE_OPEN_RE.findall(body))
         blocks = list(_SUMMARY_STATE_BLOCK_RE.finditer(body))
         if len(blocks) != open_cnt or not blocks:
@@ -1171,19 +1176,29 @@ def _parse_walk_summary_safe(log_text: str, scene: str) -> tuple[dict[str, int] 
             st_body = bm.group(2)
             if st_key in counts:
                 return None, f"duplicate {st_key}(...) block in RUB_PERF_SUMMARY at line {lineno} for {scene}"
-            n_tokens = _SUMMARY_N_TOKEN_RE.findall(st_body)
-            if len(n_tokens) != 1:
+            block_keys: dict[str, list[str]] = {}
+            for tok in st_body.split():
+                if "=" not in tok:
+                    return (
+                        None,
+                        f"malformed token {tok!r} in {st_key}(...) RUB_PERF_SUMMARY at line {lineno} for {scene}",
+                    )
+                bk, bv = tok.split("=", 1)
+                block_keys.setdefault(bk, []).append(bv)
+            dup_bkeys = [bk for bk, bvals in block_keys.items() if len(bvals) > 1]
+            if dup_bkeys:
                 return (
                     None,
-                    f"malformed/duplicate {st_key}(...) n= count in RUB_PERF_SUMMARY at line {lineno} "
-                    f"for {scene} (found {n_tokens!r})",
+                    f"duplicate key(s) {', '.join(dup_bkeys)} in {st_key}(...) RUB_PERF_SUMMARY "
+                    f"at line {lineno} for {scene}",
                 )
-            if not re.fullmatch(r"\d+", n_tokens[0]):
+            n_vals = block_keys.get("n", [])
+            if len(n_vals) != 1 or not re.fullmatch(r"\d+", n_vals[0]):
                 return (
                     None,
-                    f"malformed {st_key}(...) n={n_tokens[0]!r} in RUB_PERF_SUMMARY at line {lineno} for {scene}",
+                    f"malformed/missing n= in {st_key}(...) RUB_PERF_SUMMARY at line {lineno} for {scene}",
                 )
-            n_val = int(n_tokens[0])
+            n_val = int(n_vals[0])
             if n_val <= 0:
                 return None, f"non-positive {st_key}(n={n_val}) in RUB_PERF_SUMMARY at line {lineno} for {scene}"
             counts[st_key] = n_val
