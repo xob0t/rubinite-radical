@@ -144,7 +144,10 @@ def _make_vita_run_fixture(
                 f"I script   RUB_PERF_SEG seg=2 scene={scene} cut=phases kind=phase phase=p2 of=2 "
                 f"range=hp180-0 state=Final frames=140-{p2_hi} n={p2_hi - 140} game_s=30.0 fps=40.0 p50=24.0 p99=36.0 max=42.0"
             )
-            log_lines.append(f"I script   RUB_PERF_PHASES scene={scene} phases=2 segments=2 n=220 p99=35.0 god=0")
+            log_lines.append(
+                f"I script   RUB_PERF_PHASES scene={scene} phases=2 segments=2 n=220 p99=35.0 god=0 "
+                "| p1(First) fps=59.9 p99=18.0 | p2(Final) fps=40.0 p99=36.0"
+            )
     elif driver == "bench_walk":
         log_lines.append(f"I script   RUB_BENCH_FIGHT init scene={scene} ab=none seg=15s warmup=3s segments=1 quit=1")
         log_lines.append(f"I script   RUB_BENCH_FIGHT scene GameStartup -> {scene} at f=12 rt=0.5")
@@ -225,7 +228,8 @@ def _make_pc_run_fixture(
                 f"I script   RUB_PERF_SEG seg=1 scene={scene} cut=phases kind=phase phase=p1 of=1 "
                 f"range=hp200-0 state=StageOne frames=20-{total_frames - 10} n={total_frames - 30} "
                 "game_s=30.0 fps=59.9 p50=5.5 p99=6.0 max=7.0",
-                f"I script   RUB_PERF_PHASES scene={scene} phases=1 segments=1 n={total_frames - 30} p99=6.0 god=0",
+                f"I script   RUB_PERF_PHASES scene={scene} phases=1 segments=1 n={total_frames - 30} p99=6.0 god=0 "
+                "| p1(StageOne) fps=59.9 p99=6.0",
             ]
         )
     elif driver == "bench_walk":
@@ -1459,10 +1463,12 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
                 au_out_gaps_at=(259,),
             )
             left_log = (d_left_real / "radical.log").read_text(encoding="utf-8").replace(
-                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0",
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0 "
+                "| p1(First) fps=59.9 p99=18.0 | p2(Final) fps=40.0 p99=36.0",
                 "I script   RUB_PERF_SEG seg=3 scene=BeastLevel cut=phases kind=death phase=d of=2 "
                 "range=dead state=left frames=250-260 n=10 game_s=0.2 fps=59.9 p50=16.6 p99=16.8 max=17.0\n"
-                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=3 n=230 p99=35.0 god=0",
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=3 n=230 p99=35.0 god=0 "
+                "| p1(First) fps=59.9 p99=18.0 | p2(Final) fps=40.0 p99=36.0",
             )
             (d_left_real / "radical.log").write_text(left_log, encoding="utf-8")
             res = sweep.score_scene_run(beast_spec, d_left_real, is_vita_log=True)
@@ -1603,51 +1609,71 @@ class TestBootSeparationBenignErrorsAndMirrorRoom(unittest.TestCase):
             church_spec = sweep.MANIFEST_BY_NAME["NamelessChurch"]
 
             # 1a. Truncated RUB_PERF_PHASES omitting p2 from phase list (despite phases=2 / of=2) -> FAIL CLOSED!
+            full_phases_line = (
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0 "
+                "| p1(First) fps=59.9 p99=18.0 | p2(Final) fps=40.0 p99=36.0"
+            )
             d_trunc_sum = tmp_path / "trunc_phases_summary"
             _make_vita_run_fixture(d_trunc_sum, scene="BeastLevel", driver="bench_phases", total_frames=260)
             tlog = (d_trunc_sum / "radical.log").read_text(encoding="utf-8").replace(
-                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0",
-                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0 | p1(First) fps=59.9",
+                full_phases_line,
+                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0 | p1(First) fps=59.9 p99=18.0",
             )
             (d_trunc_sum / "radical.log").write_text(tlog, encoding="utf-8")
             ok, why = sweep.validate_completed_run(beast_spec, d_trunc_sum, is_vita=True)
             self.assertFalse(ok)
             self.assertIn("p2", why)
 
-            # 1b. Truncated RUB_PERF_PHASES omitting phases=/segments=/n= -> FAIL CLOSED!
-            d_bare_sum = tmp_path / "bare_phases_summary"
-            _make_vita_run_fixture(d_bare_sum, scene="BeastLevel", driver="bench_phases", total_frames=260)
-            blog = (d_bare_sum / "radical.log").read_text(encoding="utf-8").replace(
-                "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0",
-                "I script   RUB_PERF_PHASES scene=BeastLevel",
-            )
-            (d_bare_sum / "radical.log").write_text(blog, encoding="utf-8")
-            ok, why = sweep.validate_completed_run(beast_spec, d_bare_sum, is_vita=True)
-            self.assertFalse(ok)
-            self.assertIn("missing phases=", why)
+            # 1b. Truncated RUB_PERF_PHASES omitting phases=/segments=/n=, truncated before `|`,
+            #     truncated after `| p2(`, or duplicating `phases=1 phases=2` -> ALL FAIL CLOSED!
+            for label, bad_line, expected_err in (
+                (
+                    "bare_phases_summary",
+                    "I script   RUB_PERF_PHASES scene=BeastLevel",
+                    "missing phases=",
+                ),
+                (
+                    "trunc_before_pipe",
+                    "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0",
+                    "missing '| p1(...)' phase list",
+                ),
+                (
+                    "trunc_after_p2_open",
+                    "I script   RUB_PERF_PHASES scene=BeastLevel phases=2 segments=2 n=220 p99=35.0 god=0 | p1(First) fps=59.9 p99=18.0 | p2(",
+                    "malformed/truncated RUB_PERF_PHASES phase entry",
+                ),
+                (
+                    "dup_header_phases",
+                    "I script   RUB_PERF_PHASES scene=BeastLevel phases=1 phases=2 segments=2 n=220 p99=35.0 god=0 | p1(First) fps=59.9 p99=18.0 | p2(Final) fps=40.0 p99=36.0",
+                    "duplicate phases=",
+                ),
+            ):
+                d_bad = tmp_path / label
+                _make_vita_run_fixture(d_bad, scene="BeastLevel", driver="bench_phases", total_frames=260)
+                blog = (d_bad / "radical.log").read_text(encoding="utf-8").replace(full_phases_line, bad_line)
+                (d_bad / "radical.log").write_text(blog, encoding="utf-8")
+                ok, why = sweep.validate_completed_run(beast_spec, d_bad, is_vita=True)
+                self.assertFalse(ok, f"{label} should fail closed")
+                self.assertIn(expected_err, why, f"{label}: unexpected reason {why!r}")
 
-            # 1c. Duplicated or malformed ON(n=...) in bench_walk RUB_PERF_SUMMARY -> FAIL CLOSED!
-            d_dup_walk = tmp_path / "dup_walk_summary"
-            _make_vita_run_fixture(d_dup_walk, scene="NamelessChurch", driver="bench_walk", total_frames=260)
-            wlog = (d_dup_walk / "radical.log").read_text(encoding="utf-8").replace(
-                "ON(n=220 mean=16.50 p50=16.50 p95=16.60)",
-                "ON(n=220 mean=16.50) ON(n=220 mean=16.50)",
-            )
-            (d_dup_walk / "radical.log").write_text(wlog, encoding="utf-8")
-            ok, why = sweep.validate_completed_run(church_spec, d_dup_walk, is_vita=True)
-            self.assertFalse(ok)
-            self.assertIn("duplicate ON", why)
-
-            d_bad_walk = tmp_path / "bad_walk_summary"
-            _make_vita_run_fixture(d_bad_walk, scene="NamelessChurch", driver="bench_walk", total_frames=260)
-            wlog2 = (d_bad_walk / "radical.log").read_text(encoding="utf-8").replace(
-                "ON(n=220 mean=16.50 p50=16.50 p95=16.60)",
-                "ON(mean=16.50)",
-            )
-            (d_bad_walk / "radical.log").write_text(wlog2, encoding="utf-8")
-            ok, why = sweep.validate_completed_run(church_spec, d_bad_walk, is_vita=True)
-            self.assertFalse(ok)
-            self.assertIn("malformed ON", why)
+            # 1c. Duplicated or malformed ON(n=...) in bench_walk RUB_PERF_SUMMARY -> ALL FAIL CLOSED!
+            for label, bad_on, expected_err in (
+                ("dup_walk_block", "ON(n=220 mean=16.50) ON(n=220 mean=16.50)", "duplicate ON"),
+                ("missing_n_walk", "ON(mean=16.50)", "malformed/duplicate ON"),
+                ("dup_n_walk_adjacent", "ON(n=220 n=1 mean=16.50)", "malformed/duplicate ON"),
+                ("dup_n_walk_oops", "ON(n=220 n=oops mean=16.50)", "malformed/duplicate ON"),
+                ("nonint_n_walk", "ON(n=oops mean=16.50)", "malformed ON"),
+            ):
+                d_w = tmp_path / label
+                _make_vita_run_fixture(d_w, scene="NamelessChurch", driver="bench_walk", total_frames=260)
+                wlog = (d_w / "radical.log").read_text(encoding="utf-8").replace(
+                    "ON(n=220 mean=16.50 p50=16.50 p95=16.60)",
+                    bad_on,
+                )
+                (d_w / "radical.log").write_text(wlog, encoding="utf-8")
+                ok, why = sweep.validate_completed_run(church_spec, d_w, is_vita=True)
+                self.assertFalse(ok, f"{label} should fail closed")
+                self.assertIn(expected_err, why, f"{label}: unexpected reason {why!r}")
 
             # 2. Exact numeric boundary on teardown matching: `stopping after frame 2590` MUST NOT match frame 259!
             seg_259 = {"kind": "death", "state": "left", "lo": 250, "hi": 260, "n_int": 9}

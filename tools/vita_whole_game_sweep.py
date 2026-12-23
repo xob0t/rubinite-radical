@@ -422,10 +422,12 @@ _BENCH_SCENE_ARROW_FRAME_RE = re.compile(
 )
 _RUB_PERF_PHASES_LINE_RE = re.compile(r"\bRUB_PERF_PHASES\s+([^\r\n]+)")
 _RUB_PERF_SUMMARY_LINE_RE = re.compile(r"\bRUB_PERF_SUMMARY\s+([^\r\n]+)")
-_SUMMARY_PHASE_TOKEN_RE = re.compile(r"\b(p\d+)\(")
+_SUMMARY_PHASE_ENTRY_RE = re.compile(
+    r"^(p\d+)\(([^()\s]+)\)\s+fps=([0-9]+(?:\.[0-9]+)?)\s+p99=([0-9]+(?:\.[0-9]+)?)$"
+)
 _SUMMARY_STATE_BLOCK_RE = re.compile(r"\b(ON|OFF)\(([^)\r\n]*)\)")
 _SUMMARY_STATE_OPEN_RE = re.compile(r"\b(?:ON|OFF)\(")
-_SUMMARY_N_PARAM_RE = re.compile(r"(?:^|\s)n=(\d+)(?:\s|$)")
+_SUMMARY_N_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])n=([^\s)]*)")
 _LOG_LINE_PREFIX_RE = re.compile(r"^(?:[IWEF]\s+\S+|\[[IWEF]\]|RESULT\s+exit\b)")
 # Narrowly-matched benign fresh-sandbox / test-harness error lines (never mask genuine runtime bugs):
 # 1) Fresh empty sandbox save directory (--clear-saves): DataSaver primary read falls back cleanly when
@@ -1056,7 +1058,8 @@ def _parse_phase_segments_safe(log_text: str) -> tuple[list[dict[str, Any]], str
 
 
 def _parse_phases_summary_safe(log_text: str, scene: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Parse RUB_PERF_PHASES summary line for `scene` safely, failing closed on truncation/duplication."""
+    """Parse RUB_PERF_PHASES summary line for `scene` strictly, failing closed on truncation,
+    malformed entries, or duplicate header/phase fields."""
     matches: list[dict[str, Any]] = []
     for lineno, line in enumerate(log_text.splitlines(), 1):
         m = _RUB_PERF_PHASES_LINE_RE.search(line)
@@ -1064,14 +1067,25 @@ def _parse_phases_summary_safe(log_text: str, scene: str) -> tuple[dict[str, Any
             continue
         body = m.group(1)
         head, *rest = body.split("|")
-        kv = dict(t.split("=", 1) for t in head.split() if "=" in t)
-        if kv.get("scene") != scene:
+        seen_keys: dict[str, list[str]] = {}
+        for tok in head.split():
+            if "=" not in tok:
+                continue
+            k, v = tok.split("=", 1)
+            seen_keys.setdefault(k, []).append(v)
+        scene_vals = seen_keys.get("scene", [])
+        if scene not in scene_vals:
             continue
-        parsed: dict[str, Any] = {"lineno": lineno, "scene": scene, "has_phase_list": bool(rest)}
+        if len(scene_vals) != 1:
+            return None, f"duplicate scene= in RUB_PERF_PHASES at line {lineno} for {scene}"
+        parsed: dict[str, Any] = {"lineno": lineno, "scene": scene, "has_phase_list": True}
         for key in ("phases", "segments", "n"):
-            raw = kv.get(key)
-            if raw is None:
+            vals = seen_keys.get(key, [])
+            if not vals:
                 return None, f"incomplete RUB_PERF_PHASES at line {lineno}: missing {key}="
+            if len(vals) > 1:
+                return None, f"duplicate {key}= in RUB_PERF_PHASES at line {lineno}: {vals!r}"
+            raw = vals[0]
             try:
                 val = int(raw)
             except ValueError:
@@ -1079,11 +1093,14 @@ def _parse_phases_summary_safe(log_text: str, scene: str) -> tuple[dict[str, Any
             if val <= 0:
                 return None, f"malformed RUB_PERF_PHASES at line {lineno}: non-positive {key}={val}"
             parsed[key] = val
+        if not rest:
+            return None, f"incomplete/truncated RUB_PERF_PHASES at line {lineno}: missing '| p1(...)' phase list"
         listed_phases: list[str] = []
         for part in rest:
-            pm = _SUMMARY_PHASE_TOKEN_RE.search(part)
+            entry = part.strip()
+            pm = _SUMMARY_PHASE_ENTRY_RE.fullmatch(entry)
             if not pm:
-                return None, f"malformed/truncated RUB_PERF_PHASES phase entry at line {lineno}: {part.strip()!r}"
+                return None, f"malformed/truncated RUB_PERF_PHASES phase entry at line {lineno}: {entry!r}"
             pname = pm.group(1)
             if pname in listed_phases:
                 return None, f"duplicate phase {pname} in RUB_PERF_PHASES at line {lineno}"
@@ -1154,10 +1171,19 @@ def _parse_walk_summary_safe(log_text: str, scene: str) -> tuple[dict[str, int] 
             st_body = bm.group(2)
             if st_key in counts:
                 return None, f"duplicate {st_key}(...) block in RUB_PERF_SUMMARY at line {lineno} for {scene}"
-            n_matches = list(_SUMMARY_N_PARAM_RE.finditer(st_body))
-            if len(n_matches) != 1:
-                return None, f"malformed {st_key}(...) n= count in RUB_PERF_SUMMARY at line {lineno} for {scene}"
-            n_val = int(n_matches[0].group(1))
+            n_tokens = _SUMMARY_N_TOKEN_RE.findall(st_body)
+            if len(n_tokens) != 1:
+                return (
+                    None,
+                    f"malformed/duplicate {st_key}(...) n= count in RUB_PERF_SUMMARY at line {lineno} "
+                    f"for {scene} (found {n_tokens!r})",
+                )
+            if not re.fullmatch(r"\d+", n_tokens[0]):
+                return (
+                    None,
+                    f"malformed {st_key}(...) n={n_tokens[0]!r} in RUB_PERF_SUMMARY at line {lineno} for {scene}",
+                )
+            n_val = int(n_tokens[0])
             if n_val <= 0:
                 return None, f"non-positive {st_key}(n={n_val}) in RUB_PERF_SUMMARY at line {lineno} for {scene}"
             counts[st_key] = n_val
