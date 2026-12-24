@@ -547,6 +547,16 @@ namespace RubCompat
             if (s_HudById.TryGetValue(animator.GetInstanceID(), out h)) WakeHud(h);
         }
 
+        // Preserve BossUI Animator's serialized WriteDefaults across SetActive(false)->SetActive(true)
+        // cycles (e.g. GhostLevel KnightAppearCutscene -> GhostCore.Init() -> Phase 2) on both PC and Vita.
+        // Intentionally not gated on s_HudSleep: deactivating BossUI after Idle(0.0) writes alpha=0.0
+        // drops its runtime without restoring defaults, poisoning WriteDefaults to 0.0 on rebind so
+        // BossUI_HurtShake blanks every unkeyed health-bar element on hit.
+        public static void KeepBossUiAnimatorState(Animator animator)
+        {
+            if (animator != null) animator.keepAnimatorStateOnDisable = true;
+        }
+
         static void TickHudAnims()
         {
             bool fast = VitaArenaScriptCuts.s_SleepTick;

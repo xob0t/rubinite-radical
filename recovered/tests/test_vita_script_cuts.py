@@ -1,4 +1,4 @@
-"""Unit tests for VitaScriptCuts HUD animator sleep/wake (HudScrub, HudPlay, HudShakeWake).
+"""Unit tests for VitaScriptCuts HUD animator sleep/wake (HudScrub, HudPlay, HudShakeWake, KeepBossUiAnimatorState).
 
 Compiles and executes production recovered/compat/VitaScriptCuts.cs + VitaEnv.cs (C# 5 /warnaserror+) against minimal
 UnityEngine stubs to verify:
@@ -11,6 +11,9 @@ UnityEngine stubs to verify:
   4. Game-disabled animators (!enabled && !Slept) are never re-enabled by HudScrub, HudShakeWake, or HudPlay.
   5. s_HudSleep == false wakes previously slept HudScrub and HudPlay entries, never skips, and never tracks when off
      from initialization.
+  6. KeepBossUiAnimatorState sets keepAnimatorStateOnDisable = true unconditionally (including when RUBINITE_HUD_SLEEP=0),
+     is null-safe, never touches writeDefaultValuesOnDisable, and preserves keepAnimatorStateOnDisable = true across
+     HudScrub sleep, HudShakeWake, TickHudAnims inactive deactivation/reactivation, and s_HudSleep off transitions.
 """
 
 import os
@@ -131,6 +134,7 @@ namespace UnityEngine
     {
         public float speed;
         public bool keepAnimatorStateOnDisable;
+        public bool writeDefaultValuesOnDisable;
         public bool InTransition;
         public int UpdateCalls;
         public int PlayCalls;
@@ -245,6 +249,13 @@ static class VitaScriptCutsDriver
     static void SetHudSleep(bool on)
     {
         GetPrivateStaticField("s_HudSleep").SetValue(null, on);
+    }
+
+    static void InvokeTickHudAnims()
+    {
+        MethodInfo m = typeof(VitaScriptCuts).GetMethod("TickHudAnims", BindingFlags.Static | BindingFlags.NonPublic);
+        Assert(m != null, "private static method not found: TickHudAnims");
+        m.Invoke(null, null);
     }
 
     static int TrackedHudCount()
@@ -529,16 +540,64 @@ static class VitaScriptCutsDriver
                 "e6: game-disabled animator stays disabled when s_HudSleep=false");
         }
 
+        // (f) KeepBossUiAnimatorState: null-safe, sets keepAnimatorStateOnDisable = true (without touching
+        //     writeDefaultValuesOnDisable), and preserves keepAnimatorStateOnDisable = true across HudScrub sleep,
+        //     HudShakeWake, TickHudAnims inactive wake, and s_HudSleep flip-off.
+        {
+            SetHudSleep(true);
+            VitaScriptCuts.KeepBossUiAnimatorState(null);
+
+            GameObject kGo; BossUI kBoss;
+            Animator kAnim = MakeAnim(out kGo, out kBoss);
+            Assert(!kAnim.keepAnimatorStateOnDisable && !kAnim.writeDefaultValuesOnDisable, "f0: initial flags false");
+
+            VitaScriptCuts.KeepBossUiAnimatorState(kAnim);
+            Assert(kAnim.keepAnimatorStateOnDisable && !kAnim.writeDefaultValuesOnDisable && kAnim.enabled && kAnim.UpdateCalls == 0,
+                "f1: KeepBossUiAnimatorState sets keepAnimatorStateOnDisable=true cleanly");
+
+            // Sleep via HudScrub -> wake via HudShakeWake -> keepAnimatorStateOnDisable must stay true.
+            for (int i = 0; i < 4; i++) VitaScriptCuts.HudScrub(kBoss, kAnim, 1.0f);
+            Assert(!kAnim.enabled && kAnim.keepAnimatorStateOnDisable, "f2: slept with keepState=true");
+            VitaScriptCuts.HudShakeWake(kAnim);
+            Assert(kAnim.enabled && kAnim.keepAnimatorStateOnDisable && kAnim.UpdateCalls == 1,
+                "f3: HudShakeWake restores keepAnimatorStateOnDisable=true");
+
+            // Sleep again -> deactivate BossUI (GhostCore.Init SetActive(false)) -> TickHudAnims wakes while inactive.
+            for (int i = 0; i < 4; i++) VitaScriptCuts.HudScrub(kBoss, kAnim, 0.0f);
+            Assert(!kAnim.enabled && kAnim.keepAnimatorStateOnDisable, "f4: slept at alpha=0 with keepState=true");
+            kGo.activeInHierarchy = false;
+            InvokeTickHudAnims();
+            Assert(kAnim.enabled && kAnim.keepAnimatorStateOnDisable && kAnim.UpdateCalls == 1,
+                "f5: TickHudAnims wakes inactive BossUI preserving keepAnimatorStateOnDisable=true without Update(0f)");
+
+            // Reactivate (Phase 2 SetActive(true)), re-sleep, then wake via s_HudSleep=false.
+            kGo.activeInHierarchy = true;
+            for (int i = 0; i < 4; i++) VitaScriptCuts.HudScrub(kBoss, kAnim, 1.0f);
+            Assert(!kAnim.enabled && kAnim.keepAnimatorStateOnDisable, "f6: re-slept after reactivation");
+            SetHudSleep(false);
+            Assert(!VitaScriptCuts.HudScrub(kBoss, kAnim, 1.0f), "f7: HudScrub wakes on s_HudSleep=false");
+            Assert(kAnim.enabled && kAnim.keepAnimatorStateOnDisable && !kAnim.writeDefaultValuesOnDisable,
+                "f7: keepAnimatorStateOnDisable remains true and writeDefaultValuesOnDisable stays false");
+        }
+
         Console.WriteLine("VITA_SCRIPT_CUTS_HUD_ON_OK");
         return 0;
     }
 
     static int RunHudSleepOffFromStartTests()
     {
+        VitaScriptCuts.KeepBossUiAnimatorState(null);
+
         GameObject bGo; BossUI boss;
         Animator bAnim = MakeAnim(out bGo, out boss);
+        VitaScriptCuts.KeepBossUiAnimatorState(bAnim);
+        Assert(bAnim.keepAnimatorStateOnDisable && !bAnim.writeDefaultValuesOnDisable && bAnim.enabled,
+            "off: KeepBossUiAnimatorState works even when RUBINITE_HUD_SLEEP=0");
+        Assert(TrackedHudCount() == 0, "off: KeepBossUiAnimatorState does not track HUD entries");
+
         for (int i = 0; i < 6; i++)
-            Assert(!VitaScriptCuts.HudScrub(boss, bAnim, 1.0f) && bAnim.enabled, "off: HudScrub never sleeps");
+            Assert(!VitaScriptCuts.HudScrub(boss, bAnim, 1.0f) && bAnim.enabled && bAnim.keepAnimatorStateOnDisable,
+                "off: HudScrub never sleeps and preserves keepAnimatorStateOnDisable");
 
         var dGo = new GameObject("BloodDustPc");
         var dAnim = dGo.AddComponent<Animator>();
