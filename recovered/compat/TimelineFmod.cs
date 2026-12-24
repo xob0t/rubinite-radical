@@ -65,6 +65,9 @@ namespace RubCompat
         const double NormalEntryNoSeekSec = 0.25;
         const double ClampDriftThresholdSec = 0.12;
         const int DriftResyncThresholdMs = 120;
+        // UnityEngine.Timeline.DiscreteTime quantizes Timeline times to 1e-12 s (1 picosecond) ticks.
+        const double DiscreteTick = 1e-12;
+        const double MaxDiscreteTicks = 9223372036854775808.0; // (double)long.MaxValue = 2^63
 
         static readonly List<PlayableDirector> directors = new List<PlayableDirector>();
         static readonly List<ActiveClip> active = new List<ActiveClip>();
@@ -75,6 +78,23 @@ namespace RubCompat
         static int directorPassStartedFrame = -1;
         static bool loopInstalled;
         static int loopInstallTries;
+
+        internal static bool TryToDiscreteTicks(double time, out long ticks)
+        {
+            if (double.IsNaN(time) || double.IsInfinity(time))
+            {
+                ticks = 0;
+                return false;
+            }
+            double scaled = System.Math.Floor(time / DiscreteTick + 0.5);
+            if (!(scaled < MaxDiscreteTicks && scaled > -MaxDiscreteTicks))
+            {
+                ticks = 0;
+                return false;
+            }
+            ticks = (long)scaled;
+            return true;
+        }
 
         internal static void ResetForTests()
         {
@@ -235,6 +255,11 @@ namespace RubCompat
                     ((Time.timeScale > 0f && Mathf.Abs(Time.timeScale - 1f) >= 1e-4f) ||
                      System.Math.Abs(rootSpeed - 1.0) >= 1e-4);
 
+                long timeTick = 0, prevTick = 0, dirDurTick = 0;
+                bool hasTimeTick = TryToDiscreteTicks(time, out timeTick);
+                bool hasPrevTick = hadPrev && TryToDiscreteTicks(prevTime, out prevTick);
+                bool hasDirDurTick = TryToDiscreteTicks(dirDur, out dirDurTick);
+
                 foreach (TrackAsset t in timeline.GetOutputTracks())
                 {
                     var track = t as FMODEventTrack;
@@ -247,13 +272,19 @@ namespace RubCompat
                         if (playable == null || playable.EventReference.IsNull) continue;
                         ActiveClip entry = FindActive(director, track, clip);
                         double duration = clip.end - clip.start;
-                        if (time >= clip.start && time < clip.end)
+                        long startTick = 0, endTick = 0;
+                        bool hasClipTicks = hasTimeTick &&
+                            TryToDiscreteTicks(clip.start, out startTick) &&
+                            TryToDiscreteTicks(clip.end, out endTick) &&
+                            startTick < endTick;
+                        if (hasClipTicks && timeTick >= startTick && timeTick < endTick)
                         {
+                            double evalTime = time < clip.start ? clip.start : time;
                             if (entry == null)
                             {
-                                double offset = time - clip.start;
-                                bool crossedStart = (steppedForward && prevTime < clip.start) ||
-                                    (wrappedForward && clip.start >= 0.0 && clip.start <= time);
+                                double offset = evalTime - clip.start;
+                                bool crossedStart = (steppedForward && hasPrevTick && prevTick < startTick) ||
+                                    (wrappedForward && startTick >= 0 && startTick <= timeTick);
                                 double startOffset;
                                 if ((crossedStart && (duration < ShortClipDurationSec || offset < NormalEntryNoSeekSec)) ||
                                     (!crossedStart && duration < ShortClipDurationSec && offset < NormalEntryNoSeekSec))
@@ -292,7 +323,7 @@ namespace RubCompat
                                     {
                                         if (time < entry.LastTime - 0.05 || time - entry.LastTime > 0.5)
                                         {
-                                            int posMs = System.Math.Max(0, (int)((time - clip.start) * 1000.0));
+                                            int posMs = System.Math.Max(0, (int)((evalTime - clip.start) * 1000.0));
                                             if (entry.EventLengthMs <= 0 || posMs < entry.EventLengthMs - 100)
                                                 entry.Instance.setTimelinePosition(posMs);
                                         }
@@ -311,10 +342,10 @@ namespace RubCompat
                                 UpdateParameterLinks(entry);
                             }
                         }
-                        else if (entry == null &&
-                            ((steppedForward && prevTime < clip.start && clip.end <= time) ||
-                             (wrappedForward && ((prevTime < clip.start && clip.start < dirDur) ||
-                                                 (clip.start >= 0.0 && clip.end <= time)))))
+                        else if (entry == null && hasClipTicks &&
+                            ((steppedForward && hasPrevTick && prevTick < startTick && endTick <= timeTick) ||
+                             (wrappedForward && ((hasPrevTick && prevTick < startTick && hasDirDurTick && startTick < dirDurTick) ||
+                                                 (startTick >= 0 && endTick <= timeTick)))))
                         {
                             // Slow frame (or loop wrap) jumped completely across a short clip: trigger from start
                             // instead of silently skipping it, and hold for its authored duration so loops cannot leak.
