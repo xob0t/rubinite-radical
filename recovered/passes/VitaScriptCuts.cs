@@ -290,8 +290,14 @@ static class VitaScriptCuts
         foreach (string name in new[] { "BossUI", "PlayerUI" })
         {
             TypeDefinition t = module.GetType(name);
-            if (t == null) continue;
+            if (t == null)
+            {
+                if (name == "BossUI") errors.Add("VitaScriptCuts: BossUI not found");
+                continue;
+            }
             FieldDefinition anim = t.Fields.FirstOrDefault(f => f.Name == "animator" && f.FieldType.FullName == "UnityEngine.Animator");
+            if (name == "BossUI" && anim == null)
+                errors.Add("VitaScriptCuts: BossUI.animator not found");
             MethodDefinition setAlpha = t.Methods.FirstOrDefault(m => m.Name == "SetAlpha" && m.Parameters.Count == 1 &&
                 m.Parameters[0].ParameterType.FullName == "System.Single" && m.HasBody);
             if (anim != null && setAlpha != null && !HasCallTo(setAlpha, "HudScrub"))
@@ -310,6 +316,24 @@ static class VitaScriptCuts
             }
             if (name == "BossUI" && anim != null)
             {
+                MethodDefinition awake = t.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+                if (awake == null)
+                {
+                    errors.Add("VitaScriptCuts: BossUI.Awake not found");
+                }
+                else if (!HasCallTo(awake, "KeepBossUiAnimatorState"))
+                {
+                    MethodReference keep = MakeCompat(compat, "KeepBossUiAnimatorState", module.TypeSystem.Void, anim.FieldType);
+                    int retSites = PassHelpers.InsertBeforeRets(awake, () => new[] {
+                        Instruction.Create(OpCodes.Ldarg_0),
+                        Instruction.Create(OpCodes.Ldfld, anim),
+                        Instruction.Create(OpCodes.Call, keep)
+                    });
+                    if (retSites == 0)
+                        errors.Add("VitaScriptCuts: BossUI.Awake had no Ret instructions");
+                    else
+                        n += retSites;
+                }
                 MethodDefinition shake = t.Methods.FirstOrDefault(m => m.Name == "HurtShakeAnimation" && !m.HasParameters && m.HasBody);
                 if (shake != null && !HasCallTo(shake, "HudShakeWake"))
                 {
@@ -321,7 +345,7 @@ static class VitaScriptCuts
                 }
             }
         }
-        if (n > 0) log.Add("VITASCRIPT: BossUI/PlayerUI/BloodDust -> HudScrub/HudPlay/HudShakeWake (" + n + ")");
+        if (n > 0) log.Add("VITASCRIPT: BossUI/PlayerUI/BloodDust -> HudScrub/HudPlay/HudShakeWake/KeepBossUiAnimatorState (" + n + ")");
         return n;
     }
 

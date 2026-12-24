@@ -547,6 +547,43 @@ static class PassTestDriver
             }
             if (RunPass("VitaScriptCuts(Assembly-CSharp, again)", check, VitaScriptCuts.Run) != 0)
                 throw new Exception("VitaScriptCuts on Assembly-CSharp must be idempotent");
+            {
+                MethodDefinition buiAwake = check.GetType("BossUI").Methods.Single(m => m.Name == "Awake" && !m.HasParameters);
+                var ins = buiAwake.Body.Instructions;
+                int stAnimatorIdx = -1;
+                int keepCalls = 0;
+                for (int idx = 0; idx < ins.Count; idx++)
+                {
+                    var fr = ins[idx].Operand as FieldReference;
+                    if (stAnimatorIdx < 0 && ins[idx].OpCode == OpCodes.Stfld && fr != null && fr.Name == "animator")
+                        stAnimatorIdx = idx;
+                    var mr = ins[idx].Operand as MethodReference;
+                    if (ins[idx].OpCode == OpCodes.Call && mr != null &&
+                        mr.DeclaringType.FullName == "RubCompat.VitaScriptCuts" &&
+                        mr.Name == "KeepBossUiAnimatorState")
+                        keepCalls++;
+                }
+                if (stAnimatorIdx < 0)
+                    throw new Exception("BossUI.Awake missing stfld animator");
+                var rets = ins.Where(i => i.OpCode == OpCodes.Ret).ToList();
+                if (rets.Count == 0 || keepCalls != rets.Count)
+                    throw new Exception("BossUI.Awake expected KeepBossUiAnimatorState before every Ret (rets=" + rets.Count + ", calls=" + keepCalls + ")");
+                foreach (Instruction ret in rets)
+                {
+                    int rIdx = ins.IndexOf(ret);
+                    if (rIdx < 3 || rIdx - 3 <= stAnimatorIdx)
+                        throw new Exception("BossUI.Awake KeepBossUiAnimatorState must run after stfld animator");
+                    var ldFld = ins[rIdx - 2].Operand as FieldReference;
+                    var callMr = ins[rIdx - 1].Operand as MethodReference;
+                    if (ins[rIdx - 3].OpCode != OpCodes.Ldarg_0 ||
+                        ins[rIdx - 2].OpCode != OpCodes.Ldfld || ldFld == null || ldFld.Name != "animator" ||
+                        ins[rIdx - 1].OpCode != OpCodes.Call || callMr == null ||
+                        callMr.FullName != "System.Void RubCompat.VitaScriptCuts::KeepBossUiAnimatorState(UnityEngine.Animator)")
+                        throw new Exception("BossUI.Awake Ret must be preceded by ldarg.0; ldfld animator; call KeepBossUiAnimatorState");
+                    if (ins.Any(i => ReferenceEquals(i.Operand, ret)))
+                        throw new Exception("BossUI.Awake still has a branch targeting Ret directly, bypassing KeepBossUiAnimatorState");
+                }
+            }
             if (RunPass("VitaRenderCuts(Assembly-CSharp, again)", check, VitaRenderCuts.Run) != 0)
                 throw new Exception("VitaRenderCuts on Assembly-CSharp must be idempotent");
             if (RunPass("VitaLowCuts(Assembly-CSharp, again)", check, VitaLowCuts.Run) != 0)
