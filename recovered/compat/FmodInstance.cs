@@ -133,7 +133,8 @@ namespace RubFmod
 
         bool IsVoiceDeactivatedTail(FmodVoice v)
         {
-            return v.Placement >= 0 && v.Placement < active.Length && !active[v.Placement] && !v.Loop;
+            return !v.Sync && v.Placement >= 0 && v.Placement < active.Length &&
+                   (!active[v.Placement] || v.Occurrence != placementState[v.Placement].Epoch) && !v.Loop;
         }
 
         int CountConcurrentActiveVoices(double now, double atDsp)
@@ -2594,6 +2595,7 @@ namespace RubFmod
                         bool replaceFading, blockedByStreamCap;
                         if (!TryPickLocalReplacement(now, spawnDsp, estGain, fadingOut, stream, tier, true, out replaceLocal, out replaceFading, out blockedByStreamCap))
                         {
+                            if (blockedByStreamCap) needsRevive = true;
                             reviveTried[i] = true;
                             continue;
                         }
@@ -2934,14 +2936,14 @@ namespace RubFmod
                 }
                 if (FmodRuntime.ShouldShedByOpenBudget(now, tier, IsPlayerFeedback, reviving, concurrent, firstAudibility))
                 {
-                    if (replaceFading && IsRevivable(placement)) needsRevive = true;
+                    if (IsRevivable(placement)) needsRevive = true;
                     return;
                 }
                 bool envStream = stream && IsEnvironment;
                 bool releasesStream = !stream || (envStream ? replaceLocal.EnvStream : replaceLocal.Stream);
                 if (!releasesStream && !FmodRuntime.CanAllocate(stream, IsEnvironment, tier, requestGain, reviving))
                 {
-                    if (replaceFading && IsRevivable(placement)) needsRevive = true;
+                    if (IsRevivable(placement)) needsRevive = true;
                     return;
                 }
                 voices.Remove(replaceLocal);
