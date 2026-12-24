@@ -1208,5 +1208,29 @@ namespace RubCompat
         {
             return activeInHierarchy && (wasPlaying || (wasInactiveAtCut && origPlayOnAwake));
         }
+
+        // "aim" / "aim-ui": cut only Main Camera's focus-aiming AimingEffectCore (gated by AimingEffectGate).
+        // GamePlayCore/GameOver/AllGameObject/EffectCamera/AimingEffectCore (inactive during gameplay, no
+        // AimingEffectGate, owns AimingMask_MissionFailed and AimingPostEffect_Red) must stay untouched.
+        public static bool ShouldCutAimingEffectCore(
+            string aimCoreName,
+            string parentName,
+            bool hasGameOverEffectAncestor)
+        {
+            if (string.IsNullOrEmpty(aimCoreName) ||
+                !aimCoreName.StartsWith("AimingEffectCore", StringComparison.Ordinal))
+                return false;
+            if (hasGameOverEffectAncestor) return false;
+            if (string.Equals(parentName, "EffectCamera", StringComparison.Ordinal))
+                return false;
+            return true;
+        }
+
+        // Restores a tracked AimingEffectCore PostProcessVolume's original weight on RevertLow() when our cut
+        // left it zeroed, without clobbering a non-zero weight subsequently written by the game.
+        public static float ComputeRestoredAimVolumeWeight(float currentWeight, float originalWeight)
+        {
+            return currentWeight == 0f ? originalWeight : currentWeight;
+        }
     }
 }
