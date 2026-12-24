@@ -18,7 +18,6 @@ using Mono.Cecil.Cil;
 
 static class VitaPerf
 {
-    public const string CompatAssembly = "RubCompat";
 
     // Fixed-step counted fields (1 tick = 0.016 s in the game's 62.5 Hz FixedUpdate).
     static readonly string[][] StepCounterFields =
@@ -72,8 +71,8 @@ static class VitaPerf
                 return 0;
             }
         }
-        var install = new MethodReference("Install", module.TypeSystem.Void, FindOrMakeCompatType(module, "VitaPerf")) { HasThis = false };
-        ExpandShortBranches(awake.Body);
+        var install = new MethodReference("Install", module.TypeSystem.Void, PassHelpers.FindOrMakeCompatType(module, "VitaPerf")) { HasThis = false };
+        PassHelpers.ExpandShortBranches(awake.Body);
         ILProcessor il = awake.Body.GetILProcessor();
         il.InsertBefore(awake.Body.Instructions[0], il.Create(OpCodes.Call, install));
         log.Add("VITAPERF Install: prepended VitaPerf.Install() to ApplicationCore.Awake");
@@ -92,7 +91,7 @@ static class VitaPerf
             errors.Add("VitaPerf.RouteFixedStep: TimeScaleManager.Update not found");
             return 0;
         }
-        var helper = new MethodReference("FixedStep", module.TypeSystem.Single, FindOrMakeCompatType(module, "VitaPerf")) { HasThis = false };
+        var helper = new MethodReference("FixedStep", module.TypeSystem.Single, PassHelpers.FindOrMakeCompatType(module, "VitaPerf")) { HasThis = false };
         int n = 0;
         foreach (Instruction i in update.Body.Instructions)
         {
@@ -126,7 +125,7 @@ static class VitaPerf
     static int ScaleStepCounters(ModuleDefinition module, List<string> log, List<string> errors)
     {
         if (module.GetType("DashAction") == null) return 0;
-        var ticks = new MethodReference("StepTicks", module.TypeSystem.Int32, FindOrMakeCompatType(module, "VitaPerf")) { HasThis = false };
+        var ticks = new MethodReference("StepTicks", module.TypeSystem.Int32, PassHelpers.FindOrMakeCompatType(module, "VitaPerf")) { HasThis = false };
         int n = 0;
 
         foreach (string[] row in StepCounterFields)
@@ -205,7 +204,7 @@ static class VitaPerf
         TypeDefinition player = module.GetType("PlayerCore");
         if (dash == null || player == null) return 0;
 
-        TypeReference compat = FindOrMakeCompatType(module, "VitaPerf");
+        TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaPerf");
         int sites = 0;
 
         // 1. ApplicationCore.Update: append VitaPerf.OnInputSampled() right after ConditionTimer.Update().
@@ -239,7 +238,7 @@ static class VitaPerf
                 else
                 {
                     var onInputSampled = new MethodReference("OnInputSampled", module.TypeSystem.Void, compat) { HasThis = false };
-                    ExpandShortBranches(appUpdate.Body);
+                    PassHelpers.ExpandShortBranches(appUpdate.Body);
                     ILProcessor il = appUpdate.Body.GetILProcessor();
                     il.InsertAfter(condUpdates[0], il.Create(OpCodes.Call, onInputSampled));
                     sites += 1;
@@ -293,7 +292,7 @@ static class VitaPerf
                 {
                     var onSel = new MethodReference("OnPlayerSelectorFinished", module.TypeSystem.Void, compat) { HasThis = false };
                     onSel.Parameters.Add(new ParameterDefinition(player));
-                    ExpandShortBranches(gpUpdate.Body);
+                    PassHelpers.ExpandShortBranches(gpUpdate.Body);
                     ILProcessor il = gpUpdate.Body.GetILProcessor();
                     Instruction g1 = il.Create(OpCodes.Ldarg_0);
                     Instruction g2 = il.Create(OpCodes.Ldfld, gpPlayerField);
@@ -332,7 +331,7 @@ static class VitaPerf
             {
                 var onReset = new MethodReference("OnPlayerReset", module.TypeSystem.Void, compat) { HasThis = false };
                 onReset.Parameters.Add(new ParameterDefinition(player));
-                ExpandShortBranches(playerInit.Body);
+                PassHelpers.ExpandShortBranches(playerInit.Body);
                 ILProcessor il = playerInit.Body.GetILProcessor();
                 Instruction r1 = il.Create(OpCodes.Ldarg_0);
                 Instruction r2 = il.Create(OpCodes.Call, onReset);
@@ -385,7 +384,7 @@ static class VitaPerf
             {
                 var onDashEnter = new MethodReference("OnDashEnter", module.TypeSystem.Void, compat) { HasThis = false };
                 onDashEnter.Parameters.Add(new ParameterDefinition(player));
-                ExpandShortBranches(enter.Body);
+                PassHelpers.ExpandShortBranches(enter.Body);
                 ILProcessor il = enter.Body.GetILProcessor();
                 Instruction d1 = il.Create(OpCodes.Ldarg_0);
                 Instruction d2 = il.Create(OpCodes.Ldfld, actionPlayerField);
@@ -414,7 +413,7 @@ static class VitaPerf
             return sites;
         }
 
-        ExpandShortBranches(moveNext.Body);
+        PassHelpers.ExpandShortBranches(moveNext.Body);
         var ins = moveNext.Body.Instructions;
 
         // Resolve and validate the local holding `this.<>4__this` (must be typed PlayerCore).
@@ -761,7 +760,7 @@ static class VitaPerf
             errors.Add("VitaPerf.HoldFrameRate: DataSaver.ApplyFrameRateMode not found");
             return 0;
         }
-        TypeReference compat = FindOrMakeCompatType(module, "VitaPerf");
+        TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaPerf");
         var setVsync = new MethodReference("SetVSyncCount", module.TypeSystem.Void, compat) { HasThis = false };
         setVsync.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
         var setFps = new MethodReference("SetTargetFrameRate", module.TypeSystem.Void, compat) { HasThis = false };
@@ -832,8 +831,8 @@ static class VitaPerf
             return 0;
         }
 
-        var skipHelper = new MethodReference("SkipIdleUniTask", module.TypeSystem.Boolean, FindOrMakeCompatType(module, "VitaPerf")) { HasThis = false };
-        ExpandShortBranches(runCore.Body);
+        var skipHelper = new MethodReference("SkipIdleUniTask", module.TypeSystem.Boolean, PassHelpers.FindOrMakeCompatType(module, "VitaPerf")) { HasThis = false };
+        PassHelpers.ExpandShortBranches(runCore.Body);
         ILProcessor il = runCore.Body.GetILProcessor();
         Instruction first = runCore.Body.Instructions[0];
         Instruction[] prefix =
@@ -855,6 +854,4 @@ static class VitaPerf
         return 1;
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
-    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
 }

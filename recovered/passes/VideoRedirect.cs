@@ -15,7 +15,6 @@ using Mono.Cecil.Cil;
 
 static class VideoRedirect
 {
-    const string CompatAssembly = "RubCompat";
     const string CompatType = "RubVideo";
 
     // RubVideo's methods, by the name the redirected member gets (<Type>_<member>).

@@ -21,7 +21,6 @@ using Mono.Cecil.Cil;
 
 static class VitaHotScriptCuts
 {
-    public const string CompatAssembly = "RubCompat";
     const string CompatType = "RubCompat.VitaHotScriptCuts";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
@@ -80,12 +79,7 @@ static class VitaHotScriptCuts
         return false;
     }
 
-    static MethodReference MakeCompat(TypeReference compat, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compat, name, ret, ptypes); }
-    static FieldReference MakeCompatBool(ModuleDefinition module, TypeReference compat, string name) { return PassHelpers.MakeCompatBool(module, compat, name); }
     static FieldDefinition EnsureNonSerializedField(TypeDefinition type, string name, TypeReference fieldType) { return PassHelpers.EnsureNonSerializedField(type, name, fieldType, false); }
-    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
-    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
-    static TypeReference FindTypeRef(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
 
     // ------------------------------------------------------------ 1. SetSpriteByAnotherSpriteRenderer
 
@@ -93,10 +87,10 @@ static class VitaHotScriptCuts
     {
         TypeDefinition t = module.GetType("SetSpriteByAnotherSpriteRenderer");
         if (t == null) { errors.Add("VitaHotScriptCuts: SetSpriteByAnotherSpriteRenderer not found"); return 0; }
-        MethodDefinition handle = t.Methods.FirstOrDefault(m => m.Name == "Handle" && !m.HasParameters && m.HasBody);
-        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
-        FieldDefinition fSr = t.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
-        FieldDefinition fLockedRot = t.Fields.FirstOrDefault(f => f.Name == "lockedRotation");
+        MethodDefinition handle = PassHelpers.FindMethod(t, "Handle");
+        MethodDefinition onEnable = PassHelpers.FindMethod(t, "OnEnable");
+        FieldDefinition fSr = PassHelpers.FindField(t, "spriteRenderer");
+        FieldDefinition fLockedRot = PassHelpers.FindField(t, "lockedRotation");
         if (handle == null || onEnable == null || fSr == null || fLockedRot == null)
         {
             errors.Add("VitaHotScriptCuts: SetSpriteByAnotherSpriteRenderer missing expected members");
@@ -104,17 +98,14 @@ static class VitaHotScriptCuts
         }
 
         FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubSpriteSyncCache", module.TypeSystem.Object);
-        FieldReference flag = MakeCompatBool(module, compat, "s_SpriteSync");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_SpriteSync");
         int sites = 0;
 
         if (!HasCallTo(handle, "HandleSpriteSync"))
         {
-            MethodReference fn = MakeCompat(compat, "HandleSpriteSync", module.TypeSystem.Void,
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandleSpriteSync", module.TypeSystem.Void,
                 t, fSr.FieldType, fLockedRot.FieldType, new ByReferenceType(module.TypeSystem.Object));
-            Instruction first = handle.Body.Instructions[0];
-            Prepend(handle,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(handle, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fSr),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fLockedRot),
@@ -124,17 +115,7 @@ static class VitaHotScriptCuts
             sites++;
         }
 
-        if (!HasCallTo(onEnable, "ResetSpriteSyncCache"))
-        {
-            MethodReference reset = MakeCompat(compat, "ResetSpriteSyncCache", module.TypeSystem.Void, module.TypeSystem.Object);
-            Instruction first = onEnable.Body.Instructions[0];
-            Prepend(onEnable,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
-                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, cacheField),
-                Instruction.Create(OpCodes.Call, reset));
-            sites++;
-        }
+        sites += PassHelpers.PrependCacheReset(module, onEnable, compat, flag, cacheField, "ResetSpriteSyncCache");
 
         if (sites > 0) log.Add("VITAHOTSCRIPT: SetSpriteByAnotherSpriteRenderer -> HandleSpriteSync (" + sites + ")");
         return sites;
@@ -146,10 +127,10 @@ static class VitaHotScriptCuts
     {
         TypeDefinition t = module.GetType("SetSortOrderByAnotherSpriteRenderer");
         if (t == null) { errors.Add("VitaHotScriptCuts: SetSortOrderByAnotherSpriteRenderer not found"); return 0; }
-        MethodDefinition set = t.Methods.FirstOrDefault(m => m.Name == "Set" && !m.HasParameters && m.HasBody);
-        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
-        FieldDefinition fSr = t.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
-        FieldDefinition fPsr = t.Fields.FirstOrDefault(f => f.Name == "PS_Renderer");
+        MethodDefinition set = PassHelpers.FindMethod(t, "Set");
+        MethodDefinition onEnable = PassHelpers.FindMethod(t, "OnEnable");
+        FieldDefinition fSr = PassHelpers.FindField(t, "spriteRenderer");
+        FieldDefinition fPsr = PassHelpers.FindField(t, "PS_Renderer");
         if (set == null || onEnable == null || fSr == null || fPsr == null)
         {
             errors.Add("VitaHotScriptCuts: SetSortOrderByAnotherSpriteRenderer missing expected members");
@@ -157,18 +138,15 @@ static class VitaHotScriptCuts
         }
 
         FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubSortOrderCache", module.TypeSystem.Object);
-        FieldReference flag = MakeCompatBool(module, compat, "s_SortOrder");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_SortOrder");
         int sites = 0;
 
         if (!HasCallTo(set, "HandleSetSortOrder"))
         {
-            MethodReference fn = MakeCompat(compat, "HandleSetSortOrder", module.TypeSystem.Void,
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandleSetSortOrder", module.TypeSystem.Void,
                 t, new ByReferenceType(fSr.FieldType), new ByReferenceType(fPsr.FieldType),
                 new ByReferenceType(module.TypeSystem.Object));
-            Instruction first = set.Body.Instructions[0];
-            Prepend(set,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(set, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fSr),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPsr),
@@ -178,17 +156,7 @@ static class VitaHotScriptCuts
             sites++;
         }
 
-        if (!HasCallTo(onEnable, "ResetSortOrderCache"))
-        {
-            MethodReference reset = MakeCompat(compat, "ResetSortOrderCache", module.TypeSystem.Void, module.TypeSystem.Object);
-            Instruction first = onEnable.Body.Instructions[0];
-            Prepend(onEnable,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
-                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, cacheField),
-                Instruction.Create(OpCodes.Call, reset));
-            sites++;
-        }
+        sites += PassHelpers.PrependCacheReset(module, onEnable, compat, flag, cacheField, "ResetSortOrderCache");
 
         if (sites > 0) log.Add("VITAHOTSCRIPT: SetSortOrderByAnotherSpriteRenderer -> HandleSetSortOrder (" + sites + ")");
         return sites;
@@ -198,12 +166,12 @@ static class VitaHotScriptCuts
     {
         TypeDefinition t = module.GetType("SortOrderSetter");
         if (t == null) { errors.Add("VitaHotScriptCuts: SortOrderSetter not found"); return 0; }
-        MethodDefinition hub = t.Methods.FirstOrDefault(m => m.Name == "HubUpdate" && !m.HasParameters && m.HasBody);
-        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
-        FieldDefinition fSr = t.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
-        FieldDefinition fLast = t.Fields.FirstOrDefault(f => f.Name == "lastSortingOrder");
-        FieldDefinition fCmp = t.Fields.FirstOrDefault(f => f.Name == "pivotComparison");
-        FieldDefinition fPos = t.Fields.FirstOrDefault(f => f.Name == "playerPosForSort");
+        MethodDefinition hub = PassHelpers.FindMethod(t, "HubUpdate");
+        MethodDefinition onEnable = PassHelpers.FindMethod(t, "OnEnable");
+        FieldDefinition fSr = PassHelpers.FindField(t, "spriteRenderer");
+        FieldDefinition fLast = PassHelpers.FindField(t, "lastSortingOrder");
+        FieldDefinition fCmp = PassHelpers.FindField(t, "pivotComparison");
+        FieldDefinition fPos = PassHelpers.FindField(t, "playerPosForSort");
         if (hub == null || onEnable == null || fSr == null || fLast == null || fCmp == null || fPos == null)
         {
             errors.Add("VitaHotScriptCuts: SortOrderSetter missing expected members");
@@ -211,22 +179,19 @@ static class VitaHotScriptCuts
         }
 
         FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubSortSetterCache", module.TypeSystem.Object);
-        FieldReference flag = MakeCompatBool(module, compat, "s_SortOrder");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_SortOrder");
         int sites = 0;
 
         if (!HasCallTo(hub, "HandleSortOrderSetterHubUpdate"))
         {
-            MethodReference fn = MakeCompat(compat, "HandleSortOrderSetterHubUpdate", module.TypeSystem.Void,
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandleSortOrderSetterHubUpdate", module.TypeSystem.Void,
                 t,
                 new ByReferenceType(fSr.FieldType),
                 new ByReferenceType(module.TypeSystem.Int32),
                 new ByReferenceType(fCmp.FieldType),
                 new ByReferenceType(fPos.FieldType),
                 new ByReferenceType(module.TypeSystem.Object));
-            Instruction first = hub.Body.Instructions[0];
-            Prepend(hub,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(hub, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fSr),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLast),
@@ -240,11 +205,8 @@ static class VitaHotScriptCuts
 
         if (!HasCallTo(onEnable, "NotifySortOrderSetterEnabled"))
         {
-            MethodReference notify = MakeCompat(compat, "NotifySortOrderSetterEnabled", module.TypeSystem.Void, t);
-            Instruction first = onEnable.Body.Instructions[0];
-            Prepend(onEnable,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            MethodReference notify = PassHelpers.MakeCompatMethod(compat, "NotifySortOrderSetterEnabled", module.TypeSystem.Void, t);
+            PassHelpers.PrependIfFlag(onEnable, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Call, notify));
             sites++;
@@ -259,8 +221,8 @@ static class VitaHotScriptCuts
         }
         else
         {
-            MethodDefinition setM = tp.Methods.FirstOrDefault(m => m.Name == "Set" && !m.HasParameters && m.HasBody);
-            FieldDefinition fPsr = tp.Fields.FirstOrDefault(f => f.Name == "renderer");
+            MethodDefinition setM = PassHelpers.FindMethod(tp, "Set");
+            FieldDefinition fPsr = PassHelpers.FindField(tp, "renderer");
             if (setM == null || fPsr == null)
             {
                 errors.Add("VitaHotScriptCuts: SortOrderSetterParticle missing Set or renderer");
@@ -268,12 +230,9 @@ static class VitaHotScriptCuts
             else if (!HasCallTo(setM, "HandleSortOrderSetterParticleSet"))
             {
                 FieldDefinition pCache = EnsureNonSerializedField(tp, "_rubSortParticleCache", module.TypeSystem.Object);
-                MethodReference fn = MakeCompat(compat, "HandleSortOrderSetterParticleSet", module.TypeSystem.Void,
+                MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandleSortOrderSetterParticleSet", module.TypeSystem.Void,
                     tp, new ByReferenceType(fPsr.FieldType), new ByReferenceType(module.TypeSystem.Object));
-                Instruction first = setM.Body.Instructions[0];
-                Prepend(setM,
-                    Instruction.Create(OpCodes.Ldsfld, flag),
-                    Instruction.Create(OpCodes.Brfalse, first),
+                PassHelpers.PrependIfFlag(setM, flag,
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fPsr),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, pCache),
@@ -292,17 +251,17 @@ static class VitaHotScriptCuts
     {
         TypeDefinition core = module.GetType("ApplicationCore");
         if (core == null) { errors.Add("VitaHotScriptCuts: ApplicationCore not found"); return 0; }
-        MethodDefinition setup = core.Methods.FirstOrDefault(m => m.Name == "Setup" && !m.HasParameters && m.HasBody);
-        MethodDefinition handle = core.Methods.FirstOrDefault(m => m.Name == "HandleCheckControl" && !m.HasParameters && m.HasBody);
-        MethodDefinition refresh = core.Methods.FirstOrDefault(m => m.Name == "RefreshActionSetPolling" && !m.HasParameters && m.HasBody);
-        MethodDefinition checkUnknown = core.Methods.FirstOrDefault(m => m.Name == "CheckuUknownDevice" && !m.HasParameters && m.HasBody);
+        MethodDefinition setup = PassHelpers.FindMethod(core, "Setup");
+        MethodDefinition handle = PassHelpers.FindMethod(core, "HandleCheckControl");
+        MethodDefinition refresh = PassHelpers.FindMethod(core, "RefreshActionSetPolling");
+        MethodDefinition checkUnknown = PassHelpers.FindMethod(core, "CheckuUknownDevice");
         if (setup == null || handle == null || refresh == null || checkUnknown == null)
         {
             errors.Add("VitaHotScriptCuts: ApplicationCore missing Setup/HandleCheckControl/RefreshActionSetPolling/CheckuUknownDevice");
             return 0;
         }
 
-        FieldReference flag = MakeCompatBool(module, compat, "s_InControl");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_InControl");
         int sites = 0;
 
         // 3a. ApplicationCore.Setup: after HandleCheckControl(), call RefreshActionSetPolling() if s_InControl.
@@ -318,7 +277,7 @@ static class VitaHotScriptCuts
             }
             else
             {
-                ExpandShortBranches(setup.Body);
+                PassHelpers.ExpandShortBranches(setup.Body);
                 Instruction after = callCheck.Next;
                 ILProcessor il = setup.Body.GetILProcessor();
                 Instruction i1 = il.Create(OpCodes.Ldsfld, flag);
@@ -346,7 +305,7 @@ static class VitaHotScriptCuts
             }
             else
             {
-                ExpandShortBranches(handle.Body);
+                PassHelpers.ExpandShortBranches(handle.Body);
                 ILProcessor il = handle.Body.GetILProcessor();
                 foreach (Instruction st in typeStores)
                 {
@@ -367,9 +326,9 @@ static class VitaHotScriptCuts
         // 3c. ApplicationCore.CheckuUknownDevice: skip 40-control scan when s_InControl && Pad.NativeDevice().
         if (!HasCallTo(checkUnknown, "SkipUnknownDeviceCheck"))
         {
-            MethodReference skip = MakeCompat(compat, "SkipUnknownDeviceCheck", module.TypeSystem.Boolean);
+            MethodReference skip = PassHelpers.MakeCompatMethod(compat, "SkipUnknownDeviceCheck", module.TypeSystem.Boolean);
             Instruction first = checkUnknown.Body.Instructions[0];
-            Prepend(checkUnknown,
+            PassHelpers.Prepend(checkUnknown,
                 Instruction.Create(OpCodes.Call, skip),
                 Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldc_I4_0),
@@ -384,13 +343,13 @@ static class VitaHotScriptCuts
     static int PatchInControlMouseProvider(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("InControl.UnityMouseProvider");
-        MethodDefinition upd = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        MethodDefinition upd = PassHelpers.FindMethod(t, "Update");
         if (upd == null) { errors.Add("VitaHotScriptCuts: InControl.UnityMouseProvider.Update not found"); return 0; }
         if (HasCallTo(upd, "SkipMouseProvider")) return 0;
 
-        MethodReference skip = MakeCompat(compat, "SkipMouseProvider", module.TypeSystem.Boolean);
+        MethodReference skip = PassHelpers.MakeCompatMethod(compat, "SkipMouseProvider", module.TypeSystem.Boolean);
         Instruction first = upd.Body.Instructions[0];
-        Prepend(upd,
+        PassHelpers.Prepend(upd,
             Instruction.Create(OpCodes.Call, skip),
             Instruction.Create(OpCodes.Brfalse, first),
             Instruction.Create(OpCodes.Ret));
@@ -403,14 +362,14 @@ static class VitaHotScriptCuts
     static int PatchGamePlayCore(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         int sites = 0;
-        FieldReference flag = MakeCompatBool(module, compat, "s_GamePlayCore");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_GamePlayCore");
 
         // 4a. GamePlayCore.Update: SetActiveFast + ShouldPauseForMenu fast path before the 21x MenuCore.Instance chain.
         TypeDefinition gp = module.GetType("GamePlayCore");
-        MethodDefinition gpUpd = gp == null ? null : gp.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
-        FieldDefinition fTime = gp == null ? null : gp.Fields.FirstOrDefault(f => f.Name == "timeEffectManager");
-        FieldDefinition fFailBoss = gp == null ? null : gp.Fields.FirstOrDefault(f => f.Name == "MissionFailedMenu");
-        FieldDefinition fFailNorm = gp == null ? null : gp.Fields.FirstOrDefault(f => f.Name == "MissionFailedMenu_NotBossStage");
+        MethodDefinition gpUpd = PassHelpers.FindMethod(gp, "Update");
+        FieldDefinition fTime = gp == null ? null : PassHelpers.FindField(gp, "timeEffectManager");
+        FieldDefinition fFailBoss = gp == null ? null : PassHelpers.FindField(gp, "MissionFailedMenu");
+        FieldDefinition fFailNorm = gp == null ? null : PassHelpers.FindField(gp, "MissionFailedMenu_NotBossStage");
         if (gpUpd == null || fTime == null || fFailBoss == null || fFailNorm == null)
         {
             errors.Add("VitaHotScriptCuts: GamePlayCore.Update or fields not found");
@@ -420,20 +379,9 @@ static class VitaHotScriptCuts
             // Replace SetActive calls with SetActiveFast (skips unchanged activeSelf when s_GamePlayCore).
             if (!HasCallTo(gpUpd, "SetActiveFast"))
             {
-                TypeReference goRef = FindTypeRef(module, "UnityEngine", "GameObject");
-                MethodReference setActiveFast = MakeCompat(compat, "SetActiveFast", module.TypeSystem.Void, goRef, module.TypeSystem.Boolean);
-                int replaced = 0;
-                foreach (Instruction ins in gpUpd.Body.Instructions)
-                {
-                    var mr = ins.Operand as MethodReference;
-                    if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) && mr != null &&
-                        mr.DeclaringType.FullName == "UnityEngine.GameObject" && mr.Name == "SetActive" && mr.Parameters.Count == 1)
-                    {
-                        ins.OpCode = OpCodes.Call;
-                        ins.Operand = setActiveFast;
-                        replaced++;
-                    }
-                }
+                TypeReference goRef = PassHelpers.FindTypeRef(module, "UnityEngine", "GameObject");
+                MethodReference setActiveFast = PassHelpers.MakeCompatMethod(compat, "SetActiveFast", module.TypeSystem.Void, goRef, module.TypeSystem.Boolean);
+                int replaced = PassHelpers.ReplaceGameObjectSetActive(gpUpd, setActiveFast);
                 if (replaced != 3)
                     errors.Add("VitaHotScriptCuts: expected 3 GameObject.SetActive calls in GamePlayCore.Update, found " + replaced);
                 else
@@ -474,8 +422,8 @@ static class VitaHotScriptCuts
                 }
                 else
                 {
-                    ExpandShortBranches(gpUpd.Body);
-                    MethodReference shouldPause = MakeCompat(compat, "ShouldPauseForMenu", module.TypeSystem.Boolean,
+                    PassHelpers.ExpandShortBranches(gpUpd.Body);
+                    MethodReference shouldPause = PassHelpers.MakeCompatMethod(compat, "ShouldPauseForMenu", module.TypeSystem.Boolean,
                         fFailBoss.FieldType, fFailNorm.FieldType);
                     ILProcessor il = gpUpd.Body.GetILProcessor();
                     // Before `ldarg.0; ldfld timeEffectManager; call MenuCore::get_Instance()`:
@@ -498,18 +446,15 @@ static class VitaHotScriptCuts
 
         // 4b. MenuCore.get_Instance: single SingletonPrefab<ApplicationCore>.Instance lookup instead of two.
         TypeDefinition menuCore = module.GetType("MenuCore");
-        MethodDefinition getMenu = menuCore == null ? null : menuCore.Methods.FirstOrDefault(m => m.Name == "get_Instance" && !m.HasParameters && m.HasBody);
+        MethodDefinition getMenu = PassHelpers.FindMethod(menuCore, "get_Instance");
         if (getMenu == null)
         {
             errors.Add("VitaHotScriptCuts: MenuCore.get_Instance not found");
         }
         else if (!HasCallTo(getMenu, "GetMenuCore"))
         {
-            MethodReference fn = MakeCompat(compat, "GetMenuCore", menuCore);
-            Instruction first = getMenu.Body.Instructions[0];
-            Prepend(getMenu,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "GetMenuCore", menuCore);
+            PassHelpers.PrependIfFlag(getMenu, flag,
                 Instruction.Create(OpCodes.Call, fn),
                 Instruction.Create(OpCodes.Ret));
             sites++;
@@ -517,18 +462,15 @@ static class VitaHotScriptCuts
 
         // 4c. PushReciver.Process: hoist GamePlayCore.Instance.pusherList and center.position out of loop.
         TypeDefinition pr = module.GetType("PushReciver");
-        MethodDefinition prProc = pr == null ? null : pr.Methods.FirstOrDefault(m => m.Name == "Process" && !m.HasParameters && m.HasBody);
+        MethodDefinition prProc = PassHelpers.FindMethod(pr, "Process");
         if (prProc == null)
         {
             errors.Add("VitaHotScriptCuts: PushReciver.Process not found");
         }
         else if (!HasCallTo(prProc, "PushReciverProcess"))
         {
-            MethodReference fn = MakeCompat(compat, "PushReciverProcess", module.TypeSystem.Void, pr);
-            Instruction first = prProc.Body.Instructions[0];
-            Prepend(prProc,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "PushReciverProcess", module.TypeSystem.Void, pr);
+            PassHelpers.PrependIfFlag(prProc, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Call, fn),
                 Instruction.Create(OpCodes.Ret));
@@ -537,18 +479,15 @@ static class VitaHotScriptCuts
 
         // 4d. PlayerCore.SetAnimatorDirection: compute Get4Direction/Get8Direction once + pre-hashed IDs.
         TypeDefinition player = module.GetType("PlayerCore");
-        MethodDefinition setDir = player == null ? null : player.Methods.FirstOrDefault(m => m.Name == "SetAnimatorDirection" && !m.HasParameters && m.HasBody);
+        MethodDefinition setDir = PassHelpers.FindMethod(player, "SetAnimatorDirection");
         if (setDir == null)
         {
             errors.Add("VitaHotScriptCuts: PlayerCore.SetAnimatorDirection not found");
         }
         else if (!HasCallTo(setDir, "SetPlayerAnimatorDirection"))
         {
-            MethodReference fn = MakeCompat(compat, "SetPlayerAnimatorDirection", module.TypeSystem.Void, player);
-            Instruction first = setDir.Body.Instructions[0];
-            Prepend(setDir,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "SetPlayerAnimatorDirection", module.TypeSystem.Void, player);
+            PassHelpers.PrependIfFlag(setDir, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Call, fn),
                 Instruction.Create(OpCodes.Ret));
@@ -557,7 +496,7 @@ static class VitaHotScriptCuts
 
         // 4e. ProjectileCore.Update: cached Transform + shared per-frame player position for despawn distance check.
         TypeDefinition proj = module.GetType("ProjectileCore");
-        MethodDefinition projUpd = proj == null ? null : proj.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        MethodDefinition projUpd = PassHelpers.FindMethod(proj, "Update");
         MethodDefinition projDel = proj == null ? null : proj.Methods.FirstOrDefault(m => m.Name == "Delete" && !m.HasParameters);
         if (projUpd == null || projDel == null)
         {
@@ -589,9 +528,9 @@ static class VitaHotScriptCuts
             }
             else
             {
-                ExpandShortBranches(projUpd.Body);
+                PassHelpers.ExpandShortBranches(projUpd.Body);
                 FieldDefinition projCache = EnsureNonSerializedField(proj, "_rubProjCache", module.TypeSystem.Object);
-                MethodReference farFn = MakeCompat(compat, "IsProjectileFarFromPlayer", module.TypeSystem.Boolean,
+                MethodReference farFn = PassHelpers.MakeCompatMethod(compat, "IsProjectileFarFromPlayer", module.TypeSystem.Boolean,
                     proj, new ByReferenceType(module.TypeSystem.Object));
                 ILProcessor il = projUpd.Body.GetILProcessor();
                 // if (s_GamePlayCore) { if (IsProjectileFarFromPlayer(this, ref _rubProjCache)) this.Delete(); goto afterDel; }
@@ -618,8 +557,8 @@ static class VitaHotScriptCuts
     static int PatchMaskThrottle(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         int sites = 0;
-        FieldReference flag = MakeCompatBool(module, compat, "s_MaskThrottle");
-        TypeReference mbRef = FindTypeRef(module, "UnityEngine", "MonoBehaviour");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_MaskThrottle");
+        TypeReference mbRef = PassHelpers.FindTypeRef(module, "UnityEngine", "MonoBehaviour");
 
         TypeDefinition pwl = module.GetType("PoisonWaterLifecycle");
         if (pwl == null || mbRef == null)
@@ -628,8 +567,8 @@ static class VitaHotScriptCuts
         }
         else
         {
-            MethodDefinition onEn = pwl.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
-            MethodDefinition onDis = pwl.Methods.FirstOrDefault(m => m.Name == "OnDisable" && !m.HasParameters && m.HasBody);
+            MethodDefinition onEn = PassHelpers.FindMethod(pwl, "OnEnable");
+            MethodDefinition onDis = PassHelpers.FindMethod(pwl, "OnDisable");
             if (onEn == null || onDis == null)
             {
                 errors.Add("VitaHotScriptCuts: PoisonWaterLifecycle missing OnEnable/OnDisable");
@@ -638,39 +577,33 @@ static class VitaHotScriptCuts
             {
                 if (!HasCallTo(onEn, "OnPoisonWaterEnable"))
                 {
-                    Instruction first = onEn.Body.Instructions[0];
-                    Prepend(onEn,
-                        Instruction.Create(OpCodes.Ldsfld, flag),
-                        Instruction.Create(OpCodes.Brfalse, first),
+                    PassHelpers.PrependIfFlag(onEn, flag,
                         Instruction.Create(OpCodes.Ldarg_0),
-                        Instruction.Create(OpCodes.Call, MakeCompat(compat, "OnPoisonWaterEnable", module.TypeSystem.Void, mbRef)));
+                        Instruction.Create(OpCodes.Call, PassHelpers.MakeCompatMethod(compat, "OnPoisonWaterEnable", module.TypeSystem.Void, mbRef)));
                     sites++;
                 }
                 if (!HasCallTo(onDis, "OnPoisonWaterDisable"))
                 {
-                    Instruction first = onDis.Body.Instructions[0];
-                    Prepend(onDis,
-                        Instruction.Create(OpCodes.Ldsfld, flag),
-                        Instruction.Create(OpCodes.Brfalse, first),
+                    PassHelpers.PrependIfFlag(onDis, flag,
                         Instruction.Create(OpCodes.Ldarg_0),
-                        Instruction.Create(OpCodes.Call, MakeCompat(compat, "OnPoisonWaterDisable", module.TypeSystem.Void, mbRef)));
+                        Instruction.Create(OpCodes.Call, PassHelpers.MakeCompatMethod(compat, "OnPoisonWaterDisable", module.TypeSystem.Void, mbRef)));
                     sites++;
                 }
             }
 
-            MethodDefinition pwUpd = pwl.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
-            FieldDefinition fMask = pwl.Fields.FirstOrDefault(f => f.Name == "mask");
-            FieldDefinition fTrig = pwl.Fields.FirstOrDefault(f => f.Name == "poisonTrigger");
-            FieldDefinition fPart = pwl.Fields.FirstOrDefault(f => f.Name == "particle");
-            FieldDefinition fScaleCurve = pwl.Fields.FirstOrDefault(f => f.Name == "scaleCurve");
-            FieldDefinition fAlphaCurve = pwl.Fields.FirstOrDefault(f => f.Name == "maskAlphaCurve");
-            FieldDefinition fTrigOn = pwl.Fields.FirstOrDefault(f => f.Name == "triggerOnTime");
-            FieldDefinition fTrigOff = pwl.Fields.FirstOrDefault(f => f.Name == "triggerOffTime");
-            FieldDefinition fPartOn = pwl.Fields.FirstOrDefault(f => f.Name == "particleOnTime");
-            FieldDefinition fPartOff = pwl.Fields.FirstOrDefault(f => f.Name == "particleOffTime");
-            FieldDefinition fClipLen = pwl.Fields.FirstOrDefault(f => f.Name == "clipLength");
-            FieldDefinition fTimer = pwl.Fields.FirstOrDefault(f => f.Name == "timer");
-            FieldDefinition fFinished = pwl.Fields.FirstOrDefault(f => f.Name == "finished");
+            MethodDefinition pwUpd = PassHelpers.FindMethod(pwl, "Update");
+            FieldDefinition fMask = PassHelpers.FindField(pwl, "mask");
+            FieldDefinition fTrig = PassHelpers.FindField(pwl, "poisonTrigger");
+            FieldDefinition fPart = PassHelpers.FindField(pwl, "particle");
+            FieldDefinition fScaleCurve = PassHelpers.FindField(pwl, "scaleCurve");
+            FieldDefinition fAlphaCurve = PassHelpers.FindField(pwl, "maskAlphaCurve");
+            FieldDefinition fTrigOn = PassHelpers.FindField(pwl, "triggerOnTime");
+            FieldDefinition fTrigOff = PassHelpers.FindField(pwl, "triggerOffTime");
+            FieldDefinition fPartOn = PassHelpers.FindField(pwl, "particleOnTime");
+            FieldDefinition fPartOff = PassHelpers.FindField(pwl, "particleOffTime");
+            FieldDefinition fClipLen = PassHelpers.FindField(pwl, "clipLength");
+            FieldDefinition fTimer = PassHelpers.FindField(pwl, "timer");
+            FieldDefinition fFinished = PassHelpers.FindField(pwl, "finished");
             if (pwUpd == null || fMask == null || fTrig == null || fPart == null ||
                 fScaleCurve == null || fAlphaCurve == null || fTrigOn == null || fTrigOff == null ||
                 fPartOn == null || fPartOff == null || fClipLen == null || fTimer == null || fFinished == null)
@@ -680,7 +613,7 @@ static class VitaHotScriptCuts
             else if (!HasCallTo(pwUpd, "HandlePoisonWaterUpdate"))
             {
                 FieldDefinition pwCache = EnsureNonSerializedField(pwl, "_rubPoisonCache", module.TypeSystem.Object);
-                MethodReference fn = MakeCompat(compat, "HandlePoisonWaterUpdate", module.TypeSystem.Void,
+                MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandlePoisonWaterUpdate", module.TypeSystem.Void,
                     pwl, fMask.FieldType, fTrig.FieldType, fPart.FieldType,
                     fScaleCurve.FieldType, fAlphaCurve.FieldType,
                     module.TypeSystem.Single, module.TypeSystem.Single,
@@ -689,10 +622,7 @@ static class VitaHotScriptCuts
                     new ByReferenceType(module.TypeSystem.Single),
                     new ByReferenceType(module.TypeSystem.Boolean),
                     new ByReferenceType(module.TypeSystem.Object));
-                Instruction first = pwUpd.Body.Instructions[0];
-                Prepend(pwUpd,
-                    Instruction.Create(OpCodes.Ldsfld, flag),
-                    Instruction.Create(OpCodes.Brfalse, first),
+                PassHelpers.PrependIfFlag(pwUpd, flag,
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMask),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fTrig),
@@ -722,10 +652,10 @@ static class VitaHotScriptCuts
         }
         else if (!HasCallTo(hasContent, "MaskThrottleHasContent"))
         {
-            FieldDefinition fRoot = entryType.Fields.FirstOrDefault(f => f.Name == "contentRoot");
-            FieldDefinition fPrefix = entryType.Fields.FirstOrDefault(f => f.Name == "contentNamePrefix");
-            FieldDefinition fCount = entryType.Fields.FirstOrDefault(f => f.Name == "cachedChildCount");
-            FieldDefinition fObjs = entryType.Fields.FirstOrDefault(f => f.Name == "contentObjects");
+            FieldDefinition fRoot = PassHelpers.FindField(entryType, "contentRoot");
+            FieldDefinition fPrefix = PassHelpers.FindField(entryType, "contentNamePrefix");
+            FieldDefinition fCount = PassHelpers.FindField(entryType, "cachedChildCount");
+            FieldDefinition fObjs = PassHelpers.FindField(entryType, "contentObjects");
             if (fRoot == null || fPrefix == null || fCount == null || fObjs == null)
             {
                 errors.Add("VitaHotScriptCuts: MaskCameraEntry missing expected content fields");
@@ -733,16 +663,13 @@ static class VitaHotScriptCuts
             else
             {
                 FieldDefinition fAllTracked = EnsureNonSerializedField(entryType, "_rubAllPoisonLifecycle", module.TypeSystem.Boolean);
-                MethodReference fn = MakeCompat(compat, "MaskThrottleHasContent", module.TypeSystem.Boolean,
+                MethodReference fn = PassHelpers.MakeCompatMethod(compat, "MaskThrottleHasContent", module.TypeSystem.Boolean,
                     fRoot.FieldType,
                     module.TypeSystem.String,
                     new ByReferenceType(module.TypeSystem.Int32),
                     fObjs.FieldType,
                     new ByReferenceType(module.TypeSystem.Boolean));
-                Instruction first = hasContent.Body.Instructions[0];
-                Prepend(hasContent,
-                    Instruction.Create(OpCodes.Ldsfld, flag),
-                    Instruction.Create(OpCodes.Brfalse, first),
+                PassHelpers.PrependIfFlag(hasContent, flag,
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fRoot),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fPrefix),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fCount),
@@ -764,13 +691,13 @@ static class VitaHotScriptCuts
     {
         TypeDefinition t = module.GetType("Fmod_DistancePanObjects");
         if (t == null) { errors.Add("VitaHotScriptCuts: Fmod_DistancePanObjects not found"); return 0; }
-        MethodDefinition upd = t.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
-        FieldDefinition fEmitter = t.Fields.FirstOrDefault(f => f.Name == "targetEmitter");
-        FieldDefinition fForce = t.Fields.FirstOrDefault(f => f.Name == "forceNextUpdate");
-        FieldDefinition fStagger = t.Fields.FirstOrDefault(f => f.Name == "stagger");
-        FieldDefinition fSentHandle = t.Fields.FirstOrDefault(f => f.Name == "sentInstanceHandle");
-        FieldDefinition fSentAxis = t.Fields.FirstOrDefault(f => f.Name == "sentAxisCount");
-        FieldDefinition fSentFar = t.Fields.FirstOrDefault(f => f.Name == "sentFarNear");
+        MethodDefinition upd = PassHelpers.FindMethod(t, "Update");
+        FieldDefinition fEmitter = PassHelpers.FindField(t, "targetEmitter");
+        FieldDefinition fForce = PassHelpers.FindField(t, "forceNextUpdate");
+        FieldDefinition fStagger = PassHelpers.FindField(t, "stagger");
+        FieldDefinition fSentHandle = PassHelpers.FindField(t, "sentInstanceHandle");
+        FieldDefinition fSentAxis = PassHelpers.FindField(t, "sentAxisCount");
+        FieldDefinition fSentFar = PassHelpers.FindField(t, "sentFarNear");
         if (upd == null || fEmitter == null || fForce == null || fStagger == null || fSentHandle == null || fSentAxis == null || fSentFar == null)
         {
             errors.Add("VitaHotScriptCuts: Fmod_DistancePanObjects missing expected members");
@@ -823,7 +750,7 @@ static class VitaHotScriptCuts
             return 0;
         }
 
-        TypeReference compRef = FindTypeRef(module, "UnityEngine", "Component");
+        TypeReference compRef = PassHelpers.FindTypeRef(module, "UnityEngine", "Component");
         TypeReference vec2Ref = upd.Body.Variables[0].VariableType;
         if (compRef == null || vec2Ref.FullName != "UnityEngine.Vector2")
         {
@@ -834,12 +761,12 @@ static class VitaHotScriptCuts
         // StudioEventEmitter.get_IsActive()
         var getIsActive = new MethodReference("get_IsActive", module.TypeSystem.Boolean, fEmitter.FieldType) { HasThis = true };
         FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubFmodPanCache", module.TypeSystem.Object);
-        FieldReference flag = MakeCompatBool(module, compat, "s_Fmod");
-        MethodReference staggerFn = MakeCompat(compat, "ShouldSkipFmodPanStagger", module.TypeSystem.Boolean,
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_Fmod");
+        MethodReference staggerFn = PassHelpers.MakeCompatMethod(compat, "ShouldSkipFmodPanStagger", module.TypeSystem.Boolean,
             module.TypeSystem.Boolean,
             module.TypeSystem.Int32,
             module.TypeSystem.Object);
-        MethodReference skipFn = MakeCompat(compat, "ShouldSkipFmodPan", module.TypeSystem.Boolean,
+        MethodReference skipFn = PassHelpers.MakeCompatMethod(compat, "ShouldSkipFmodPan", module.TypeSystem.Boolean,
             compRef,
             module.TypeSystem.IntPtr,
             module.TypeSystem.Boolean,
@@ -851,7 +778,7 @@ static class VitaHotScriptCuts
             new ByReferenceType(vec2Ref),
             new ByReferenceType(vec2Ref));
 
-        ExpandShortBranches(upd.Body);
+        PassHelpers.ExpandShortBranches(upd.Body);
         ILProcessor il = upd.Body.GetILProcessor();
 
         // Preserve any branches targeting forceResetStart by inserting a jump-check right before it AND
@@ -942,7 +869,7 @@ static class VitaHotScriptCuts
             return 0;
         }
 
-        FieldReference flag = MakeCompatBool(module, compat, "s_Fmod");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_Fmod");
         int sites = 0;
 
         foreach (MethodDefinition m in utils.Methods.Where(x => x.Name == "To3DAttributes" && x.HasBody))
@@ -952,10 +879,7 @@ static class VitaHotScriptCuts
             if (p0 != "UnityEngine.Transform") continue;
             if (HasFieldRead(m, "s_Fmod")) continue;
             // Applies to (Transform), (Transform, Vector3), (Transform, Rigidbody), (Transform, Rigidbody2D).
-            Instruction first = m.Body.Instructions[0];
-            Prepend(m,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(m, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Callvirt, getPos),
                 Instruction.Create(OpCodes.Call, to3DVec),
@@ -972,7 +896,7 @@ static class VitaHotScriptCuts
     static int PatchPlagueRoot(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         int sites = 0;
-        FieldReference flipFlag = MakeCompatBool(module, compat, "s_PlagueFlip");
+        FieldReference flipFlag = PassHelpers.MakeCompatBool(module, compat, "s_PlagueFlip");
 
         // 7a. PlagueRootBodyManager: Update (cached dt), UpdatePath (cached head Transform + sqrMagnitude), UpdateBodies (single-pass walk)
         TypeDefinition mgr = module.GetType("PlagueRootBodyManager");
@@ -982,7 +906,7 @@ static class VitaHotScriptCuts
         }
         else
         {
-            MethodDefinition mgrUpd = mgr.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+            MethodDefinition mgrUpd = PassHelpers.FindMethod(mgr, "Update");
             if (mgrUpd == null)
             {
                 errors.Add("VitaHotScriptCuts: PlagueRootBodyManager.Update not found");
@@ -999,10 +923,10 @@ static class VitaHotScriptCuts
                 }
                 else
                 {
-                    ExpandShortBranches(mgrUpd.Body);
+                    PassHelpers.ExpandShortBranches(mgrUpd.Body);
                     Instruction afterDt = dtCall.Next;
                     ILProcessor il = mgrUpd.Body.GetILProcessor();
-                    MethodReference getDt = MakeCompat(compat, "GetFrameDeltaTime", module.TypeSystem.Single);
+                    MethodReference getDt = PassHelpers.MakeCompatMethod(compat, "GetFrameDeltaTime", module.TypeSystem.Single);
                     Instruction guard = il.Create(OpCodes.Ldsfld, flipFlag);
                     foreach (Instruction ins in mgrUpd.Body.Instructions)
                         if (ins.Operand == dtCall) ins.Operand = guard;
@@ -1014,8 +938,8 @@ static class VitaHotScriptCuts
                 }
             }
 
-            MethodDefinition updPath = mgr.Methods.FirstOrDefault(m => m.Name == "UpdatePath" && !m.HasParameters && m.HasBody);
-            FieldDefinition fLastPos = mgr.Fields.FirstOrDefault(f => f.Name == "lastPos");
+            MethodDefinition updPath = PassHelpers.FindMethod(mgr, "UpdatePath");
+            FieldDefinition fLastPos = PassHelpers.FindField(mgr, "lastPos");
             if (updPath == null || fLastPos == null)
             {
                 errors.Add("VitaHotScriptCuts: PlagueRootBodyManager.UpdatePath or lastPos not found");
@@ -1023,12 +947,9 @@ static class VitaHotScriptCuts
             else if (!HasCallTo(updPath, "PlagueUpdatePath"))
             {
                 FieldDefinition mgrCache = EnsureNonSerializedField(mgr, "_rubPlagueMgrCache", module.TypeSystem.Object);
-                MethodReference fn = MakeCompat(compat, "PlagueUpdatePath", module.TypeSystem.Void,
+                MethodReference fn = PassHelpers.MakeCompatMethod(compat, "PlagueUpdatePath", module.TypeSystem.Void,
                     mgr, new ByReferenceType(fLastPos.FieldType), new ByReferenceType(module.TypeSystem.Object));
-                Instruction first = updPath.Body.Instructions[0];
-                Prepend(updPath,
-                    Instruction.Create(OpCodes.Ldsfld, flipFlag),
-                    Instruction.Create(OpCodes.Brfalse, first),
+                PassHelpers.PrependIfFlag(updPath, flipFlag,
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fLastPos),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, mgrCache),
@@ -1037,18 +958,15 @@ static class VitaHotScriptCuts
                 sites++;
             }
 
-            MethodDefinition updBodies = mgr.Methods.FirstOrDefault(m => m.Name == "UpdateBodies" && !m.HasParameters && m.HasBody);
+            MethodDefinition updBodies = PassHelpers.FindMethod(mgr, "UpdateBodies");
             if (updBodies == null)
             {
                 errors.Add("VitaHotScriptCuts: PlagueRootBodyManager.UpdateBodies not found");
             }
             else if (!HasCallTo(updBodies, "HandlePlagueUpdateBodies"))
             {
-                MethodReference fn = MakeCompat(compat, "HandlePlagueUpdateBodies", module.TypeSystem.Void, mgr);
-                Instruction first = updBodies.Body.Instructions[0];
-                Prepend(updBodies,
-                    Instruction.Create(OpCodes.Ldsfld, flipFlag),
-                    Instruction.Create(OpCodes.Brfalse, first),
+                MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandlePlagueUpdateBodies", module.TypeSystem.Void, mgr);
+                PassHelpers.PrependIfFlag(updBodies, flipFlag,
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Call, fn),
                     Instruction.Create(OpCodes.Ret));
@@ -1080,7 +998,7 @@ static class VitaHotScriptCuts
                         mr.Parameters.Count == 1)
                     {
                         ins.OpCode = OpCodes.Call;
-                        ins.Operand = MakeCompat(compat, "SetLocalScaleIfChanged", module.TypeSystem.Void,
+                        ins.Operand = PassHelpers.MakeCompatMethod(compat, "SetLocalScaleIfChanged", module.TypeSystem.Void,
                             mr.DeclaringType, mr.Parameters[0].ParameterType);
                         flipSites++;
                     }
@@ -1091,16 +1009,16 @@ static class VitaHotScriptCuts
                     sites += flipSites;
             }
 
-            FieldDefinition fIsMoveing = body.Fields.FirstOrDefault(f => f.Name == "isMoveing");
-            FieldDefinition fMovePoint = body.Fields.FirstOrDefault(f => f.Name == "movePoint");
-            FieldDefinition fBodySpacing = body.Fields.FirstOrDefault(f => f.Name == "bodySpacing");
-            FieldDefinition fLastDir = body.Fields.FirstOrDefault(f => f.Name == "lastDirection");
-            FieldDefinition fWakeFrame = body.Fields.FirstOrDefault(f => f.Name == "animatorWakeFrame");
-            FieldDefinition fBodyLastPos = body.Fields.FirstOrDefault(f => f.Name == "lastPos");
-            FieldDefinition fLastAnimDir = body.Fields.FirstOrDefault(f => f.Name == "lastAnimatorDirection");
-            MethodDefinition bodyFixed = body.Methods.FirstOrDefault(m => m.Name == "FixedUpdate" && !m.HasParameters && m.HasBody);
-            MethodDefinition bodyUpd = body.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
-            MethodDefinition bodyLate = body.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+            FieldDefinition fIsMoveing = PassHelpers.FindField(body, "isMoveing");
+            FieldDefinition fMovePoint = PassHelpers.FindField(body, "movePoint");
+            FieldDefinition fBodySpacing = PassHelpers.FindField(body, "bodySpacing");
+            FieldDefinition fLastDir = PassHelpers.FindField(body, "lastDirection");
+            FieldDefinition fWakeFrame = PassHelpers.FindField(body, "animatorWakeFrame");
+            FieldDefinition fBodyLastPos = PassHelpers.FindField(body, "lastPos");
+            FieldDefinition fLastAnimDir = PassHelpers.FindField(body, "lastAnimatorDirection");
+            MethodDefinition bodyFixed = PassHelpers.FindMethod(body, "FixedUpdate");
+            MethodDefinition bodyUpd = PassHelpers.FindMethod(body, "Update");
+            MethodDefinition bodyLate = PassHelpers.FindMethod(body, "LateUpdate");
             MethodDefinition bodySetAnimDir = body.Methods.FirstOrDefault(m => m.Name == "SetAnimatorDirection" && m.Parameters.Count == 2 && m.HasBody);
 
             if (fIsMoveing == null || fMovePoint == null || fBodySpacing == null || fLastDir == null ||
@@ -1115,12 +1033,9 @@ static class VitaHotScriptCuts
 
                 if (!HasCallTo(bodyFixed, "HandlePlagueBodyFixedUpdate"))
                 {
-                    MethodReference fn = MakeCompat(compat, "HandlePlagueBodyFixedUpdate", module.TypeSystem.Void,
+                    MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandlePlagueBodyFixedUpdate", module.TypeSystem.Void,
                         body, module.TypeSystem.Boolean, fMovePoint.FieldType, new ByReferenceType(module.TypeSystem.Object));
-                    Instruction first = bodyFixed.Body.Instructions[0];
-                    Prepend(bodyFixed,
-                        Instruction.Create(OpCodes.Ldsfld, flipFlag),
-                        Instruction.Create(OpCodes.Brfalse, first),
+                    PassHelpers.PrependIfFlag(bodyFixed, flipFlag,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fIsMoveing),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMovePoint),
@@ -1132,7 +1047,7 @@ static class VitaHotScriptCuts
 
                 if (!HasCallTo(bodyUpd, "HandlePlagueBodyUpdate"))
                 {
-                    MethodReference fn = MakeCompat(compat, "HandlePlagueBodyUpdate", module.TypeSystem.Void,
+                    MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandlePlagueBodyUpdate", module.TypeSystem.Void,
                         body,
                         new ByReferenceType(module.TypeSystem.Boolean),
                         fMovePoint.FieldType,
@@ -1142,10 +1057,7 @@ static class VitaHotScriptCuts
                         new ByReferenceType(fBodyLastPos.FieldType),
                         new ByReferenceType(fLastAnimDir.FieldType),
                         new ByReferenceType(module.TypeSystem.Object));
-                    Instruction first = bodyUpd.Body.Instructions[0];
-                    Prepend(bodyUpd,
-                        Instruction.Create(OpCodes.Ldsfld, flipFlag),
-                        Instruction.Create(OpCodes.Brfalse, first),
+                    PassHelpers.PrependIfFlag(bodyUpd, flipFlag,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fIsMoveing),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fMovePoint),
@@ -1162,12 +1074,9 @@ static class VitaHotScriptCuts
 
                 if (!HasCallTo(bodyLate, "HandlePlagueBodyLateUpdate"))
                 {
-                    MethodReference fn = MakeCompat(compat, "HandlePlagueBodyLateUpdate", module.TypeSystem.Void,
+                    MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandlePlagueBodyLateUpdate", module.TypeSystem.Void,
                         body, module.TypeSystem.Int32);
-                    Instruction first = bodyLate.Body.Instructions[0];
-                    Prepend(bodyLate,
-                        Instruction.Create(OpCodes.Ldsfld, flipFlag),
-                        Instruction.Create(OpCodes.Brfalse, first),
+                    PassHelpers.PrependIfFlag(bodyLate, flipFlag,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, fWakeFrame),
                         Instruction.Create(OpCodes.Call, fn),
@@ -1177,7 +1086,7 @@ static class VitaHotScriptCuts
 
                 if (!HasCallTo(bodySetAnimDir, "HandlePlagueBodySetAnimatorDirection"))
                 {
-                    MethodReference fn = MakeCompat(compat, "HandlePlagueBodySetAnimatorDirection", module.TypeSystem.Void,
+                    MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandlePlagueBodySetAnimatorDirection", module.TypeSystem.Void,
                         body,
                         bodySetAnimDir.Parameters[0].ParameterType,
                         module.TypeSystem.Boolean,
@@ -1185,10 +1094,7 @@ static class VitaHotScriptCuts
                         new ByReferenceType(fBodyLastPos.FieldType),
                         new ByReferenceType(fLastAnimDir.FieldType),
                         new ByReferenceType(module.TypeSystem.Object));
-                    Instruction first = bodySetAnimDir.Body.Instructions[0];
-                    Prepend(bodySetAnimDir,
-                        Instruction.Create(OpCodes.Ldsfld, flipFlag),
-                        Instruction.Create(OpCodes.Brfalse, first),
+                    PassHelpers.PrependIfFlag(bodySetAnimDir, flipFlag,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldarg_1),
                         Instruction.Create(OpCodes.Ldarg_2),
@@ -1206,17 +1112,17 @@ static class VitaHotScriptCuts
         // 7c. MoveOnWaterFX.Update: cached Transform + single position read + sqrMagnitude check.
         // Inserted AFTER any ParkCosmetic guard from VitaLowCuts so opt-in RUBINITE_COSMETIC_OFF=1 still works.
         TypeDefinition mwf = module.GetType("MoveOnWaterFX");
-        MethodDefinition mwfUpd = mwf == null ? null : mwf.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
-        FieldDefinition fMwfLastPos = mwf == null ? null : mwf.Fields.FirstOrDefault(f => f.Name == "lastPos");
+        MethodDefinition mwfUpd = PassHelpers.FindMethod(mwf, "Update");
+        FieldDefinition fMwfLastPos = mwf == null ? null : PassHelpers.FindField(mwf, "lastPos");
         if (mwfUpd == null || fMwfLastPos == null)
         {
             errors.Add("VitaHotScriptCuts: MoveOnWaterFX.Update or lastPos not found");
         }
         else if (!HasCallTo(mwfUpd, "HandleMoveOnWaterFXUpdate"))
         {
-            ExpandShortBranches(mwfUpd.Body);
+            PassHelpers.ExpandShortBranches(mwfUpd.Body);
             FieldDefinition mwfCache = EnsureNonSerializedField(mwf, "_rubMoveWaterCache", module.TypeSystem.Object);
-            MethodReference fn = MakeCompat(compat, "HandleMoveOnWaterFXUpdate", module.TypeSystem.Void,
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandleMoveOnWaterFXUpdate", module.TypeSystem.Void,
                 mwf, new ByReferenceType(fMwfLastPos.FieldType), new ByReferenceType(module.TypeSystem.Object));
 
             Instruction anchor = mwfUpd.Body.Instructions[0];
@@ -1259,15 +1165,15 @@ static class VitaHotScriptCuts
         TypeDefinition t = module.GetType("Mirror");
         if (t == null) { errors.Add("VitaHotScriptCuts: Mirror not found"); return 0; }
 
-        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
-        MethodDefinition resetMirror = t.Methods.FirstOrDefault(m => m.Name == "ResetMirror" && !m.HasParameters && m.HasBody);
-        MethodDefinition lateUpd = t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
-        MethodDefinition renderCam = t.Methods.FirstOrDefault(m => m.Name == "RenderCameraToSprite" && !m.HasParameters && m.HasBody);
-        MethodDefinition setAnimDir = t.Methods.FirstOrDefault(m => m.Name == "SetAnimatorDirection" && !m.HasParameters && m.HasBody);
-        FieldDefinition fInitCam = t.Fields.FirstOrDefault(f => f.Name == "initCameraRender");
-        FieldDefinition fReflTex = t.Fields.FirstOrDefault(f => f.Name == "reflectionTexture");
-        FieldDefinition fReflSprite = t.Fields.FirstOrDefault(f => f.Name == "reflectionSprite");
-        FieldDefinition fOrigBg = t.Fields.FirstOrDefault(f => f.Name == "originalBGSprite");
+        MethodDefinition onEnable = PassHelpers.FindMethod(t, "OnEnable");
+        MethodDefinition resetMirror = PassHelpers.FindMethod(t, "ResetMirror");
+        MethodDefinition lateUpd = PassHelpers.FindMethod(t, "LateUpdate");
+        MethodDefinition renderCam = PassHelpers.FindMethod(t, "RenderCameraToSprite");
+        MethodDefinition setAnimDir = PassHelpers.FindMethod(t, "SetAnimatorDirection");
+        FieldDefinition fInitCam = PassHelpers.FindField(t, "initCameraRender");
+        FieldDefinition fReflTex = PassHelpers.FindField(t, "reflectionTexture");
+        FieldDefinition fReflSprite = PassHelpers.FindField(t, "reflectionSprite");
+        FieldDefinition fOrigBg = PassHelpers.FindField(t, "originalBGSprite");
 
         if (onEnable == null || resetMirror == null || lateUpd == null || renderCam == null || setAnimDir == null ||
             fInitCam == null || fReflTex == null || fReflSprite == null || fOrigBg == null)
@@ -1277,17 +1183,14 @@ static class VitaHotScriptCuts
         }
 
         FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubMirrorCache", module.TypeSystem.Object);
-        FieldReference flag = MakeCompatBool(module, compat, "s_Mirror");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_Mirror");
         int sites = 0;
 
         // 8a. Mirror.OnEnable: defer RenderCameraToSprite until LateUpdate sees the mirror near the camera
         // (eliminating the 46-mirror capture storm on room activation and the OnEnable+LateUpdate double capture).
         if (!HasFieldRead(onEnable, "s_Mirror"))
         {
-            Instruction first = onEnable.Body.Instructions[0];
-            Prepend(onEnable,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(onEnable, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldc_I4_0),
                 Instruction.Create(OpCodes.Stfld, fInitCam),
@@ -1300,17 +1203,14 @@ static class VitaHotScriptCuts
         // 8b. Mirror.LateUpdate: off-camera/out-of-range fast path + cached player/range + hashed MoveSpeed.
         if (!HasCallTo(lateUpd, "HandleMirrorLateUpdate"))
         {
-            MethodReference lateFn = MakeCompat(compat, "HandleMirrorLateUpdate", module.TypeSystem.Void,
+            MethodReference lateFn = PassHelpers.MakeCompatMethod(compat, "HandleMirrorLateUpdate", module.TypeSystem.Void,
                 t,
                 new ByReferenceType(module.TypeSystem.Boolean),
                 new ByReferenceType(fReflTex.FieldType),
                 new ByReferenceType(fReflSprite.FieldType),
                 fOrigBg.FieldType,
                 new ByReferenceType(module.TypeSystem.Object));
-            Instruction first = lateUpd.Body.Instructions[0];
-            Prepend(lateUpd,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(lateUpd, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fInitCam),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflTex),
@@ -1325,15 +1225,12 @@ static class VitaHotScriptCuts
         // 8c. Mirror.RenderCameraToSprite: downscaled capture + direct centered ReadPixels crop (no 500x500 CPU ClearOutsideCrop).
         if (!HasCallTo(renderCam, "HandleMirrorRenderCameraToSprite"))
         {
-            MethodReference renderFn = MakeCompat(compat, "HandleMirrorRenderCameraToSprite", module.TypeSystem.Void,
+            MethodReference renderFn = PassHelpers.MakeCompatMethod(compat, "HandleMirrorRenderCameraToSprite", module.TypeSystem.Void,
                 t,
                 new ByReferenceType(fReflTex.FieldType),
                 new ByReferenceType(fReflSprite.FieldType),
                 fOrigBg.FieldType);
-            Instruction first = renderCam.Body.Instructions[0];
-            Prepend(renderCam,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(renderCam, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflTex),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fReflSprite),
@@ -1346,11 +1243,8 @@ static class VitaHotScriptCuts
         // 8d. Mirror.SetAnimatorDirection: compute Get4Direction/Get8Direction once + pre-hashed Animator IDs.
         if (!HasCallTo(setAnimDir, "HandleMirrorSetAnimatorDirection"))
         {
-            MethodReference setDirFn = MakeCompat(compat, "HandleMirrorSetAnimatorDirection", module.TypeSystem.Void, t);
-            Instruction first = setAnimDir.Body.Instructions[0];
-            Prepend(setAnimDir,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            MethodReference setDirFn = PassHelpers.MakeCompatMethod(compat, "HandleMirrorSetAnimatorDirection", module.TypeSystem.Void, t);
+            PassHelpers.PrependIfFlag(setAnimDir, flag,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Call, setDirFn),
                 Instruction.Create(OpCodes.Ret));
@@ -1368,13 +1262,13 @@ static class VitaHotScriptCuts
         TypeDefinition t = module.GetType("MaterialPropertyAnimator");
         if (t == null) { errors.Add("VitaHotScriptCuts: MaterialPropertyAnimator not found"); return 0; }
 
-        MethodDefinition apply = t.Methods.FirstOrDefault(m => m.Name == "ApplyProperties" && !m.HasParameters && m.HasBody);
-        MethodDefinition onEnable = t.Methods.FirstOrDefault(m => m.Name == "OnEnable" && !m.HasParameters && m.HasBody);
-        MethodDefinition onDisable = t.Methods.FirstOrDefault(m => m.Name == "OnDisable" && !m.HasParameters && m.HasBody);
-        MethodDefinition onDestroy = t.Methods.FirstOrDefault(m => m.Name == "OnDestroy" && !m.HasParameters && m.HasBody);
-        FieldDefinition fBlock = t.Fields.FirstOrDefault(f => f.Name == "propertyBlock");
-        FieldDefinition fIsGraphic = t.Fields.FirstOrDefault(f => f.Name == "isGraphic");
-        FieldDefinition fGraphicMat = t.Fields.FirstOrDefault(f => f.Name == "graphicMaterialInstance");
+        MethodDefinition apply = PassHelpers.FindMethod(t, "ApplyProperties");
+        MethodDefinition onEnable = PassHelpers.FindMethod(t, "OnEnable");
+        MethodDefinition onDisable = PassHelpers.FindMethod(t, "OnDisable");
+        MethodDefinition onDestroy = PassHelpers.FindMethod(t, "OnDestroy");
+        FieldDefinition fBlock = PassHelpers.FindField(t, "propertyBlock");
+        FieldDefinition fIsGraphic = PassHelpers.FindField(t, "isGraphic");
+        FieldDefinition fGraphicMat = PassHelpers.FindField(t, "graphicMaterialInstance");
 
         if (apply == null || onEnable == null || onDisable == null || onDestroy == null ||
             fBlock == null || fIsGraphic == null || fGraphicMat == null)
@@ -1384,19 +1278,19 @@ static class VitaHotScriptCuts
         }
 
         FieldDefinition cacheField = EnsureNonSerializedField(t, "_rubMatPropCache", module.TypeSystem.Object);
-        FieldReference flag = MakeCompatBool(module, compat, "s_MaterialPropAnim");
+        FieldReference flag = PassHelpers.MakeCompatBool(module, compat, "s_MaterialPropAnim");
         int sites = 0;
 
         if (!HasCallTo(apply, "HandleMaterialPropertyAnimatorApply"))
         {
-            MethodReference fn = MakeCompat(compat, "HandleMaterialPropertyAnimatorApply", module.TypeSystem.Boolean,
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HandleMaterialPropertyAnimatorApply", module.TypeSystem.Boolean,
                 t,
                 new ByReferenceType(fBlock.FieldType),
                 module.TypeSystem.Boolean,
                 fGraphicMat.FieldType,
                 new ByReferenceType(module.TypeSystem.Object));
             Instruction first = apply.Body.Instructions[0];
-            Prepend(apply,
+            PassHelpers.Prepend(apply,
                 Instruction.Create(OpCodes.Ldsfld, flag),
                 Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldarg_0),
@@ -1410,15 +1304,12 @@ static class VitaHotScriptCuts
             sites++;
         }
 
-        MethodReference resetFn = MakeCompat(compat, "ResetMaterialPropertyAnimatorCache", module.TypeSystem.Void,
+        MethodReference resetFn = PassHelpers.MakeCompatMethod(compat, "ResetMaterialPropertyAnimatorCache", module.TypeSystem.Void,
             new ByReferenceType(module.TypeSystem.Object));
 
         if (!HasCallTo(onEnable, "ResetMaterialPropertyAnimatorCache"))
         {
-            Instruction first = onEnable.Body.Instructions[0];
-            Prepend(onEnable,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(onEnable, flag,
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
                 Instruction.Create(OpCodes.Call, resetFn));
             sites++;
@@ -1426,10 +1317,7 @@ static class VitaHotScriptCuts
 
         if (!HasCallTo(onDisable, "ResetMaterialPropertyAnimatorCache"))
         {
-            Instruction first = onDisable.Body.Instructions[0];
-            Prepend(onDisable,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(onDisable, flag,
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
                 Instruction.Create(OpCodes.Call, resetFn));
             sites++;
@@ -1437,10 +1325,7 @@ static class VitaHotScriptCuts
 
         if (!HasCallTo(onDestroy, "ResetMaterialPropertyAnimatorCache"))
         {
-            Instruction first = onDestroy.Body.Instructions[0];
-            Prepend(onDestroy,
-                Instruction.Create(OpCodes.Ldsfld, flag),
-                Instruction.Create(OpCodes.Brfalse, first),
+            PassHelpers.PrependIfFlag(onDestroy, flag,
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
                 Instruction.Create(OpCodes.Call, resetFn));
             sites++;

@@ -328,11 +328,6 @@ namespace RubCompat
                       "s segments=" + abOrder.Length + " quit=" + (quitWhenDone ? "1" : "0"));
         }
 
-        double NowSec()
-        {
-            return clock.ElapsedTicks / (double)Stopwatch.Frequency;
-        }
-
         void FixedUpdate()
         {
             if (segIndex >= 0 && !inWarmup && Time.timeScale == 1f)

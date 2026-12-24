@@ -18,7 +18,6 @@ using Mono.Cecil.Cil;
 
 static class VitaStaticCosmetics
 {
-    public const string CompatAssembly = "RubCompat";
     const string CompatType = "RubCompat.VitaStaticCosmetics";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
@@ -47,10 +46,6 @@ static class VitaStaticCosmetics
     }
 
     static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
-    static MethodReference MakeCompat(TypeReference compatTypeRef, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, ret, ptypes); }
-    static FieldReference MakeCompatBoolField(ModuleDefinition module, TypeReference compatTypeRef, string name) { return PassHelpers.MakeCompatBool(module, compatTypeRef, name); }
-    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
-    static TypeReference FindCoreType(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
 
     static MethodReference FindMethodRef(ModuleDefinition module, string declFullName, string name, int paramCount)
     {
@@ -72,12 +67,12 @@ static class VitaStaticCosmetics
             errors.Add("VitaStaticCosmetics: BrokenExplosion not found");
             return 0;
         }
-        FieldDefinition isBrokenField = t.Fields.FirstOrDefault(f => f.Name == "isBroken");
-        FieldDefinition brokenParts = t.Fields.FirstOrDefault(f => f.Name == "brokenPartsPoint");
+        FieldDefinition isBrokenField = PassHelpers.FindField(t, "isBroken");
+        FieldDefinition brokenParts = PassHelpers.FindField(t, "brokenPartsPoint");
         MethodDefinition start = t.Methods.FirstOrDefault(m => m.Name == "Start" && !m.HasParameters);
         MethodDefinition broken = t.Methods.FirstOrDefault(m => m.Name == "Broken" && m.Parameters.Count == 1);
-        TypeReference behaviourRef = FindCoreType(module, "UnityEngine", "Behaviour");
-        TypeReference goRef = FindCoreType(module, "UnityEngine", "GameObject");
+        TypeReference behaviourRef = PassHelpers.FindTypeRef(module, "UnityEngine", "Behaviour");
+        TypeReference goRef = PassHelpers.FindTypeRef(module, "UnityEngine", "GameObject");
         if (isBrokenField == null || brokenParts == null || start == null || !start.HasBody ||
             broken == null || !broken.HasBody || behaviourRef == null || goRef == null)
         {
@@ -85,12 +80,12 @@ static class VitaStaticCosmetics
             return 0;
         }
 
-        FieldReference brokenOnField = MakeCompatBoolField(module, compat, "s_BrokenOn");
+        FieldReference brokenOnField = PassHelpers.MakeCompatBool(module, compat, "s_BrokenOn");
         int sites = 0;
 
         if (!HasCallTo(start, "OnBrokenStart"))
         {
-            MethodReference onStartRef = MakeCompat(compat, "OnBrokenStart", module.TypeSystem.Void,
+            MethodReference onStartRef = PassHelpers.MakeCompatMethod(compat, "OnBrokenStart", module.TypeSystem.Void,
                 behaviourRef, module.TypeSystem.Boolean, goRef);
             ILProcessor il = start.Body.GetILProcessor();
             List<Instruction> rets = start.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
@@ -146,7 +141,7 @@ static class VitaStaticCosmetics
                 return sites;
             }
 
-            MethodReference wakeRef = MakeCompat(compat, "OnBrokenCommitted", module.TypeSystem.Void, behaviourRef);
+            MethodReference wakeRef = PassHelpers.MakeCompatMethod(compat, "OnBrokenCommitted", module.TypeSystem.Void, behaviourRef);
             ILProcessor il = broken.Body.GetILProcessor();
             Instruction epilogue = Instruction.Create(OpCodes.Ldsfld, brokenOnField);
             Instruction done = Instruction.Create(OpCodes.Ret);
@@ -171,9 +166,9 @@ static class VitaStaticCosmetics
     {
         TypeDefinition t = module.GetType("BlendModes.BlendModeEffect");
         MethodDefinition late = t != null ? t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters) : null;
-        FieldDefinition skipping = t != null ? t.Fields.FirstOrDefault(f => f.Name == "_skippingRender") : null;
-        FieldDefinition graphic = t != null ? t.Fields.FirstOrDefault(f => f.Name == "_maskableGraphic") : null;
-        TypeReference behaviourRef = FindCoreType(module, "UnityEngine", "Behaviour");
+        FieldDefinition skipping = t != null ? PassHelpers.FindField(t, "_skippingRender") : null;
+        FieldDefinition graphic = t != null ? PassHelpers.FindField(t, "_maskableGraphic") : null;
+        TypeReference behaviourRef = PassHelpers.FindTypeRef(module, "UnityEngine", "Behaviour");
         MethodReference opInequality = FindMethodRef(module, "UnityEngine.Object", "op_Inequality", 2);
         if (t == null || late == null || !late.HasBody || skipping == null || graphic == null ||
             behaviourRef == null || opInequality == null)
@@ -218,8 +213,8 @@ static class VitaStaticCosmetics
             return 0;
         }
 
-        FieldReference blendOnField = MakeCompatBoolField(module, compat, "s_BlendModeOn");
-        MethodReference afterRef = MakeCompat(compat, "AfterBlendModeLateUpdate", module.TypeSystem.Void,
+        FieldReference blendOnField = PassHelpers.MakeCompatBool(module, compat, "s_BlendModeOn");
+        MethodReference afterRef = PassHelpers.MakeCompatMethod(compat, "AfterBlendModeLateUpdate", module.TypeSystem.Void,
             behaviourRef, module.TypeSystem.Boolean, module.TypeSystem.Boolean);
         ILProcessor il = late.Body.GetILProcessor();
         Instruction epilogue = Instruction.Create(OpCodes.Ldsfld, blendOnField);

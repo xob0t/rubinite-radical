@@ -35,7 +35,7 @@ In head-to-head testing on the same PS Vita against the earlier Unity 2018.2 dow
 - **Church hub (`NamelessChurch`):** **59.9 fps** vs **33.7 fps**
 - **Boot & loads:** **44.5 s** to title vs **77.4 s** (58% of the time), faster loads in 8 of 10 arenas, and more free memory (94–125 MiB free kernel user memory vs 46–99 MiB)
 
-Full per-phase console telemetry is tracked in [docs/vita.md](docs/vita.md#vita-60-fps-scoreboard). See [docs/plan.md](docs/plan.md) for the technical audit and roadmap.
+Full per-phase console telemetry and verification tooling are documented in [docs/vita.md](docs/vita.md#vita-60-fps-scoreboard). See [docs/plan.md](docs/plan.md) for the technical architecture.
 
 There are no game files in this repository. You bring your own copy of Rubinite, and the pipeline only reads it.
 

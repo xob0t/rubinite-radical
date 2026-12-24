@@ -23,11 +23,6 @@ static class PassHelpers
         return scope;
     }
 
-    public static AssemblyNameReference EnsureCompatRef(ModuleDefinition module)
-    {
-        return EnsureAssemblyRef(module, CompatAssembly);
-    }
-
     public static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
     {
         return FindOrMakeCompatType(module, CompatAssembly, typeName, CompatAssembly);
@@ -181,6 +176,60 @@ static class PassHelpers
         }
     }
 
+    public static MethodDefinition FindMethod(TypeDefinition type, string name)
+    {
+        return type == null ? null : type.Methods.FirstOrDefault(m => m.Name == name && !m.HasParameters && m.HasBody);
+    }
+
+    public static FieldDefinition FindField(TypeDefinition type, string name)
+    {
+        return type == null ? null : type.Fields.FirstOrDefault(f => f.Name == name);
+    }
+
+    public static void PrependIfFlag(MethodDefinition method, FieldReference flag, params Instruction[] body)
+    {
+        Instruction first = method.Body.Instructions[0];
+        var all = new Instruction[body.Length + 2];
+        all[0] = Instruction.Create(OpCodes.Ldsfld, flag);
+        all[1] = Instruction.Create(OpCodes.Brfalse, first);
+        Array.Copy(body, 0, all, 2, body.Length);
+        Prepend(method, all);
+    }
+
+    public static int PrependCacheReset(
+        ModuleDefinition module,
+        MethodDefinition method,
+        TypeReference compat,
+        FieldReference flag,
+        FieldDefinition cacheField,
+        string resetMethodName)
+    {
+        if (HasCallTo(method, compat.FullName, resetMethodName)) return 0;
+        MethodReference reset = MakeCompatMethod(compat, resetMethodName, module.TypeSystem.Void, module.TypeSystem.Object);
+        PrependIfFlag(method, flag,
+            Instruction.Create(OpCodes.Ldarg_0),
+            Instruction.Create(OpCodes.Ldfld, cacheField),
+            Instruction.Create(OpCodes.Call, reset));
+        return 1;
+    }
+
+    public static int ReplaceGameObjectSetActive(MethodDefinition method, MethodReference helper)
+    {
+        int count = 0;
+        foreach (Instruction ins in method.Body.Instructions)
+        {
+            var mr = ins.Operand as MethodReference;
+            if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) && mr != null &&
+                mr.DeclaringType.FullName == "UnityEngine.GameObject" && mr.Name == "SetActive" && mr.Parameters.Count == 1)
+            {
+                ins.OpCode = OpCodes.Call;
+                ins.Operand = helper;
+                count++;
+            }
+        }
+        return count;
+    }
+
     public static int PatchApplicationCoreInstall(
         ModuleDefinition module,
         TypeReference compat,
@@ -190,7 +239,7 @@ static class PassHelpers
         List<string> errors)
     {
         TypeDefinition core = module.GetType("ApplicationCore");
-        MethodDefinition awake = core == null ? null : core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        MethodDefinition awake = FindMethod(core, "Awake");
         if (awake == null)
         {
             errors.Add(passName + ": ApplicationCore.Awake not found");

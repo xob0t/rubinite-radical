@@ -106,7 +106,7 @@ namespace RubCompat
         {
             if (s_State == 0)
             {
-                bool on = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_CHAIN_BONES", "RADICAL_GAME_CHAIN_BONES"), VitaEnv.IsVita());
+                bool on = VitaEnv.GetBool("RUBINITE_CHAIN_BONES", "RADICAL_GAME_CHAIN_BONES", VitaEnv.IsVita());
                 s_State = on ? 1 : 2;
                 Debug.Log("RUB_CHAIN_BONES fast path " + (on ? "on" : "off"));
             }
@@ -244,14 +244,14 @@ namespace RubCompat
             }
         }
 
-        static bool IsPlanarMatrix(ref Matrix4x4 m)
+        public static bool IsPlanarMatrix(ref Matrix4x4 m)
         {
             return Mathf.Abs(m.m02) <= kPlanarEps && Mathf.Abs(m.m12) <= kPlanarEps &&
                    Mathf.Abs(m.m20) <= kPlanarEps && Mathf.Abs(m.m21) <= kPlanarEps &&
                    m.m30 == 0f && m.m31 == 0f && m.m32 == 0f && Mathf.Abs(m.m33 - 1f) <= kPlanarEps;
         }
 
-        static bool IsPureZRotation(ref Quaternion q)
+        public static bool IsPureZRotation(ref Quaternion q)
         {
             return Mathf.Abs(q.x) <= kPlanarEps && Mathf.Abs(q.y) <= kPlanarEps;
         }

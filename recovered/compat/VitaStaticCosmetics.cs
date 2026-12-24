@@ -63,9 +63,9 @@ namespace RubCompat
             s_Installed = true;
             s_IsVita = VitaEnv.IsVita();
 
-            bool master = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_STATIC_COSMETICS", "RADICAL_GAME_STATIC_COSMETICS"), s_IsVita);
-            s_BrokenOn = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_STATIC_BROKEN", "RADICAL_GAME_STATIC_BROKEN"), master);
-            s_BlendModeOn = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_STATIC_BLENDMODE", "RADICAL_GAME_STATIC_BLENDMODE"), master);
+            bool master = VitaEnv.GetBool("RUBINITE_STATIC_COSMETICS", "RADICAL_GAME_STATIC_COSMETICS", s_IsVita);
+            s_BrokenOn = VitaEnv.GetBool("RUBINITE_STATIC_BROKEN", "RADICAL_GAME_STATIC_BROKEN", master);
+            s_BlendModeOn = VitaEnv.GetBool("RUBINITE_STATIC_BLENDMODE", "RADICAL_GAME_STATIC_BLENDMODE", master);
 
             if (!s_BrokenOn && !s_BlendModeOn)
                 return;

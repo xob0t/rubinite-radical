@@ -12,7 +12,6 @@ using Mono.Cecil.Cil;
 
 static class VitaChainBones
 {
-    public const string CompatAssembly = "RubCompat";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
@@ -22,12 +21,12 @@ static class VitaChainBones
             errors.Add("VitaChainBones: PinePie.ChainBones.ChainBones not found in " + module.Name);
             return 0;
         }
-        MethodDefinition rig = chain.Methods.FirstOrDefault(m => m.Name == "UpdateRig" && !m.HasParameters && m.HasBody);
-        FieldDefinition fLast = chain.Fields.FirstOrDefault(f => f.Name == "lastPositions");
-        FieldDefinition fLocal = chain.Fields.FirstOrDefault(f => f.Name == "lastLocalPositions");
-        FieldDefinition fOffsets = chain.Fields.FirstOrDefault(f => f.Name == "OffsetRotations");
-        FieldDefinition f2D = chain.Fields.FirstOrDefault(f => f.Name == "is2D");
-        FieldDefinition fPinned = chain.Fields.FirstOrDefault(f => f.Name == "pinnedPosition");
+        MethodDefinition rig = PassHelpers.FindMethod(chain, "UpdateRig");
+        FieldDefinition fLast = PassHelpers.FindField(chain, "lastPositions");
+        FieldDefinition fLocal = PassHelpers.FindField(chain, "lastLocalPositions");
+        FieldDefinition fOffsets = PassHelpers.FindField(chain, "OffsetRotations");
+        FieldDefinition f2D = PassHelpers.FindField(chain, "is2D");
+        FieldDefinition fPinned = PassHelpers.FindField(chain, "pinnedPosition");
         if (rig == null || fLast == null || fLocal == null || fOffsets == null || f2D == null || fPinned == null)
         {
             errors.Add("VitaChainBones: ChainBones is missing UpdateRig or its pose fields");

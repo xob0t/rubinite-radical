@@ -8,7 +8,6 @@ events.json for Radical's zero-transcode multi-subsound FSB5 audio path.
 import itertools
 import struct
 import sys
-import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,10 +43,6 @@ READ_LISTS = {
     b"MODS",
 }
 EMPTY_LISTS = {b"PRTS", b"PEFX", b"SSFX", b"PRIS", b"EFIS", b"SLNS", b"LWVS"}
-
-
-def guid_text(raw: bytes) -> str:
-    return str(uuid.UUID(bytes_le=bytes(raw)))
 
 
 class Reader:

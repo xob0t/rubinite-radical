@@ -138,14 +138,14 @@ namespace RubCompat
 
             s_QualityOverride = ResolveQualityOverride(s_IsVita, VitaEnv.Get("RUBINITE_GRAPHIC_QUALITY", "RADICAL_GAME_GRAPHIC_QUALITY"));
             s_HidePcSettings = ResolveHidePcSettings(s_IsVita, VitaEnv.Get("RUBINITE_PC_SETTINGS", "RADICAL_GAME_PC_SETTINGS"));
-            s_RtCap = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RT_CAP", "RADICAL_GAME_RT_CAP"), s_IsVita);
-            s_HalfMasks = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RT_HALF", "RADICAL_GAME_RT_HALF"), s_IsVita);
-            s_ShownMasks = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RT_SHOWN", "RADICAL_GAME_RT_SHOWN"), s_IsVita);
-            s_PixelSnap = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_UI_PIXEL_SNAP", "RADICAL_GAME_UI_PIXEL_SNAP"), s_IsVita);
-            s_RtDump = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP"), false);
+            s_RtCap = VitaEnv.GetBool("RUBINITE_RT_CAP", "RADICAL_GAME_RT_CAP", s_IsVita);
+            s_HalfMasks = VitaEnv.GetBool("RUBINITE_RT_HALF", "RADICAL_GAME_RT_HALF", s_IsVita);
+            s_ShownMasks = VitaEnv.GetBool("RUBINITE_RT_SHOWN", "RADICAL_GAME_RT_SHOWN", s_IsVita);
+            s_PixelSnap = VitaEnv.GetBool("RUBINITE_UI_PIXEL_SNAP", "RADICAL_GAME_UI_PIXEL_SNAP", s_IsVita);
+            s_RtDump = VitaEnv.GetBool("RUBINITE_RT_DUMP", "RADICAL_GAME_RT_DUMP", false);
             s_SliceScale = ResolveSliceScale(s_IsVita, VitaEnv.Get("RUBINITE_SLICE_RT_SCALE", "RADICAL_GAME_SLICE_RT_SCALE"));
 
-            bool benchEnabled = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_QUALITY_BENCH", "RADICAL_GAME_QUALITY_BENCH"), false);
+            bool benchEnabled = VitaEnv.GetBool("RUBINITE_QUALITY_BENCH", "RADICAL_GAME_QUALITY_BENCH", false);
             if (benchEnabled)
             {
                 s_Ab.Configure(VitaEnv.Get("RUBINITE_QUALITY_AB", "RADICAL_GAME_QUALITY_AB"), VitaEnv.Get("RUBINITE_WARP_SCENE", "RADICAL_GAME_WARP_SCENE"), 15f);

@@ -68,16 +68,16 @@ namespace RubCompat
             s_Installed = true;
             s_IsVita = VitaEnv.IsVita();
 
-            bool master = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_SCRIPTS", "RADICAL_GAME_BOSS_SCRIPTS"), s_IsVita);
-            s_LightFlash = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_LIGHT_FLASH", "RADICAL_GAME_BOSS_LIGHT_FLASH"), master);
-            s_FocusItem = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_FOCUS_ITEM", "RADICAL_GAME_BOSS_FOCUS_ITEM"), master);
-            s_TreeRootLine = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_TREE_LINE", "RADICAL_GAME_BOSS_TREE_LINE"), master);
-            s_EyeMove = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_EYE_MOVE", "RADICAL_GAME_BOSS_EYE_MOVE"), master);
-            s_Parallax = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_PARALLAX", "RADICAL_GAME_BOSS_PARALLAX"), master);
-            s_PlayerUI = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_PLAYER_UI", "RADICAL_GAME_BOSS_PLAYER_UI"), master);
-            s_Combustion = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_COMBUSTION", "RADICAL_GAME_BOSS_COMBUSTION"), master);
-            s_TextSize = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_TEXT_SIZE", "RADICAL_GAME_BOSS_TEXT_SIZE"), master);
-            s_Misc = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BOSS_MISC", "RADICAL_GAME_BOSS_MISC"), master);
+            bool master = VitaEnv.GetBool("RUBINITE_BOSS_SCRIPTS", "RADICAL_GAME_BOSS_SCRIPTS", s_IsVita);
+            s_LightFlash = VitaEnv.GetBool("RUBINITE_BOSS_LIGHT_FLASH", "RADICAL_GAME_BOSS_LIGHT_FLASH", master);
+            s_FocusItem = VitaEnv.GetBool("RUBINITE_BOSS_FOCUS_ITEM", "RADICAL_GAME_BOSS_FOCUS_ITEM", master);
+            s_TreeRootLine = VitaEnv.GetBool("RUBINITE_BOSS_TREE_LINE", "RADICAL_GAME_BOSS_TREE_LINE", master);
+            s_EyeMove = VitaEnv.GetBool("RUBINITE_BOSS_EYE_MOVE", "RADICAL_GAME_BOSS_EYE_MOVE", master);
+            s_Parallax = VitaEnv.GetBool("RUBINITE_BOSS_PARALLAX", "RADICAL_GAME_BOSS_PARALLAX", master);
+            s_PlayerUI = VitaEnv.GetBool("RUBINITE_BOSS_PLAYER_UI", "RADICAL_GAME_BOSS_PLAYER_UI", master);
+            s_Combustion = VitaEnv.GetBool("RUBINITE_BOSS_COMBUSTION", "RADICAL_GAME_BOSS_COMBUSTION", master);
+            s_TextSize = VitaEnv.GetBool("RUBINITE_BOSS_TEXT_SIZE", "RADICAL_GAME_BOSS_TEXT_SIZE", master);
+            s_Misc = VitaEnv.GetBool("RUBINITE_BOSS_MISC", "RADICAL_GAME_BOSS_MISC", master);
 
             bool any = s_LightFlash || s_FocusItem || s_TreeRootLine || s_EyeMove ||
                        s_Parallax || s_PlayerUI || s_Combustion ||

@@ -70,8 +70,8 @@ namespace RubCompat
             if (target.Length == 0) target = "pc";
             bool isVita = VitaEnv.IsVita();
 
-            bool asyncOn = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ASYNC_SAVE", "RADICAL_GAME_ASYNC_SAVE"), isVita);
-            bool compactOn = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_COMPACT_SAVE", "RADICAL_GAME_COMPACT_SAVE"), isVita);
+            bool asyncOn = VitaEnv.GetBool("RUBINITE_ASYNC_SAVE", "RADICAL_GAME_ASYNC_SAVE", isVita);
+            bool compactOn = VitaEnv.GetBool("RUBINITE_COMPACT_SAVE", "RADICAL_GAME_COMPACT_SAVE", isVita);
 
             RubSaveCrypto.SetAsyncWrites(asyncOn);
             RubSaveCrypto.SetCompactJson(compactOn);

@@ -23,6 +23,11 @@ namespace RubCompat
             return null;
         }
 
+        public static bool GetBool(string rubName, string radName, bool fallback)
+        {
+            return ParseBool(Get(rubName, radName), fallback);
+        }
+
         public static bool ParseBool(string raw, bool fallback)
         {
             if (string.IsNullOrEmpty(raw)) return fallback;

@@ -138,18 +138,6 @@ namespace UnityEngine.U2D.Animation
             m_ForceOffSet = false;
         }
 
-        static bool IsPlanarMatrix(ref Matrix4x4 m)
-        {
-            return Mathf.Abs(m.m02) <= kPlanarEps && Mathf.Abs(m.m12) <= kPlanarEps &&
-                   Mathf.Abs(m.m20) <= kPlanarEps && Mathf.Abs(m.m21) <= kPlanarEps &&
-                   m.m30 == 0f && m.m31 == 0f && m.m32 == 0f && Mathf.Abs(m.m33 - 1f) <= kPlanarEps;
-        }
-
-        static bool IsPureZRotation(ref Quaternion q)
-        {
-            return Mathf.Abs(q.x) <= kPlanarEps && Mathf.Abs(q.y) <= kPlanarEps;
-        }
-
         static bool MatrixExactEqual(ref Matrix4x4 a, ref Matrix4x4 b)
         {
             return a.m00 == b.m00 && a.m01 == b.m01 && a.m02 == b.m02 && a.m03 == b.m03 &&
@@ -189,7 +177,7 @@ namespace UnityEngine.U2D.Animation
             Matrix4x4 toLocal = transform.worldToLocalMatrix;
             bool carry = VitaChainBones.IsEnabled();
 
-            if (m_Skin.isPlanar2D && IsPlanarMatrix(ref toLocal))
+            if (m_Skin.isPlanar2D && RubCompat.VitaChainBones.IsPlanarMatrix(ref toLocal))
             {
                 if (carry && TryUpdateFromHandoff2D(bones, ref toLocal))
                 {
@@ -234,7 +222,7 @@ namespace UnityEngine.U2D.Animation
                 Matrix4x4 curRootWorld = handoffRoot.localToWorldMatrix;
                 if (!MatrixExactEqual(ref curRootWorld, ref handoffRootWorld))
                 {
-                    if (!IsPlanarMatrix(ref curRootWorld)) return false;
+                    if (!RubCompat.VitaChainBones.IsPlanarMatrix(ref curRootWorld)) return false;
                     float ha = handoffRootWorld.m00, hb = handoffRootWorld.m01, htx = handoffRootWorld.m03;
                     float hc = handoffRootWorld.m10, hd = handoffRootWorld.m11, hty = handoffRootWorld.m13;
                     float det = ha * hd - hb * hc;
@@ -363,7 +351,7 @@ namespace UnityEngine.U2D.Animation
                         Vector3 lp;
                         Quaternion lr;
                         bone.GetLocalPositionAndRotation(out lp, out lr);
-                        if (Mathf.Abs(lp.z) > kPlanarEps || !IsPureZRotation(ref lr)) return 0;
+                        if (Mathf.Abs(lp.z) > kPlanarEps || !RubCompat.VitaChainBones.IsPureZRotation(ref lr)) return 0;
                         Vector3 ls = bone.localScale;
                         float z = lr.z, wq = lr.w;
                         float n2 = z * z + wq * wq;
@@ -388,7 +376,7 @@ namespace UnityEngine.U2D.Animation
                     else
                     {
                         Matrix4x4 world = bone.localToWorldMatrix;
-                        if (!IsPlanarMatrix(ref world)) return 0;
+                        if (!RubCompat.VitaChainBones.IsPlanarMatrix(ref world)) return 0;
                         if (!hasPlaneZ) { planeZ = world.m23; hasPlaneZ = true; }
                         else if (Mathf.Abs(world.m23 - planeZ) > kPlaneZEps) return 0;
                         wa = world.m00; wb = world.m01; wtx = world.m03;

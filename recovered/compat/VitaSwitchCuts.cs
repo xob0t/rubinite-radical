@@ -199,17 +199,17 @@ namespace RubCompat
 
             s_LightMaskEvery = VitaEnv.ParseInt(VitaEnv.Get("RUBINITE_LIGHTMASK_EVERY", "RADICAL_GAME_LIGHTMASK_EVERY"), s_IsVita ? 2 : 1, 1, 8);
             s_LightMaskSnap = VitaEnv.ParseFloat(VitaEnv.Get("RUBINITE_LIGHTMASK_SNAP", "RADICAL_GAME_LIGHTMASK_SNAP"), s_IsVita ? 1.0f : 0f, 0f, 100f);
-            s_FocusThrottle = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FOCUS_THROTTLE", "RADICAL_GAME_FOCUS_THROTTLE"), s_IsVita);
-            s_IdleSleep = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_IDLE_SLEEP", "RADICAL_GAME_IDLE_SLEEP"), s_IsVita);
-            s_AnimHalfRate = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ANIM_HALFRATE", "RADICAL_GAME_ANIM_HALFRATE"), s_IsVita);
+            s_FocusThrottle = VitaEnv.GetBool("RUBINITE_FOCUS_THROTTLE", "RADICAL_GAME_FOCUS_THROTTLE", s_IsVita);
+            s_IdleSleep = VitaEnv.GetBool("RUBINITE_IDLE_SLEEP", "RADICAL_GAME_IDLE_SLEEP", s_IsVita);
+            s_AnimHalfRate = VitaEnv.GetBool("RUBINITE_ANIM_HALFRATE", "RADICAL_GAME_ANIM_HALFRATE", s_IsVita);
             s_MaskEvery = ParseMaskMode(VitaEnv.Get("RUBINITE_MASK_THROTTLE", "RADICAL_GAME_MASK_THROTTLE"), s_IsVita ? -1 : 0);
-            s_DisableCaustics = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_CAUSTIC_DISABLE", "RADICAL_GAME_CAUSTIC_DISABLE"), s_IsVita);
-            s_CroppedQuad = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_CROPPED_QUAD", "RADICAL_GAME_CROPPED_QUAD"), s_IsVita);
-            s_FireBaked = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED"), s_IsVita);
-            s_FireCrop = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FIRE_CROP", "RADICAL_GAME_FIRE_CROP"), s_IsVita);
-            s_FireBatch = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FIRE_BATCH", "RADICAL_GAME_FIRE_BATCH"), s_IsVita);
-            s_RingTolerance = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_RING_TOLERANCE", "RADICAL_GAME_RING_TOLERANCE"), s_IsVita);
-            s_GameOverSingleRender = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_GAMEOVER_SINGLE_RENDER", "RADICAL_GAME_GAMEOVER_SINGLE_RENDER"), s_IsVita);
+            s_DisableCaustics = VitaEnv.GetBool("RUBINITE_CAUSTIC_DISABLE", "RADICAL_GAME_CAUSTIC_DISABLE", s_IsVita);
+            s_CroppedQuad = VitaEnv.GetBool("RUBINITE_CROPPED_QUAD", "RADICAL_GAME_CROPPED_QUAD", s_IsVita);
+            s_FireBaked = VitaEnv.GetBool("RUBINITE_FIRE_BAKED", "RADICAL_GAME_FIRE_BAKED", s_IsVita);
+            s_FireCrop = VitaEnv.GetBool("RUBINITE_FIRE_CROP", "RADICAL_GAME_FIRE_CROP", s_IsVita);
+            s_FireBatch = VitaEnv.GetBool("RUBINITE_FIRE_BATCH", "RADICAL_GAME_FIRE_BATCH", s_IsVita);
+            s_RingTolerance = VitaEnv.GetBool("RUBINITE_RING_TOLERANCE", "RADICAL_GAME_RING_TOLERANCE", s_IsVita);
+            s_GameOverSingleRender = VitaEnv.GetBool("RUBINITE_GAMEOVER_SINGLE_RENDER", "RADICAL_GAME_GAMEOVER_SINGLE_RENDER", s_IsVita);
 
             s_Ab.Configure(VitaEnv.Get("RUBINITE_SWITCH_AB", "RADICAL_GAME_SWITCH_AB"), VitaEnv.Get("RUBINITE_SWITCH_WARP", "RADICAL_GAME_SWITCH_WARP"));
             if (!string.IsNullOrEmpty(s_Ab.Mode))

@@ -98,28 +98,25 @@ namespace RubCompat
         static readonly int k_GlitchAmountId = Shader.PropertyToID("_GlitchAmount");
         static readonly int k_GlitchSizeId = Shader.PropertyToID("_GlitchSize");
 
-        static string GetEnv(string rubName, string radName) { return VitaEnv.Get(rubName, radName); }
-        static bool ParseBool(string raw, bool fallback) { return VitaEnv.ParseBool(raw, fallback); }
-
         public static void Install()
         {
             if (s_Installed) return;
             s_Installed = true;
             s_IsVita = VitaEnv.IsVita();
 
-            bool master = ParseBool(GetEnv("RUBINITE_HOT_SCRIPTS", "RADICAL_GAME_HOT_SCRIPTS"), s_IsVita);
-            s_SpriteSync = ParseBool(GetEnv("RUBINITE_HOT_SPRITE_SYNC", "RADICAL_GAME_HOT_SPRITE_SYNC"), master);
-            s_SortOrder = ParseBool(GetEnv("RUBINITE_HOT_SORT_ORDER", "RADICAL_GAME_HOT_SORT_ORDER"), master);
-            s_InControl = ParseBool(GetEnv("RUBINITE_HOT_INCONTROL", "RADICAL_GAME_HOT_INCONTROL"), master);
-            s_GamePlayCore = ParseBool(GetEnv("RUBINITE_HOT_GAMEPLAYCORE", "RADICAL_GAME_HOT_GAMEPLAYCORE"), master);
-            s_MaskThrottle = ParseBool(GetEnv("RUBINITE_HOT_MASK_THROTTLE", "RADICAL_GAME_HOT_MASK_THROTTLE"), master);
-            s_Fmod = ParseBool(GetEnv("RUBINITE_HOT_FMOD", "RADICAL_GAME_HOT_FMOD"), master);
-            s_PlagueFlip = ParseBool(GetEnv("RUBINITE_HOT_PLAGUE_FLIP", "RADICAL_GAME_HOT_PLAGUE_FLIP"), master);
-            s_Mirror = ParseBool(GetEnv("RUBINITE_HOT_MIRROR", "RADICAL_GAME_HOT_MIRROR"), master);
-            s_MaterialPropAnim = ParseBool(GetEnv("RUBINITE_HOT_MAT_PROP", "RADICAL_GAME_HOT_MAT_PROP"), master);
+            bool master = VitaEnv.GetBool("RUBINITE_HOT_SCRIPTS", "RADICAL_GAME_HOT_SCRIPTS", s_IsVita);
+            s_SpriteSync = VitaEnv.GetBool("RUBINITE_HOT_SPRITE_SYNC", "RADICAL_GAME_HOT_SPRITE_SYNC", master);
+            s_SortOrder = VitaEnv.GetBool("RUBINITE_HOT_SORT_ORDER", "RADICAL_GAME_HOT_SORT_ORDER", master);
+            s_InControl = VitaEnv.GetBool("RUBINITE_HOT_INCONTROL", "RADICAL_GAME_HOT_INCONTROL", master);
+            s_GamePlayCore = VitaEnv.GetBool("RUBINITE_HOT_GAMEPLAYCORE", "RADICAL_GAME_HOT_GAMEPLAYCORE", master);
+            s_MaskThrottle = VitaEnv.GetBool("RUBINITE_HOT_MASK_THROTTLE", "RADICAL_GAME_HOT_MASK_THROTTLE", master);
+            s_Fmod = VitaEnv.GetBool("RUBINITE_HOT_FMOD", "RADICAL_GAME_HOT_FMOD", master);
+            s_PlagueFlip = VitaEnv.GetBool("RUBINITE_HOT_PLAGUE_FLIP", "RADICAL_GAME_HOT_PLAGUE_FLIP", master);
+            s_Mirror = VitaEnv.GetBool("RUBINITE_HOT_MIRROR", "RADICAL_GAME_HOT_MIRROR", master);
+            s_MaterialPropAnim = VitaEnv.GetBool("RUBINITE_HOT_MAT_PROP", "RADICAL_GAME_HOT_MAT_PROP", master);
             s_MirrorSize = VitaMirrorRules.ResolveMirrorSize(
-                s_IsVita || s_Mirror, GetEnv("RUBINITE_MIRROR_SIZE", "RADICAL_GAME_MIRROR_SIZE"));
-            s_MirrorLog = ParseBool(GetEnv("RUBINITE_MIRROR_LOG", "RADICAL_GAME_MIRROR_LOG"), false);
+                s_IsVita || s_Mirror, VitaEnv.Get("RUBINITE_MIRROR_SIZE", "RADICAL_GAME_MIRROR_SIZE"));
+            s_MirrorLog = VitaEnv.GetBool("RUBINITE_MIRROR_LOG", "RADICAL_GAME_MIRROR_LOG", false);
 
             bool any = s_SpriteSync || s_SortOrder || s_InControl || s_GamePlayCore ||
                        s_MaskThrottle || s_Fmod || s_PlagueFlip || s_Mirror || s_MaterialPropAnim;
@@ -818,18 +815,6 @@ namespace RubCompat
                 s_FmodPlayerPos = GamePlayCore.Instance.player.transform.position;
             }
             return s_FmodPlayerPos;
-        }
-
-        public static Vector2 GetCachedSelfPos(Component self, ref object cacheObj)
-        {
-            var c = cacheObj as FmodPanCache;
-            if (c == null)
-            {
-                c = new FmodPanCache();
-                c.SelfTransform = self.transform;
-                cacheObj = c;
-            }
-            return c.SelfTransform.position;
         }
 
         // Fast pre-check before touching StudioEventEmitter.EventInstance or Transform.position:
@@ -1867,11 +1852,6 @@ namespace RubCompat
                 if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);
             s_IdleGlitchClones.Clear();
             s_IdleGlitchCloneIds.Clear();
-        }
-
-        public static void RevertMaterialPropertyAnimatorClones()
-        {
-            ClearIdleGlitchClones();
         }
 
         public static void ResetMaterialPropertyAnimatorCache(ref object cacheObj)
