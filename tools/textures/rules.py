@@ -132,10 +132,15 @@ SWIZZLED_REPEAT_PATTERNS = re.compile(r'^Magma2_Texture$')
 # Unmipped > 256-color Point sheets within the GXM P8 budget use PSNR-gated deterministic median-cut quantized
 # P8_ABGR ('p8-quant') when full RGBA8 PSNR >= 42.0 dB AND >= POT DXT PSNR + 3.0 dB (with alpha==0 normalized to
 # (0, 0, 0, 0)), keeping photographic/painterly CGs on POT DXT while upgrading pixel-art UI/logos/boss sheets.
-# Cap single paletted textures at P8 <= 4.6M px (4.39 MiB, keeping lossless/high-PSNR boss, execution and logo sheets
-# such as Alcina_Attack3 4.31M, Beast_Execution_Ruby 4.33M, Master_Execution_MasterOnly 4.41M and
-# CupDogGamesLogo_OpenAni 4.45M on native P8_ABGR while keeping GhostLevel's DragonBreath_Tongue 4.66M and
-# Beast_Opening 8.56M on DXT) and P4 <= 8M px (4 MiB) — well below GxmHeap's 8 MiB dedicated-kernel-block threshold.
+# Cap single paletted textures strictly below GxmHeap::needs_own_block (8.00 MiB dedicated-kernel-block threshold):
+# - P4_ABGR <= 8 Mi pixels (4.00 MiB at 0.5 B/px);
+# - lossless <= 256-color P8_ABGR <= 8.1M px (~7.75 MiB worst-case linear-strided at 1 B/px, strictly < 8.00 MiB),
+#   upgrading giant <= 256-color pixel-art boss/character sheets (Alcina_Execution_First_Witch_2,
+#   Memory5_CutScene_Execution_01_AlcinaAndDaniel, Nestling_Derived_Grip, compacted DragonBreath_UpperJaw, plus
+#   uncompacted Master_OpeningBattle_*, Guardian_Attack2, PB_Execution_PlagueBird, Beast_Execution, DragonBreath_Tongue)
+#   to lossless 1.00x native P8_ABGR (inf dB) while keeping DragonBreath_Base (8.48M px / 8.10 MiB) on DXT1A;
+# - quantized > 256-color p8-quant <= 4.6M px (4.39 MiB, keeping CupDogGamesLogo_OpenAni 4.45M on p8-quant while
+#   leaving painted backdrops/CGs/maps untouched).
 # On GXM, only POT >= 8x8 P8_ABGR is swizzled and supports hardware Repeat wrap.
 P4_MAX_COLORS = 16
 P8_MAX_COLORS = 256
@@ -145,7 +150,9 @@ P4_MIP_DROP_MAX_COLORS = 2
 P4_MIP_DROP_MAX_PIXELS = 256 * 256
 PALETTED_MAX_SIDE = 4096
 P4_MAX_PIXELS = 8 * 1024 * 1024
-P8_MAX_PIXELS = 4_600_000
+P8_LOSSLESS_MAX_PIXELS = 8_100_000
+P8_QUANT_MAX_PIXELS = 4_600_000
+P8_MAX_PIXELS = P8_QUANT_MAX_PIXELS
 P8_SWIZZLED_MIN_SIDE = 8
 
 TF_ALPHA8, TF_RGB24, TF_R8 = 1, 3, 63
@@ -331,7 +338,7 @@ def _decide_paletted(w, h, source, wrap_repeat, cap_why=None, mips_wanted=False)
         if unique_colors(source) <= P4_MIP_DROP_MAX_COLORS:
             return 'P4_ABGR', w, h, 1, cap_why or 'p4'
         return None
-    if pixels > P4_MAX_PIXELS:
+    if pixels > max(P4_MAX_PIXELS, P8_LOSSLESS_MAX_PIXELS):
         return None
     swizzled_ok = _is_swizzled_p8_size(w, h)
     if wrap_repeat and not swizzled_ok:
@@ -339,11 +346,13 @@ def _decide_paletted(w, h, source, wrap_repeat, cap_why=None, mips_wanted=False)
     n_colors = unique_colors(source)
     if n_colors <= P4_MAX_COLORS:
         if not wrap_repeat:
-            return 'P4_ABGR', w, h, 1, cap_why or 'p4'
-        if pixels <= P8_MAX_PIXELS:
+            if pixels <= P4_MAX_PIXELS:
+                return 'P4_ABGR', w, h, 1, cap_why or 'p4'
+            return None
+        if pixels <= P8_LOSSLESS_MAX_PIXELS:
             return 'P8_ABGR', w, h, 1, cap_why or 'p8'
         return None
-    if pixels > P8_MAX_PIXELS:
+    if pixels > P8_LOSSLESS_MAX_PIXELS:
         return None
     if n_colors <= P8_MAX_COLORS:
         return 'P8_ABGR', w, h, 1, cap_why or 'p8'
@@ -525,7 +534,7 @@ def decide(name, width, height, texture_format, mip_count, filter_mode, rgba_at=
     # only when median-cut P8_ABGR achieves >= 42.0 dB full-image RGBA8 PSNR and beats POT DXT by >= 3.0 dB.
     if (filter_mode == POINT and factor == 1 and not mips_wanted and cap_override is None and source is not None and
             max(width, height) <= PALETTED_MAX_SIDE and min(width, height) >= 4 and
-            width * height <= P8_MAX_PIXELS and (not wrap_repeat or _is_swizzled_p8_size(width, height))):
+            width * height <= P8_QUANT_MAX_PIXELS and (not wrap_repeat or _is_swizzled_p8_size(width, height))):
         if _eval_p8_quant_vs_dxt(source, width, height, fmt, pw, ph, p8_cache=p8_cache):
             return 'P8_ABGR', width, height, 1, 'p8-quant'
     return fmt, pw, ph, _mips(pw, ph, mips_wanted), why
