@@ -152,7 +152,8 @@ class Rules(unittest.TestCase):
             self.assertEqual(rules.decide(name, lw, lh, 4, 1, rules.POINT, source=c450_soft),
                              ("P8_ABGR", lw, lh, 1, "p8-quant"))
 
-        # Guardrails: lossless P8_ABGR boss/execution/logo sheets (<= 4.6M px) and 4096 fallback sheets stay untouched.
+        # Guardrails: lossless P8_ABGR boss/execution/logo sheets (<= 8.1M px for lossless <= 256-color,
+        # <= 4.6M px for > 256-color p8-quant) stay native P8_ABGR; > 4096 / > 8.1M sheets stay on POT DXT.
         self.assertEqual(rules.decide("Alcina_Attack3", 2930, 1470, 4, 1, rules.POINT, source=c60),
                          ("P8_ABGR", 2930, 1470, 1, "p8"))
         self.assertEqual(rules.decide("Beast_Execution_Ruby", 2290, 1890, 4, 1, rules.POINT, source=c60),
@@ -164,7 +165,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(rules.decide("Beast_Attack4", 4860, 2630, 4, 1, rules.POINT, source=c60),
                          ("DXT1A", 4096, 2048, 1, "cap"))
         self.assertEqual(rules.decide("Memory5_CutScene_Execution_01_AlcinaAndDaniel", 2124, 3573, 4, 1, rules.POINT, source=c60),
-                         ("DXT1A", 2048, 4096, 1, "pot"))
+                         ("P8_ABGR", 2124, 3573, 1, "p8"))
 
         # Guardrails: fonts, crisp UI/HUD icons, defeat/emission masks, and title logos stay untouched.
         self.assertEqual(rules.decide("Cubic_11_1 Atlas", 8192, 8192, rules.TF_ALPHA8, 1, 1),
@@ -223,13 +224,13 @@ class Rules(unittest.TestCase):
                          ("P4_ABGR", 88, 100, 1, "p4"))
         self.assertEqual(rules.decide("Ruby_Walk_B", 120, 120, 4, 1, rules.POINT, source=c10),
                          ("P4_ABGR", 120, 120, 1, "p4"))
-        # Lossless P8_ABGR (17..256 colors) at exact native NPOT dimensions up to 4 MiB (P8_MAX_PIXELS).
+        # Lossless P8_ABGR (17..256 colors) at exact native NPOT dimensions up to P8_LOSSLESS_MAX_PIXELS (8.1M px).
         self.assertEqual(rules.decide("TalismansIcon", 344, 172, 4, 1, rules.POINT, source=c60),
                          ("P8_ABGR", 344, 172, 1, "p8"))
         self.assertEqual(rules.decide("Beast_Attack6", 2200, 1500, 4, 1, rules.POINT, source=c60),
                          ("P8_ABGR", 2200, 1500, 1, "p8"))
-        # Huge P8 sheets > 4 MiB (e.g. Beast_Opening 3740x2290 = 8.18 MiB, DragonBreath_UpperJaw 3168x3552 = 10.73 MiB)
-        # fall back to NEAREST POT DXT <= 4 MiB so GxmHeap never allocates >= 8 MiB dedicated kernel CDRAM blocks.
+        # Huge P8 sheets > 8.1M px (e.g. Beast_Opening 3740x2290 = 8.56M, DragonBreath_UpperJaw uncompacted
+        # 3168x3552 = 11.25M) fall back to NEAREST POT DXT so GxmHeap never allocates >= 8 MiB dedicated blocks.
         self.assertEqual(rules.decide("Beast_Opening", 3740, 2290, 4, 1, rules.POINT, source=c60),
                          ("DXT1A", 4096, 2048, 1, "pot"))
         self.assertEqual(rules.decide("DragonBreath_UpperJaw", 3168, 3552, 4, 1, rules.POINT, source=c60),
@@ -415,15 +416,85 @@ class Rules(unittest.TestCase):
         self.assertEqual((fmt_p, pw, ph, why_p), ("DXT1", 128, 128, "pot"))
         self.assertLess(p8_photo["psnr_p8"], rules.P8_QUANT_MIN_PSNR)
 
-        # P8_MAX_PIXELS (4.6M) allows <= 4.6M px boss/execution/logo sheets (e.g. Alcina_Attack3 4.31M,
-        # Master_Execution_MasterOnly 4.41M, CupDogGamesLogo_OpenAni 4.45M) on native P8_ABGR while keeping
-        # DragonBreath_Tongue (4.66M) on DXT; ThroneRoom_Curtain (4.56M) is explicitly capped at 1024 by painted-backdrop.
+        # Split P8 caps: P8_QUANT_MAX_PIXELS (4.6M) caps > 256-color p8-quant sheets (CupDogGamesLogo_OpenAni 4.45M
+        # stays p8-quant, while 5.0M > 256-color stays on POT DXT); P8_LOSSLESS_MAX_PIXELS (8.1M) upgrades <= 256-color
+        # boss/character sheets (including DragonBreath_Tongue 4.66M) to lossless P8_ABGR; ThroneRoom_Curtain (4.56M)
+        # remains explicitly capped at 1024 by painted-backdrop.
         c450 = _many_colors(450, binary_zero=True)
         self.assertEqual(rules.decide("CupDogGamesLogo_OpenAni", 3130, 1422, 4, 1, rules.POINT, source=c450),
                          ("P8_ABGR", 3130, 1422, 1, "p8-quant"))
+        self.assertEqual(rules.decide("BigQuantSheet", 2500, 2000, 4, 1, rules.POINT, source=c450),
+                         ("DXT1A", 2048, 2048, 1, "cap"))
         c60 = _many_colors(60, binary_zero=True)
         self.assertEqual(rules.decide("DragonBreath_Tongue", 1776, 2622, 4, 1, rules.POINT, source=c60),
+                         ("P8_ABGR", 1776, 2622, 1, "p8"))
+
+    def test_lossless_p8_cap_split_and_gxm_cdram_budget(self):
+        c10 = _many_colors(10, binary_zero=True)
+        c60 = _many_colors(60, binary_zero=True)
+        c450 = _many_colors(450, binary_zero=True)
+
+        self.assertEqual(rules.P8_LOSSLESS_MAX_PIXELS, 8_100_000)
+        self.assertEqual(rules.P8_QUANT_MAX_PIXELS, 4_600_000)
+        self.assertEqual(rules.P8_MAX_PIXELS, rules.P8_QUANT_MAX_PIXELS)
+
+        # Boundary checks: 8.0M lossless <= 256-color Point -> P8_ABGR; 8.2M -> DXT1A.
+        self.assertEqual(rules.decide("Lossless8M", 4000, 2000, 4, 1, rules.POINT, source=c60),
+                         ("P8_ABGR", 4000, 2000, 1, "p8"))
+        self.assertEqual(rules.decide("Lossless8_2M", 4000, 2050, 4, 1, rules.POINT, source=c60),
+                         ("DXT1A", 4096, 2048, 1, "pot"))
+        # Quantized p8-quant cap stays strictly at 4.6M (5.0M and 5.2M > 256-color Point stay on DXT1A).
+        self.assertEqual(rules.decide("Quant5M", 2500, 2000, 4, 1, rules.POINT, source=c450),
+                         ("DXT1A", 2048, 2048, 1, "cap"))
+        self.assertEqual(rules.decide("Quant5_2M", 2600, 2000, 4, 1, rules.POINT, source=c450),
                          ("DXT1A", 2048, 2048, 1, "pot"))
+        # Repeat-wrapped swizzled POT P8 at 2048x4096 (8.39M > 8.1M) must NOT emit an >= 8 MiB swizzled P8 block.
+        self.assertEqual(rules.decide("HugeRepeatP8", 2048, 4096, 4, 1, rules.POINT, source=c60, wrap_repeat=True),
+                         ("DXT1A", 2048, 4096, 1, None))
+        self.assertEqual(rules.decide("HugeRepeatP4", 2048, 4096, 4, 1, rules.POINT, source=c10, wrap_repeat=True),
+                         ("DXT1A", 2048, 4096, 1, None))
+
+        # Every upgraded compacted CLI and uncompacted Web Builder boss/character sheet (<= 8.1M px, <= 256 colors)
+        # becomes native lossless P8_ABGR and stays strictly below GxmHeap::needs_own_block (8.00 MiB).
+        gxm_own_block = 8 * 1024 * 1024
+        upgraded_sheets = [
+            # Compacted CLI (+ Web Builder for uncompacted ones):
+            ("Alcina_Execution_First_Witch_2", 2667, 2163),
+            ("Memory5_CutScene_Execution_01_AlcinaAndDaniel", 2124, 3573),
+            ("Nestling_Derived_Grip", 2825, 2856),
+            ("DragonBreath_UpperJaw", 2048, 3752),  # compacted GhostLevel sheet (7.68M px, 7.33 MiB)
+            # Additional uncompacted Web Builder sheets:
+            ("Master_OpeningBattle_Master", 2928, 2336),
+            ("Master_OpeningBattle_Puppet", 2466, 2166),
+            ("Guardian_Attack2", 2360, 2040),
+            ("PB_Execution_PlagueBird", 2660, 1827),
+            ("Beast_Execution", 3480, 1881),
+            ("DragonBreath_Tongue", 1776, 2622),
+        ]
+        for name, lw, lh in upgraded_sheets:
+            self.assertEqual(rules.decide(name, lw, lh, 4, 1, rules.POINT, source=c60),
+                             ("P8_ABGR", lw, lh, 1, "p8"), name)
+            stride = (lw + 7) & ~7
+            gxm_bytes = 1024 + stride * lh
+            self.assertLess(gxm_bytes, gxm_own_block, f"{name} GXM linear-strided P8 must be < 8 MiB")
+
+        # Worst-case linear-strided P8_ABGR at P8_LOSSLESS_MAX_PIXELS and PALETTED_MAX_SIDE stays < 8.00 MiB.
+        self.assertLess(1024 + rules.P8_LOSSLESS_MAX_PIXELS + 7 * rules.PALETTED_MAX_SIDE, gxm_own_block)
+
+        # Oversized > 8.1M sheets stay on DXT1A so GhostLevel/NestlingLevel/BeastLevel never allocate >= 8 MiB blocks.
+        self.assertEqual(rules.decide("DragonBreath_Base", 2188, 3874, 4, 1, rules.POINT, source=c60),
+                         ("DXT1A", 2048, 4096, 1, "pot"))
+        self.assertEqual(rules.decide("Nestling_ClawStabAttack", 3966, 2310, 4, 1, rules.POINT, source=c60),
+                         ("DXT1A", 4096, 2048, 1, "pot"))
+
+        # Per-scene compacted CDRAM budget deltas: verify exact linear-strided GXM P8 delta vs previous POT DXT1A.
+        def _delta(lw, lh, dw, dh):
+            return (1024 + ((lw + 7) & ~7) * lh) - subst.level_bytes(subst.DXT1A, dw, dh)
+
+        self.assertLess(_delta(2667, 2163, 2048, 2048), 3.6 * 1024 * 1024)  # WitchLevel (+3.51 MiB)
+        self.assertLess(_delta(2048, 3752, 2048, 4096), 3.4 * 1024 * 1024)  # GhostLevel (+3.33 MiB)
+        self.assertLess(_delta(2825, 2856, 2048, 2048), 5.8 * 1024 * 1024)  # NestlingLevel (+5.71 MiB)
+        self.assertLess(_delta(2124, 3573, 2048, 4096), 3.3 * 1024 * 1024)  # Office (+3.25 MiB)
 
     def test_psnr_rgba_chunked_matches_float64_reference(self):
         rng = np.random.default_rng(99)
