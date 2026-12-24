@@ -18,7 +18,6 @@ using Mono.Cecil.Cil;
 
 static class VitaInput
 {
-    public const string CompatAssembly = "RubCompat";
 
     // Unity PSP2 / Radical input_vita.cpp button layout. L and R map to both bumpers (menu paging) and triggers
     // (CriticalStrike / FocusAiming), using handle names Rubinite's ControlIconSetting knows for PlayStation icons.
@@ -119,7 +118,7 @@ static class VitaInput
             return 0;
         }
 
-        TypeReference padType = FindOrMakeCompatType(module, "Pad");
+        TypeReference padType = PassHelpers.FindOrMakeCompatType(module, "Pad");
         MethodReference updateLeft = member("UpdateLeftStickWithValue", m => m.Parameters.Count == 3);
         MethodReference updateRight = member("UpdateRightStickWithValue", m => m.Parameters.Count == 3);
         TypeReference vector2Type = updateLeft.Parameters[0].ParameterType;
@@ -269,13 +268,13 @@ static class VitaInput
             errors.Add("VitaInput: missing ControlIconSetting.GetDataForJoystickController(string)");
             return 0;
         }
-        TypeReference glyphsType = FindOrMakeCompatType(module, "VitaPadGlyphs");
+        TypeReference glyphsType = PassHelpers.FindOrMakeCompatType(module, "VitaPadGlyphs");
         if (!get.Body.Instructions.Any(i => i.Operand is MethodReference &&
             ((MethodReference)i.Operand).DeclaringType.FullName == "RubCompat.VitaPadGlyphs"))
         {
             var resolve = new MethodReference("Resolve", get.ReturnType, glyphsType);
             resolve.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
-            ExpandShortBranches(get.Body);
+            PassHelpers.ExpandShortBranches(get.Body);
             ILProcessor il = get.Body.GetILProcessor();
             Instruction first = get.Body.Instructions[0];
             Instruction fallback = il.Create(OpCodes.Pop);
@@ -338,7 +337,7 @@ static class VitaInput
             }
             var applyLayout = new MethodReference("ApplyImageLayout", module.TypeSystem.Boolean, glyphsType);
             applyLayout.Parameters.Add(new ParameterDefinition(targetImage.FieldType));
-            ExpandShortBranches(setSprite.Body);
+            PassHelpers.ExpandShortBranches(setSprite.Body);
             ILProcessor il = setSprite.Body.GetILProcessor();
             Instruction afterLayout = setPivot.Next;
             il.InsertBefore(afterSprite, il.Create(OpCodes.Ldarg_0));
@@ -356,7 +355,7 @@ static class VitaInput
         TypeDefinition core = module.GetType("ApplicationCore");
         if (core == null) return 0;
 
-        TypeReference padType = FindOrMakeCompatType(module, "Pad");
+        TypeReference padType = PassHelpers.FindOrMakeCompatType(module, "Pad");
         var noKeyboard = new MethodReference("NoKeyboard", module.TypeSystem.Boolean, padType) { HasThis = false };
         var joystickInput = new MethodReference("JoystickInput", module.TypeSystem.Boolean, padType) { HasThis = false };
         joystickInput.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
@@ -375,7 +374,7 @@ static class VitaInput
                 log.Add("VITAINPUT: ApplicationCore." + name + " already guarded");
                 continue;
             }
-            ExpandShortBranches(method.Body);
+            PassHelpers.ExpandShortBranches(method.Body);
             ILProcessor il = method.Body.GetILProcessor();
             Instruction first = method.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Call, noKeyboard));
@@ -407,12 +406,10 @@ static class VitaInput
             errors.Add("VitaInput: expected 1 CheckAnyJoystickInput() call in ApplicationCore.HandleCheckControl, found " + calls.Length);
             return count;
         }
-        ExpandShortBranches(check.Body);
+        PassHelpers.ExpandShortBranches(check.Body);
         check.Body.GetILProcessor().InsertAfter(calls[0], Instruction.Create(OpCodes.Call, joystickInput));
         log.Add("VITAINPUT: wrapped CheckAnyJoystickInput() in ApplicationCore.HandleCheckControl with Pad.JoystickInput()");
         return count + 1;
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
-    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
 }

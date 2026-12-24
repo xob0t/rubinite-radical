@@ -1,4 +1,4 @@
-# TEST-ONLY survey route (docs/survey-2026-12.md), keyboard + mouse, the same for every scene: with a
+# TEST-ONLY survey route, keyboard + mouse, the same for every scene: with a
 # survey/calls-<scene>.txt warp at frame 900. Nothing until 2400 (the level's arrival or cutscene), then light
 # play until 3900: walk right, left, up and down in turn (D, A, W, S), an aimed attack (left click at the screen
 # centre) every 20 frames and a dash (Space) every 120. Run with RADICAL_FIXED_DT=50 and --frames 4000.

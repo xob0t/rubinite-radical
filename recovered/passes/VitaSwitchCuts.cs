@@ -32,7 +32,6 @@ using Mono.Cecil.Cil;
 
 static class VitaSwitchCuts
 {
-    public const string CompatAssembly = "RubCompat";
     const string CompatType = "RubCompat.VitaSwitchCuts";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
@@ -66,9 +65,7 @@ static class VitaSwitchCuts
         return sites;
     }
 
-    static bool HasCallTo(MethodDefinition method, string typeFullName, string methodName) { return PassHelpers.HasCallTo(method, typeFullName, methodName); }
     static MethodReference MakeCompatCall(ModuleDefinition module, TypeReference compatTypeRef, string name, TypeReference returnType, params TypeReference[] paramTypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, returnType, paramTypes); }
-    static void Prepend(MethodDefinition method, params Instruction[] instructions) { PassHelpers.Prepend(method, instructions); }
 
     static void ReplaceBody(MethodDefinition method, params Instruction[] instructions)
     {
@@ -117,18 +114,18 @@ static class VitaSwitchCuts
     {
         TypeDefinition t = module.GetType("SwitchLightMaskCameraThrottle");
         if (t == null) { errors.Add("VitaSwitchCuts: SwitchLightMaskCameraThrottle not found"); return 0; }
-        MethodDefinition late = t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
-        FieldDefinition cam = t.Fields.FirstOrDefault(f => f.Name == "lightCamera");
+        MethodDefinition late = PassHelpers.FindMethod(t, "LateUpdate");
+        FieldDefinition cam = PassHelpers.FindField(t, "lightCamera");
         if (late == null || cam == null)
         {
             errors.Add("VitaSwitchCuts: SwitchLightMaskCameraThrottle.LateUpdate or lightCamera not found");
             return 0;
         }
-        if (HasCallTo(late, CompatType, "LightMaskThrottled")) return 0;
+        if (PassHelpers.HasCallTo(late, CompatType, "LightMaskThrottled")) return 0;
 
         MethodReference check = MakeCompatCall(module, compatTypeRef, "LightMaskThrottled", module.TypeSystem.Boolean, cam.FieldType);
         Instruction first = late.Body.Instructions[0];
-        Prepend(late,
+        PassHelpers.Prepend(late,
             Instruction.Create(OpCodes.Ldarg_0),
             Instruction.Create(OpCodes.Ldfld, cam),
             Instruction.Create(OpCodes.Call, check),
@@ -143,14 +140,14 @@ static class VitaSwitchCuts
         TypeDefinition t = module.GetType("SwitchFocusBarThrottle");
         if (t == null) { errors.Add("VitaSwitchCuts: SwitchFocusBarThrottle not found"); return 0; }
         MethodDefinition attach = t.Methods.FirstOrDefault(m => m.Name == "Attach" && m.IsStatic && m.Parameters.Count == 2 && m.HasBody);
-        FieldDefinition item = t.Fields.FirstOrDefault(f => f.Name == "item");
-        FieldDefinition ring = t.Fields.FirstOrDefault(f => f.Name == "ring");
+        FieldDefinition item = PassHelpers.FindField(t, "item");
+        FieldDefinition ring = PassHelpers.FindField(t, "ring");
         if (attach == null || item == null || ring == null)
         {
             errors.Add("VitaSwitchCuts: SwitchFocusBarThrottle.Attach/item/ring not found");
             return 0;
         }
-        if (HasCallTo(attach, CompatType, "FocusThrottle")) return 0;
+        if (PassHelpers.HasCallTo(attach, CompatType, "FocusThrottle")) return 0;
 
         MethodReference getGameObject = FindCalled(module, "UnityEngine.GameObject UnityEngine.Component::get_gameObject()");
         GenericInstanceMethod anyAdd = FindCalledGeneric(module, "UnityEngine.GameObject", "AddComponent");
@@ -187,17 +184,17 @@ static class VitaSwitchCuts
     {
         TypeDefinition t = module.GetType("SwitchAnimatorIdleSleep");
         if (t == null) { errors.Add("VitaSwitchCuts: SwitchAnimatorIdleSleep not found"); return 0; }
-        MethodDefinition late = t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        MethodDefinition late = PassHelpers.FindMethod(t, "LateUpdate");
         if (late == null) { errors.Add("VitaSwitchCuts: SwitchAnimatorIdleSleep.LateUpdate not found"); return 0; }
-        if (HasCallTo(late, CompatType, "IdleSleep")) return 0;
+        if (PassHelpers.HasCallTo(late, CompatType, "IdleSleep")) return 0;
 
-        FieldDefinition animator = t.Fields.FirstOrDefault(f => f.Name == "animator");
-        FieldDefinition idleHash = t.Fields.FirstOrDefault(f => f.Name == "idleHash");
-        FieldDefinition layer = t.Fields.FirstOrDefault(f => f.Name == "layer");
-        FieldDefinition enabledFrame = t.Fields.FirstOrDefault(f => f.Name == "enabledFrame");
-        FieldDefinition holdAwake = t.Fields.FirstOrDefault(f => f.Name == "holdAwake");
-        FieldDefinition globalEnabled = t.Fields.FirstOrDefault(f => f.Name == "globalEnabled");
-        FieldDefinition sleeping = t.Fields.FirstOrDefault(f => f.Name == "sleeping");
+        FieldDefinition animator = PassHelpers.FindField(t, "animator");
+        FieldDefinition idleHash = PassHelpers.FindField(t, "idleHash");
+        FieldDefinition layer = PassHelpers.FindField(t, "layer");
+        FieldDefinition enabledFrame = PassHelpers.FindField(t, "enabledFrame");
+        FieldDefinition holdAwake = PassHelpers.FindField(t, "holdAwake");
+        FieldDefinition globalEnabled = PassHelpers.FindField(t, "globalEnabled");
+        FieldDefinition sleeping = PassHelpers.FindField(t, "sleeping");
         if (animator == null || idleHash == null || layer == null || enabledFrame == null ||
             holdAwake == null || globalEnabled == null || sleeping == null)
         {
@@ -233,17 +230,17 @@ static class VitaSwitchCuts
     {
         TypeDefinition t = module.GetType("SwitchAnimatorHalfRate");
         if (t == null) { errors.Add("VitaSwitchCuts: SwitchAnimatorHalfRate not found"); return 0; }
-        MethodDefinition apply = t.Methods.FirstOrDefault(m => m.Name == "Apply" && !m.HasParameters && m.HasBody);
-        MethodDefinition late = t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
-        FieldDefinition animator = t.Fields.FirstOrDefault(f => f.Name == "animator");
-        FieldDefinition interval = t.Fields.FirstOrDefault(f => f.Name == "switchUpdateInterval");
+        MethodDefinition apply = PassHelpers.FindMethod(t, "Apply");
+        MethodDefinition late = PassHelpers.FindMethod(t, "LateUpdate");
+        FieldDefinition animator = PassHelpers.FindField(t, "animator");
+        FieldDefinition interval = PassHelpers.FindField(t, "switchUpdateInterval");
         if (apply == null || late == null || animator == null || interval == null)
         {
             errors.Add("VitaSwitchCuts: SwitchAnimatorHalfRate.Apply/LateUpdate/fields not found");
             return 0;
         }
         int patched = 0;
-        if (!HasCallTo(apply, CompatType, "WantAnimatorHalfRate"))
+        if (!PassHelpers.HasCallTo(apply, CompatType, "WantAnimatorHalfRate"))
         {
             var ins = apply.Body.Instructions;
             if (ins.Count < 2 || ins[0].OpCode != OpCodes.Ldc_I4_0 ||
@@ -266,11 +263,11 @@ static class VitaSwitchCuts
             log.Add("VITASWITCH: SwitchAnimatorHalfRate.Apply -> WantAnimatorHalfRate");
             patched++;
         }
-        if (!HasCallTo(late, CompatType, "AnimHalfRateToggling"))
+        if (!PassHelpers.HasCallTo(late, CompatType, "AnimHalfRateToggling"))
         {
             MethodReference toggling = MakeCompatCall(module, compatTypeRef, "AnimHalfRateToggling", module.TypeSystem.Boolean);
             Instruction first = late.Body.Instructions[0];
-            Prepend(late,
+            PassHelpers.Prepend(late,
                 Instruction.Create(OpCodes.Call, toggling),
                 Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ldarg_0),
@@ -285,23 +282,23 @@ static class VitaSwitchCuts
     {
         TypeDefinition t = module.GetType("PlagueRootMaskCameraThrottle");
         if (t == null) { errors.Add("VitaSwitchCuts: PlagueRootMaskCameraThrottle not found"); return 0; }
-        MethodDefinition late = t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        MethodDefinition late = PassHelpers.FindMethod(t, "LateUpdate");
         MethodDefinition hasContent = t.Methods.FirstOrDefault(m => m.Name == "HasContent" && m.IsStatic && m.Parameters.Count == 1);
-        FieldDefinition maskCameras = t.Fields.FirstOrDefault(f => f.Name == "maskCameras");
-        FieldDefinition interval = t.Fields.FirstOrDefault(f => f.Name == "switchUpdateInterval");
+        FieldDefinition maskCameras = PassHelpers.FindField(t, "maskCameras");
+        FieldDefinition interval = PassHelpers.FindField(t, "switchUpdateInterval");
         TypeDefinition entryType = t.NestedTypes.FirstOrDefault(n => n.Name == "MaskCameraEntry");
         if (late == null || hasContent == null || maskCameras == null || interval == null || entryType == null)
         {
             errors.Add("VitaSwitchCuts: PlagueRootMaskCameraThrottle missing expected members");
             return 0;
         }
-        if (HasCallTo(late, CompatType, "MaskThrottleEntry")) return 0;
+        if (PassHelpers.HasCallTo(late, CompatType, "MaskThrottleEntry")) return 0;
 
-        FieldDefinition fCam = entryType.Fields.FirstOrDefault(f => f.Name == "camera");
-        FieldDefinition fLastTarget = entryType.Fields.FirstOrDefault(f => f.Name == "lastTarget");
-        FieldDefinition fLastWidth = entryType.Fields.FirstOrDefault(f => f.Name == "lastWidth");
-        FieldDefinition fLastHeight = entryType.Fields.FirstOrDefault(f => f.Name == "lastHeight");
-        FieldDefinition fHadContent = entryType.Fields.FirstOrDefault(f => f.Name == "hadContent");
+        FieldDefinition fCam = PassHelpers.FindField(entryType, "camera");
+        FieldDefinition fLastTarget = PassHelpers.FindField(entryType, "lastTarget");
+        FieldDefinition fLastWidth = PassHelpers.FindField(entryType, "lastWidth");
+        FieldDefinition fLastHeight = PassHelpers.FindField(entryType, "lastHeight");
+        FieldDefinition fHadContent = PassHelpers.FindField(entryType, "hadContent");
         if (fCam == null || fLastTarget == null || fLastWidth == null || fLastHeight == null || fHadContent == null)
         {
             errors.Add("VitaSwitchCuts: PlagueRootMaskCameraThrottle.MaskCameraEntry missing expected fields");
@@ -416,16 +413,16 @@ static class VitaSwitchCuts
     {
         TypeDefinition t = module.GetType("PlagueRootCausticDisable");
         if (t == null) { errors.Add("VitaSwitchCuts: PlagueRootCausticDisable not found"); return 0; }
-        MethodDefinition start = t.Methods.FirstOrDefault(m => m.Name == "Start" && !m.HasParameters && m.HasBody);
+        MethodDefinition start = PassHelpers.FindMethod(t, "Start");
         MethodDefinition rescan = t.Methods.FirstOrDefault(m => m.Name == "Rescan" && !m.HasParameters);
         MethodDefinition setVisible = t.Methods.FirstOrDefault(m => m.Name == "SetVisible" && m.Parameters.Count == 1);
-        FieldDefinition hideOnSwitch = t.Fields.FirstOrDefault(f => f.Name == "hideOnSwitch");
+        FieldDefinition hideOnSwitch = PassHelpers.FindField(t, "hideOnSwitch");
         if (start == null || rescan == null || setVisible == null || hideOnSwitch == null)
         {
             errors.Add("VitaSwitchCuts: PlagueRootCausticDisable missing expected members");
             return 0;
         }
-        if (HasCallTo(start, CompatType, "DisableCaustics")) return 0;
+        if (PassHelpers.HasCallTo(start, CompatType, "DisableCaustics")) return 0;
 
         MethodReference disable = MakeCompatCall(module, compatTypeRef, "DisableCaustics", module.TypeSystem.Boolean, module.TypeSystem.Boolean);
         Instruction retIns = Instruction.Create(OpCodes.Ret);
@@ -448,7 +445,7 @@ static class VitaSwitchCuts
     {
         TypeDefinition t = module.GetType("SwitchParticleCroppedQuad");
         if (t == null) { errors.Add("VitaSwitchCuts: SwitchParticleCroppedQuad not found"); return 0; }
-        FieldDefinition croppedQuad = t.Fields.FirstOrDefault(f => f.Name == "croppedQuad");
+        FieldDefinition croppedQuad = PassHelpers.FindField(t, "croppedQuad");
         if (croppedQuad == null)
         {
             errors.Add("VitaSwitchCuts: SwitchParticleCroppedQuad.croppedQuad not found");
@@ -457,7 +454,7 @@ static class VitaSwitchCuts
         MethodDefinition awake = t.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters);
         if (awake != null)
         {
-            if (HasCallTo(awake, CompatType, "CroppedQuad")) return 0;
+            if (PassHelpers.HasCallTo(awake, CompatType, "CroppedQuad")) return 0;
             errors.Add("VitaSwitchCuts: SwitchParticleCroppedQuad already has an Awake");
             return 0;
         }
@@ -490,7 +487,7 @@ static class VitaSwitchCuts
             errors.Add("VitaSwitchCuts: EllipsePolygonCollider.rebuildTolerance or EffectiveTolerance not found");
             return 0;
         }
-        if (HasCallTo(m, CompatType, "RingTolerance")) return 0;
+        if (PassHelpers.HasCallTo(m, CompatType, "RingTolerance")) return 0;
         MethodReference call = MakeCompatCall(module, compatTypeRef, "RingTolerance", module.TypeSystem.Boolean);
         ILProcessor il = m.Body.GetILProcessor();
         Instruction first = m.Body.Instructions[0];
@@ -509,20 +506,20 @@ static class VitaSwitchCuts
     {
         TypeDefinition t = module.GetType("GameOverEffect");
         if (t == null) { errors.Add("VitaSwitchCuts: GameOverEffect not found"); return 0; }
-        MethodDefinition apply = t.Methods.FirstOrDefault(m => m.Name == "ApplySingleRender" && !m.HasParameters && m.HasBody);
-        MethodDefinition keep = t.Methods.FirstOrDefault(m => m.Name == "KeepSingleRender" && !m.HasParameters && m.HasBody);
-        MethodDefinition restore = t.Methods.FirstOrDefault(m => m.Name == "RestoreSingleRender" && !m.HasParameters && m.HasBody);
-        FieldDefinition cam = t.Fields.FirstOrDefault(f => f.Name == "camera");
-        FieldDefinition overridden = t.Fields.FirstOrDefault(f => f.Name == "overriddenMainCamera");
-        FieldDefinition origin = t.Fields.FirstOrDefault(f => f.Name == "mainMaskOrigin");
-        FieldDefinition target = t.Fields.FirstOrDefault(f => f.Name == "mainMaskTarget");
+        MethodDefinition apply = PassHelpers.FindMethod(t, "ApplySingleRender");
+        MethodDefinition keep = PassHelpers.FindMethod(t, "KeepSingleRender");
+        MethodDefinition restore = PassHelpers.FindMethod(t, "RestoreSingleRender");
+        FieldDefinition cam = PassHelpers.FindField(t, "camera");
+        FieldDefinition overridden = PassHelpers.FindField(t, "overriddenMainCamera");
+        FieldDefinition origin = PassHelpers.FindField(t, "mainMaskOrigin");
+        FieldDefinition target = PassHelpers.FindField(t, "mainMaskTarget");
         if (apply == null || keep == null || restore == null || cam == null || overridden == null || origin == null || target == null)
         {
             errors.Add("VitaSwitchCuts: GameOverEffect missing ApplySingleRender/KeepSingleRender/RestoreSingleRender or camera/mask fields");
             return 0;
         }
         int patched = 0;
-        if (!HasCallTo(apply, CompatType, "GameOverApplySingleRender"))
+        if (!PassHelpers.HasCallTo(apply, CompatType, "GameOverApplySingleRender"))
         {
             MethodReference applyCall = MakeCompatCall(
                 module, compatTypeRef, "GameOverApplySingleRender", module.TypeSystem.Void,
@@ -540,7 +537,7 @@ static class VitaSwitchCuts
             log.Add("VITASWITCH: GameOverEffect.ApplySingleRender restored");
             patched++;
         }
-        if (!HasCallTo(keep, CompatType, "GameOverKeepSingleRender"))
+        if (!PassHelpers.HasCallTo(keep, CompatType, "GameOverKeepSingleRender"))
         {
             MethodReference keepCall = MakeCompatCall(
                 module, compatTypeRef, "GameOverKeepSingleRender", module.TypeSystem.Void,
@@ -556,7 +553,7 @@ static class VitaSwitchCuts
             log.Add("VITASWITCH: GameOverEffect.KeepSingleRender -> GameOverKeepSingleRender");
             patched++;
         }
-        if (!HasCallTo(restore, CompatType, "GameOverRestoreSingleRender"))
+        if (!PassHelpers.HasCallTo(restore, CompatType, "GameOverRestoreSingleRender"))
         {
             MethodReference restoreCall = MakeCompatCall(
                 module, compatTypeRef, "GameOverRestoreSingleRender", module.TypeSystem.Void,
@@ -655,16 +652,16 @@ static class VitaSwitchCuts
                 m => m.Name == "GetFloat" && !m.IsStatic && m.Parameters.Count == 1 && m.HasBody &&
                      m.Parameters[0].ParameterType.FullName == "System.Int32" &&
                      m.ReturnType.FullName == "System.Single");
-            FieldDefinition sr = fire.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
-            FieldDefinition anim = fire.Fields.FirstOrDefault(f => f.Name == "animator");
-            FieldDefinition withoutAnim = fire.Fields.FirstOrDefault(f => f.Name == "withoutAniamtor");
-            FieldDefinition startTime = fire.Fields.FirstOrDefault(f => f.Name == "startTime");
-            FieldDefinition endTime = fire.Fields.FirstOrDefault(f => f.Name == "endTime");
-            FieldDefinition isNoEndTime = fire.Fields.FirstOrDefault(f => f.Name == "isNoEndTime");
-            FieldDefinition mpb = fire.Fields.FirstOrDefault(f => f.Name == "propertyBlock");
+            FieldDefinition sr = PassHelpers.FindField(fire, "spriteRenderer");
+            FieldDefinition anim = PassHelpers.FindField(fire, "animator");
+            FieldDefinition withoutAnim = PassHelpers.FindField(fire, "withoutAniamtor");
+            FieldDefinition startTime = PassHelpers.FindField(fire, "startTime");
+            FieldDefinition endTime = PassHelpers.FindField(fire, "endTime");
+            FieldDefinition isNoEndTime = PassHelpers.FindField(fire, "isNoEndTime");
+            FieldDefinition mpb = PassHelpers.FindField(fire, "propertyBlock");
             FieldDefinition seedId = fire.Fields.FirstOrDefault(f => f.Name == "SeedId" && f.IsStatic);
             FieldDefinition yStretchId = fire.Fields.FirstOrDefault(f => f.Name == "YStretchId" && f.IsStatic);
-            FieldDefinition yStretchMin = fire.Fields.FirstOrDefault(f => f.Name == "YStretchMin");
+            FieldDefinition yStretchMin = PassHelpers.FindField(fire, "YStretchMin");
             if (onEnable == null || update == null || setFloat == null || getFloat == null ||
                 sr == null || anim == null || withoutAnim == null || startTime == null || endTime == null ||
                 isNoEndTime == null || mpb == null || seedId == null || yStretchId == null || yStretchMin == null)
@@ -682,13 +679,13 @@ static class VitaSwitchCuts
                     return patched;
                 }
 
-                if (!HasCallTo(onEnable, CompatType, "FireOnEnable"))
+                if (!PassHelpers.HasCallTo(onEnable, CompatType, "FireOnEnable"))
                 {
                     MethodReference helper = MakeCompatCall(
                         module, compatTypeRef, "FireOnEnable", module.TypeSystem.Void,
                         sr.FieldType,
                         new ByReferenceType(module.TypeSystem.Object));
-                    Prepend(onEnable,
+                    PassHelpers.Prepend(onEnable,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, sr),
                         Instruction.Create(OpCodes.Ldarg_0),
@@ -698,7 +695,7 @@ static class VitaSwitchCuts
                     patched++;
                 }
 
-                if (!HasCallTo(update, CompatType, "FireShouldSkipUpdate"))
+                if (!PassHelpers.HasCallTo(update, CompatType, "FireShouldSkipUpdate"))
                 {
                     MethodReference helper = MakeCompatCall(
                         module, compatTypeRef, "FireShouldSkipUpdate", module.TypeSystem.Boolean,
@@ -708,7 +705,7 @@ static class VitaSwitchCuts
                         module.TypeSystem.Boolean,
                         new ByReferenceType(module.TypeSystem.Object));
                     Instruction first = update.Body.Instructions[0];
-                    Prepend(update,
+                    PassHelpers.Prepend(update,
                         Instruction.Create(OpCodes.Ldsfld, flagBatch),
                         Instruction.Create(OpCodes.Brfalse, first),
                         Instruction.Create(OpCodes.Ldarg_0),
@@ -728,7 +725,7 @@ static class VitaSwitchCuts
                     patched++;
                 }
 
-                if (!HasCallTo(setFloat, CompatType, "FireSetFloat"))
+                if (!PassHelpers.HasCallTo(setFloat, CompatType, "FireSetFloat"))
                 {
                     MethodReference helper = MakeCompatCall(
                         module, compatTypeRef, "FireSetFloat", module.TypeSystem.Boolean,
@@ -743,7 +740,7 @@ static class VitaSwitchCuts
                         module.TypeSystem.Single,
                         new ByReferenceType(module.TypeSystem.Object));
                     Instruction first = setFloat.Body.Instructions[0];
-                    Prepend(setFloat,
+                    PassHelpers.Prepend(setFloat,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, sr),
                         Instruction.Create(OpCodes.Ldarg_0),
@@ -766,7 +763,7 @@ static class VitaSwitchCuts
                     patched++;
                 }
 
-                if (!HasCallTo(getFloat, CompatType, "FireGetFloat"))
+                if (!PassHelpers.HasCallTo(getFloat, CompatType, "FireGetFloat"))
                 {
                     getFloat.Body.InitLocals = true;
                     var outVal = new VariableDefinition(module.TypeSystem.Single);
@@ -782,7 +779,7 @@ static class VitaSwitchCuts
                         new ByReferenceType(module.TypeSystem.Object),
                         new ByReferenceType(module.TypeSystem.Single));
                     Instruction first = getFloat.Body.Instructions[0];
-                    Prepend(getFloat,
+                    PassHelpers.Prepend(getFloat,
                         Instruction.Create(OpCodes.Ldsfld, flagBatch),
                         Instruction.Create(OpCodes.Brfalse, first),
                         Instruction.Create(OpCodes.Ldarg_0),
@@ -805,7 +802,7 @@ static class VitaSwitchCuts
                 }
 
                 MethodDefinition lateUpdate = PassHelpers.EnsureLifecycleMethod(module, fire, "LateUpdate");
-                if (!HasCallTo(lateUpdate, CompatType, "FireLateUpdate"))
+                if (!PassHelpers.HasCallTo(lateUpdate, CompatType, "FireLateUpdate"))
                 {
                     MethodReference helper = MakeCompatCall(
                         module, compatTypeRef, "FireLateUpdate", module.TypeSystem.Void,
@@ -815,10 +812,7 @@ static class VitaSwitchCuts
                         module.TypeSystem.Boolean,
                         module.TypeSystem.Int32,
                         new ByReferenceType(module.TypeSystem.Object));
-                    Instruction first = lateUpdate.Body.Instructions[0];
-                    Prepend(lateUpdate,
-                        Instruction.Create(OpCodes.Ldsfld, flagBatch),
-                        Instruction.Create(OpCodes.Brfalse, first),
+                    PassHelpers.PrependIfFlag(lateUpdate, flagBatch,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, sr),
                         Instruction.Create(OpCodes.Ldarg_0),
@@ -843,18 +837,18 @@ static class VitaSwitchCuts
         }
         else
         {
-            MethodDefinition start = seedComp.Methods.FirstOrDefault(m => m.Name == "Start" && !m.HasParameters && m.HasBody);
-            FieldDefinition sr = seedComp.Fields.FirstOrDefault(f => f.Name == "spriteRenderer");
+            MethodDefinition start = PassHelpers.FindMethod(seedComp, "Start");
+            FieldDefinition sr = PassHelpers.FindField(seedComp, "spriteRenderer");
             if (start == null || sr == null)
             {
                 errors.Add("VitaSwitchCuts: SetFireFXSeed missing Start or spriteRenderer");
             }
-            else if (!HasCallTo(start, CompatType, "FireSetSeedStart"))
+            else if (!PassHelpers.HasCallTo(start, CompatType, "FireSetSeedStart"))
             {
                 MethodReference helper = MakeCompatCall(
                     module, compatTypeRef, "FireSetSeedStart", module.TypeSystem.Boolean, sr.FieldType);
                 Instruction first = start.Body.Instructions[0];
-                Prepend(start,
+                PassHelpers.Prepend(start,
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldfld, sr),
                     Instruction.Create(OpCodes.Call, helper),

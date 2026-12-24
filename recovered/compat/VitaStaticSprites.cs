@@ -142,7 +142,7 @@ namespace RubCompat
             if (s_Installed) return;
             s_Installed = true;
             bool vita = VitaEnv.IsVita();
-            s_On = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_STATIC_SPRITES", "RADICAL_GAME_STATIC_SPRITES"), vita);
+            s_On = VitaEnv.GetBool("RUBINITE_STATIC_SPRITES", "RADICAL_GAME_STATIC_SPRITES", vita);
             s_MinGroup = VitaEnv.ParseIntMin(VitaEnv.Get("RUBINITE_STATIC_SPRITES_MIN", "RADICAL_GAME_STATIC_SPRITES_MIN"), 8, 2);
             s_MinWorth = VitaEnv.ParseIntMin(VitaEnv.Get("RUBINITE_STATIC_SPRITES_WORTH", "RADICAL_GAME_STATIC_SPRITES_WORTH"), 48, 2);
             s_CheckPerFrame = VitaEnv.ParseIntMin(VitaEnv.Get("RUBINITE_STATIC_SPRITES_CHECK", "RADICAL_GAME_STATIC_SPRITES_CHECK"), 3, 1);

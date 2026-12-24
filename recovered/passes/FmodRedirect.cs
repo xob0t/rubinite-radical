@@ -167,7 +167,7 @@ static class FmodRedirect
         int redirected = 0;
         int stubbed = 0;
 
-        foreach (TypeDefinition type in AllTypes(module.Types))
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
         {
             foreach (MethodDefinition method in type.Methods)
             {
@@ -206,7 +206,7 @@ static class FmodRedirect
         }
 
         // Verify zero fmodstudio P/Invokes remain.
-        foreach (TypeDefinition type in AllTypes(module.Types))
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
             foreach (MethodDefinition m in type.Methods)
                 if (m.HasPInvokeInfo && m.PInvokeInfo.Module != null &&
                     m.PInvokeInfo.Module.Name.StartsWith("fmodstudio", StringComparison.OrdinalIgnoreCase))
@@ -336,5 +336,4 @@ static class FmodRedirect
     }
 
     static TypeReference FindOrMakeShimType(ModuleDefinition module) { return PassHelpers.FindOrMakeCompatType(module, ShimNamespace, ShimType, ShimAssembly); }
-    static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> types) { return PassHelpers.AllTypes(types); }
 }

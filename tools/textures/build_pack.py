@@ -66,7 +66,7 @@ import subst  # noqa: E402  (Radical's tools/texture-subst/subst.py)
 
 import strip_inline  # noqa: E402
 import texture_build  # noqa: E402  (the per-texture half, shared with the browser builder, web/builder.py)
-from texture_build import ALLOWLIST, FORMATS, build_file, load_allowlist, read_stream, substitutable  # noqa: E402,F401
+from texture_build import ALLOWLIST, FORMATS, build_file, load_allowlist, substitutable  # noqa: E402,F401
 
 # Rubinite shaders proven UV-invariant (sample _MainTex strictly at vertex UVs, no UV scroll/warp/neighbor offset),
 # passed to Radical's generic tools/atlas-compact/atlas_compact.py.

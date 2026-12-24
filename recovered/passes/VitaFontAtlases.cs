@@ -12,7 +12,6 @@ using Mono.Cecil.Cil;
 
 static class VitaFontAtlases
 {
-    public const string CompatAssembly = "RubCompat";
     const string CompatType = "RubCompat.VitaFontAtlases";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
@@ -84,7 +83,7 @@ static class VitaFontAtlases
         else if (PatchLookupMethod(searchSingle, hasHiddenField, ensureUnicode, restoreUnicode, 1, -1, -1, false, null, null, log))
             sites++;
 
-        FieldDefinition searchedField = fu != null ? fu.Fields.FirstOrDefault(f => f.Name == "k_searchedFontAssets") : null;
+        FieldDefinition searchedField = fu != null ? PassHelpers.FindField(fu, "k_searchedFontAssets") : null;
         MethodReference searchedClear = (searchedField != null && searchSingle != null && searchSingle.HasBody)
             ? searchSingle.Body.Instructions.Select(i => i.Operand as MethodReference)
                 .FirstOrDefault(mr => mr != null && mr.Name == "Clear" && mr.DeclaringType != null &&
@@ -114,8 +113,6 @@ static class VitaFontAtlases
         return il.Create(OpCodes.Ldarg, index);
     }
 
-    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
-
     // Rewrites a TMP lookup method with:
     // 1) Entry fast-path guard: if (s_HasHidden [&& flagArg]) EnsureFallbackFor*(keyArg);
     // 2) Miss retry at each Ret: if (retVal == null/false && s_HasHidden [&& flagArg] [&& nonNullArg != null] &&
@@ -127,7 +124,7 @@ static class VitaFontAtlases
                                   List<string> log)
     {
         if (AlreadyCalls(method, ensureMethod.Name)) return false;
-        ExpandShortBranches(method.Body);
+        PassHelpers.ExpandShortBranches(method.Body);
         ILProcessor il = method.Body.GetILProcessor();
         Instruction origFirst = method.Body.Instructions[0];
 

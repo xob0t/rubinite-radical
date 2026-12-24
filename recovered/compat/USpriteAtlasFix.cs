@@ -50,11 +50,6 @@ namespace RubCompat
             public Transform CachedTr;
         }
 
-        public static void InvalidateAllCaches()
-        {
-            s_UncachedGen++;
-        }
-
         static void SyncCacheMesh(USpriteCache c, Mesh mesh)
         {
             if (!ReferenceEquals(mesh, c.LastMesh) || c.SeenUncachedGen != s_UncachedGen)

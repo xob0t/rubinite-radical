@@ -1,4 +1,4 @@
-"""Summaries of the survey runs (docs/survey-2026-12.md): one line per scene and the details behind it.
+"""Summaries of the survey runs: one line per scene and the details behind it.
 
     python -I tools/reference-capture/survey_summary.py <survey dir> [--frames-py <Radical>/tools/frames.py]
         [--window 2400-3900]

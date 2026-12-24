@@ -20,7 +20,6 @@ using Mono.Cecil.Cil;
 
 static class VitaScriptCuts
 {
-    public const string CompatAssembly = "RubCompat";
     const string CompatType = "RubCompat.VitaScriptCuts";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
@@ -59,10 +58,6 @@ static class VitaScriptCuts
     }
 
     static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
-    static MethodReference MakeCompat(TypeReference compatTypeRef, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, ret, ptypes); }
-    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
-    static TypeReference FindCoreType(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
-    static MethodDefinition EnsureEnableMethod(ModuleDefinition module, TypeDefinition type, string name) { return PassHelpers.EnsureLifecycleMethod(module, type, name); }
 
     static int PatchNoKeyboard(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
@@ -71,9 +66,9 @@ static class VitaScriptCuts
         MethodDefinition get = km == null ? null : km.Methods.FirstOrDefault(m => m.Name == "get_IsPressed" && m.HasBody);
         if (get == null) { errors.Add("VitaScriptCuts: KeyMapping.get_IsPressed not found"); return 0; }
         if (HasCallTo(get, "NoKeyboard")) return 0;
-        MethodReference fn = MakeCompat(compat, "NoKeyboard", module.TypeSystem.Boolean);
+        MethodReference fn = PassHelpers.MakeCompatMethod(compat, "NoKeyboard", module.TypeSystem.Boolean);
         Instruction first = get.Body.Instructions[0];
-        Prepend(get,
+        PassHelpers.Prepend(get,
             Instruction.Create(OpCodes.Call, fn),
             Instruction.Create(OpCodes.Brfalse, first),
             Instruction.Create(OpCodes.Ldc_I4_0),
@@ -85,14 +80,14 @@ static class VitaScriptCuts
     static int PatchThrottleBlendChecks(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("BlendModes.BlendModeEffect");
-        MethodDefinition late = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        MethodDefinition late = PassHelpers.FindMethod(t, "LateUpdate");
         if (late == null) { errors.Add("VitaScriptCuts: BlendModeEffect.LateUpdate not found"); return 0; }
         if (HasCallTo(late, "SkipBlendCheck")) return 0;
-        TypeReference mb = FindCoreType(module, "UnityEngine", "MonoBehaviour");
+        TypeReference mb = PassHelpers.FindTypeRef(module, "UnityEngine", "MonoBehaviour");
         if (mb == null) { errors.Add("VitaScriptCuts: UnityEngine.MonoBehaviour ref not found"); return 0; }
-        MethodReference fn = MakeCompat(compat, "SkipBlendCheck", module.TypeSystem.Boolean, mb);
+        MethodReference fn = PassHelpers.MakeCompatMethod(compat, "SkipBlendCheck", module.TypeSystem.Boolean, mb);
         Instruction first = late.Body.Instructions[0];
-        Prepend(late,
+        PassHelpers.Prepend(late,
             Instruction.Create(OpCodes.Ldarg_0),
             Instruction.Create(OpCodes.Call, fn),
             Instruction.Create(OpCodes.Brfalse, first),
@@ -104,10 +99,10 @@ static class VitaScriptCuts
     static int PatchCacheMaskees(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("ToJ.Mask");
-        MethodDefinition upd = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "UpdateMasking" && !m.HasParameters && m.HasBody);
+        MethodDefinition upd = PassHelpers.FindMethod(t, "UpdateMasking");
         if (upd == null) { errors.Add("VitaScriptCuts: ToJ.Mask.UpdateMasking not found"); return 0; }
         if (HasCallTo(upd, "MaskCached")) return 0;
-        MethodReference fn = MakeCompat(compat, "MaskCached", module.TypeSystem.Boolean, module.TypeSystem.Boolean);
+        MethodReference fn = PassHelpers.MakeCompatMethod(compat, "MaskCached", module.TypeSystem.Boolean, module.TypeSystem.Boolean);
         int n = 0;
         foreach (Instruction ins in upd.Body.Instructions.ToList())
         {
@@ -126,14 +121,14 @@ static class VitaScriptCuts
     static int PatchSpriteCulling(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition t = module.GetType("CullSpriteRenddereByCamera");
-        MethodDefinition upd = t == null ? null : t.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        MethodDefinition upd = PassHelpers.FindMethod(t, "Update");
         if (upd == null) { errors.Add("VitaScriptCuts: CullSpriteRenddereByCamera.Update not found"); return 0; }
         if (HasCallTo(upd, "UnityCulls")) return 0;
-        TypeReference beh = FindCoreType(module, "UnityEngine", "Behaviour");
+        TypeReference beh = PassHelpers.FindTypeRef(module, "UnityEngine", "Behaviour");
         if (beh == null) { errors.Add("VitaScriptCuts: UnityEngine.Behaviour ref not found"); return 0; }
-        MethodReference fn = MakeCompat(compat, "UnityCulls", module.TypeSystem.Boolean, beh);
+        MethodReference fn = PassHelpers.MakeCompatMethod(compat, "UnityCulls", module.TypeSystem.Boolean, beh);
         Instruction first = upd.Body.Instructions[0];
-        Prepend(upd,
+        PassHelpers.Prepend(upd,
             Instruction.Create(OpCodes.Ldarg_0),
             Instruction.Create(OpCodes.Call, fn),
             Instruction.Create(OpCodes.Brfalse, first),
@@ -147,10 +142,10 @@ static class VitaScriptCuts
         TypeDefinition t = module.GetType("FocusItem");
         if (t == null) { errors.Add("VitaScriptCuts: FocusItem not found"); return 0; }
         int n = 0;
-        MethodDefinition upd = t.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        MethodDefinition upd = PassHelpers.FindMethod(t, "Update");
         if (upd != null && !HasCallTo(upd, "FocusWallEvery"))
         {
-            MethodReference fn = MakeCompat(compat, "FocusWallEvery", module.TypeSystem.Int32);
+            MethodReference fn = PassHelpers.MakeCompatMethod(compat, "FocusWallEvery", module.TypeSystem.Int32);
             var ins = upd.Body.Instructions;
             for (int i = 0; i + 1 < ins.Count; i++)
             {
@@ -181,13 +176,13 @@ static class VitaScriptCuts
                 if (mr.Name == "get_isPlaying")
                 {
                     ins.OpCode = OpCodes.Call;
-                    ins.Operand = MakeCompat(compat, "BurnPlaying", module.TypeSystem.Boolean, mr.DeclaringType);
+                    ins.Operand = PassHelpers.MakeCompatMethod(compat, "BurnPlaying", module.TypeSystem.Boolean, mr.DeclaringType);
                     n++;
                 }
                 else if (mr.Name == "get_particleCount")
                 {
                     ins.OpCode = OpCodes.Call;
-                    ins.Operand = MakeCompat(compat, "BurnCount", module.TypeSystem.Int32, mr.DeclaringType);
+                    ins.Operand = PassHelpers.MakeCompatMethod(compat, "BurnCount", module.TypeSystem.Int32, mr.DeclaringType);
                     n++;
                 }
             }
@@ -202,16 +197,16 @@ static class VitaScriptCuts
         if (t == null) { errors.Add("VitaScriptCuts: NestlingLava not found"); return 0; }
         FieldDefinition anim = t.Fields.FirstOrDefault(f => f.Name == "animator" && f.FieldType.FullName == "UnityEngine.Animator");
         if (anim == null) { errors.Add("VitaScriptCuts: NestlingLava.animator not found"); return 0; }
-        TypeReference mb = FindCoreType(module, "UnityEngine", "MonoBehaviour");
+        TypeReference mb = PassHelpers.FindTypeRef(module, "UnityEngine", "MonoBehaviour");
         int n = 0;
-        MethodDefinition awake = t.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+        MethodDefinition awake = PassHelpers.FindMethod(t, "Awake");
         if (awake != null && !HasCallTo(awake, "LavaRegister"))
         {
-            Prepend(awake,
+            PassHelpers.Prepend(awake,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldfld, anim),
-                Instruction.Create(OpCodes.Call, MakeCompat(compat, "LavaRegister", module.TypeSystem.Void, mb, anim.FieldType)));
+                Instruction.Create(OpCodes.Call, PassHelpers.MakeCompatMethod(compat, "LavaRegister", module.TypeSystem.Void, mb, anim.FieldType)));
             n++;
         }
         foreach (string mn in new[] { "SetStart", "SetEnd" })
@@ -219,11 +214,11 @@ static class VitaScriptCuts
             MethodDefinition m = t.Methods.FirstOrDefault(x => x.Name == mn && !x.HasParameters && x.HasBody);
             if (m != null && !HasCallTo(m, "LavaWake"))
             {
-                Prepend(m,
+                PassHelpers.Prepend(m,
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldfld, anim),
-                    Instruction.Create(OpCodes.Call, MakeCompat(compat, "LavaWake", module.TypeSystem.Void, mb, anim.FieldType)));
+                    Instruction.Create(OpCodes.Call, PassHelpers.MakeCompatMethod(compat, "LavaWake", module.TypeSystem.Void, mb, anim.FieldType)));
                 n++;
             }
         }
@@ -237,16 +232,16 @@ static class VitaScriptCuts
         if (t == null) { errors.Add("VitaScriptCuts: SmallEye not found"); return 0; }
         FieldDefinition anim = t.Fields.FirstOrDefault(f => f.Name == "animator" && f.FieldType.FullName == "UnityEngine.Animator");
         if (anim == null) { errors.Add("VitaScriptCuts: SmallEye.animator not found"); return 0; }
-        TypeReference mb = FindCoreType(module, "UnityEngine", "MonoBehaviour");
+        TypeReference mb = PassHelpers.FindTypeRef(module, "UnityEngine", "MonoBehaviour");
         int n = 0;
-        MethodDefinition onEnable = EnsureEnableMethod(module, t, "OnEnable");
+        MethodDefinition onEnable = PassHelpers.EnsureLifecycleMethod(module, t, "OnEnable");
         if (!HasCallTo(onEnable, "EyeRegister"))
         {
-            Prepend(onEnable,
+            PassHelpers.Prepend(onEnable,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldfld, anim),
-                Instruction.Create(OpCodes.Call, MakeCompat(compat, "EyeRegister", module.TypeSystem.Void, mb, anim.FieldType)));
+                Instruction.Create(OpCodes.Call, PassHelpers.MakeCompatMethod(compat, "EyeRegister", module.TypeSystem.Void, mb, anim.FieldType)));
             n++;
         }
         foreach (string mn in new[] { "Open", "Close" })
@@ -254,11 +249,11 @@ static class VitaScriptCuts
             MethodDefinition m = t.Methods.FirstOrDefault(x => x.Name == mn && !x.HasParameters && x.HasBody);
             if (m != null && !HasCallTo(m, "EyeWake"))
             {
-                Prepend(m,
+                PassHelpers.Prepend(m,
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldfld, anim),
-                    Instruction.Create(OpCodes.Call, MakeCompat(compat, "EyeWake", module.TypeSystem.Void, mb, anim.FieldType)));
+                    Instruction.Create(OpCodes.Call, PassHelpers.MakeCompatMethod(compat, "EyeWake", module.TypeSystem.Void, mb, anim.FieldType)));
                 n++;
             }
         }
@@ -269,9 +264,9 @@ static class VitaScriptCuts
     static int PatchSleepScrubbedHud(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         int n = 0;
-        TypeReference compRef = FindCoreType(module, "UnityEngine", "Component");
+        TypeReference compRef = PassHelpers.FindTypeRef(module, "UnityEngine", "Component");
         TypeDefinition dust = module.GetType("BloodDustDisplayWithAnimator");
-        MethodDefinition dustUpd = dust == null ? null : dust.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        MethodDefinition dustUpd = PassHelpers.FindMethod(dust, "Update");
         if (dustUpd != null && !HasCallTo(dustUpd, "HudPlay"))
         {
             foreach (Instruction ins in dustUpd.Body.Instructions)
@@ -281,7 +276,7 @@ static class VitaScriptCuts
                     mr.Parameters.Count == 3 && mr.Parameters[0].ParameterType.FullName == "System.String")
                 {
                     ins.OpCode = OpCodes.Call;
-                    ins.Operand = MakeCompat(compat, "HudPlay", module.TypeSystem.Void,
+                    ins.Operand = PassHelpers.MakeCompatMethod(compat, "HudPlay", module.TypeSystem.Void,
                         mr.DeclaringType, module.TypeSystem.String, module.TypeSystem.Int32, module.TypeSystem.Single);
                     n++;
                 }
@@ -302,9 +297,9 @@ static class VitaScriptCuts
                 m.Parameters[0].ParameterType.FullName == "System.Single" && m.HasBody);
             if (anim != null && setAlpha != null && !HasCallTo(setAlpha, "HudScrub"))
             {
-                MethodReference fn = MakeCompat(compat, "HudScrub", module.TypeSystem.Boolean, compRef, anim.FieldType, module.TypeSystem.Single);
+                MethodReference fn = PassHelpers.MakeCompatMethod(compat, "HudScrub", module.TypeSystem.Boolean, compRef, anim.FieldType, module.TypeSystem.Single);
                 Instruction first = setAlpha.Body.Instructions[0];
-                Prepend(setAlpha,
+                PassHelpers.Prepend(setAlpha,
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldfld, anim),
@@ -316,14 +311,14 @@ static class VitaScriptCuts
             }
             if (name == "BossUI" && anim != null)
             {
-                MethodDefinition awake = t.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
+                MethodDefinition awake = PassHelpers.FindMethod(t, "Awake");
                 if (awake == null)
                 {
                     errors.Add("VitaScriptCuts: BossUI.Awake not found");
                 }
                 else if (!HasCallTo(awake, "KeepBossUiAnimatorState"))
                 {
-                    MethodReference keep = MakeCompat(compat, "KeepBossUiAnimatorState", module.TypeSystem.Void, anim.FieldType);
+                    MethodReference keep = PassHelpers.MakeCompatMethod(compat, "KeepBossUiAnimatorState", module.TypeSystem.Void, anim.FieldType);
                     int retSites = PassHelpers.InsertBeforeRets(awake, () => new[] {
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, anim),
@@ -334,13 +329,13 @@ static class VitaScriptCuts
                     else
                         n += retSites;
                 }
-                MethodDefinition shake = t.Methods.FirstOrDefault(m => m.Name == "HurtShakeAnimation" && !m.HasParameters && m.HasBody);
+                MethodDefinition shake = PassHelpers.FindMethod(t, "HurtShakeAnimation");
                 if (shake != null && !HasCallTo(shake, "HudShakeWake"))
                 {
-                    Prepend(shake,
+                    PassHelpers.Prepend(shake,
                         Instruction.Create(OpCodes.Ldarg_0),
                         Instruction.Create(OpCodes.Ldfld, anim),
-                        Instruction.Create(OpCodes.Call, MakeCompat(compat, "HudShakeWake", module.TypeSystem.Void, anim.FieldType)));
+                        Instruction.Create(OpCodes.Call, PassHelpers.MakeCompatMethod(compat, "HudShakeWake", module.TypeSystem.Void, anim.FieldType)));
                     n++;
                 }
             }
@@ -353,8 +348,8 @@ static class VitaScriptCuts
     {
         TypeDefinition t = module.GetType("ControllerIcon");
         if (t == null) { errors.Add("VitaScriptCuts: ControllerIcon not found"); return 0; }
-        FieldDefinition img = t.Fields.FirstOrDefault(f => f.Name == "targetImage");
-        FieldDefinition sr = t.Fields.FirstOrDefault(f => f.Name == "targetSpriteRenderer");
+        FieldDefinition img = PassHelpers.FindField(t, "targetImage");
+        FieldDefinition sr = PassHelpers.FindField(t, "targetSpriteRenderer");
         MethodDefinition set = t.Methods.FirstOrDefault(m => m.Name == "SetSprite" && !m.HasParameters && m.HasBody && !m.IsStatic);
         MethodDefinition upd = t.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody && !m.IsStatic);
         if (img == null || sr == null || set == null || upd == null)
@@ -362,13 +357,13 @@ static class VitaScriptCuts
             errors.Add("VitaScriptCuts: ControllerIcon missing expected members");
             return 0;
         }
-        TypeReference mb = FindCoreType(module, "UnityEngine", "MonoBehaviour");
+        TypeReference mb = PassHelpers.FindTypeRef(module, "UnityEngine", "MonoBehaviour");
         int n = 0;
         if (!HasCallTo(set, "IconSkip"))
         {
-            MethodReference skip = MakeCompat(compat, "IconSkip", module.TypeSystem.Boolean, mb, img.FieldType, sr.FieldType);
+            MethodReference skip = PassHelpers.MakeCompatMethod(compat, "IconSkip", module.TypeSystem.Boolean, mb, img.FieldType, sr.FieldType);
             Instruction first = set.Body.Instructions[0];
-            Prepend(set,
+            PassHelpers.Prepend(set,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, img),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sr),
@@ -379,9 +374,9 @@ static class VitaScriptCuts
         }
         if (!HasCallTo(upd, "IconDue"))
         {
-            MethodReference due = MakeCompat(compat, "IconDue", module.TypeSystem.Boolean, mb, img.FieldType, sr.FieldType);
+            MethodReference due = PassHelpers.MakeCompatMethod(compat, "IconDue", module.TypeSystem.Boolean, mb, img.FieldType, sr.FieldType);
             Instruction start = upd.Body.Instructions[0];
-            Prepend(upd,
+            PassHelpers.Prepend(upd,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, img),
                 Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, sr),

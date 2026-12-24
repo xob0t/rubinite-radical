@@ -98,7 +98,6 @@ namespace RubCompat
         internal static int FixedStepCalls;
         internal static int StepTickCalls;
         internal static int UniTaskChecks;
-        internal static int PerfectDodgeChecks;
 
         public static bool IsVita
         {
@@ -109,7 +108,6 @@ namespace RubCompat
             }
         }
 
-        static bool DetectVita() { return VitaEnv.IsVita(); }
         internal static string ReadEnv(string rubiniteName, string radicalName) { return VitaEnv.Get(rubiniteName, radicalName); }
 
         static string EnvOrDefault(string rubiniteName, string radicalName, string vitaDefault, string pcDefault)
@@ -123,7 +121,7 @@ namespace RubCompat
         {
             if (s_Installed) return;
             s_Installed = true;
-            s_IsVita = DetectVita();
+            s_IsVita = VitaEnv.IsVita();
 
             FrameClock.Install();
 
@@ -524,7 +522,6 @@ namespace RubCompat
         public static int BeginPerfectDodgeCheck(PlayerCore player)
         {
             if (!s_Installed) Install();
-            PerfectDodgeChecks++;
             if (s_RealTimePerfectDodge && player != null)
             {
                 double now = AdvancePerfectDodgeClock();

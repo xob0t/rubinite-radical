@@ -20,7 +20,6 @@ using Mono.Cecil.Cil;
 
 static class RubiniteFixes
 {
-    public const string CompatAssembly = "RubCompat";
 
     static readonly string[][] MainThreadLocks =
     {
@@ -81,8 +80,8 @@ static class RubiniteFixes
                 return 0;
             }
         }
-        var install = new MethodReference("Install", module.TypeSystem.Void, FindOrMakeCompatType(module, typeName)) { HasThis = false };
-        ExpandShortBranches(awake.Body);
+        var install = new MethodReference("Install", module.TypeSystem.Void, PassHelpers.FindOrMakeCompatType(module, typeName)) { HasThis = false };
+        PassHelpers.ExpandShortBranches(awake.Body);
         ILProcessor il = awake.Body.GetILProcessor();
         il.InsertBefore(awake.Body.Instructions[0], il.Create(OpCodes.Call, install));
         log.Add("FIXES InstallCompat: " + typeName + ".Install() prepended to ApplicationCore.Awake");
@@ -97,7 +96,7 @@ static class RubiniteFixes
         TypeDefinition csc = module.GetType("CutSceneController");
         if (csc == null) return 0;
 
-        FieldDefinition dirField = csc.Fields.FirstOrDefault(f => f.Name == "playableDirector");
+        FieldDefinition dirField = PassHelpers.FindField(csc, "playableDirector");
         TypeReference compType = module.GetTypeReferences().FirstOrDefault(t => t.FullName == "UnityEngine.Component");
         if (dirField == null || compType == null)
         {
@@ -105,7 +104,7 @@ static class RubiniteFixes
             return 0;
         }
         TypeReference dirType = dirField.FieldType;
-        TypeReference tfType = FindOrMakeCompatType(module, "TimelineFmod");
+        TypeReference tfType = PassHelpers.FindOrMakeCompatType(module, "TimelineFmod");
 
         var registerRef = new MethodReference("RegisterDirector", module.TypeSystem.Void, tfType) { HasThis = false };
         registerRef.Parameters.Add(new ParameterDefinition(dirType));
@@ -135,7 +134,7 @@ static class RubiniteFixes
             }
             else
             {
-                ExpandShortBranches(awake.Body);
+                PassHelpers.ExpandShortBranches(awake.Body);
                 ILProcessor il = awake.Body.GetILProcessor();
                 il.InsertBefore(ret, il.Create(OpCodes.Ldarg_0));
                 il.InsertBefore(ret, il.Create(OpCodes.Ldfld, dirField));
@@ -173,7 +172,7 @@ static class RubiniteFixes
             }
             else
             {
-                ExpandShortBranches(start.Body);
+                PassHelpers.ExpandShortBranches(start.Body);
                 ILProcessor il = start.Body.GetILProcessor();
                 il.InsertBefore(anchor, il.Create(OpCodes.Ldarg_0));
                 il.InsertBefore(anchor, il.Create(OpCodes.Call, prepareRef));
@@ -238,9 +237,9 @@ static class RubiniteFixes
             log.Add("FIXES InstallPostFx: ApplicationCore.Awake already calls PostFx.Install");
             return 0;
         }
-        TypeReference postFx = FindOrMakeCompatType(module, "PostFx");
+        TypeReference postFx = PassHelpers.FindOrMakeCompatType(module, "PostFx");
         var install = new MethodReference("Install", module.TypeSystem.Void, postFx) { HasThis = false };
-        ExpandShortBranches(awake.Body);
+        PassHelpers.ExpandShortBranches(awake.Body);
         ILProcessor il = awake.Body.GetILProcessor();
         il.InsertBefore(awake.Body.Instructions[0], il.Create(OpCodes.Call, install));
         log.Add("FIXES InstallPostFx: prepended PostFx.Install() to ApplicationCore.Awake");
@@ -269,11 +268,11 @@ static class RubiniteFixes
             log.Add("FIXES CinemachineTimelineShots: CinemachineBrain.ManualUpdate already calls TimelineCameras.BrainUpdate");
             return 0;
         }
-        TypeReference cameras = FindOrMakeCompatType(module, "TimelineCameras");
+        TypeReference cameras = PassHelpers.FindOrMakeCompatType(module, "TimelineCameras");
         var step = new MethodReference("BrainUpdate", module.TypeSystem.Void, cameras) { HasThis = false };
         step.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
 
-        ExpandShortBranches(update.Body);
+        PassHelpers.ExpandShortBranches(update.Body);
         ILProcessor il = update.Body.GetILProcessor();
         Instruction first = update.Body.Instructions[0];
         il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
@@ -399,7 +398,7 @@ static class RubiniteFixes
                 {
                     if (locksEnter == null)
                     {
-                        TypeReference locksType = FindOrMakeCompatType(module, "Locks");
+                        TypeReference locksType = PassHelpers.FindOrMakeCompatType(module, "Locks");
                         locksEnter = new MethodReference("Enter", module.TypeSystem.Void, locksType) { HasThis = false };
                         locksEnter.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
                         locksEnter.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
@@ -508,11 +507,11 @@ static class RubiniteFixes
             return 0;
         }
 
-        TypeReference fixesType = FindOrMakeCompatType(module, "RubFixes");
+        TypeReference fixesType = PassHelpers.FindOrMakeCompatType(module, "RubFixes");
         var step = new MethodReference("FrictionStep", module.TypeSystem.Single, fixesType) { HasThis = false };
         step.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
 
-        ExpandShortBranches(process.Body);
+        PassHelpers.ExpandShortBranches(process.Body);
         ILProcessor il = process.Body.GetILProcessor();
         Instruction read = reads[0];
         // Replace in-place: keep `read` as the first instruction (ldarg.0) so branches to it still land cleanly.
@@ -541,11 +540,11 @@ static class RubiniteFixes
             return 0;
         }
 
-        TypeReference fixesType = FindOrMakeCompatType(module, "RubFixes");
+        TypeReference fixesType = PassHelpers.FindOrMakeCompatType(module, "RubFixes");
         var step = new MethodReference("PlotWalkStep", module.TypeSystem.Void, fixesType) { HasThis = false };
         step.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
 
-        ExpandShortBranches(process.Body);
+        PassHelpers.ExpandShortBranches(process.Body);
         ILProcessor il = process.Body.GetILProcessor();
         Instruction first = process.Body.Instructions[0];
         Instruction ld0 = il.Create(OpCodes.Ldarg_0);
@@ -562,7 +561,7 @@ static class RubiniteFixes
     {
         TypeDefinition dummy = module.GetType("IDummyPlayer");
         if (dummy == null) return 0;
-        var bind = new MethodReference("BindDummyShadow", module.TypeSystem.Void, FindOrMakeCompatType(module, "RubFixes")) { HasThis = false };
+        var bind = new MethodReference("BindDummyShadow", module.TypeSystem.Void, PassHelpers.FindOrMakeCompatType(module, "RubFixes")) { HasThis = false };
         bind.Parameters.Add(new ParameterDefinition(dummy));
         int sites = 0;
         foreach (var type in module.Types.Where(t => t.BaseType != null && t.BaseType.FullName == dummy.FullName))
@@ -575,7 +574,7 @@ static class RubiniteFixes
             }
             if (awake.Body.Instructions.Any(i => i.OpCode == OpCodes.Call &&
                 ((MethodReference)i.Operand).FullName == bind.FullName)) continue;
-            ExpandShortBranches(awake.Body);
+            PassHelpers.ExpandShortBranches(awake.Body);
             ILProcessor il = awake.Body.GetILProcessor();
             Instruction first = awake.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
@@ -633,13 +632,13 @@ static class RubiniteFixes
                     m.Body.ExceptionHandlers.Clear();
                     m.Body.Instructions.Clear();
                     ILProcessor il = m.Body.GetILProcessor();
-                    FieldDefinition prio = cmPp.Fields.FirstOrDefault(f => f.Name == "s_VolumePriority");
+                    FieldDefinition prio = PassHelpers.FindField(cmPp, "s_VolumePriority");
                     if (prio != null)
                     {
                         il.Append(il.Create(OpCodes.Ldc_R4, 1000f));
                         il.Append(il.Create(OpCodes.Stsfld, prio));
                     }
-                    FieldDefinition owner = cmPp.Fields.FirstOrDefault(f => f.Name == "sVolumeOwnerName");
+                    FieldDefinition owner = PassHelpers.FindField(cmPp, "sVolumeOwnerName");
                     if (owner != null)
                     {
                         il.Append(il.Create(OpCodes.Ldstr, "__CMVolumes"));
@@ -771,7 +770,7 @@ static class RubiniteFixes
             log.Add("FIXES WarmSaveMenuInStart: TitleMenu.Start already hooked");
             return 0;
         }
-        TypeReference rubFixes = FindOrMakeCompatType(module, "RubFixes");
+        TypeReference rubFixes = PassHelpers.FindOrMakeCompatType(module, "RubFixes");
         var ins = start.Body.Instructions;
         int site = -1;
         for (int k = 0; k + 1 < ins.Count && site < 0; k++)
@@ -801,7 +800,7 @@ static class RubiniteFixes
         ins[site].Operand = hook;
         var filter = new MethodReference("WarmSaveMenuLoading", module.TypeSystem.Boolean, rubFixes) { HasThis = false };
         filter.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-        ExpandShortBranches(moveNext.Body);
+        PassHelpers.ExpandShortBranches(moveNext.Body);
         moveNext.Body.GetILProcessor().InsertAfter(loading[0], Instruction.Create(OpCodes.Call, filter));
         if (!KeepCutsceneAcrossWarmRefresh(module, titleMenu, machine, moveNext, rubFixes, errors)) return 0;
         log.Add("FIXES WarmSaveMenuInStart: TitleMenu.Start starts WarmSaveMenuUI through RubFixes.StartWarmSaveMenu; " +
@@ -865,7 +864,7 @@ static class RubiniteFixes
         var option = new VariableDefinition(module.TypeSystem.Boolean);
         foreach (var v in new[] { keep, cut, button, option }) moveNext.Body.Variables.Add(v);
         moveNext.Body.InitLocals = true;
-        ExpandShortBranches(moveNext.Body);
+        PassHelpers.ExpandShortBranches(moveNext.Body);
         ILProcessor il = moveNext.Body.GetILProcessor();
         Instruction call = refreshes[0];
         Instruction after = call.Next;
@@ -973,7 +972,7 @@ static class RubiniteFixes
             return 0;
         }
 
-        TypeReference fixType = FindOrMakeCompatType(module, "USpriteAtlasFix");
+        TypeReference fixType = PassHelpers.FindOrMakeCompatType(module, "USpriteAtlasFix");
 
         var helperVert = new MethodReference("UpdateVertex", module.TypeSystem.Void, fixType) { HasThis = false };
         helperVert.Parameters.Add(new ParameterDefinition(compType));
@@ -1049,8 +1048,8 @@ static class RubiniteFixes
         TypeDefinition csm = module.GetType("CameraSizeSetFromMain");
         if (csm == null) return 0;
 
-        MethodDefinition late = csm.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
-        FieldDefinition fCam = csm.Fields.FirstOrDefault(f => f.Name == "camera");
+        MethodDefinition late = PassHelpers.FindMethod(csm, "LateUpdate");
+        FieldDefinition fCam = PassHelpers.FindField(csm, "camera");
         if (late == null || fCam == null)
         {
             errors.Add("FixGameOverCameraSync: CameraSizeSetFromMain missing LateUpdate or camera field");
@@ -1064,7 +1063,7 @@ static class RubiniteFixes
 
         FieldDefinition cacheField = PassHelpers.EnsureNonSerializedField(
             csm, "_rubGameOverCamSyncCache", module.TypeSystem.Object, false);
-        TypeReference syncType = FindOrMakeCompatType(module, "GameOverCameraSync");
+        TypeReference syncType = PassHelpers.FindOrMakeCompatType(module, "GameOverCameraSync");
         MethodReference fn = PassHelpers.MakeCompatMethod(
             syncType,
             "TrySyncGameOver",
@@ -1085,6 +1084,4 @@ static class RubiniteFixes
         return 1;
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
-    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
 }

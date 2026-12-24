@@ -17,7 +17,6 @@ Before invoking Radical's pipeline, this wrapper verifies Radical's API via scri
 work/recovered/sources.json.
 """
 
-import hashlib
 import json
 import os
 import subprocess
@@ -223,7 +222,7 @@ def export_trophies(radical_root, out_dir=TROPHIES_DIR, *, force=False, offline=
 # bounds optional/speculative caches via radical_vita_heap_headroom() (audio read-ahead priming, serialized-file
 # cache, texture read-ahead); 128 MiB matches the heaviest measured gameplay scene (PlagueRootLevel: 84.6 MiB live)
 # with generous speculative headroom (~43 MiB live headroom) without letting caches crowd GC or GXM LPDDR.
-# See docs/vita-memory-budget.md for the earlier fixed-heap measurements.
+# See docs/vita.md#memory for the Vita memory budget.
 VITA_HEAP_MB = 128
 
 

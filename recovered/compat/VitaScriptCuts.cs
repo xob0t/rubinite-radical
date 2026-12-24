@@ -117,20 +117,20 @@ namespace RubCompat
             if (target.Length == 0) target = "pc";
             s_IsVita = VitaEnv.IsVita();
 
-            s_NoKeyboard = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_NO_KEYBOARD", "RADICAL_GAME_NO_KEYBOARD"), s_IsVita);
+            s_NoKeyboard = VitaEnv.GetBool("RUBINITE_NO_KEYBOARD", "RADICAL_GAME_NO_KEYBOARD", s_IsVita);
             string cullRaw = VitaEnv.Get("RUBINITE_CULL_SPRITES", "RADICAL_GAME_CULL_SPRITES");
             s_UnityCulls = string.IsNullOrEmpty(cullRaw)
                 ? s_IsVita
                 : string.Equals(cullRaw, "unity", StringComparison.OrdinalIgnoreCase) || VitaEnv.ParseBool(cullRaw, s_IsVita);
-            s_FocusLite = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_FOCUS_LITE", "RADICAL_GAME_FOCUS_LITE"), s_IsVita);
+            s_FocusLite = VitaEnv.GetBool("RUBINITE_FOCUS_LITE", "RADICAL_GAME_FOCUS_LITE", s_IsVita);
             s_BlendEvery = VitaEnv.ParseInt(VitaEnv.Get("RUBINITE_BLEND_CHECK_EVERY", "RADICAL_GAME_BLEND_CHECK_EVERY"), s_IsVita ? 4 : 1, 1, 8);
-            s_MaskCache = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_MASK_CACHE", "RADICAL_GAME_MASK_CACHE"), s_IsVita);
-            s_ScalerFreeze = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_SCALER_FREEZE", "RADICAL_GAME_SCALER_FREEZE"), s_IsVita);
-            s_BurnIdle = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_BURN_IDLE", "RADICAL_GAME_BURN_IDLE"), s_IsVita);
-            s_LavaSleep = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_LAVA_SLEEP", "RADICAL_GAME_LAVA_SLEEP"), s_IsVita);
-            s_EyeSleep = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_EYE_SLEEP", "RADICAL_GAME_EYE_SLEEP"), s_IsVita);
-            s_HudSleep = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_HUD_SLEEP", "RADICAL_GAME_HUD_SLEEP"), s_IsVita);
-            s_IconQuiet = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ICON_QUIET", "RADICAL_GAME_ICON_QUIET"), s_IsVita);
+            s_MaskCache = VitaEnv.GetBool("RUBINITE_MASK_CACHE", "RADICAL_GAME_MASK_CACHE", s_IsVita);
+            s_ScalerFreeze = VitaEnv.GetBool("RUBINITE_SCALER_FREEZE", "RADICAL_GAME_SCALER_FREEZE", s_IsVita);
+            s_BurnIdle = VitaEnv.GetBool("RUBINITE_BURN_IDLE", "RADICAL_GAME_BURN_IDLE", s_IsVita);
+            s_LavaSleep = VitaEnv.GetBool("RUBINITE_LAVA_SLEEP", "RADICAL_GAME_LAVA_SLEEP", s_IsVita);
+            s_EyeSleep = VitaEnv.GetBool("RUBINITE_EYE_SLEEP", "RADICAL_GAME_EYE_SLEEP", s_IsVita);
+            s_HudSleep = VitaEnv.GetBool("RUBINITE_HUD_SLEEP", "RADICAL_GAME_HUD_SLEEP", s_IsVita);
+            s_IconQuiet = VitaEnv.GetBool("RUBINITE_ICON_QUIET", "RADICAL_GAME_ICON_QUIET", s_IsVita);
 
             s_Ab.Configure(VitaEnv.Get("RUBINITE_SCRIPT_AB", "RADICAL_GAME_SCRIPT_AB"), VitaEnv.Get("RUBINITE_SCRIPT_WARP", "RADICAL_GAME_SCRIPT_WARP"));
 

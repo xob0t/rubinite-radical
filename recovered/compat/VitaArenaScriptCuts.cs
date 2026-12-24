@@ -76,19 +76,19 @@ namespace RubCompat
             s_IsVita = VitaEnv.IsVita();
             s_AppPlaying = Application.isPlaying;
 
-            bool master = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_SCRIPTS", "RADICAL_GAME_ARENA_SCRIPTS"), s_IsVita);
-            s_ColliderTrigger = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_COLLIDER_TRIGGER", "RADICAL_GAME_ARENA_COLLIDER_TRIGGER"), master);
-            s_AroundPoint = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_AROUND_POINT", "RADICAL_GAME_ARENA_AROUND_POINT"), master);
-            s_AnimCtrl = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_ANIM_CTRL", "RADICAL_GAME_ARENA_ANIM_CTRL"), master);
-            s_CameraSync = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_CAMERA_SYNC", "RADICAL_GAME_ARENA_CAMERA_SYNC"), master);
-            s_PlayerHud = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_PLAYER_HUD", "RADICAL_GAME_ARENA_PLAYER_HUD"), master);
-            s_Interact = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_INTERACT", "RADICAL_GAME_ARENA_INTERACT"), master);
-            s_LiquidFx = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_LIQUID_FX", "RADICAL_GAME_ARENA_LIQUID_FX"), master);
-            s_CanvasIdle = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_CANVAS_IDLE", "RADICAL_GAME_ARENA_CANVAS_IDLE"), master);
-            s_Cinemachine = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_CINEMACHINE", "RADICAL_GAME_ARENA_CINEMACHINE"), master);
-            s_SleepTick = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_SLEEP_TICK", "RADICAL_GAME_ARENA_SLEEP_TICK"), master);
-            s_PropIdCache = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_PROP_ID", "RADICAL_GAME_ARENA_PROP_ID"), master);
-            s_USprite = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_ARENA_USPRITE", "RADICAL_GAME_ARENA_USPRITE"), master);
+            bool master = VitaEnv.GetBool("RUBINITE_ARENA_SCRIPTS", "RADICAL_GAME_ARENA_SCRIPTS", s_IsVita);
+            s_ColliderTrigger = VitaEnv.GetBool("RUBINITE_ARENA_COLLIDER_TRIGGER", "RADICAL_GAME_ARENA_COLLIDER_TRIGGER", master);
+            s_AroundPoint = VitaEnv.GetBool("RUBINITE_ARENA_AROUND_POINT", "RADICAL_GAME_ARENA_AROUND_POINT", master);
+            s_AnimCtrl = VitaEnv.GetBool("RUBINITE_ARENA_ANIM_CTRL", "RADICAL_GAME_ARENA_ANIM_CTRL", master);
+            s_CameraSync = VitaEnv.GetBool("RUBINITE_ARENA_CAMERA_SYNC", "RADICAL_GAME_ARENA_CAMERA_SYNC", master);
+            s_PlayerHud = VitaEnv.GetBool("RUBINITE_ARENA_PLAYER_HUD", "RADICAL_GAME_ARENA_PLAYER_HUD", master);
+            s_Interact = VitaEnv.GetBool("RUBINITE_ARENA_INTERACT", "RADICAL_GAME_ARENA_INTERACT", master);
+            s_LiquidFx = VitaEnv.GetBool("RUBINITE_ARENA_LIQUID_FX", "RADICAL_GAME_ARENA_LIQUID_FX", master);
+            s_CanvasIdle = VitaEnv.GetBool("RUBINITE_ARENA_CANVAS_IDLE", "RADICAL_GAME_ARENA_CANVAS_IDLE", master);
+            s_Cinemachine = VitaEnv.GetBool("RUBINITE_ARENA_CINEMACHINE", "RADICAL_GAME_ARENA_CINEMACHINE", master);
+            s_SleepTick = VitaEnv.GetBool("RUBINITE_ARENA_SLEEP_TICK", "RADICAL_GAME_ARENA_SLEEP_TICK", master);
+            s_PropIdCache = VitaEnv.GetBool("RUBINITE_ARENA_PROP_ID", "RADICAL_GAME_ARENA_PROP_ID", master);
+            s_USprite = VitaEnv.GetBool("RUBINITE_ARENA_USPRITE", "RADICAL_GAME_ARENA_USPRITE", master);
 
             bool any = s_ColliderTrigger || s_AroundPoint || s_AnimCtrl || s_CameraSync ||
                        s_PlayerHud || s_Interact || s_LiquidFx || s_CanvasIdle ||

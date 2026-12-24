@@ -23,7 +23,6 @@ using Mono.Cecil.Cil;
 
 static class VitaLowCuts
 {
-    public const string CompatAssembly = "RubCompat";
     const string CompatType = "RubCompat.VitaLowCuts";
 
     static readonly string[][] CosmeticFrameMethods =
@@ -65,9 +64,6 @@ static class VitaLowCuts
     }
 
     static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
-    static MethodReference MakeCompat(TypeReference compatTypeRef, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, ret, ptypes); }
-    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
-    static TypeReference FindCoreType(ModuleDefinition module, string ns, string name) { return PassHelpers.FindTypeRef(module, ns, name); }
 
     static bool IsSupportedInstantiateSignature(MethodReference elem)
     {
@@ -182,9 +178,9 @@ static class VitaLowCuts
 
     static int PatchParkCosmeticScripts(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
-        TypeReference mbRef = FindCoreType(module, "UnityEngine", "MonoBehaviour");
+        TypeReference mbRef = PassHelpers.FindTypeRef(module, "UnityEngine", "MonoBehaviour");
         if (mbRef == null) { errors.Add("VitaLowCuts: UnityEngine.MonoBehaviour ref not found"); return 0; }
-        MethodReference parkFn = MakeCompat(compat, "ParkCosmetic", module.TypeSystem.Boolean, mbRef);
+        MethodReference parkFn = PassHelpers.MakeCompatMethod(compat, "ParkCosmetic", module.TypeSystem.Boolean, mbRef);
         int n = 0;
         for (int i = 0; i < CosmeticFrameMethods.Length; i++)
         {
@@ -201,7 +197,7 @@ static class VitaLowCuts
             if (method == null) { errors.Add("VitaLowCuts: " + typeName + "." + methodName + " not found"); continue; }
             if (HasCallTo(method, "ParkCosmetic")) continue;
             Instruction first = method.Body.Instructions[0];
-            Prepend(method,
+            PassHelpers.Prepend(method,
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Call, parkFn),
                 Instruction.Create(OpCodes.Brfalse, first),
@@ -242,7 +238,7 @@ static class VitaLowCuts
         }
 
         FieldReference activeFlag = PassHelpers.MakeCompatBool(module, compat, "s_Active");
-        MethodReference scaleFn = MakeCompat(compat, "ScaleEllipseEmission", module.TypeSystem.Single, module.TypeSystem.Single);
+        MethodReference scaleFn = PassHelpers.MakeCompatMethod(compat, "ScaleEllipseEmission", module.TypeSystem.Single, module.TypeSystem.Single);
         PassHelpers.ExpandShortBranches(setEm.Body);
         ILProcessor il = setEm.Body.GetILProcessor();
         il.InsertBefore(setConst, il.Create(OpCodes.Ldsfld, activeFlag));

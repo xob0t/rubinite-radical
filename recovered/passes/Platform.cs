@@ -26,8 +26,6 @@ using Mono.Cecil.Cil;
 
 static class Platform
 {
-    public const string CompatAssembly = "RubCompat";
-
     static readonly string[] ForbiddenAssemblies =
     {
         "com.rlabrecque.steamworks.net",
@@ -114,7 +112,7 @@ static class Platform
                 errors.Add("platform: still names " + asm + ": " + item);
         }
 
-        foreach (TypeDefinition type in AllTypes(module.Types))
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
             foreach (MethodDefinition m in type.Methods)
                 if (m.HasPInvokeInfo && m.PInvokeInfo.Module != null &&
                     ForbiddenNative.Any(p => m.PInvokeInfo.Module.Name.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
@@ -163,8 +161,8 @@ static class Platform
             "I2.Loc.TranslationJob_WEB",
             "I2.Loc.TranslationJob_WWW",
         };
-        TypeDefinition jobBase = AllTypes(module.Types).FirstOrDefault(t => t.FullName == "I2.Loc.TranslationJob");
-        FieldDefinition jobState = jobBase == null ? null : jobBase.Fields.FirstOrDefault(f => f.Name == "mJobState");
+        TypeDefinition jobBase = PassHelpers.AllTypes(module.Types).FirstOrDefault(t => t.FullName == "I2.Loc.TranslationJob");
+        FieldDefinition jobState = jobBase == null ? null : PassHelpers.FindField(jobBase, "mJobState");
         int failed;
         if (jobState == null || !TryEnumValue(jobState.FieldType, "Failed", out failed))
         {
@@ -174,7 +172,7 @@ static class Platform
         int sites = 0;
         foreach (string fullName in stubTypes)
         {
-            TypeDefinition type = AllTypes(module.Types).FirstOrDefault(t => t.FullName == fullName);
+            TypeDefinition type = PassHelpers.AllTypes(module.Types).FirstOrDefault(t => t.FullName == fullName);
             if (type == null)
             {
                 errors.Add("platform: missing " + fullName);
@@ -228,7 +226,7 @@ static class Platform
         };
         foreach (string[] pair in stubMethods)
         {
-            TypeDefinition type = AllTypes(module.Types).FirstOrDefault(t => t.FullName == pair[0]);
+            TypeDefinition type = PassHelpers.AllTypes(module.Types).FirstOrDefault(t => t.FullName == pair[0]);
             if (type == null) continue;
             foreach (MethodDefinition m in type.Methods)
             {
@@ -238,7 +236,7 @@ static class Platform
                 sites++;
             }
         }
-        foreach (TypeDefinition type in AllTypes(module.Types))
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
         {
             if (type.FullName.Contains("I2.Loc.LanguageSourceData/<Import_Google_Coroutine>"))
             {
@@ -261,7 +259,7 @@ static class Platform
     // shipped game does the same offline). Once every sub-job is gone, report Failed instead.
     static int FinishFailedTranslationMain(ModuleDefinition module, FieldDefinition jobState, int failed, List<string> errors)
     {
-        TypeDefinition main = AllTypes(module.Types).FirstOrDefault(t => t.FullName == "I2.Loc.TranslationJob_Main");
+        TypeDefinition main = PassHelpers.AllTypes(module.Types).FirstOrDefault(t => t.FullName == "I2.Loc.TranslationJob_Main");
         MethodDefinition getState = main == null ? null : main.Methods.FirstOrDefault(m => m.Name == "GetState" && m.HasBody);
         string[] subJobs = { "mWeb", "mPost", "mGet" };
         FieldDefinition[] fields = main == null ? new FieldDefinition[0]
@@ -336,7 +334,7 @@ static class Platform
     static int StripInControlNative(ModuleDefinition module, List<string> log, List<string> errors)
     {
         int sites = 0;
-        foreach (TypeDefinition type in AllTypes(module.Types))
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
         {
             foreach (MethodDefinition m in type.Methods)
             {
@@ -372,7 +370,7 @@ static class Platform
                 module.ModuleReferences.RemoveAt(i);
             }
         }
-        foreach (TypeDefinition type in AllTypes(module.Types))
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
             foreach (MethodDefinition m in type.Methods)
                 if (m.HasPInvokeInfo && m.PInvokeInfo.Module != null &&
                     ForbiddenNative.Any(p => m.PInvokeInfo.Module.Name.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
@@ -391,7 +389,7 @@ static class Platform
             return 0;
         }
         int count = 0;
-        foreach (MethodDefinition m in AllTypes(new[] { type }).SelectMany(t => t.Methods))
+        foreach (MethodDefinition m in PassHelpers.AllTypes(new[] { type }).SelectMany(t => t.Methods))
         {
             if (m.HasPInvokeInfo)
             {
@@ -511,7 +509,7 @@ static class Platform
         // 4a. SteamManager: stub every non-constructor method, remove SteamAPIWarningMessageHook_t field & attribute.
         TypeDefinition sm = module.GetType("SteamManager");
         if (sm == null) { errors.Add("platform: SteamManager not found"); return 0; }
-        foreach (MethodDefinition m in AllTypes(new[] { sm }).SelectMany(t => t.Methods))
+        foreach (MethodDefinition m in PassHelpers.AllTypes(new[] { sm }).SelectMany(t => t.Methods))
         {
             RemoveCustomAttributesNaming(m, Steam);
             if (m.HasBody && !m.IsConstructor)
@@ -569,7 +567,7 @@ static class Platform
         TypeDefinition achDataType = module.GetType("AchievementData");
         if (achDataType == null) { errors.Add("platform: AchievementData not found"); return count; }
 
-        TypeReference rubTrophies = FindOrMakeCompatType(module, "RubTrophies");
+        TypeReference rubTrophies = PassHelpers.FindOrMakeCompatType(module, "RubTrophies");
         var trophyUnlock = new MethodReference("Unlock", module.TypeSystem.Boolean, rubTrophies) { HasThis = false };
         trophyUnlock.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
         var trophyAvailable = new MethodReference("Available", module.TypeSystem.Boolean, rubTrophies) { HasThis = false };
@@ -589,7 +587,7 @@ static class Platform
             }
             else if (m.Name == "UnlockAchievement")
             {
-                ExpandShortBranches(m.Body);
+                PassHelpers.ExpandShortBranches(m.Body);
                 foreach (Instruction ins in m.Body.Instructions.ToArray())
                 {
                     var callee = ins.Operand as MethodReference;
@@ -626,7 +624,7 @@ static class Platform
             else if (m.Name == "RegisterAllAchievements")
             {
                 count += ReplaceCallsInMethod(m, Steam, module, log, false);
-                ExpandShortBranches(m.Body);
+                PassHelpers.ExpandShortBranches(m.Body);
                 ILProcessor il = m.Body.GetILProcessor();
                 foreach (Instruction ins in m.Body.Instructions.ToArray())
                 {
@@ -670,7 +668,7 @@ static class Platform
         else
         {
             int reissuePatched = 0;
-            ExpandShortBranches(reissue.Body);
+            PassHelpers.ExpandShortBranches(reissue.Body);
             foreach (Instruction ins in reissue.Body.Instructions.ToArray())
             {
                 var callee = ins.Operand as MethodReference;
@@ -746,7 +744,7 @@ static class Platform
         {
             TypeDefinition t = module.GetType(typeName);
             if (t == null) continue;
-            foreach (MethodDefinition m in AllTypes(new[] { t }).SelectMany(x => x.Methods).ToList())
+            foreach (MethodDefinition m in PassHelpers.AllTypes(new[] { t }).SelectMany(x => x.Methods).ToList())
             {
                 if (m.IsConstructor && !m.IsStatic)
                 {
@@ -798,7 +796,7 @@ static class Platform
         // 5e. Rebase custom PPv2 effect/renderer/parameter types whose base type is in Unity.Postprocessing.Runtime
         // onto System.Object, stub their methods/ctors, and remove their PPv2 fields/attributes so any MonoBehaviour
         // field pointing at e.g. XPostProcessing.GlitchTileJitter stays type-valid with zero PPv2 dependency.
-        foreach (TypeDefinition t in AllTypes(module.Types).ToList())
+        foreach (TypeDefinition t in PassHelpers.AllTypes(module.Types).ToList())
         {
             if (t.BaseType == null || !NamesAssembly(t.BaseType, Pp2) || IsPp2Kept(t)) continue;
             t.BaseType = module.TypeSystem.Object;
@@ -826,7 +824,7 @@ static class Platform
         }
 
         // 5f. Catch any remaining PPv2 utility methods (e.g. XPostProcessingUtility), outside the kept types.
-        foreach (TypeDefinition t in AllTypes(module.Types).ToList())
+        foreach (TypeDefinition t in PassHelpers.AllTypes(module.Types).ToList())
         {
             if (IsPp2Kept(t)) continue;
             foreach (MethodDefinition m in t.Methods.ToList())
@@ -849,7 +847,6 @@ static class Platform
 
         return count;
     }
-
 
     // Guards a kept PPv2 driver method on the replacement's switch: `if (!PostFxEffects.<fieldName>) return;` at its start,
     // or (fromFirstRef) just before its first instruction that names Unity.Postprocessing.Runtime, so what comes
@@ -890,7 +887,7 @@ static class Platform
                 at = at.Previous;
         }
         Instruction ret = m.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
-        ExpandShortBranches(m.Body);
+        PassHelpers.ExpandShortBranches(m.Body);
         ILProcessor il = m.Body.GetILProcessor();
         Instruction load = il.Create(OpCodes.Ldsfld, enabled);
         il.InsertBefore(at, load);
@@ -929,7 +926,7 @@ static class Platform
         // ItemCollectMenu::Enter calls particleAttractor.AddParticleSystem(ParticleSystem) twice -> pop args.
         // SkillTreeFrame::OnDisable only accesses particleFX.gameObject (on UnityEngine.Component!) so retyping
         // the serialized fields to UnityEngine.Component preserves both PPtr deserialization and SetActive(false).
-        foreach (TypeDefinition t in AllTypes(module.Types))
+        foreach (TypeDefinition t in PassHelpers.AllTypes(module.Types))
         {
             foreach (MethodDefinition m in t.Methods.Where(m => m.HasBody))
             {
@@ -950,7 +947,7 @@ static class Platform
         const string JsonAsm = "Newtonsoft.Json";
         int sites = 0;
 
-        TypeReference rubJson = FindOrMakeCompatType(module, "RubJson");
+        TypeReference rubJson = PassHelpers.FindOrMakeCompatType(module, "RubJson");
         TypeReference strT = module.TypeSystem.String;
         TypeReference objT = module.TypeSystem.Object;
         TypeReference intT = module.TypeSystem.Int32;
@@ -973,7 +970,7 @@ static class Platform
             { "GameFlagBase`1/Data<System.String>", "DeserializeStringFlagData" },
         };
 
-        foreach (TypeDefinition type in AllTypes(module.Types))
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
         {
             foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody))
             {
@@ -1046,7 +1043,7 @@ static class Platform
             errors.Add("platform: SaveCrypto not found");
             return 0;
         }
-        TypeReference rubCrypto = FindOrMakeCompatType(module, "RubSaveCrypto");
+        TypeReference rubCrypto = PassHelpers.FindOrMakeCompatType(module, "RubSaveCrypto");
         TypeReference strT = module.TypeSystem.String;
         int sites = 0;
 
@@ -1090,7 +1087,7 @@ static class Platform
             return 0;
         }
 
-        TypeReference rubCrypto = FindOrMakeCompatType(module, "RubSaveCrypto");
+        TypeReference rubCrypto = PassHelpers.FindOrMakeCompatType(module, "RubSaveCrypto");
         TypeReference strT = module.TypeSystem.String;
         TypeReference boolT = module.TypeSystem.Boolean;
         TypeReference voidT = module.TypeSystem.Void;
@@ -1157,7 +1154,7 @@ static class Platform
 
         // 3. InvalidateFlagsBundleCache(path) -> also invalidate write coalescer entry for path.
         {
-            ExpandShortBranches(invPath.Body);
+            PassHelpers.ExpandShortBranches(invPath.Body);
             ILProcessor il = invPath.Body.GetILProcessor();
             Instruction first = invPath.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
@@ -1167,7 +1164,7 @@ static class Platform
 
         // 4. InvalidateFlagsBundleCacheUnder(prefix) -> also invalidate write coalescer entries under prefix.
         {
-            ExpandShortBranches(invUnder.Body);
+            PassHelpers.ExpandShortBranches(invUnder.Body);
             ILProcessor il = invUnder.Body.GetILProcessor();
             Instruction first = invUnder.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
@@ -1192,13 +1189,13 @@ static class Platform
             return 0;
         }
 
-        FieldDefinition cacheField = ds.Fields.FirstOrDefault(f => f.Name == "_flagsBundleCache");
+        FieldDefinition cacheField = PassHelpers.FindField(ds, "_flagsBundleCache");
         MethodDefinition saveGameData = ds.Methods.FirstOrDefault(m => m.Name == "SaveGameData" && m.Parameters.Count == 1 && m.HasBody);
         MethodDefinition saveFlag = ds.Methods.FirstOrDefault(m => m.Name == "SaveFlag" && m.Parameters.Count == 1 && m.HasBody);
-        MethodDefinition appAwake = core.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && m.HasBody);
-        MethodDefinition appQuit = core.Methods.FirstOrDefault(m => m.Name == "QuitGame" && !m.HasParameters && m.HasBody);
+        MethodDefinition appAwake = PassHelpers.FindMethod(core, "Awake");
+        MethodDefinition appQuit = PassHelpers.FindMethod(core, "QuitGame");
         MethodDefinition gpcInst = gpc.Methods.FirstOrDefault(m => m.Name == "get_Instance" && !m.HasParameters);
-        FieldDefinition gpcGameData = gpc.Fields.FirstOrDefault(f => f.Name == "gameData");
+        FieldDefinition gpcGameData = PassHelpers.FindField(gpc, "gameData");
         if (cacheField == null || saveGameData == null || saveFlag == null || appAwake == null || appQuit == null ||
             gpcInst == null || gpcGameData == null)
         {
@@ -1206,8 +1203,8 @@ static class Platform
             return 0;
         }
 
-        TypeReference rubCrypto = FindOrMakeCompatType(module, "RubSaveCrypto");
-        TypeReference rubHooks = FindOrMakeCompatType(module, "RubSaveHooks");
+        TypeReference rubCrypto = PassHelpers.FindOrMakeCompatType(module, "RubSaveCrypto");
+        TypeReference rubHooks = PassHelpers.FindOrMakeCompatType(module, "RubSaveHooks");
         TypeReference strT = module.TypeSystem.String;
         TypeReference voidT = module.TypeSystem.Void;
 
@@ -1230,7 +1227,7 @@ static class Platform
 
         // 1. ApplicationCore.Awake -> RubSaveHooks.Install()
         {
-            ExpandShortBranches(appAwake.Body);
+            PassHelpers.ExpandShortBranches(appAwake.Body);
             ILProcessor il = appAwake.Body.GetILProcessor();
             il.InsertBefore(appAwake.Body.Instructions[0], il.Create(OpCodes.Call, installRef));
             log.Add("PLATFORM save-opt " + appAwake.FullName + " -> RubSaveHooks.Install");
@@ -1239,7 +1236,7 @@ static class Platform
 
         // 2. ApplicationCore.QuitGame -> RubSaveCrypto.FlushAll()
         {
-            ExpandShortBranches(appQuit.Body);
+            PassHelpers.ExpandShortBranches(appQuit.Body);
             ILProcessor il = appQuit.Body.GetILProcessor();
             il.InsertBefore(appQuit.Body.Instructions[0], il.Create(OpCodes.Call, flushAllRef));
             log.Add("PLATFORM save-opt " + appQuit.FullName + " -> RubSaveCrypto.FlushAll");
@@ -1269,7 +1266,7 @@ static class Platform
             }
             else
             {
-                ExpandShortBranches(saveGameData.Body);
+                PassHelpers.ExpandShortBranches(saveGameData.Body);
                 ILProcessor il = saveGameData.Body.GetILProcessor();
                 Instruction afterTry = eh.TryEnd;
                 Instruction leaveTarget = eh.HandlerEnd;
@@ -1345,7 +1342,7 @@ static class Platform
                 errors.Add("platform save-opt: DataSaver." + name + " not found");
                 continue;
             }
-            ExpandShortBranches(m.Body);
+            PassHelpers.ExpandShortBranches(m.Body);
             ILProcessor il = m.Body.GetILProcessor();
             Instruction first = m.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
@@ -1363,7 +1360,7 @@ static class Platform
                 errors.Add("platform save-opt: DataSaver." + name + " not found");
                 continue;
             }
-            ExpandShortBranches(m.Body);
+            PassHelpers.ExpandShortBranches(m.Body);
             ILProcessor il = m.Body.GetILProcessor();
             Instruction first = m.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
@@ -1376,8 +1373,6 @@ static class Platform
     }
 
     // ---------------------------------------------------------------- IL helpers
-
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
 
     static TypeReference FindUnityComponentRef(ModuleDefinition module)
     {
@@ -1475,7 +1470,7 @@ static class Platform
     static int ReplaceCallsInMethod(MethodDefinition method, string assembly, ModuleDefinition module, List<string> log, bool allowInstance)
     {
         int count = 0;
-        ExpandShortBranches(method.Body);
+        PassHelpers.ExpandShortBranches(method.Body);
         foreach (Instruction ins in method.Body.Instructions.ToArray())
         {
             var callee = ins.Operand as MethodReference;
@@ -1569,7 +1564,7 @@ static class Platform
 
     static void StripCtorStoresNaming(MethodDefinition ctor, string assembly, List<string> log)
     {
-        ExpandShortBranches(ctor.Body);
+        PassHelpers.ExpandShortBranches(ctor.Body);
         IList<Instruction> all = ctor.Body.Instructions;
         ILProcessor il = ctor.Body.GetILProcessor();
         for (int i = all.Count - 1; i >= 0; i--)
@@ -1590,76 +1585,6 @@ static class Platform
             log.Add("PLATFORM strip ctor store " + ctor.FullName + " -> " + fref.Name);
             i = start;
         }
-    }
-
-    static int StripFieldWritesNaming(MethodDefinition method, string assembly, List<string> log)
-    {
-        int count = 0;
-        ExpandShortBranches(method.Body);
-        ILProcessor il = method.Body.GetILProcessor();
-        foreach (Instruction ins in method.Body.Instructions.ToArray())
-        {
-            if (ins.OpCode != OpCodes.Stfld) continue;
-            var fref = ins.Operand as FieldReference;
-            if (fref == null || !NamesAssembly(fref.DeclaringType, assembly)) continue;
-            // Stack has [instance, value] -> pop; pop
-            ins.OpCode = OpCodes.Pop;
-            ins.Operand = null;
-            il.InsertAfter(ins, il.Create(OpCodes.Pop));
-            log.Add("PLATFORM strip field write " + method.FullName + ": " + fref.FullName);
-            count++;
-        }
-        return count;
-    }
-
-    static void ReplaceFieldLoadsWithNull(MethodDefinition method, string assembly, List<string> log)
-    {
-        ExpandShortBranches(method.Body);
-        ILProcessor il = method.Body.GetILProcessor();
-        foreach (Instruction ins in method.Body.Instructions.ToArray())
-        {
-            if (ins.OpCode != OpCodes.Ldfld) continue;
-            var fref = ins.Operand as FieldReference;
-            if (fref == null || !NamesAssembly(fref.FieldType, assembly)) continue;
-            // Stack has [instance] -> pop; ldnull
-            ins.OpCode = OpCodes.Pop;
-            ins.Operand = null;
-            il.InsertAfter(ins, il.Create(OpCodes.Ldnull));
-            log.Add("PLATFORM null field load " + method.FullName + ": " + fref.Name);
-        }
-    }
-
-    static void TruncateBeforeFirstAssemblyRef(MethodDefinition method, string assembly, List<string> log)
-    {
-        ExpandShortBranches(method.Body);
-        IList<Instruction> all = method.Body.Instructions;
-        int cut = -1;
-        for (int i = 0; i < all.Count; i++)
-        {
-            var mr = all[i].Operand as MemberReference;
-            if (mr != null && NamesAssembly(mr, assembly))
-            {
-                cut = i;
-                if (cut > 0 && all[cut - 1].OpCode == OpCodes.Ldarg_0) cut--;
-                break;
-            }
-        }
-        if (cut < 0) return;
-        ILProcessor il = method.Body.GetILProcessor();
-        Instruction ret = il.Create(OpCodes.Ret);
-        // Redirect any branches targeting cut..end to ret.
-        var removed = new HashSet<Instruction>();
-        for (int i = cut; i < all.Count; i++) removed.Add(all[i]);
-        for (int i = 0; i < cut; i++)
-        {
-            var t = all[i].Operand as Instruction;
-            if (t != null && removed.Contains(t)) all[i].Operand = ret;
-            var ts = all[i].Operand as Instruction[];
-            if (ts != null) for (int k = 0; k < ts.Length; k++) if (removed.Contains(ts[k])) ts[k] = ret;
-        }
-        while (all.Count > cut) il.Remove(all[all.Count - 1]);
-        il.Append(ret);
-        log.Add("PLATFORM truncate PPv2 tail in " + method.FullName);
     }
 
     static int RewriteOrDropFields(TypeDefinition type, string assembly, TypeReference unityComponent, List<string> log)
@@ -1702,7 +1627,7 @@ static class Platform
     {
         var usedFields = new HashSet<FieldDefinition>();
         var usedMethods = new HashSet<MethodDefinition>();
-        foreach (TypeDefinition type in AllTypes(module.Types))
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types))
             foreach (MethodDefinition m in type.Methods.Where(x => x.HasBody))
                 foreach (Instruction ins in m.Body.Instructions)
                 {
@@ -1717,7 +1642,7 @@ static class Platform
                     }
                 }
 
-        foreach (TypeDefinition type in AllTypes(module.Types).ToList())
+        foreach (TypeDefinition type in PassHelpers.AllTypes(module.Types).ToList())
         {
             if (keep != null && keep(type)) continue;
             RemoveCustomAttributesNaming(type, assembly);
@@ -1761,7 +1686,7 @@ static class Platform
 
     static bool IsFieldUsed(ModuleDefinition module, FieldDefinition field)
     {
-        foreach (TypeDefinition t in AllTypes(module.Types))
+        foreach (TypeDefinition t in PassHelpers.AllTypes(module.Types))
             foreach (MethodDefinition m in t.Methods.Where(x => x.HasBody))
                 foreach (Instruction ins in m.Body.Instructions)
                 {
@@ -1843,7 +1768,7 @@ static class Platform
     static List<string> FindRemainingRefs(ModuleDefinition module, string assembly)
     {
         var found = new List<string>();
-        foreach (TypeDefinition t in AllTypes(module.Types))
+        foreach (TypeDefinition t in PassHelpers.AllTypes(module.Types))
         {
             if (t.BaseType != null && NamesAssembly(t.BaseType, assembly)) found.Add("base " + t.FullName + " : " + t.BaseType.FullName);
             foreach (FieldDefinition f in t.Fields)
@@ -1865,9 +1790,6 @@ static class Platform
         }
         return found;
     }
-
-    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
-    static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> types) { return PassHelpers.AllTypes(types); }
 
     static bool NamesAssembly(TypeReference type, string assembly, int depth = 0)
     {

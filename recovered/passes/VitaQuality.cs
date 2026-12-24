@@ -26,7 +26,6 @@ using Mono.Cecil.Cil;
 
 static class VitaQuality
 {
-    public const string CompatAssembly = "RubCompat";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
@@ -55,8 +54,8 @@ static class VitaQuality
             log.Add("VITAQUALITY Install: ApplicationCore.Awake already hooked");
             return 0;
         }
-        var install = new MethodReference("Install", module.TypeSystem.Void, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
-        ExpandShortBranches(awake.Body);
+        var install = new MethodReference("Install", module.TypeSystem.Void, PassHelpers.FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+        PassHelpers.ExpandShortBranches(awake.Body);
         ILProcessor il = awake.Body.GetILProcessor();
         il.InsertBefore(awake.Body.Instructions[0], il.Create(OpCodes.Call, install));
         log.Add("VITAQUALITY Install: prepended VitaQuality.Install() to ApplicationCore.Awake");
@@ -80,7 +79,7 @@ static class VitaQuality
             log.Add("VITAQUALITY DefaultGraphicQuality: GraphicData.SetDefault already routed");
             return 0;
         }
-        var helper = new MethodReference("DefaultGraphicQuality", module.TypeSystem.Int32, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+        var helper = new MethodReference("DefaultGraphicQuality", module.TypeSystem.Int32, PassHelpers.FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
         var ins = setDef.Body.Instructions;
         int n = 0;
         for (int i = 0; i + 2 < ins.Count; i++)
@@ -125,8 +124,8 @@ static class VitaQuality
             log.Add("VITAQUALITY GetGraphicQuality: DataSaver.GetGraphicQuality already routed");
             return 0;
         }
-        var helper = new MethodReference("OverrideGraphicQuality", module.TypeSystem.Int32, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
-        ExpandShortBranches(get.Body);
+        var helper = new MethodReference("OverrideGraphicQuality", module.TypeSystem.Int32, PassHelpers.FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+        PassHelpers.ExpandShortBranches(get.Body);
         ILProcessor il = get.Body.GetILProcessor();
         Instruction first = get.Body.Instructions[0];
         Instruction pop = il.Create(OpCodes.Pop);
@@ -177,7 +176,7 @@ static class VitaQuality
             }
             else
             {
-                var helper = new MethodReference("GraphicsPage", module.TypeSystem.Void, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+                var helper = new MethodReference("GraphicsPage", module.TypeSystem.Void, PassHelpers.FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
                 helper.Parameters.Add(new ParameterDefinition(fFull.FieldType));
                 helper.Parameters.Add(new ParameterDefinition(fRes.FieldType));
                 helper.Parameters.Add(new ParameterDefinition(fFps.FieldType));
@@ -220,7 +219,7 @@ static class VitaQuality
             else
             {
                 // Pass (SettingPaperBase[] papers, SettingPaperBase keyboard, Button keyboardTab, Image[] tags)
-                var helper = new MethodReference("SettingTabs", module.TypeSystem.Void, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+                var helper = new MethodReference("SettingTabs", module.TypeSystem.Void, PassHelpers.FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
                 helper.Parameters.Add(new ParameterDefinition(fPapers.FieldType));
                 helper.Parameters.Add(new ParameterDefinition(paperBase));
                 helper.Parameters.Add(new ParameterDefinition(fPaperBtn.FieldType));
@@ -257,8 +256,8 @@ static class VitaQuality
         }
         else
         {
-            var vsyncOnly = new MethodReference("VSyncOnly", module.TypeSystem.Boolean, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
-            ExpandShortBranches(getFps.Body);
+            var vsyncOnly = new MethodReference("VSyncOnly", module.TypeSystem.Boolean, PassHelpers.FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+            PassHelpers.ExpandShortBranches(getFps.Body);
             ILProcessor il = getFps.Body.GetILProcessor();
             Instruction first = getFps.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Call, vsyncOnly));
@@ -291,12 +290,12 @@ static class VitaQuality
             log.Add("VITAQUALITY MaskScale: RenderTextureResizeWithScreen.ApplySize already routed");
             return 0;
         }
-        var helper = new MethodReference("MaskScale", module.TypeSystem.Single, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+        var helper = new MethodReference("MaskScale", module.TypeSystem.Single, PassHelpers.FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
         helper.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
         helper.Parameters.Add(new ParameterDefinition(rt.FieldType));
         helper.Parameters.Add(new ParameterDefinition(resizer));
 
-        ExpandShortBranches(apply.Body);
+        PassHelpers.ExpandShortBranches(apply.Body);
         ILProcessor il = apply.Body.GetILProcessor();
         int n = 0;
         foreach (Instruction call in apply.Body.Instructions.ToList())
@@ -328,7 +327,7 @@ static class VitaQuality
     {
         TypeDefinition gwe = module.GetType("GameWinEffect");
         if (gwe == null) return 0;
-        var helper = new MethodReference("OnGameWinReset", module.TypeSystem.Void, FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
+        var helper = new MethodReference("OnGameWinReset", module.TypeSystem.Void, PassHelpers.FindOrMakeCompatType(module, "VitaQuality")) { HasThis = false };
         int sites = 0;
         string[] names = { "Reset", "DisableMask" };
         for (int i = 0; i < names.Length; i++)
@@ -368,6 +367,4 @@ static class VitaQuality
         return PassHelpers.InsertBeforeRets(method, () => make(il));
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }
-    static void ExpandShortBranches(MethodBody body) { PassHelpers.ExpandShortBranches(body); }
 }

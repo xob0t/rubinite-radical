@@ -20,7 +20,6 @@ Usage:
 import argparse
 import collections
 import json
-import math
 import mmap
 import os
 import re
@@ -2098,15 +2097,6 @@ def _estimate_rt_vita_memory_mib(w, h, color_fmt, depth_fmt):
         dbpp = 4  # D32FS8 -> D24S8 downgrade on Vita
     depth_bytes = (aw * ah * dbpp) if dbpp > 0 else 0
     return color_bytes / float(1024 * 1024), depth_bytes / float(1024 * 1024)
-
-
-def _estimate_rt_cdram_mib(w, h, color_fmt, depth_fmt, is_vita=True):
-    """Estimate RenderTexture CDRAM footprint in MiB (color surface only on Vita GXM)."""
-    if is_vita:
-        return _estimate_rt_vita_memory_mib(w, h, color_fmt, depth_fmt)[0]
-    cbpp = RT_COLOR_BPP.get(color_fmt, 4)
-    dbpp = RT_DEPTH_BPP.get(depth_fmt, 4 if depth_fmt else 0)
-    return (w * h * (cbpp + dbpp)) / float(1024 * 1024)
 
 
 def audit_render_textures(assets, repo_root, cdram_warn_mib=1.5):

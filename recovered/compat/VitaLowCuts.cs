@@ -505,8 +505,8 @@ namespace RubCompat
             s_Flat = VitaEnv.ParseFloat(VitaEnv.Get("RUBINITE_LOW_FLAT", "RADICAL_GAME_LOW_FLAT"), 0.5f, 0f, 1f);
             s_Share = VitaEnv.ParseFloat(VitaEnv.Get("RUBINITE_LOW_SHARE", "RADICAL_GAME_LOW_SHARE"), 0.5f, 0.05f, 1f);
             s_BurstShare = VitaEnv.ParseFloat(VitaEnv.Get("RUBINITE_LOW_BURST_SHARE", "RADICAL_GAME_LOW_BURST_SHARE"), 0.4f, 0.1f, 1f);
-            s_DumpGlow = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_LOW_DUMP_GLOW", "RADICAL_GAME_LOW_DUMP_GLOW"), false);
-            s_DumpParticles = VitaEnv.ParseBool(VitaEnv.Get("RUBINITE_LOW_DUMP_PARTICLES", "RADICAL_GAME_LOW_DUMP_PARTICLES"), false);
+            s_DumpGlow = VitaEnv.GetBool("RUBINITE_LOW_DUMP_GLOW", "RADICAL_GAME_LOW_DUMP_GLOW", false);
+            s_DumpParticles = VitaEnv.GetBool("RUBINITE_LOW_DUMP_PARTICLES", "RADICAL_GAME_LOW_DUMP_PARTICLES", false);
             s_CosmeticOff = ResolveDefaultCosmeticOff(s_IsVita, VitaEnv.Get("RUBINITE_COSMETIC_OFF", "RADICAL_GAME_COSMETIC_OFF"));
             InitDistortDump();
 
@@ -1326,11 +1326,6 @@ namespace RubCompat
             UnityEngine.Object clone = UnityEngine.Object.Instantiate(original, position, rotation, parent);
             if (s_Active) OnLateSpawnObject(original, clone);
             return clone;
-        }
-
-        public static void OnLateSpawn(GameObject go)
-        {
-            OnLateSpawnObject(null, go);
         }
 
         public static void OnLateSpawnObject(UnityEngine.Object original, UnityEngine.Object clone)

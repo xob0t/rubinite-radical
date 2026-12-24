@@ -19,7 +19,6 @@ using Mono.Cecil.Cil;
 
 static class VitaRenderCuts
 {
-    public const string CompatAssembly = "RubCompat";
     const string CompatType = "RubCompat.VitaRenderCuts";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
@@ -43,13 +42,11 @@ static class VitaRenderCuts
     }
 
     static bool HasCallTo(MethodDefinition method, string methodName) { return PassHelpers.HasCallTo(method, CompatType, methodName); }
-    static MethodReference MakeCompat(TypeReference compatTypeRef, string name, TypeReference ret, params TypeReference[] ptypes) { return PassHelpers.MakeCompatMethod(compatTypeRef, name, ret, ptypes); }
-    static void Prepend(MethodDefinition method, params Instruction[] ins) { PassHelpers.Prepend(method, ins); }
 
     static int PatchGrassManagerRebuild(ModuleDefinition module, TypeReference compat, List<string> log, List<string> errors)
     {
         TypeDefinition mgr = module.GetType("_2dxFX_GrassFXManager");
-        MethodDefinition upd = mgr == null ? null : mgr.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        MethodDefinition upd = PassHelpers.FindMethod(mgr, "Update");
         MethodDefinition rebuild = mgr == null ? null : mgr.Methods.FirstOrDefault(m => m.Name == "RebuildPrimary" && m.IsStatic && !m.HasParameters && m.HasBody);
         if (upd == null || rebuild == null)
         {
@@ -60,9 +57,9 @@ static class VitaRenderCuts
         int patched = 0;
         if (!HasCallTo(upd, "ConsumeGrassRebuild"))
         {
-            MethodReference consume = MakeCompat(compat, "ConsumeGrassRebuild", module.TypeSystem.Boolean);
+            MethodReference consume = PassHelpers.MakeCompatMethod(compat, "ConsumeGrassRebuild", module.TypeSystem.Boolean);
             Instruction first = upd.Body.Instructions[0];
-            Prepend(upd,
+            PassHelpers.Prepend(upd,
                 Instruction.Create(OpCodes.Call, consume),
                 Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Call, rebuild));
@@ -70,7 +67,7 @@ static class VitaRenderCuts
             patched++;
         }
 
-        MethodReference defer = MakeCompat(compat, "DeferGrassRebuild", module.TypeSystem.Boolean);
+        MethodReference defer = PassHelpers.MakeCompatMethod(compat, "DeferGrassRebuild", module.TypeSystem.Boolean);
         string[] deferredCallers = { "Register", "Unregister" };
         for (int c = 0; c < deferredCallers.Length; c++)
         {
@@ -114,16 +111,16 @@ static class VitaRenderCuts
         }
 
         TypeDefinition grass = module.GetType("_2dxFX_GrassFX");
-        MethodDefinition onDisable = grass == null ? null : grass.Methods.FirstOrDefault(m => m.Name == "OnDisable" && !m.HasParameters && m.HasBody);
+        MethodDefinition onDisable = PassHelpers.FindMethod(grass, "OnDisable");
         if (onDisable == null)
         {
             errors.Add("VitaRenderCuts: _2dxFX_GrassFX.OnDisable not found");
         }
         else if (!HasCallTo(onDisable, "ShouldSkipGrassDisable"))
         {
-            MethodReference skipDisable = MakeCompat(compat, "ShouldSkipGrassDisable", module.TypeSystem.Boolean);
+            MethodReference skipDisable = PassHelpers.MakeCompatMethod(compat, "ShouldSkipGrassDisable", module.TypeSystem.Boolean);
             Instruction first = onDisable.Body.Instructions[0];
-            Prepend(onDisable,
+            PassHelpers.Prepend(onDisable,
                 Instruction.Create(OpCodes.Call, skipDisable),
                 Instruction.Create(OpCodes.Brfalse, first),
                 Instruction.Create(OpCodes.Ret));
