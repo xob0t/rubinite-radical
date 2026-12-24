@@ -56,6 +56,7 @@ static class RubiniteFixes
         sites += HookTimelineFmodDirectors(module, log, errors);
         sites += WarmSaveMenuInStart(module, log, errors);
         sites += FixUSpriteAtlasRect(module, log, errors);
+        sites += FixGameOverCameraSync(module, log, errors);
         return sites;
     }
 
@@ -1034,6 +1035,54 @@ static class RubiniteFixes
 
         log.Add("FIXES FixUSpriteAtlasRect: redirected USprite.UpdateVertex and UpdateMeshAndUV to RubCompat.USpriteAtlasFix");
         return 2;
+    }
+
+    // Post-confiner Game Over camera sync (xob0t/rubinite-radical#210):
+    // Prepends an unconditional RubCompat.GameOverCameraSync.TrySyncGameOver call to CameraSizeSetFromMain.LateUpdate
+    // (execution order 10900, strictly after CinemachineBrain at 100 and CameraConfinerPostClamp at 10000).
+    // Non-GameOver cameras return false immediately (cached once per instance) and fall through untouched;
+    // GameOver cameras (PlayerCamera and EffectCamera/AimingEffectCore/MaskCamera) lock EffectCamera,
+    // PlayerCam_followCamPos, and their own Camera lens to Camera.main on every frame (including frame 0 of death)
+    // on both PC and Vita.
+    public static int FixGameOverCameraSync(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition csm = module.GetType("CameraSizeSetFromMain");
+        if (csm == null) return 0;
+
+        MethodDefinition late = csm.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        FieldDefinition fCam = csm.Fields.FirstOrDefault(f => f.Name == "camera");
+        if (late == null || fCam == null)
+        {
+            errors.Add("FixGameOverCameraSync: CameraSizeSetFromMain missing LateUpdate or camera field");
+            return 0;
+        }
+        if (PassHelpers.HasCallTo(late, "RubCompat.GameOverCameraSync", "TrySyncGameOver"))
+        {
+            log.Add("FIXES FixGameOverCameraSync: CameraSizeSetFromMain.LateUpdate already patched");
+            return 0;
+        }
+
+        FieldDefinition cacheField = PassHelpers.EnsureNonSerializedField(
+            csm, "_rubGameOverCamSyncCache", module.TypeSystem.Object, false);
+        TypeReference syncType = FindOrMakeCompatType(module, "GameOverCameraSync");
+        MethodReference fn = PassHelpers.MakeCompatMethod(
+            syncType,
+            "TrySyncGameOver",
+            module.TypeSystem.Boolean,
+            csm,
+            new ByReferenceType(fCam.FieldType),
+            new ByReferenceType(module.TypeSystem.Object));
+
+        Instruction first = late.Body.Instructions[0];
+        PassHelpers.Prepend(late,
+            Instruction.Create(OpCodes.Ldarg_0),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fCam),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
+            Instruction.Create(OpCodes.Call, fn),
+            Instruction.Create(OpCodes.Brfalse, first),
+            Instruction.Create(OpCodes.Ret));
+        log.Add("FIXES FixGameOverCameraSync: prepended GameOverCameraSync.TrySyncGameOver to CameraSizeSetFromMain.LateUpdate");
+        return 1;
     }
 
     static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName) { return PassHelpers.FindOrMakeCompatType(module, typeName); }

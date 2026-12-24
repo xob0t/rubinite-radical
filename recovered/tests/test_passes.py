@@ -87,7 +87,7 @@ static class PassTestDriver
             int pSites = RunPass("Platform", mod, Platform.Run);
             int fSites = RunPass("RubiniteFixes(Assembly-CSharp)", mod, RubiniteFixes.Run);
             if (pSites < 20) throw new Exception("Platform site count too low: " + pSites);
-            if (fSites != 18) throw new Exception("Expected 18 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
+            if (fSites != 19) throw new Exception("Expected 19 RubiniteFixes sites on Assembly-CSharp, got " + fSites);
             // VideoRedirect: the Intro's and the tutorial window's VideoPlayer calls go to RubVideo.
             int vSites = RunPass("VideoRedirect(Assembly-CSharp)", mod, VideoRedirect.Run);
             if (vSites != 8) throw new Exception("Expected 8 VideoRedirect sites on Assembly-CSharp, got " + vSites);
@@ -328,6 +328,34 @@ static class PassTestDriver
                 throw new Exception("HookTimelineFmodDirectors must be idempotent");
             if (RunPass("FixUSpriteAtlasRect again", check, RubiniteFixes.FixUSpriteAtlasRect) != 0)
                 throw new Exception("FixUSpriteAtlasRect must be idempotent");
+            if (RunPass("FixGameOverCameraSync again", check, RubiniteFixes.FixGameOverCameraSync) != 0)
+                throw new Exception("FixGameOverCameraSync must be idempotent");
+            // CameraSizeSetFromMain.LateUpdate must run unconditional GameOverCameraSync.TrySyncGameOver BEFORE
+            // VitaArenaScriptCuts.s_CameraSync, with TrySyncGameOver's brfalse landing directly on ldsfld s_CameraSync.
+            {
+                MethodDefinition csmLate = check.GetType("CameraSizeSetFromMain").Methods.Single(m => m.Name == "LateUpdate" && !m.HasParameters);
+                var ins = csmLate.Body.Instructions;
+                int syncCallIdx = -1, flagIdx = -1, vitaCallIdx = -1;
+                for (int idx = 0; idx < ins.Count; idx++)
+                {
+                    var mr = ins[idx].Operand as MethodReference;
+                    if (syncCallIdx < 0 && ins[idx].OpCode == OpCodes.Call && mr != null &&
+                        mr.DeclaringType.FullName == "RubCompat.GameOverCameraSync" && mr.Name == "TrySyncGameOver")
+                        syncCallIdx = idx;
+                    var fr = ins[idx].Operand as FieldReference;
+                    if (flagIdx < 0 && ins[idx].OpCode == OpCodes.Ldsfld && fr != null && fr.Name == "s_CameraSync")
+                        flagIdx = idx;
+                    if (vitaCallIdx < 0 && ins[idx].OpCode == OpCodes.Call && mr != null &&
+                        mr.DeclaringType.FullName == "RubCompat.VitaArenaScriptCuts" && mr.Name == "HandleCameraSizeSetLateUpdate")
+                        vitaCallIdx = idx;
+                }
+                if (syncCallIdx < 0 || flagIdx < 0 || vitaCallIdx < 0 || syncCallIdx >= flagIdx || flagIdx >= vitaCallIdx ||
+                    ins[syncCallIdx + 1].OpCode != OpCodes.Brfalse ||
+                    ins[syncCallIdx + 1].Operand != ins[flagIdx] ||
+                    ins[syncCallIdx + 2].OpCode != OpCodes.Ret ||
+                    ins[flagIdx + 1].OpCode != OpCodes.Brfalse)
+                    throw new Exception("CameraSizeSetFromMain.LateUpdate must run TrySyncGameOver unconditionally before s_CameraSync -> HandleCameraSizeSetLateUpdate");
+            }
             {
                 TypeDefinition usp = check.GetType("USprite");
                 MethodDefinition updVert = usp.Methods.Single(m => m.Name == "UpdateVertex" && !m.HasParameters);

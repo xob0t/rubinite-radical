@@ -941,15 +941,36 @@ static class VitaArenaScriptCuts
                 FieldDefinition cacheField = EnsureNonSerializedField(csm, "_rubCamSizeCache", module.TypeSystem.Object, false);
                 MethodReference fn = MakeCompat(compat, "HandleCameraSizeSetLateUpdate", module.TypeSystem.Void,
                     csm, new ByReferenceType(fCam.FieldType), new ByReferenceType(module.TypeSystem.Object));
-                Instruction first = late.Body.Instructions[0];
-                Prepend(late,
-                    Instruction.Create(OpCodes.Ldsfld, flag),
-                    Instruction.Create(OpCodes.Brfalse, first),
+                // Preserve unconditional RubCompat.GameOverCameraSync.TrySyncGameOver prefix (runs before s_CameraSync on both PC and Vita).
+                Instruction anchor = late.Body.Instructions[0];
+                var insList = late.Body.Instructions;
+                for (int i = 0; i + 2 < insList.Count; i++)
+                {
+                    var mr = insList[i].Operand as MethodReference;
+                    if (insList[i].OpCode == OpCodes.Call && mr != null &&
+                        mr.DeclaringType != null && mr.DeclaringType.FullName == "RubCompat.GameOverCameraSync" &&
+                        mr.Name == "TrySyncGameOver" &&
+                        (insList[i + 1].OpCode == OpCodes.Brfalse || insList[i + 1].OpCode == OpCodes.Brfalse_S) &&
+                        insList[i + 1].Operand is Instruction)
+                    {
+                        anchor = (Instruction)insList[i + 1].Operand;
+                        break;
+                    }
+                }
+                ExpandShortBranches(late.Body);
+                ILProcessor il = late.Body.GetILProcessor();
+                Instruction flagIns = Instruction.Create(OpCodes.Ldsfld, flag);
+                Instruction[] fast = new[] {
+                    flagIns,
+                    Instruction.Create(OpCodes.Brfalse, anchor),
                     Instruction.Create(OpCodes.Ldarg_0),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, fCam),
                     Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, cacheField),
                     Instruction.Create(OpCodes.Call, fn),
-                    Instruction.Create(OpCodes.Ret));
+                    Instruction.Create(OpCodes.Ret),
+                };
+                for (int i = 0; i < fast.Length; i++) il.InsertBefore(anchor, fast[i]);
+                RedirectBranches(late.Body, anchor, flagIns, fast[1]);
                 sites++;
             }
         }
