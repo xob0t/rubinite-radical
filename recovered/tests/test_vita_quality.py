@@ -202,8 +202,10 @@ namespace UnityEngine
     public static class Resources
     {
         public static readonly List<Object> All = new List<Object>();
+        public static int FindCalls;
         public static T[] FindObjectsOfTypeAll<T>() where T : Object
         {
+            FindCalls++;
             var hits = new List<T>();
             for (int i = 0; i < All.Count; i++)
             {
@@ -492,6 +494,14 @@ static class VitaQualityUnitDriver
             // Inactive shown RT (CharacterMask after boss defeat) is released on scene load, while non-shown masks stay.
             characterMask.Create();
             aimingMask.Create();
+            // Empty 0-GO SceneTransition must skip OnSceneLoaded completely (zero FindObjectsOfTypeAll scans,
+            // no canvas snapping, no RT release) while real scenes still process normally right after.
+            int stFinds = Resources.FindCalls;
+            UnityEngine.SceneManagement.SceneManager.LoadScene("SceneTransition");
+            Assert(Resources.FindCalls == stFinds, "Vita: SceneTransition skips all FindObjectsOfTypeAll scans");
+            Assert(!overlay.pixelPerfect && icon.Dirtied == 0, "Vita: SceneTransition leaves canvases untouched");
+            Assert(characterMask.IsCreated() && characterMask.ReleaseCount == 0,
+                "Vita: SceneTransition skips ReleaseInactiveShownRts");
             // A scene load makes the root screen-space canvases pixel-perfect, rebuilds their graphics once,
             // and releases inactive created shown RTs.
             UnityEngine.SceneManagement.SceneManager.LoadScene("Prologue");

@@ -40,7 +40,8 @@ namespace UnityEngine
     public static class Resources {
         public static List<Object> All = new List<Object>();
         public static List<Object> Unloaded = new List<Object>();
-        public static T[] FindObjectsOfTypeAll<T>() where T : Object { var r = new List<T>(); foreach (var o in All) if (o is T) r.Add((T)o); return r.ToArray(); }
+        public static int FindCalls;
+        public static T[] FindObjectsOfTypeAll<T>() where T : Object { FindCalls++; var r = new List<T>(); foreach (var o in All) if (o is T) r.Add((T)o); return r.ToArray(); }
         public static void UnloadAsset(Object o) { Unloaded.Add(o); } }
     public class Canvas { public delegate void WillRenderCanvases();
         public static event WillRenderCanvases preWillRenderCanvases;
@@ -129,6 +130,14 @@ static class Driver
         Check(UnityEngine.Resources.Unloaded.Count == 0, "boot scene: nothing unloaded");
         Check(cubic.fallbackFontAssetTable.Count == 5, "boot scene: fallback table untouched");
 
+        // Empty 0-GO SceneTransition (level50) right after boot must be skipped without advancing s_Loads
+        // or calling FindObjectsOfTypeAll, so TitleMenu still runs and subscribes OnLocalizeEvent cleanly.
+        int findsBefore = UnityEngine.Resources.FindCalls;
+        UnityEngine.SceneManagement.SceneManager.Fire("SceneTransition");
+        Check(UnityEngine.Resources.FindCalls == findsBefore, "SceneTransition right after boot: zero FindObjectsOfTypeAll scans");
+        Check(UnityEngine.Resources.Unloaded.Count == 0, "SceneTransition right after boot: nothing unloaded");
+        Check(cubic.fallbackFontAssetTable.Count == 5, "SceneTransition right after boot: fallback table untouched");
+
         UnityEngine.SceneManagement.SceneManager.Fire("TitleMenu");
         Check(UnityEngine.Resources.Unloaded.Contains(korean.atlasTextures[0]) &&
               UnityEngine.Resources.Unloaded.Contains(shadowed.atlasTextures[0]) &&
@@ -167,6 +176,18 @@ static class Driver
         UnityEngine.Canvas.Fire();
         UnityEngine.Canvas.FirePre();
         Check(UnityEngine.Resources.Unloaded.Count == n, "other frames do nothing");
+
+        // Empty SceneTransition after real scenes must skip Run(), avoid FindObjectsOfTypeAll,
+        // keep fallbacks untouched, and NOT arm s_PendingPreRender for preWillRenderCanvases.
+        int stFinds = UnityEngine.Resources.FindCalls;
+        int stUnloads = UnityEngine.Resources.Unloaded.Count;
+        UnityEngine.SceneManagement.SceneManager.Fire("SceneTransition");
+        Check(UnityEngine.Resources.FindCalls == stFinds, "SceneTransition: zero FindObjectsOfTypeAll scans");
+        Check(UnityEngine.Resources.Unloaded.Count == stUnloads, "SceneTransition: nothing unloaded");
+        Check(!RubCompat.VitaFontAtlases.s_HasHidden && cubic.fallbackFontAssetTable.Count == 5,
+              "SceneTransition: fallback tables untouched");
+        UnityEngine.Canvas.FirePre();
+        Check(UnityEngine.Resources.FindCalls == stFinds, "SceneTransition: did not arm preWillRenderCanvases scan");
 
         // Safety net: if only willRenderCanvases fires without preWillRenderCanvases, it still restores fallbacks.
         UnityEngine.SceneManagement.SceneManager.Fire("EyesTreeLevel");
@@ -405,6 +426,39 @@ class VitaFontAtlasesTest(unittest.TestCase):
         first_use_list.apply_trace_env(env2, Path("trace.tsv"), scene_cuts=Path("cuts"), no_font_atlas_unload=False)
         self.assertEqual(env2.get("RUBINITE_FONT_ATLAS_UNLOAD"), "1")
         self.assertEqual(env2.get("RADICAL_DATA_OVERLAY"), "cuts")
+
+    def test_prune_scenes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "first-use.txt"
+            p.write_bytes(
+                b"# radical first-use v1\r\n"
+                b"BeastLevel\ttex\tresources.assets\t488\tLP\t28\t6268\tUI_Crystal\r\n"
+                b"SceneTransition\ttex\tresources.assets\t418\tLP\t28\t148\tAttack_F_FX\r\n"
+                b"scenetransition\ttex\tresources.assets\t383\tLP\t28\t81272\tRuby_Attack_F\r\n"
+                b"TitleMenu\ttex\tresources.assets\t197\tLP\t28\t160\tDefault-ParticleSystem"
+            )
+            removed = first_use_list.prune_scenes(p)
+            self.assertEqual(removed, 2)
+            expected = (
+                b"# radical first-use v1\r\n"
+                b"BeastLevel\ttex\tresources.assets\t488\tLP\t28\t6268\tUI_Crystal\r\n"
+                b"TitleMenu\ttex\tresources.assets\t197\tLP\t28\t160\tDefault-ParticleSystem"
+            )
+            self.assertEqual(p.read_bytes(), expected)
+            import os
+            os.utime(p, (1700000000, 1700000000))
+            self.assertEqual(first_use_list.prune_scenes(p), 0)
+            self.assertEqual(p.read_bytes(), expected)
+            self.assertEqual(int(p.stat().st_mtime), 1700000000)
+
+    def test_repo_first_use_has_no_scene_transition(self):
+        fu = REPO / "recovered" / "first-use.txt"
+        for line in fu.read_text(encoding="utf-8").splitlines():
+            if line.startswith("#") or not line.strip():
+                continue
+            scene = line.split("\t", 1)[0]
+            self.assertNotEqual(scene.lower(), "scenetransition",
+                                f"unexpected SceneTransition row in first-use.txt: {line}")
 
     def test_repo_first_use_has_no_unloaded_font_lp(self):
         fu = REPO / "recovered" / "first-use.txt"

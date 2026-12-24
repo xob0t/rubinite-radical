@@ -122,8 +122,16 @@ namespace RubCompat
             if (!hooked)
             {
                 hooked = true;
-                SceneManager.sceneLoaded += (scene, mode) => dirty = true;
-                SceneManager.sceneUnloaded += scene => dirty = true;
+                SceneManager.sceneLoaded += (scene, mode) =>
+                {
+                    if (!string.Equals(scene.name, "SceneTransition", System.StringComparison.OrdinalIgnoreCase))
+                        dirty = true;
+                };
+                SceneManager.sceneUnloaded += scene =>
+                {
+                    if (!string.Equals(scene.name, "SceneTransition", System.StringComparison.OrdinalIgnoreCase))
+                        dirty = true;
+                };
             }
             int frame = Time.frameCount;
             if (!dirty && frame - scannedFrame < RescanFrames) return;

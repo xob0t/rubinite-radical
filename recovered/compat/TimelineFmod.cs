@@ -567,12 +567,16 @@ namespace RubCompat
             hooked = true;
             SceneManager.sceneLoaded += (scene, mode) =>
             {
+                if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                    return;
                 dirty = true;
                 if (!RubFmod.FmodRuntime.Quitting && RubFmod.FmodRuntime.Data != null)
                     Rescan();
             };
             SceneManager.sceneUnloaded += scene =>
             {
+                if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                    return;
                 dirty = true;
                 PruneStates();
             };

@@ -221,6 +221,17 @@ class VitaSwitchCutsTest(unittest.TestCase):
         self.assertIn("s_GameOverMainCam", src)
         self.assertIn("!effectCamera.isActiveAndEnabled", src)
         self.assertIn("PrepareSceneForLoad(", src)
+        # PrepareSceneForLoad must skip empty 0-GO SceneTransition before any scene-wide scans.
+        ps_idx = src.index("internal static void PrepareSceneForLoad(")
+        ps_end = src.index("\n        }\n", ps_idx)
+        ps_body = src[ps_idx:ps_end]
+        self.assertIn('"SceneTransition"', ps_body)
+        self.assertLess(ps_body.index('"SceneTransition"'), ps_body.index("BakeFire("))
+        # Sibling compat hooks that scan or rescan on sceneLoaded must also skip SceneTransition.
+        for fname in ("FmodRuntime.cs", "RubVideo.cs", "VitaArenaScriptCuts.cs", "VitaQuality.cs",
+                      "VitaFontAtlases.cs", "TimelineFmod.cs", "TimelineCameras.cs", "VitaScriptCuts.cs"):
+            sibling = (REPO / "recovered" / "compat" / fname).read_text(encoding="utf-8")
+            self.assertIn('"SceneTransition"', sibling, f"{fname} must skip SceneTransition on sceneLoaded")
         self.assertNotIn("ClampRingThetaScale", src)
         # MaskThrottleEntry must guard against Unity fake-null RenderTexture before querying width/height (PR #234 review).
         mte_idx = src.index("public static void MaskThrottleEntry(")

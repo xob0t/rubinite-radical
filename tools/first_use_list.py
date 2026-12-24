@@ -52,6 +52,32 @@ BENCH_FRAMES = 5000
 SAVEMENU = ("savemenu-open", 1300)
 SAVE_FOLDER = Path("Cup Dog Games") / "Rubinite"
 DEFAULT_SCENE_CUTS = REPO / "work" / "scene-cuts" / "files"
+# SceneTransition (level50) is an empty 0-GO holding scene used by LevelLoader.SwitchToOtherScene;
+# textures recorded under it belong to DontDestroyOnLoad GamePlayCore/Ruby and would otherwise
+# trigger ~628 ms of redundant read-ahead I/O on every scene transition.
+EXCLUDED_SCENES = ("SceneTransition",)
+
+
+def prune_scenes(path, drop_scenes=EXCLUDED_SCENES):
+    """Deterministically removes all rows whose scene column matches `drop_scenes` (case-insensitive).
+    Preserves original line endings, headers, ordering, and every other line byte-for-byte, and leaves
+    the file untouched when zero rows match."""
+    wanted = {s.lower() for s in drop_scenes}
+    p = Path(path)
+    text = p.read_bytes().decode("utf-8")
+    kept = []
+    removed = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if not stripped.startswith("#") and stripped.strip():
+            parts = stripped.split("\t")
+            if parts and parts[0].lower() in wanted:
+                removed += 1
+                continue
+        kept.append(line)
+    if removed:
+        p.write_bytes("".join(kept).encode("utf-8"))
+    return removed
 
 
 def prune_lp_textures(path, drop_keys):
@@ -165,6 +191,8 @@ def main():
                     help="trace with VitaFontAtlases disabled (default: RUBINITE_FONT_ATLAS_UNLOAD=1)")
     ap.add_argument("--prune-lp", type=_parse_key, nargs="+", default=None,
                     help="deterministically prune matching <file>:<path_id> LP texture rows from --out and exit")
+    ap.add_argument("--prune-scenes", nargs="+", default=None,
+                    help="deterministically prune all rows for matching scene names from --out and exit")
     ap.add_argument("--device-traces", type=Path, nargs="*", default=[],
                     help="first-use traces recorded on the PS Vita, merged with the PC routes'")
     a = ap.parse_args()
@@ -172,8 +200,12 @@ def main():
         removed = prune_lp_textures(a.out, a.prune_lp)
         print(f"{a.out}: pruned {removed} LP texture row(s)")
         return 0
+    if a.prune_scenes:
+        removed = prune_scenes(a.out, a.prune_scenes)
+        print(f"{a.out}: pruned {removed} row(s) for scene(s) {', '.join(a.prune_scenes)}")
+        return 0
     if not a.radical or not a.schemas:
-        ap.error("--radical and --schemas are required unless --prune-lp is used")
+        ap.error("--radical and --schemas are required unless --prune-lp or --prune-scenes is used")
     if not os.environ.get("RUBINITE_FMOD_EVENTS"):
         sys.exit("RUBINITE_FMOD_EVENTS isn't set (docs/vita.md): the routes play differently without the events")
     if a.no_scene_cuts:
@@ -201,6 +233,9 @@ def main():
         traces.append(t.resolve())
     tool = locate.radical(exe=False) / "tools" / "first_use.py"
     subprocess.run([sys.executable, "-I", str(tool), "make", *map(str, traces), "-o", str(a.out.resolve())], check=True)
+    removed = prune_scenes(a.out.resolve(), EXCLUDED_SCENES)
+    if removed:
+        print(f"{a.out}: pruned {removed} excluded scene row(s) ({', '.join(EXCLUDED_SCENES)})")
 
 
 if __name__ == "__main__":

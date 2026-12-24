@@ -107,6 +107,10 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            // SceneTransition (level50) has 0 GameObjects/TMP_Texts/fonts; skip its redundant
+            // Resources.FindObjectsOfTypeAll scans without advancing s_Loads.
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
             // The boot scene has nothing uploaded yet, and asking I2 for the language there would initialize it
             // earlier than the game does.
             if (s_Loads++ == 0) return;

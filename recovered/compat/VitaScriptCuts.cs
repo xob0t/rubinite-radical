@@ -165,6 +165,8 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
             s_DisabledCullers.Clear();
             s_IconPending.Clear();
             PruneSleepAnims();

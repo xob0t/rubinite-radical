@@ -16,6 +16,7 @@
 // VitaPerf.Install() is prepended to ApplicationCore.Awake by recovered/passes/VitaPerf.cs.
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
@@ -47,6 +48,21 @@ namespace RubCompat
 
         // Main-thread singleton lock elision (RubCompat.Locks)
         static bool s_ElideLocks;
+
+        // Skip redundant second Resources.UnloadUnusedAssets() in LevelLoader.ReloadSameScene on Vita:
+        // Radical's LoadScene(Single) already ran synchronous unload_unused_assets("LoadScene(Single)")
+        // one frame earlier, and ReloadSameScene reloads the exact same scene & ObjectPool without
+        // releasing any additional unique assets in between.
+        static bool s_SkipReloadUnload;
+
+        sealed class EmptyEnum : IEnumerator
+        {
+            public bool MoveNext() { return false; }
+            public void Reset() { }
+            public object Current { get { return null; } }
+        }
+
+        static readonly IEnumerator s_EmptyEnumerator = new EmptyEnum();
 
         // Real-time perfect-dodge window (FixPerfectDodgeWindow)
         // Replaces fixed-step tick counting in DashAction / CheckHurtPerfectDodgeTime when VitaPerf's
@@ -138,6 +154,9 @@ namespace RubCompat
             SetElideLocks(locksVal == "1" || string.Equals(locksVal, "on", StringComparison.OrdinalIgnoreCase) ||
                           string.Equals(locksVal, "true", StringComparison.OrdinalIgnoreCase));
 
+            s_SkipReloadUnload = VitaEnv.ParseBool(
+                ReadEnv("RUBINITE_SKIP_RELOAD_UNLOAD", "RADICAL_GAME_SKIP_RELOAD_UNLOAD"), s_IsVita);
+
             string pdVal = ReadEnv("RUBINITE_PERFECT_DODGE_RT", "RADICAL_GAME_PERFECT_DODGE_RT");
             if (!string.IsNullOrEmpty(pdVal))
             {
@@ -154,6 +173,7 @@ namespace RubCompat
                       " fps=" + DescribeFps() +
                       " unitask_idle=" + (s_SkipIdleUniTask ? "skip" : "run") +
                       " elide_locks=" + (s_ElideLocks ? "1" : "0") +
+                      " skip_reload_unload=" + (s_SkipReloadUnload ? "1" : "0") +
                       " pd_rt=" + (s_RealTimePerfectDodge ? "1" : "0"));
 
             // TEST-ONLY: activate fight benchmark only when RUBINITE_BENCH_SCENE / RADICAL_GAME_BENCH_SCENE is set.
@@ -590,6 +610,17 @@ namespace RubCompat
         // Called right at CheckHurtPerfectDodgeTime's loop exit (before isPerfectDodgeChecking = false / BeHurt).
         // Performs one final check against any DashAction.Enter() accepted by the normal selector on the
         // preceding Update() and clears the pending hurt state.
+        public static bool SkipReloadSameSceneUnload()
+        {
+            if (!s_Installed) Install();
+            return s_SkipReloadUnload;
+        }
+
+        public static IEnumerator EmptyEnumerator()
+        {
+            return s_EmptyEnumerator;
+        }
+
         public static bool FinalPerfectDodgeCheck(PlayerCore player, bool alreadySucceeded)
         {
             if (!s_Installed) Install();

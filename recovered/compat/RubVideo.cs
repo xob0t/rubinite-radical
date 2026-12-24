@@ -233,7 +233,11 @@ namespace RubCompat
             var host = new GameObject("RubVideo");
             UnityEngine.Object.DontDestroyOnLoad(host);
             host.AddComponent<RubVideoDriver>();
-            SceneManager.sceneLoaded += (scene, mode) => RubVideoDriver.rescan = true;
+            SceneManager.sceneLoaded += (scene, mode) =>
+            {
+                if (!string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                    RubVideoDriver.rescan = true;
+            };
         }
 
         static void LoadTable()

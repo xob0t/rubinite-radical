@@ -115,6 +115,8 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
             s_TimeFrame = -1;
             FrameClock.ClearMainCamera();
             s_GpFrame = -1;
