@@ -114,6 +114,133 @@ namespace RubFmod
         internal bool IsEnvironment { get { return !IsMusic && ((Event != null && Event.IsEnvironment) || (Parent != null && Parent.IsEnvironment)); } }
         internal bool IsPlayerFeedback { get { return !IsMusic && !IsEnvironment && ((Event != null && Event.IsPlayerFeedback) || (Parent != null && Parent.IsPlayerFeedback)); } }
         internal bool IsFadingOut { get { return fading || (Parent != null && Parent.IsFadingOut); } }
+        int InstanceVoiceCap()
+        {
+            if (!FmodRuntime.BurstCoalesceEnabled || IsMusic || IsPlayerFeedback) return 0;
+            return FmodRuntime.VitaMaxVoicesPerSfxInstance;
+        }
+
+        bool IsVoiceNonOverlappingAt(FmodVoice v, double refDsp)
+        {
+            return (v.EndDsp > 0 && v.EndDsp <= refDsp) ||
+                   (v.FadeOutEnd > 0 && v.FadeOutEnd <= refDsp);
+        }
+
+        bool IsVoiceOutgoingFadeAt(FmodVoice v, double refDsp)
+        {
+            return v.FadeOutEnd > 0 && v.FadeOutStart <= refDsp;
+        }
+
+        bool IsVoiceDeactivatedTail(FmodVoice v)
+        {
+            return !v.Sync && v.Placement >= 0 && v.Placement < active.Length &&
+                   (!active[v.Placement] || v.Occurrence != placementState[v.Placement].Epoch) && !v.Loop;
+        }
+
+        int CountConcurrentActiveVoices(double now, double atDsp)
+        {
+            double refDsp = Math.Max(now, atDsp);
+            int count = 0;
+            for (int v = 0; v < voices.Count; v++)
+            {
+                FmodVoice cand = voices[v];
+                if (IsVoiceNonOverlappingAt(cand, refDsp) || IsVoiceOutgoingFadeAt(cand, refDsp))
+                    continue;
+                count++;
+            }
+            return count;
+        }
+
+        static bool IsStrictlyStrongerForLocalReplace(float requestGain, float candCompare, bool reviving)
+        {
+            if (reviving) return requestGain > candCompare * 1.05f && requestGain > candCompare + 1e-4f;
+            return requestGain > candCompare;
+        }
+
+        bool TryPickLocalReplacement(
+            double now, double atDsp, float requestGain, bool fadingOut, bool stream, int tier, bool reviving,
+            out FmodVoice replaceLocal, out bool replaceFading, out bool blockedByStreamCap)
+        {
+            replaceLocal = null;
+            replaceFading = false;
+            blockedByStreamCap = false;
+            double refDsp = Math.Max(now, atDsp);
+
+            // When at the env-stream or global stream cap and this instance already holds matching concurrent
+            // stream voice(s), prefer replacing a matching local stream voice so Allocate() does not double-evict
+            // both a local non-stream voice and one of our own streaming voices.
+            bool needEnvStream = stream && IsEnvironment && FmodRuntime.IsEnvStreamCapReached;
+            bool needAnyStream = stream && !needEnvStream && FmodRuntime.IsStreamCapReached;
+            if (needEnvStream || needAnyStream)
+            {
+                FmodVoice streamCand = null;
+                bool streamCandFading = false;
+                for (int v = 0; v < voices.Count; v++)
+                {
+                    FmodVoice cand = voices[v];
+                    if (IsVoiceNonOverlappingAt(cand, refDsp) || IsVoiceOutgoingFadeAt(cand, refDsp))
+                        continue;
+                    if (needEnvStream ? !cand.EnvStream : !cand.Stream) continue;
+                    bool candFading = IsVoiceDeactivatedTail(cand);
+                    if (streamCand == null || (candFading && !streamCandFading) ||
+                        (candFading == streamCandFading && cand.CompareVolume < streamCand.CompareVolume))
+                    {
+                        streamCand = cand;
+                        streamCandFading = candFading;
+                    }
+                }
+                if (streamCand != null)
+                {
+                    if (streamCandFading || (!fadingOut && IsStrictlyStrongerForLocalReplace(requestGain, streamCand.CompareVolume, reviving)))
+                    {
+                        replaceLocal = streamCand;
+                        replaceFading = streamCandFading;
+                        return true;
+                    }
+                    // None of our own concurrent streams are weaker; only fall back to replacing a local non-stream
+                    // voice if FmodRuntime can satisfy the stream from a DIFFERENT instance's weaker stream.
+                    if (!FmodRuntime.CanStealExternalStream(this, stream, IsEnvironment, tier, requestGain, reviving))
+                    {
+                        blockedByStreamCap = true;
+                        return false;
+                    }
+                }
+            }
+
+            for (int v = 0; v < voices.Count; v++)
+            {
+                FmodVoice cand = voices[v];
+                if (IsVoiceNonOverlappingAt(cand, refDsp) || IsVoiceOutgoingFadeAt(cand, refDsp))
+                    continue;
+                bool candFading = IsVoiceDeactivatedTail(cand);
+                if (replaceLocal == null || (candFading && !replaceFading) ||
+                    (candFading == replaceFading && cand.CompareVolume < replaceLocal.CompareVolume))
+                {
+                    replaceLocal = cand;
+                    replaceFading = candFading;
+                }
+            }
+            if (replaceLocal == null) return false;
+            if (!replaceFading && (fadingOut || !IsStrictlyStrongerForLocalReplace(requestGain, replaceLocal.CompareVolume, reviving)))
+            {
+                replaceLocal = null;
+                return false;
+            }
+            return true;
+        }
+
+        void ReapEndedVoices(double now)
+        {
+            for (int i = voices.Count - 1; i >= 0; i--)
+            {
+                if (now >= voices[i].EndDsp)
+                {
+                    FmodVoice ended = voices[i];
+                    voices.RemoveAt(i);
+                    FmodRuntime.Free(ended);
+                }
+            }
+        }
         internal void MarkDirty()
         {
             dirty = true;
@@ -1362,6 +1489,7 @@ namespace RubFmod
 
         bool CanRevive(double now)
         {
+            int voiceCap = InstanceVoiceCap();
             if (stolenTick > 0)
             {
                 if (stolenTick == FmodRuntime.TickSerial) return false;
@@ -1428,10 +1556,21 @@ namespace RubFmod
                 VoiceRequestMetrics(i, now, spawnDsp, db, attack, placementState[i].AttackStartDsp, placementState[i].FadeInEnd,
                                     out estGain, out preAudible, out fadingOut);
                 if (preAudible <= MinAudibleGain) continue;
-                int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, fadingOut);
-                bool firstAudibility = !hasPlayedAnyVoice && voices.Count == 0;
-                if (!FmodRuntime.ShouldShedByOpenBudget(now, tier, IsPlayerFeedback, true, voices.Count, firstAudibility) &&
-                    FmodRuntime.CanAllocate(stream, tier, estGain, true))
+                int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, IsPlayerFeedback, fadingOut);
+                int concurrent = voiceCap > 0 ? CountConcurrentActiveVoices(now, spawnDsp) : voices.Count;
+                bool releasesStream = !stream;
+                if (voiceCap > 0 && concurrent >= voiceCap)
+                {
+                    FmodVoice replaceLocal;
+                    bool replaceFading, blockedByStreamCap;
+                    if (!TryPickLocalReplacement(now, spawnDsp, estGain, fadingOut, stream, tier, true, out replaceLocal, out replaceFading, out blockedByStreamCap))
+                        continue;
+                    bool envStream = stream && IsEnvironment;
+                    releasesStream = !stream || (envStream ? replaceLocal.EnvStream : replaceLocal.Stream);
+                }
+                bool firstAudibility = !hasPlayedAnyVoice && concurrent == 0;
+                if (!FmodRuntime.ShouldShedByOpenBudget(now, tier, IsPlayerFeedback, true, concurrent, firstAudibility) &&
+                    (releasesStream || FmodRuntime.CanAllocate(stream, IsEnvironment, tier, estGain, true)))
                     return true;
             }
             if (!anyMissing) needsRevive = false;
@@ -1621,8 +1760,10 @@ namespace RubFmod
         {
             if (virtualVoices || fading || pausedAsyncVoices.Count == 0) return;
             FmodData data = FmodRuntime.Data;
+            int voiceCap = InstanceVoiceCap();
             for (int i = 0; i < pausedAsyncVoices.Count; i++)
             {
+                if (voiceCap > 0 && voices.Count >= voiceCap) break;
                 PausedAsyncVoice saved = pausedAsyncVoices[i];
                 if (saved.Placement < 0 || saved.Placement >= Event.Data.placements.Length) continue;
                 if (saved.LeafInstrument < 0 || saved.LeafInstrument >= data.instruments.Length) continue;
@@ -1643,9 +1784,9 @@ namespace RubFmod
                 bool fadingOut;
                 VoiceRequestMetrics(saved.Placement, now, dsp, saved.Db, saved.Attack, dsp - saved.AttackElapsed, 0,
                                     out requestGain, out preAudible, out fadingOut);
-                int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, fadingOut);
+                int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, IsPlayerFeedback, fadingOut);
                 bool shedByBudget;
-                FmodVoice voice = FmodRuntime.Allocate(stream, tier, requestGain, false, IsPlayerFeedback, voices.Count, !hasPlayedAnyVoice && voices.Count == 0, out shedByBudget);
+                FmodVoice voice = FmodRuntime.Allocate(stream, IsEnvironment, tier, requestGain, false, IsPlayerFeedback, voices.Count, !hasPlayedAnyVoice && voices.Count == 0, out shedByBudget);
                 if (voice == null) continue;
                 voice.Owner = this;
                 voice.Placement = saved.Placement;
@@ -1725,6 +1866,7 @@ namespace RubFmod
                     return false;
                 }
             }
+            ReapEndedVoices(now);
             bool audible = audibleGain > 0.0005f;
             if (audible)
             {
@@ -1999,7 +2141,7 @@ namespace RubFmod
 
         internal void ApplyVoicePriority(FmodVoice voice, bool voiceFadingOut)
         {
-            int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, voiceFadingOut);
+            int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, IsPlayerFeedback, voiceFadingOut);
             voice.StealTier = tier;
             int sourcePriority = FmodRuntime.ComputeSourcePriority(tier);
             if (voice.SourcePriority != sourcePriority)
@@ -2272,8 +2414,12 @@ namespace RubFmod
         void Placements(double from, double to)
         {
             FmodPlacementData[] placements = Event.Data.placements;
-            for (int i = 0; i < placements.Length; i++)
+            int[] order = (InstanceVoiceCap() > 0 || (IsEnvironment && FmodRuntime.MaxEnvStreams > 0))
+                ? FmodRuntime.GetPlacementOrder(Event)
+                : null;
+            for (int idx = 0; idx < placements.Length; idx++)
             {
+                int i = order != null ? order[idx] : idx;
                 FmodPlacementData placement = placements[i];
                 if (placement.sheet) continue;
                 double start = placement.start, end = placement.start + (double)placement.length;
@@ -2372,6 +2518,7 @@ namespace RubFmod
             double evalNow = segments > 0 && segmentDsp[segments - 1] > now ? segmentDsp[segments - 1] : now;
             double cursor = Cursor(evalNow);
             FmodPlacementData[] placements = Event.Data.placements;
+            int voiceCap = InstanceVoiceCap();
             for (int i = 0; i < placements.Length; i++) reviveTried[i] = false;
             while (true)
             {
@@ -2441,7 +2588,18 @@ namespace RubFmod
                         needsRevive = true;
                         continue;
                     }
-                    int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, fadingOut);
+                    int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, IsPlayerFeedback, fadingOut);
+                    if (voiceCap > 0 && CountConcurrentActiveVoices(now, spawnDsp) >= voiceCap)
+                    {
+                        FmodVoice replaceLocal;
+                        bool replaceFading, blockedByStreamCap;
+                        if (!TryPickLocalReplacement(now, spawnDsp, estGain, fadingOut, stream, tier, true, out replaceLocal, out replaceFading, out blockedByStreamCap))
+                        {
+                            if (blockedByStreamCap) needsRevive = true;
+                            reviveTried[i] = true;
+                            continue;
+                        }
+                    }
                     if (best < 0 || tier < bestTier || (tier == bestTier && estGain > bestGain))
                     {
                         best = i;
@@ -2460,28 +2618,37 @@ namespace RubFmod
         void Sheets(double now)
         {
             FmodPlacementData[] placements = Event.Data.placements;
+            // End deactivated sheet placements BEFORE triggering newly active ones so leaving tails are
+            // already marked inactive (!active[i]) when InstanceVoiceCap() evaluates entering placements.
             for (int i = 0; i < placements.Length; i++)
             {
                 FmodPlacementData p = placements[i];
-                if (!p.sheet) continue;
-                bool holds = Holds(p.parameters, p.minimum, p.maximum);
-                if (holds && !active[i])
+                if (!p.sheet || !active[i]) continue;
+                if (!Holds(p.parameters, p.minimum, p.maximum))
+                    EndPlacement(i, now, 0);
+            }
+            int[] order = (InstanceVoiceCap() > 0 || (IsEnvironment && FmodRuntime.MaxEnvStreams > 0))
+                ? FmodRuntime.GetPlacementOrder(Event)
+                : null;
+            for (int idx = 0; idx < placements.Length; idx++)
+            {
+                int i = order != null ? order[idx] : idx;
+                FmodPlacementData p = placements[i];
+                if (!p.sheet || active[i]) continue;
+                if (!Holds(p.parameters, p.minimum, p.maximum)) continue;
+                active[i] = true;
+                placementState[i].Epoch++;
+                placementState[i].EndDsp = 0;
+                placementState[i].Triggered = false;
+                placementState[i].MidTailStolen = false;
+                if (!resuming)
                 {
-                    active[i] = true;
-                    placementState[i].Epoch++;
-                    placementState[i].EndDsp = 0;
-                    placementState[i].Triggered = false;
-                    placementState[i].MidTailStolen = false;
-                    if (!resuming)
-                    {
-                        placementState[i].Leaf = -1;
-                        placementState[i].OriginOffset = 0;
-                        placementState[i].FadeInEnd = 0;
-                    }
-                    bool loops = Instrument(i).loopCount != 0 || (placementState[i].Leaf >= 0 && FmodRuntime.Data.instruments[placementState[i].Leaf].loopCount != 0);
-                    if (!(resuming && !loops)) Trigger(i, now, 0);
+                    placementState[i].Leaf = -1;
+                    placementState[i].OriginOffset = 0;
+                    placementState[i].FadeInEnd = 0;
                 }
-                else if (!holds && active[i]) EndPlacement(i, now, 0);
+                bool loops = Instrument(i).loopCount != 0 || (placementState[i].Leaf >= 0 && FmodRuntime.Data.instruments[placementState[i].Leaf].loopCount != 0);
+                if (!(resuming && !loops)) Trigger(i, now, 0);
             }
         }
 
@@ -2753,10 +2920,37 @@ namespace RubFmod
                 if (IsRevivable(placement)) needsRevive = true;
                 return;
             }
-            int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, fadingOut);
+            int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, IsPlayerFeedback, fadingOut);
             bool shedByBudget;
-            bool firstAudibility = !hasPlayedAnyVoice && voices.Count == 0;
-            FmodVoice voice = FmodRuntime.Allocate(stream, tier, requestGain, reviving, IsPlayerFeedback, voices.Count, firstAudibility, out shedByBudget);
+            int voiceCap = InstanceVoiceCap();
+            int concurrent = voiceCap > 0 ? CountConcurrentActiveVoices(now, dsp) : voices.Count;
+            bool firstAudibility = !hasPlayedAnyVoice && concurrent == 0;
+            if (voiceCap > 0 && concurrent >= voiceCap)
+            {
+                FmodVoice replaceLocal;
+                bool replaceFading, blockedByStreamCap;
+                if (!TryPickLocalReplacement(now, dsp, requestGain, fadingOut, stream, tier, reviving, out replaceLocal, out replaceFading, out blockedByStreamCap))
+                {
+                    if (blockedByStreamCap && IsRevivable(placement)) needsRevive = true;
+                    return;
+                }
+                if (FmodRuntime.ShouldShedByOpenBudget(now, tier, IsPlayerFeedback, reviving, concurrent, firstAudibility))
+                {
+                    if (IsRevivable(placement)) needsRevive = true;
+                    return;
+                }
+                bool envStream = stream && IsEnvironment;
+                bool releasesStream = !stream || (envStream ? replaceLocal.EnvStream : replaceLocal.Stream);
+                if (!releasesStream && !FmodRuntime.CanAllocate(stream, IsEnvironment, tier, requestGain, reviving))
+                {
+                    if (IsRevivable(placement)) needsRevive = true;
+                    return;
+                }
+                voices.Remove(replaceLocal);
+                FmodRuntime.Free(replaceLocal);
+                concurrent--;
+            }
+            FmodVoice voice = FmodRuntime.Allocate(stream, IsEnvironment, tier, requestGain, reviving, IsPlayerFeedback, concurrent, firstAudibility, out shedByBudget);
             if (voice == null)
             {
                 if (IsRevivable(placement)) needsRevive = true;
