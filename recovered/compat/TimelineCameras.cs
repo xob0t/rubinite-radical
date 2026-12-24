@@ -32,11 +32,58 @@ namespace RubCompat
         // Directors are found when a scene loads or unloads (and every RescanFrames, for ones a script
         // instantiates), not by scanning the scene every frame.
         const int RescanFrames = 120;
+        // UnityEngine.Timeline.DiscreteTime quantizes Timeline times to 1e-12 s (1 picosecond) ticks.
+        // Using Math.Floor(time / DiscreteTick + 0.5) matches Unity's DiscreteTime.DoubleToDiscreteTime
+        // for all non-negative times while also rounding negative times symmetrically around 0.
+        const double DiscreteTick = 1e-12;
+        const double MaxDiscreteTicks = 9223372036854775808.0; // (double)long.MaxValue = 2^63
         static readonly List<PlayableDirector> directors = new List<PlayableDirector>();
         static readonly List<Driven> driven = new List<Driven>();
         static bool hooked, dirty = true;
         static int scannedFrame;
         static int pass;
+
+        internal static void ResetForTests()
+        {
+            directors.Clear();
+            driven.Clear();
+            dirty = true;
+            scannedFrame = 0;
+            pass = 0;
+        }
+
+        internal static bool TryToDiscreteTicks(double time, out long ticks)
+        {
+            if (double.IsNaN(time) || double.IsInfinity(time))
+            {
+                ticks = 0;
+                return false;
+            }
+            double scaled = System.Math.Floor(time / DiscreteTick + 0.5);
+            if (!(scaled < MaxDiscreteTicks && scaled > -MaxDiscreteTicks))
+            {
+                ticks = 0;
+                return false;
+            }
+            ticks = (long)scaled;
+            return true;
+        }
+
+        internal static bool IsClipActiveAt(double time, double start, double end, out double evalTime)
+        {
+            evalTime = time;
+            long timeTick, startTick, endTick;
+            if (!TryToDiscreteTicks(time, out timeTick) ||
+                !TryToDiscreteTicks(start, out startTick) ||
+                !TryToDiscreteTicks(end, out endTick))
+                return false;
+            if (startTick >= endTick)
+                return false;
+            if (timeTick < startTick || timeTick >= endTick)
+                return false;
+            evalTime = time < start ? start : time;
+            return true;
+        }
 
         public static void BrainUpdate(object brainObject)
         {
@@ -103,12 +150,13 @@ namespace RubCompat
             int active = 0;
             foreach (TimelineClip clip in track.GetClips())
             {
-                if (time < clip.start || time >= clip.end) continue;
+                double evalTime;
+                if (!IsClipActiveAt(time, clip.start, clip.end, out evalTime)) continue;
                 var shot = clip.asset as CinemachineShot;
                 if (shot == null) continue;
                 CinemachineVirtualCameraBase vcam = shot.VirtualCamera.Resolve(director);
                 if (vcam == null) continue;
-                float weight = clip.EvaluateMixIn(time) * clip.EvaluateMixOut(time);
+                float weight = clip.EvaluateMixIn(evalTime) * clip.EvaluateMixOut(evalTime);
                 if (weight <= 0f) continue;
                 camA = camB;
                 startA = startB;

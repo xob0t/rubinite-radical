@@ -1202,6 +1202,63 @@ namespace RubCompat
                 "st.Preloaded guard prevents redundant unbudgeted preload on PlayDirector");
         }
 
+        static void TestDiscreteTimeClipBounds()
+        {
+            ResetWorld();
+            const double epsStart = 1.7763568394002505e-15;
+            var p1 = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/EpsStart" }, StopType = FMODUnity.STOP_MODE.Immediate };
+            var p2 = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/MicroStart" }, StopType = FMODUnity.STOP_MODE.Immediate };
+            var p3 = new FMODEventPlayable { EventReference = new EventReference { Path = "event:/ZeroLen" }, StopType = FMODUnity.STOP_MODE.Immediate };
+            var clipEps = new TimelineClip { start = epsStart, end = 7.6, asset = p1 };
+            var clipMicro = new TimelineClip { start = 1e-6, end = 7.6, asset = p2 };
+            var clipZero = new TimelineClip { start = 0.0, end = 0.0, asset = p3 };
+            var track = new FMODEventTrack();
+            track.Clips.Add(clipEps);
+            track.Clips.Add(clipMicro);
+            track.Clips.Add(clipZero);
+            var asset = new TimelineAsset();
+            asset.Tracks.Add(track);
+            var go = new GameObject { scene = new Scene { handle = 29 } };
+            var dir = new PlayableDirector { gameObject = go, playableAsset = asset, state = PlayState.Playing, time = 0.0, rootSpeed = 1.0 };
+            go.Components.Add(dir);
+            UnityEngine.Object.AllDirectors.Add(dir);
+            SceneManager.FireLoaded(29);
+            RuntimeManager.Created.Clear();
+
+            // At t=0.0, clipEps (1.776e-15 -> tick 0) starts with offset 0; clipMicro (1e-6) and clipZero do not.
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 1,
+                "expected only clipEps to start at t=0.0, got " + RuntimeManager.Created.Count);
+            MockInstanceState instEps = RuntimeManager.Created[0];
+            Assert(instEps.EventPath == "event:/EpsStart" && instEps.Started && !instEps.Stopped, "clipEps playing at t=0.0");
+            Assert(instEps.TimelinePosMs == 0, "clipEps offset clamped to 0ms");
+
+            // At end - 1e-6, clipEps is still active.
+            Time.frameCount++;
+            dir.time = 7.6 - 1e-6;
+            TimelineFmod.Update();
+            Assert(!instEps.Stopped, "clipEps still active at end - 1e-6");
+
+            // At end - 1e-15 (quantizes to endTick), clipEps stops (exclusive end bound).
+            Time.frameCount++;
+            dir.time = 7.6 - 1e-15;
+            TimelineFmod.Update();
+            Assert(instEps.Stopped && instEps.Released, "clipEps stops at end - 1e-15 (endTick exclusive)");
+
+            // NaN and Infinity times must not throw or activate clips.
+            RuntimeManager.Created.Clear();
+            Time.frameCount++;
+            dir.time = double.NaN;
+            TimelineFmod.Update();
+            Time.frameCount++;
+            dir.time = double.PositiveInfinity;
+            TimelineFmod.Update();
+            Time.frameCount++;
+            dir.time = 1e20;
+            TimelineFmod.Update();
+            Assert(RuntimeManager.Created.Count == 0, "NaN/Infinity/overflow times must not start clips");
+        }
+
         static int Main()
         {
             try
@@ -1218,6 +1275,7 @@ namespace RubCompat
                 TestEntryDuringNonUnitSpeedPreventsFalseResyncOnResume();
                 TestImmediateRegistrationAndPreloadOfDynamicPrefab();
                 TestAnimationTrackPreloadsInactiveChildEmittersAndRespectsMuteAndBudget();
+                TestDiscreteTimeClipBounds();
                 Console.WriteLine("TIMELINE_FMOD_PAUSE_OK");
                 return 0;
             }
