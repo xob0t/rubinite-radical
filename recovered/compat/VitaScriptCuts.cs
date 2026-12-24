@@ -94,6 +94,9 @@ namespace RubCompat
             public bool Keep;
             public bool Slept;
             public bool IsPlayerUi;
+            public bool HasPlayTarget;
+            public string State;
+            public int Layer;
         }
         static readonly List<HudAnim> s_HudAnims = new List<HudAnim>();
         static readonly Dictionary<int, HudAnim> s_HudById = new Dictionary<int, HudAnim>();
@@ -426,6 +429,9 @@ namespace RubCompat
         static void WakeHud(HudAnim h)
         {
             h.Repeats = 0;
+            h.HasPlayTarget = false;
+            h.State = null;
+            h.Layer = 0;
             if (!h.Slept) return;
             h.Slept = false;
             if (h.Anim == null || h.Anim.enabled) return;
@@ -451,7 +457,7 @@ namespace RubCompat
                 if (s_HudById.Count > 0)
                 {
                     HudAnim existing;
-                    if (s_HudById.TryGetValue(animator.GetInstanceID(), out existing) && existing.Slept)
+                    if (s_HudById.TryGetValue(animator.GetInstanceID(), out existing))
                         WakeHud(existing);
                 }
                 return false;
@@ -466,7 +472,9 @@ namespace RubCompat
                     h.Value = value;
                     return false;
                 }
-                if (value == h.Value && animator.gameObject.activeInHierarchy) return true;
+                if (value == h.Value && animator.speed == 0f &&
+                    animator.gameObject.activeInHierarchy && HudMaySleep(h, value))
+                    return true;
                 WakeHud(h);
                 h.Value = value;
                 return false;
@@ -478,8 +486,13 @@ namespace RubCompat
                 h.Repeats = 0;
                 return false;
             }
-            if (++h.Repeats >= 3 && animator.speed == 0f &&
-                animator.gameObject.activeInHierarchy && !animator.IsInTransition(0) && HudMaySleep(h, value))
+            if (animator.speed != 0f || !animator.gameObject.activeInHierarchy ||
+                animator.IsInTransition(0) || !HudMaySleep(h, value))
+            {
+                h.Repeats = 0;
+                return false;
+            }
+            if (++h.Repeats >= 3)
             {
                 h.Keep = animator.keepAnimatorStateOnDisable;
                 animator.keepAnimatorStateOnDisable = true;
@@ -492,8 +505,38 @@ namespace RubCompat
 
         public static void HudPlay(Animator animator, string state, int layer, float normalizedTime)
         {
-            if (animator != null && (s_HudSleep || s_HudById.Count > 0) && HudScrub(animator, animator, normalizedTime))
-                return;
+            if (!s_Installed) EnsureInit();
+            if (animator != null)
+            {
+                if (!s_HudSleep)
+                {
+                    if (s_HudById.Count > 0)
+                    {
+                        HudAnim existing;
+                        if (s_HudById.TryGetValue(animator.GetInstanceID(), out existing))
+                            WakeHud(existing);
+                    }
+                    animator.Play(state, layer, normalizedTime);
+                    return;
+                }
+                HudAnim h = HudOf(animator, animator);
+                bool targetChanged = !h.HasPlayTarget || h.Layer != layer || !string.Equals(h.State, state, StringComparison.Ordinal);
+                if (targetChanged)
+                {
+                    WakeHud(h);
+                    h.HasPlayTarget = true;
+                    h.State = state;
+                    h.Layer = layer;
+                    h.Value = normalizedTime;
+                    animator.Play(state, layer, normalizedTime);
+                    return;
+                }
+                if (HudScrub(animator, animator, normalizedTime))
+                    return;
+                h.HasPlayTarget = true;
+                h.State = state;
+                h.Layer = layer;
+            }
             animator.Play(state, layer, normalizedTime);
         }
 
@@ -501,7 +544,7 @@ namespace RubCompat
         {
             if (animator == null || s_HudById.Count == 0) return;
             HudAnim h;
-            if (s_HudById.TryGetValue(animator.GetInstanceID(), out h) && h.Slept) WakeHud(h);
+            if (s_HudById.TryGetValue(animator.GetInstanceID(), out h)) WakeHud(h);
         }
 
         static void TickHudAnims()
