@@ -47,6 +47,7 @@ static class VitaPerf
         sites += ScaleStepCounters(module, log, errors);
         sites += FixPerfectDodgeWindow(module, log, errors);
         sites += HoldFrameRate(module, log, errors);
+        sites += SkipReloadSameSceneUnload(module, log, errors);
         sites += SkipIdleUniTaskRunners(module, log, errors);
         return sites;
     }
@@ -797,6 +798,61 @@ static class VitaPerf
             errors.Add("VitaPerf.HoldFrameRate: expected 4 frame-rate setter sites in DataSaver.ApplyFrameRateMode, found " + n);
         log.Add("VITAPERF HoldFrameRate: DataSaver.ApplyFrameRateMode (" + n + " sites)");
         return n;
+    }
+
+    // LevelLoader.ReloadSameScene calls LoadScene(sceneName, LoadSceneMode.Single) — where Radical already runs
+    // synchronous unload_unused_assets("LoadScene(Single)") — then InitObjectPool(sceneName) for the exact same
+    // scene, yields one frame, and calls Resources.UnloadUnusedAssets() a second time (~1.2s on Vita freeing
+    // nothing). Guard that call in <ReloadSameScene>::MoveNext with VitaPerf.SkipReloadSameSceneUnload() so Vita
+    // substitutes a zero-alloc completed enumerator while PC stays byte-identical and SwitchToOtherScene is untouched.
+    static int SkipReloadSameSceneUnload(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition loader = module.GetType("LevelLoader");
+        if (loader == null) return 0;
+        TypeDefinition iter = loader.NestedTypes.SingleOrDefault(
+            t => t.Name.IndexOf("<ReloadSameScene>", StringComparison.Ordinal) >= 0);
+        MethodDefinition moveNext = iter == null ? null : iter.Methods.SingleOrDefault(
+            m => m.Name == "MoveNext" && !m.HasParameters && m.HasBody);
+        if (moveNext == null)
+        {
+            errors.Add("VitaPerf.SkipReloadSameSceneUnload: LevelLoader.<ReloadSameScene>.MoveNext not found");
+            return 0;
+        }
+        if (HasCompatCall(moveNext, "SkipReloadSameSceneUnload"))
+        {
+            log.Add("VITAPERF SkipReloadSameSceneUnload: LevelLoader.<ReloadSameScene>.MoveNext already patched");
+            return 0;
+        }
+        Instruction[] calls = moveNext.Body.Instructions.Where(i =>
+            (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) &&
+            i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).DeclaringType.FullName == "LevelLoader" &&
+            ((MethodReference)i.Operand).Name == "UnloadUnusedAssets" &&
+            !((MethodReference)i.Operand).HasParameters).ToArray();
+        if (calls.Length != 1)
+        {
+            errors.Add("VitaPerf.SkipReloadSameSceneUnload: expected 1 LevelLoader.UnloadUnusedAssets() call in <ReloadSameScene>.MoveNext, found " + calls.Length);
+            return 0;
+        }
+        Instruction origCall = calls[0];
+        Instruction afterCall = origCall.Next;
+        if (afterCall == null)
+        {
+            errors.Add("VitaPerf.SkipReloadSameSceneUnload: unexpected end of method after UnloadUnusedAssets()");
+            return 0;
+        }
+        TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaPerf");
+        var skipCheck = new MethodReference("SkipReloadSameSceneUnload", module.TypeSystem.Boolean, compat) { HasThis = false };
+        var emptyEnum = new MethodReference("EmptyEnumerator", ((MethodReference)origCall.Operand).ReturnType, compat) { HasThis = false };
+        PassHelpers.ExpandShortBranches(moveNext.Body);
+        ILProcessor il = moveNext.Body.GetILProcessor();
+        il.InsertBefore(origCall, il.Create(OpCodes.Call, skipCheck));
+        il.InsertBefore(origCall, il.Create(OpCodes.Brfalse, origCall));
+        il.InsertBefore(origCall, il.Create(OpCodes.Pop));
+        il.InsertBefore(origCall, il.Create(OpCodes.Call, emptyEnum));
+        il.InsertBefore(origCall, il.Create(OpCodes.Br, afterCall));
+        log.Add("VITAPERF SkipReloadSameSceneUnload: LevelLoader.<ReloadSameScene>.MoveNext (1 site)");
+        return 1;
     }
 
     // UniTask's 14 PlayerLoopRunners each take three Monitor locks per frame in RunCore() even when empty.

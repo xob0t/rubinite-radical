@@ -78,7 +78,7 @@ namespace UnityEngine
 
 namespace UnityEngine.SceneManagement
 {
-    public struct Scene { }
+    public struct Scene { public string name; }
     public enum LoadSceneMode { Single, Additive }
 
     public static class SceneManager
@@ -86,14 +86,14 @@ namespace UnityEngine.SceneManagement
         public static event Action<Scene, LoadSceneMode> sceneLoaded;
         public static event Action<Scene> sceneUnloaded;
 
-        public static void FireLoaded()
+        public static void FireLoaded(string name = "TestScene")
         {
-            if (sceneLoaded != null) sceneLoaded(new Scene(), LoadSceneMode.Single);
+            if (sceneLoaded != null) sceneLoaded(new Scene { name = name }, LoadSceneMode.Single);
         }
 
-        public static void FireUnloaded()
+        public static void FireUnloaded(string name = "TestScene")
         {
-            if (sceneUnloaded != null) sceneUnloaded(new Scene());
+            if (sceneUnloaded != null) sceneUnloaded(new Scene { name = name });
         }
     }
 }
@@ -368,6 +368,43 @@ namespace RubCompat
                 "CM1 must remain active at end - 1e-6");
         }
 
+        static void TestSceneTransitionSkipped()
+        {
+            TimelineCameras.ResetForTests();
+            UnityEngine.Object.AllDirectors.Clear();
+            Time.frameCount = 1;
+            var brain = new CinemachineBrain();
+            // First BrainUpdate attaches SceneManager hooks and performs initial scan.
+            TimelineCameras.BrainUpdate(brain);
+            // Add a director after initial scan; SceneTransition load/unload must NOT mark dirty
+            // so BrainUpdate on the next frame skips FindObjectsByType (still 0 overrides).
+            var cm = new CinemachineVirtualCameraBase { Name = "CM_ST" };
+            var clip = new TimelineClip { start = 0.0, end = 5.0, asset = new CinemachineShot { VirtualCamera = new ExposedReference<CinemachineVirtualCameraBase> { Target = cm } } };
+            var track = new CinemachineTrack();
+            track.Clips.Add(clip);
+            var tl = new TimelineAsset();
+            tl.Tracks.Add(track);
+            var dir = new PlayableDirector { playableAsset = tl, state = PlayState.Playing, time = 1.0 };
+            dir.Bindings[track] = brain;
+            UnityEngine.Object.AllDirectors.Add(dir);
+
+            SceneManager.FireLoaded("SceneTransition");
+            Time.frameCount = 2;
+            TimelineCameras.BrainUpdate(brain);
+            Assert(brain.OverrideCalls == 0, "SceneTransition load must not mark TimelineCameras dirty");
+
+            SceneManager.FireUnloaded("SceneTransition");
+            Time.frameCount = 3;
+            TimelineCameras.BrainUpdate(brain);
+            Assert(brain.OverrideCalls == 0, "SceneTransition unload must not mark TimelineCameras dirty");
+
+            // A real scene load marks dirty and finds the director on the next BrainUpdate.
+            SceneManager.FireLoaded("BeastLevel");
+            Time.frameCount = 4;
+            TimelineCameras.BrainUpdate(brain);
+            Assert(brain.OverrideCalls == 1 && brain.LastCamB == cm, "Real scene load must rescan directors");
+        }
+
         static int Main()
         {
             try
@@ -375,6 +412,7 @@ namespace RubCompat
                 TestTryToDiscreteTicks();
                 TestIsClipActiveAt();
                 TestBrainUpdateMixInAndBounds();
+                TestSceneTransitionSkipped();
                 Console.WriteLine("TIMELINE_CAMERAS_OK");
                 return 0;
             }

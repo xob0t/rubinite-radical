@@ -769,7 +769,11 @@ namespace RubFmod
             TickSerial = 0;
             Application.quitting += () => Quitting = true;
             SceneManager.sceneUnloaded += scene => OnSceneUnloaded(scene);
-            SceneManager.sceneLoaded += (scene, mode) => KeepOneListener();
+            SceneManager.sceneLoaded += (scene, mode) =>
+            {
+                if (!string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                    KeepOneListener();
+            };
             BuildPool();
             ConfigureOutputGain();
             ConfigureMixerBuses();

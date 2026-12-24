@@ -580,6 +580,27 @@ static class VitaScriptCutsDriver
                 "f7: keepAnimatorStateOnDisable remains true and writeDefaultValuesOnDisable stays false");
         }
 
+        // (g) SceneTransition (empty 0-GO holding scene) is skipped in OnSceneLoaded:
+        //     must not clear s_IconPending while the old scene is still loaded, whereas a real scene does.
+        {
+            var iconGo = new GameObject("Icon");
+            var iconOwner = iconGo.AddComponent<BossUI>();
+            var iconImg = iconGo.AddComponent<Image>();
+            iconImg.color = new Color { a = 0f };
+            Assert(VitaScriptCuts.IconSkip(iconOwner, iconImg, null), "g1: hidden icon recorded in s_IconPending");
+            SceneManager.EmitLoaded(new Scene { name = "SceneTransition" }, LoadSceneMode.Additive);
+            iconImg.color = new Color { a = 1f };
+            Assert(VitaScriptCuts.IconDue(iconOwner, iconImg, null),
+                "g2: SceneTransition must not clear s_IconPending");
+
+            iconImg.color = new Color { a = 0f };
+            Assert(VitaScriptCuts.IconSkip(iconOwner, iconImg, null), "g3: hidden icon recorded again");
+            SceneManager.EmitLoaded(new Scene { name = "NamelessChurch" }, LoadSceneMode.Single);
+            iconImg.color = new Color { a = 1f };
+            Assert(!VitaScriptCuts.IconDue(iconOwner, iconImg, null),
+                "g4: real scene load clears s_IconPending");
+        }
+
         Console.WriteLine("VITA_SCRIPT_CUTS_HUD_ON_OK");
         return 0;
     }

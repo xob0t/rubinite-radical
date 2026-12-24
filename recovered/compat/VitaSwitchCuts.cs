@@ -254,6 +254,8 @@ namespace RubCompat
 
         internal static void PrepareSceneForLoad(Scene scene)
         {
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
             EnsureInit();
             int frame = Time.frameCount;
             if (frame != s_PreparedFrame)

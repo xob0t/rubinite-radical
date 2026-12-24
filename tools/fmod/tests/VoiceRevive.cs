@@ -173,6 +173,7 @@ namespace UnityEngine.SceneManagement
     public struct Scene
     {
         public int handle;
+        public string name;
     }
     public enum LoadSceneMode { Single, Additive }
 

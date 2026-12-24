@@ -265,9 +265,9 @@ static class PassTestDriver
             }
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
-            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(9, incl. MoveStepSoundTrigger) + FixPerfectDodgeWindow(8) + HoldFrameRate(4) = 24 sites, idempotent.
+            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(9, incl. MoveStepSoundTrigger) + FixPerfectDodgeWindow(8) + HoldFrameRate(4) + SkipReloadSameSceneUnload(1) = 25 sites, idempotent.
             int vpSites = RunPass("VitaPerf(Assembly-CSharp)", mod, VitaPerf.Run);
-            if (vpSites != 24) throw new Exception("Expected 24 VitaPerf sites on Assembly-CSharp, got " + vpSites);
+            if (vpSites != 25) throw new Exception("Expected 25 VitaPerf sites on Assembly-CSharp, got " + vpSites);
             int vpAgain = RunPass("VitaPerf(Assembly-CSharp, again)", mod, VitaPerf.Run);
             if (vpAgain != 0) throw new Exception("VitaPerf(Assembly-CSharp) not idempotent: " + vpAgain);
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
@@ -645,6 +645,17 @@ static class PassTestDriver
                 if (!pdMoveNext.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == helper))
                     throw new Exception("CheckHurtPerfectDodgeTime.MoveNext missing VitaPerf." + helper + " call");
             }
+            TypeDefinition reloadIter = check.GetType("LevelLoader").NestedTypes.Single(t => t.Name.Contains("<ReloadSameScene>"));
+            MethodDefinition reloadMoveNext = reloadIter.Methods.Single(m => m.Name == "MoveNext");
+            foreach (string helper in new[] { "SkipReloadSameSceneUnload", "EmptyEnumerator" })
+            {
+                if (!reloadMoveNext.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == helper))
+                    throw new Exception("LevelLoader.<ReloadSameScene>.MoveNext missing VitaPerf." + helper + " call");
+            }
+            TypeDefinition switchIter = check.GetType("LevelLoader").NestedTypes.Single(t => t.Name.Contains("<SwitchToOtherScene>"));
+            MethodDefinition switchMoveNext = switchIter.Methods.Single(m => m.Name == "MoveNext");
+            if (switchMoveNext.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "SkipReloadSameSceneUnload"))
+                throw new Exception("LevelLoader.<SwitchToOtherScene>.MoveNext must NOT skip UnloadUnusedAssets");
         }
 
         // 2. UniTask: RubiniteFixes (TrimUniTaskRecursion = 6 + TrimUniTaskWhenAll = 82) + VitaPerf (SkipIdleUniTaskRunners = 1)

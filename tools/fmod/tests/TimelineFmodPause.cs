@@ -59,11 +59,13 @@ namespace UnityEngine
         static int nextId = 1;
         public int instanceId = nextId++;
         public static readonly List<PlayableDirector> AllDirectors = new List<PlayableDirector>();
+        public static int FindCalls;
 
         public int GetInstanceID() { return instanceId; }
 
         public static T[] FindObjectsByType<T>(FindObjectsInactive inactive, FindObjectsSortMode sort) where T : Object
         {
+            FindCalls++;
             if (typeof(T) == typeof(PlayableDirector))
             {
                 var arr = new T[AllDirectors.Count];
@@ -164,6 +166,7 @@ namespace UnityEngine.SceneManagement
     public struct Scene
     {
         public int handle;
+        public string name;
     }
 
     public enum LoadSceneMode { Single, Additive }
@@ -173,14 +176,14 @@ namespace UnityEngine.SceneManagement
         public static event Action<Scene, LoadSceneMode> sceneLoaded;
         public static event Action<Scene> sceneUnloaded;
 
-        public static void FireLoaded(int handle = 1)
+        public static void FireLoaded(int handle = 1, string name = "TestScene")
         {
-            if (sceneLoaded != null) sceneLoaded(new Scene { handle = handle }, LoadSceneMode.Single);
+            if (sceneLoaded != null) sceneLoaded(new Scene { handle = handle, name = name }, LoadSceneMode.Single);
         }
 
-        public static void FireUnloaded(int handle = 1)
+        public static void FireUnloaded(int handle = 1, string name = "TestScene")
         {
-            if (sceneUnloaded != null) sceneUnloaded(new Scene { handle = handle });
+            if (sceneUnloaded != null) sceneUnloaded(new Scene { handle = handle, name = name });
         }
     }
 }
@@ -1259,6 +1262,35 @@ namespace RubCompat
             Assert(RuntimeManager.Created.Count == 0, "NaN/Infinity/overflow times must not start clips");
         }
 
+        static void TestSceneTransitionSkipped()
+        {
+            ResetWorld();
+            Time.frameCount = 10;
+            SceneManager.FireLoaded(50, "NamelessChurch");
+            int findsBefore = UnityEngine.Object.FindCalls;
+
+            // Loading and unloading the empty 0-GO SceneTransition holding scene must NOT trigger
+            // FindObjectsByType<PlayableDirector> rescans (neither immediately nor on the next Update).
+            SceneManager.FireLoaded(51, "SceneTransition");
+            Assert(UnityEngine.Object.FindCalls == findsBefore,
+                "SceneTransition sceneLoaded must not rescan PlayableDirectors");
+            Time.frameCount++;
+            TimelineFmod.Update();
+            Assert(UnityEngine.Object.FindCalls == findsBefore,
+                "SceneTransition sceneLoaded must not mark directors dirty for Update");
+
+            SceneManager.FireUnloaded(51, "SceneTransition");
+            Time.frameCount++;
+            TimelineFmod.Update();
+            Assert(UnityEngine.Object.FindCalls == findsBefore,
+                "SceneTransition sceneUnloaded must not mark directors dirty for Update");
+
+            // A real destination scene still triggers an immediate Rescan().
+            SceneManager.FireLoaded(52, "BeastLevel");
+            Assert(UnityEngine.Object.FindCalls == findsBefore + 1,
+                "Real sceneLoaded must still rescan PlayableDirectors");
+        }
+
         static int Main()
         {
             try
@@ -1276,6 +1308,7 @@ namespace RubCompat
                 TestImmediateRegistrationAndPreloadOfDynamicPrefab();
                 TestAnimationTrackPreloadsInactiveChildEmittersAndRespectsMuteAndBudget();
                 TestDiscreteTimeClipBounds();
+                TestSceneTransitionSkipped();
                 Console.WriteLine("TIMELINE_FMOD_PAUSE_OK");
                 return 0;
             }

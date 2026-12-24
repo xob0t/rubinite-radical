@@ -299,6 +299,8 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
             s_ShownRtIds = null;
             string name = string.IsNullOrEmpty(scene.name) ? SceneManager.GetActiveScene().name : scene.name;
             if (string.IsNullOrEmpty(name)) name = "<unnamed>";
