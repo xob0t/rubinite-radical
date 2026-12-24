@@ -1114,6 +1114,30 @@ static class VitaLowCutsUnitDriver
         Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(false, true, false, true), "non-playOnAwake idle PS must not spuriously start on revert");
         Assert(!VitaLowCuts.ShouldReplayStoppedPsOnRevert(true, false, true, false), "inactive GO never calls Play on revert");
 
+        // 8. GameOver AimingEffectCore exemption & TrackedAimVolume OriginalWeight restoration.
+        Assert(VitaLowCuts.ShouldCutAimingEffectCore("AimingEffectCore", "Main Camera", false),
+            "Main Camera/AimingEffectCore is cut by aim/aim-ui");
+        Assert(VitaLowCuts.ShouldCutAimingEffectCore("AimingEffectCore (1)", "Main Camera", false),
+            "Main Camera/AimingEffectCore variant is cut by aim/aim-ui");
+        Assert(!VitaLowCuts.ShouldCutAimingEffectCore("AimingEffectCore ", "EffectCamera", false),
+            "GameOver EffectCamera/AimingEffectCore (trailing space) MUST be exempt by parent name");
+        Assert(!VitaLowCuts.ShouldCutAimingEffectCore("AimingEffectCore", "EffectCamera", true),
+            "GameOver EffectCamera/AimingEffectCore MUST be exempt");
+        Assert(!VitaLowCuts.ShouldCutAimingEffectCore("AimingEffectCore ", "OtherParent", true),
+            "Any AimingEffectCore under a GameOverEffect ancestor MUST be exempt");
+        Assert(!VitaLowCuts.ShouldCutAimingEffectCore("TransitionObj", "Main Camera", false),
+            "Non-AimingEffectCore parent is not cut");
+        Assert(!VitaLowCuts.ShouldCutAimingEffectCore(null, "Main Camera", false),
+            "Null AimingEffectCore name is not cut");
+        Assert(Math.Abs(VitaLowCuts.ComputeRestoredAimVolumeWeight(0f, 1f) - 1f) < 1e-5f,
+            "Zeroed aim volume restores OriginalWeight=1f");
+        Assert(Math.Abs(VitaLowCuts.ComputeRestoredAimVolumeWeight(0f, 0.75f) - 0.75f) < 1e-5f,
+            "Zeroed aim volume restores arbitrary OriginalWeight");
+        Assert(VitaLowCuts.ComputeRestoredAimVolumeWeight(0f, 0f) == 0f,
+            "Originally-zero aim volume stays 0f on revert");
+        Assert(Math.Abs(VitaLowCuts.ComputeRestoredAimVolumeWeight(0.5f, 1f) - 0.5f) < 1e-5f,
+            "Non-zero weight written by the game is not clobbered on revert");
+
         Console.WriteLine("VITA_LOW_CUTS_UNIT_OK");
         return 0;
     }
@@ -1138,6 +1162,20 @@ class VitaLowCutsTest(unittest.TestCase):
         self.assertIn("RevertLightState()", src)
         self.assertIn("KeepAimPostVolumesOff(", src)
         self.assertIn("s_OffAimVolumes", src)
+        self.assertIn("IsGameOverAimCore(", src)
+        self.assertIn("ShouldCutAimingEffectCore(", src)
+        self.assertIn("OriginalWeight = v.weight", src)
+        self.assertIn("ComputeRestoredAimVolumeWeight(", src)
+        keep_cams_body = src.split("static void KeepCameras()", 1)[1].split("static void RestoreStoppedPs(", 1)[0]
+        self.assertNotIn("if (tv.WasEnabled && !v.enabled) v.enabled = true;", keep_cams_body,
+                         "KeepCameras must not re-enable Main Camera AimingEffectCore PostProcessVolume during Game Over")
+        self.assertIn("UpdateAimUiOverlay(IsGameOverEffectActive());", keep_cams_body)
+        revert_low_aim_body = src.split("for (int i = 0; i < s_OffAimVolumes.Count; i++)", 1)[1].split("s_OffAimVolumes.Clear();", 1)[0]
+        self.assertLess(
+            revert_low_aim_body.index("ComputeRestoredAimVolumeWeight("),
+            revert_low_aim_body.index("tv.Vol.enabled = true;"),
+            "RevertLow must restore TrackedAimVolume.OriginalWeight before re-enabling the PostProcessVolume",
+        )
         self.assertIn("PruneMeshParticles()", src)
         self.assertIn("RevertMeshParticles()", src)
         self.assertIn("ScanAllMeshParticles()", src)

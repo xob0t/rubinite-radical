@@ -162,6 +162,7 @@ namespace RubCompat
             public PostProcessVolume Vol;
             public int Id;
             public bool WasEnabled;
+            public float OriginalWeight;
         }
         static readonly List<TrackedAimVolume> s_OffAimVolumes = new List<TrackedAimVolume>();
         static readonly HashSet<int> s_OffAimVolumeIds = new HashSet<int>();
@@ -725,6 +726,14 @@ namespace RubCompat
                 {
                     s_OffCameraIds.Remove(s_OffCameras[i].Id);
                     s_OffCameras.RemoveAt(i);
+                }
+            }
+            for (int i = s_OffAimVolumes.Count - 1; i >= 0; i--)
+            {
+                if (s_OffAimVolumes[i].Vol == null)
+                {
+                    s_OffAimVolumeIds.Remove(s_OffAimVolumes[i].Id);
+                    s_OffAimVolumes.RemoveAt(i);
                 }
             }
             for (int i = s_PoisonCameras.Count - 1; i >= 0; i--)
@@ -1685,12 +1694,25 @@ namespace RubCompat
                 int id = v.GetInstanceID();
                 if (s_OffAimVolumeIds.Add(id))
                 {
-                    s_OffAimVolumes.Add(new TrackedAimVolume { Vol = v, Id = id, WasEnabled = v.enabled });
+                    s_OffAimVolumes.Add(new TrackedAimVolume { Vol = v, Id = id, WasEnabled = v.enabled, OriginalWeight = v.weight });
                     RefreshCameraKeepWork();
                 }
                 if (v.weight != 0f) v.weight = 0f;
                 if (v.enabled) v.enabled = false;
             }
+        }
+
+        // Returns true for GamePlayCore/GameOver/AllGameObject/EffectCamera/AimingEffectCore (the Death Screen's
+        // own AimingEffectCore, inactive during gameplay and owning AimingMask_MissionFailed + AimingPostEffect_Red).
+        static bool IsGameOverAimCore(Transform pt)
+        {
+            if (pt == null) return false;
+            Transform gp = pt.parent;
+            if (gp != null && string.Equals(gp.name, "EffectCamera", StringComparison.Ordinal))
+                return true;
+            for (Transform cur = gp; cur != null; cur = cur.parent)
+                if (cur.GetComponent<GameOverEffect>() != null) return true;
+            return false;
         }
 
         static void InspectCamera(Camera c, string effLight)
@@ -1729,8 +1751,11 @@ namespace RubCompat
                 Transform pt = c.transform.parent;
                 if (pt != null && pt.name.StartsWith("AimingEffectCore", StringComparison.Ordinal))
                 {
-                    KeepCameraOff(c, true, false);
-                    KeepAimPostVolumesOff(pt);
+                    if (ShouldCutAimingEffectCore(pt.name, pt.parent != null ? pt.parent.name : null, IsGameOverAimCore(pt)))
+                    {
+                        KeepCameraOff(c, true, false);
+                        KeepAimPostVolumesOff(pt);
+                    }
                 }
                 else if (s_Config.MaskWave && cname == "MaskCamera" && pt != null && pt.name == "TransitionObj" && c.targetTexture != null)
                 {
@@ -1993,9 +2018,12 @@ namespace RubCompat
             if (s_Suspended || !s_HasCameraKeepWork) return;
             bool removed = false;
             bool aimUi = IsAimUiActive();
-            bool gameOverChecked = false;
-            bool gameOver = false;
             bool aimCamActive = false;
+            // Tracked IsAimGate cameras and s_OffAimVolumes belong strictly to Main Camera/AimingEffectCore
+            // (GameOver/AllGameObject/EffectCamera/AimingEffectCore is exempt in InspectCamera and runs its own
+            // AimingMask_MissionFailed + AimingPostEffect_Red untouched). Keep Main Camera's AimingEffectCore
+            // suppressed even during Game Over so re-enabling PlagueLevel_AimingPostProfile (same priority 0)
+            // cannot append after AimingPostEffect_Red in PostProcessVolume.s_Active and overwrite the Death Screen.
             for (int i = s_OffCameras.Count - 1; i >= 0; i--)
             {
                 TrackedCamera tc = s_OffCameras[i];
@@ -2010,16 +2038,8 @@ namespace RubCompat
                 {
                     if (c.enabled)
                     {
-                        if (!gameOverChecked)
-                        {
-                            gameOver = IsGameOverEffectActive();
-                            gameOverChecked = true;
-                        }
-                        if (!gameOver)
-                        {
-                            c.enabled = false;
-                            aimCamActive = true;
-                        }
+                        c.enabled = false;
+                        aimCamActive = true;
                     }
                 }
                 else if (c.enabled) c.enabled = false;
@@ -2034,23 +2054,6 @@ namespace RubCompat
                     s_OffAimVolumes.RemoveAt(i);
                     removed = true;
                 }
-                else if (aimUi)
-                {
-                    if (v.enabled && !gameOverChecked)
-                    {
-                        gameOver = IsGameOverEffectActive();
-                        gameOverChecked = true;
-                    }
-                    if (gameOver)
-                    {
-                        if (tv.WasEnabled && !v.enabled) v.enabled = true;
-                    }
-                    else
-                    {
-                        if (v.enabled) v.enabled = false;
-                        if (v.weight != 0f) v.weight = 0f;
-                    }
-                }
                 else
                 {
                     if (v.enabled) v.enabled = false;
@@ -2058,7 +2061,7 @@ namespace RubCompat
                 }
             }
             if (aimUi && (aimCamActive || s_AimUiLastAlphaL > 0f || s_AimUiLastAlphaR > 0f))
-                UpdateAimUiOverlay(gameOver);
+                UpdateAimUiOverlay(IsGameOverEffectActive());
             for (int i = s_UiFolds.Count - 1; i >= 0; i--)
             {
                 UiFold f = s_UiFolds[i];
@@ -2188,7 +2191,11 @@ namespace RubCompat
             for (int i = 0; i < s_OffAimVolumes.Count; i++)
             {
                 TrackedAimVolume tv = s_OffAimVolumes[i];
-                if (tv.Vol != null && tv.WasEnabled && ShouldRestoreOnRevert(true, tv.Vol.enabled, tv.Vol.gameObject.activeInHierarchy))
+                if (tv.Vol == null) continue;
+                float restoredWeight = ComputeRestoredAimVolumeWeight(tv.Vol.weight, tv.OriginalWeight);
+                if (tv.Vol.weight != restoredWeight)
+                    tv.Vol.weight = restoredWeight;
+                if (tv.WasEnabled && ShouldRestoreTrackedBehaviourOnRevert(true, tv.Vol.enabled))
                     tv.Vol.enabled = true;
             }
             s_OffAimVolumes.Clear();
