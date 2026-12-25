@@ -104,6 +104,20 @@ namespace RubCompat
         static bool s_RealTimePerfectDodge;
         static bool s_RealTimePerfectDodgeOverrideSet;
         static bool s_RealTimePerfectDodgeOverride;
+
+        // TreeRoot poking-branch tunneling guard (FixTreeRootPokeTunneling):
+        // TreeRoot.AttackCoroutine moves pointC at pokingSpeed = 150 u/s inside WaitForFixedUpdate.
+        // With autoSyncTransforms = false and VitaPerf's widened fixed step (up to 1/30 s = 5.0 u/step),
+        // PointC/AttackTrigger's 1.85-unit full-width band lags 1 step behind WallCollider/Pusher and
+        // teleports past Ruby's 0.30-wide FootCollider_ForHurt (and deactivates on the final step before
+        // ColliderTrigger.Update ever runs). Sub-stepping pointC in <= 1.25-unit increments with
+        // Physics2D.SyncTransforms() and polling its ColliderTrigger eliminates both tunneling and the
+        // 1-step lag while keeping PC default (fixed_step=game) byte-for-byte unchanged.
+        static bool s_TreeRootSweep;
+        static bool s_TreeRootSweepOverrideSet;
+        static bool s_TreeRootSweepOverride;
+        const float TreeRootMaxSubStep = 1.25f;
+        const int TreeRootMaxSubSteps = 16;
         static int s_PdClockFrame = -1;
         static double s_PdClock;
         static double s_PdFrameDt;
@@ -165,6 +179,14 @@ namespace RubCompat
                     string.Equals(pdVal, "on", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(pdVal, "true", StringComparison.OrdinalIgnoreCase);
             }
+            string trVal = ReadEnv("RUBINITE_TREEROOT_SWEEP", "RADICAL_GAME_TREEROOT_SWEEP");
+            if (!string.IsNullOrEmpty(trVal))
+            {
+                s_TreeRootSweepOverrideSet = true;
+                s_TreeRootSweepOverride = trVal == "1" ||
+                    string.Equals(trVal, "on", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(trVal, "true", StringComparison.OrdinalIgnoreCase);
+            }
             UpdatePerfectDodgeMode();
             SceneManager.sceneLoaded += OnSceneLoaded;
 
@@ -174,7 +196,8 @@ namespace RubCompat
                       " unitask_idle=" + (s_SkipIdleUniTask ? "skip" : "run") +
                       " elide_locks=" + (s_ElideLocks ? "1" : "0") +
                       " skip_reload_unload=" + (s_SkipReloadUnload ? "1" : "0") +
-                      " pd_rt=" + (s_RealTimePerfectDodge ? "1" : "0"));
+                      " pd_rt=" + (s_RealTimePerfectDodge ? "1" : "0") +
+                      " tr_sweep=" + (s_TreeRootSweep ? "1" : "0"));
 
             // TEST-ONLY: activate fight benchmark only when RUBINITE_BENCH_SCENE / RADICAL_GAME_BENCH_SCENE is set.
             string benchScene = ReadEnv("RUBINITE_BENCH_SCENE", "RADICAL_GAME_BENCH_SCENE");
@@ -210,10 +233,16 @@ namespace RubCompat
 
         static void UpdatePerfectDodgeMode()
         {
+            bool widened = s_IsVita || s_AutoStep || Math.Abs(s_FixedStep - 0.016f) >= 1e-6f;
             if (s_RealTimePerfectDodgeOverrideSet)
                 s_RealTimePerfectDodge = s_RealTimePerfectDodgeOverride;
             else
-                s_RealTimePerfectDodge = s_IsVita || s_AutoStep || Math.Abs(s_FixedStep - 0.016f) >= 1e-6f;
+                s_RealTimePerfectDodge = widened;
+
+            if (s_TreeRootSweepOverrideSet)
+                s_TreeRootSweep = s_TreeRootSweepOverride;
+            else
+                s_TreeRootSweep = widened;
         }
 
         static double AdvancePerfectDodgeClock()
@@ -644,6 +673,102 @@ namespace RubCompat
                     st.HurtActive = false;
             }
             return result;
+        }
+
+        // TreeRoot.AttackCoroutine forward poke sub-step sweep (FixTreeRootPokeTunneling pass).
+        // Returns 0 when disabled or not needed (after applying pointC.position = nextPos directly).
+        // Returns N >= 1 when the Cecil bridge in TreeRoot._RubAdvancePointC should step 1..N,
+        // calling StepTreeRootPoke + ColliderTrigger._RubPollUpdate and then EndTreeRootPokeSweep.
+        public static int BeginTreeRootPokeSweep(
+            Transform pointC,
+            Vector3 nextPos,
+            TreeRoot root,
+            Vector3 targetC,
+            out Vector3 startPos,
+            out Vector3 sweepEnd,
+            out ColliderTrigger trigger)
+        {
+            startPos = nextPos;
+            sweepEnd = nextPos;
+            trigger = null;
+            if (!s_Installed) Install();
+            if (pointC == null) return 0;
+            if (!s_TreeRootSweep || root == null)
+            {
+                pointC.position = nextPos;
+                return 0;
+            }
+
+            AttackTrigger at = root.attackTrigger;
+            if (at == null || !at.gameObject.activeInHierarchy)
+            {
+                pointC.position = nextPos;
+                return 0;
+            }
+
+            ColliderTrigger ct = at.colliderTrigger as ColliderTrigger;
+            if (ct == null || !ct.enabled)
+            {
+                pointC.position = nextPos;
+                return 0;
+            }
+
+            Vector3 prevPos = pointC.position;
+            Vector3 delta = nextPos - prevPos;
+            float stepSq = delta.sqrMagnitude;
+            if (stepSq <= 1e-10f)
+            {
+                pointC.position = nextPos;
+                return 0;
+            }
+
+            // Clamp sweepEnd so we never test beyond targetC along the travel direction.
+            Vector3 endPos = nextPos;
+            Vector3 toTarget = targetC - prevPos;
+            float dirDotTarget = Vector3.Dot(toTarget, delta);
+            if (dirDotTarget <= 0f || dirDotTarget < stepSq)
+                endPos = targetC;
+
+            float sweepDist = (endPos - prevPos).magnitude;
+            int steps = 1;
+            if (sweepDist > TreeRootMaxSubStep)
+            {
+                steps = Mathf.CeilToInt(sweepDist / TreeRootMaxSubStep);
+                if (steps > TreeRootMaxSubSteps) steps = TreeRootMaxSubSteps;
+                if (steps < 1) steps = 1;
+            }
+
+            startPos = prevPos;
+            sweepEnd = endPos;
+            trigger = ct;
+            return steps;
+        }
+
+        public static bool StepTreeRootPoke(
+            Transform pointC,
+            TreeRoot root,
+            ColliderTrigger trigger,
+            Vector3 startPos,
+            Vector3 sweepEnd,
+            int stepIndex,
+            int stepCount)
+        {
+            if (pointC == null || root == null || trigger == null) return false;
+            AttackTrigger at = root.attackTrigger;
+            if (at == null || !at.gameObject.activeInHierarchy || !trigger.enabled) return false;
+
+            Vector3 pos = (stepIndex >= stepCount)
+                ? sweepEnd
+                : (startPos + (sweepEnd - startPos) * ((float)stepIndex / (float)stepCount));
+            pointC.position = pos;
+            Physics2D.SyncTransforms();
+            return true;
+        }
+
+        public static void EndTreeRootPokeSweep(Transform pointC, Vector3 nextPos)
+        {
+            if (pointC != null && (pointC.position - nextPos).sqrMagnitude > 0f)
+                pointC.position = nextPos;
         }
     }
 }
