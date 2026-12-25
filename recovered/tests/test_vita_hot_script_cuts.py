@@ -148,9 +148,17 @@ class VitaHotScriptCutsTest(unittest.TestCase):
         sort = handler_body(src, "HandleSetSortOrder")
         self.assertNotIn("FrameCallbackHub.Unregister", sort)
         self.assertIn("ShouldPollStaticSortThisFrame", sort)
-        # MaterialPropertyAnimator must enforce exclusive ownership and preserve baseMat across VitaLowDistort.
+        # MaterialPropertyAnimator must enforce exclusive ownership, exclude external MPB writers,
+        # demote immediately if an external MPB appears while BlockCleared, and preserve baseMat across VitaLowDistort.
         mpa = handler_body(src, "HandleMaterialPropertyAnimatorApply")
         self.assertIn("IsMaterialPropertyAnimatorExclusive", mpa)
+        self.assertIn("GetComponentInParent<ToJ.Mask>(true)", mpa)
+        self.assertIn("GetComponentInParent<SpriteFlasher>(true)", mpa)
+        self.assertIn("GetComponentInParent<FireFXController>(true)", mpa)
+        self.assertIn("GetComponent<ParticleFollowCanvasGroupAlpha>()", mpa)
+        self.assertIn("GetComponent<USprite>()", mpa)
+        self.assertIn("GetComponent<SlicedSprite>()", mpa)
+        self.assertIn("if (c.BlockCleared && r.HasPropertyBlock())", mpa)
         self.assertIn("DemoteRendererMpasToNonExclusive", mpa)
         self.assertIn("IsIdleGlitchClone", mpa)
         self.assertIn("ResolveBaseMaterialForRenderer", src)
@@ -314,6 +322,8 @@ static class MirrorRulesDriver
             "renderer with SpriteFlasher is non-exclusive");
         Assert(!VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(1, 1, false, false, true),
             "renderer with FireFXController is non-exclusive");
+        Assert(!VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(1, 1, false, false, false, true),
+            "renderer with ToJ.Mask/ParticleFollowCanvasGroupAlpha/USprite/SlicedSprite is non-exclusive");
 
         Console.WriteLine("VITA_MIRROR_RULES_UNIT_OK");
         return 0;

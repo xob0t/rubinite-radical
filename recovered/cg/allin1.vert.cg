@@ -26,17 +26,51 @@ uniform float _MinYUV;
 uniform float _MaxYUV;
 #endif
 #endif
+#ifdef UNITY_UI_CLIP_RECT
+#ifdef HAS__ScreenParams
+uniform float4 _ScreenParams;
+#else
+#define _ScreenParams float4(960.0, 544.0, 1.00104, 1.00184)
+#endif
+#ifdef HAS_glstate_matrix_projection
+uniform float4 glstate_matrix_projection[4];
+#endif
+#ifdef HAS__ClipRect
+uniform float4 _ClipRect;
+#else
+#define _ClipRect float4(-32767.0, -32767.0, 32767.0, 32767.0)
+#endif
+#ifdef HAS__UIMaskSoftnessX
+uniform float _UIMaskSoftnessX;
+#else
+#define _UIMaskSoftnessX 1.0
+#endif
+#ifdef HAS__UIMaskSoftnessY
+uniform float _UIMaskSoftnessY;
+#else
+#define _UIMaskSoftnessY 1.0
+#endif
+#endif
 
 void main(float3 position : POSITION, float2 texcoord : TEXCOORD0, float4 color : COLOR,
           out float4 o_position : POSITION,
 #ifdef DISTORT_ON
           out float4 o_texcoord : TEXCOORD0,
+#ifdef UNITY_UI_CLIP_RECT
+          out float4 o_mask : TEXCOORD1,
+#endif
 #elif defined(FADE_ON)
           out float2 o_texcoord : TEXCOORD0,
           out float2 o_fadeuv : TEXCOORD1,
           out float2 o_fadebuv : TEXCOORD2,
+#ifdef UNITY_UI_CLIP_RECT
+          out float4 o_mask : TEXCOORD3,
+#endif
 #else
           out float2 o_texcoord : TEXCOORD0,
+#ifdef UNITY_UI_CLIP_RECT
+          out float4 o_mask : TEXCOORD1,
+#endif
 #endif
           out float4 o_color : COLOR0) {
     float4 w = unity_ObjectToWorld[0] * position.x;
@@ -65,6 +99,18 @@ void main(float3 position : POSITION, float2 texcoord : TEXCOORD0, float4 color 
 #endif
 #else
     o_texcoord = mainUv;
+#endif
+#ifdef UNITY_UI_CLIP_RECT
+    float4 cr = clamp(_ClipRect, float4(-2e10, -2e10, -2e10, -2e10), float4(2e10, 2e10, 2e10, 2e10));
+    float2 maskXY = position.xy * 2.0 - cr.xy - cr.zw;
+#ifdef HAS_glstate_matrix_projection
+    float2 px = abs(glstate_matrix_projection[0].xy * _ScreenParams.x + glstate_matrix_projection[1].xy * _ScreenParams.y);
+    float2 ps = c.w / max(px, float2(1e-5, 1e-5));
+#else
+    float2 ps = float2(1.0, 1.0);
+#endif
+    float2 maskZW = 0.25 / (float2(_UIMaskSoftnessX, _UIMaskSoftnessY) * 0.25 + abs(ps));
+    o_mask = float4(maskXY, maskZW);
 #endif
     o_color = color;
 }

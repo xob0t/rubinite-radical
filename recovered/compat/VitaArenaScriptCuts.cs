@@ -290,7 +290,6 @@ namespace RubCompat
             public BezierPoint[] TrackedPoints;
             public Transform[] PointTrs;
             public Vector3[] LastPointPos;
-            public bool LastDirty;
             public Matrix4x4 Matrix;
             public int Count;
             public Vector3[] Pos;
@@ -337,7 +336,7 @@ namespace RubCompat
             bool lockLength,
             ref object cacheObj)
         {
-            if (curve == null || lockLength || points == null || points.Length == 0) return;
+            if (curve == null || points == null || points.Length == 0) return;
             var c = cacheObj as BezierCurveCache;
             if (c == null)
             {
@@ -386,10 +385,11 @@ namespace RubCompat
                 }
             }
             c.PointsTracked = true;
-            if (!dirty && moved)
+            if (moved)
             {
-                curve.SetDirty();
                 c.Frame = -1;
+                if (!dirty)
+                    curve.SetDirty();
             }
         }
 
@@ -428,7 +428,7 @@ namespace RubCompat
             int n = points.Length;
             int frame = FrameClock.Count;
             Matrix4x4 mat = c.CurveTr.localToWorldMatrix;
-            if (c.Frame != frame || c.Count != n || (dirty && !c.LastDirty) || !Mat4Exact(ref mat, ref c.Matrix))
+            if (c.Frame != frame || c.Count != n || dirty || !Mat4Exact(ref mat, ref c.Matrix))
             {
                 if (c.Pos == null || c.Pos.Length != n)
                 {
@@ -455,12 +455,7 @@ namespace RubCompat
                 }
                 c.Count = n;
                 c.Matrix = mat;
-                c.LastDirty = dirty;
-                c.Frame = frame;
-            }
-            else if (!dirty && c.LastDirty)
-            {
-                c.LastDirty = false;
+                c.Frame = dirty ? -1 : frame;
             }
 
             if (t <= 0f || t >= 1f)
@@ -631,12 +626,11 @@ namespace RubCompat
 
         sealed class EnemyFlipCache
         {
+            public Transform SelfTr;
             public Animator Anim;
             public Transform AnimTr;
             public FocusItem Focus;
             public Transform FocusTr;
-            public bool HasFocusScale;
-            public float LastFocusSign;
             public bool Tracked;
         }
 
@@ -645,8 +639,12 @@ namespace RubCompat
             var c = cacheObj as EnemyFlipCache;
             if (c == null)
             {
-                c = new EnemyFlipCache();
+                c = new EnemyFlipCache { SelfTr = self.transform };
                 cacheObj = c;
+            }
+            else if (c.SelfTr == null)
+            {
+                c.SelfTr = self.transform;
             }
             if (s_ColliderTrigger && !c.Tracked)
             {
@@ -663,15 +661,17 @@ namespace RubCompat
                 c.AnimTr = anim != null ? anim.transform : null;
             }
             Transform animTr = c.AnimTr;
-            Vector3 curScale = animTr.localScale;
             float dx = self.currentDirection.x;
+            Vector3 curAnimScale = animTr.localScale;
             if (Mathf.Abs(dx) > 0.05f)
             {
-                float targetX = dx > 0f ? Mathf.Abs(curScale.x) : -Mathf.Abs(curScale.x);
-                if (targetX != curScale.x)
+                Vector3 selfScale = c.SelfTr.localScale;
+                float targetX = dx > 0f ? Mathf.Abs(selfScale.x) : -Mathf.Abs(selfScale.x);
+                Vector3 targetScale = new Vector3(targetX, selfScale.y, selfScale.z);
+                if (!Vec3Exact(curAnimScale, targetScale))
                 {
-                    curScale.x = targetX;
-                    animTr.localScale = curScale;
+                    animTr.localScale = targetScale;
+                    curAnimScale = targetScale;
                 }
             }
 
@@ -682,17 +682,11 @@ namespace RubCompat
                 {
                     c.Focus = fi;
                     c.FocusTr = fi.transform;
-                    c.HasFocusScale = false;
                 }
-                float sign = curScale.x > 0f ? 1f : -1f;
-                if (!c.HasFocusScale || sign != c.LastFocusSign)
-                {
-                    Vector3 fScale = new Vector3(sign, 1f, 1f);
-                    if (!Vec3Exact(c.FocusTr.localScale, fScale))
-                        c.FocusTr.localScale = fScale;
-                    c.LastFocusSign = sign;
-                    c.HasFocusScale = true;
-                }
+                float sign = curAnimScale.x > 0f ? 1f : -1f;
+                Vector3 fScale = new Vector3(sign, 1f, 1f);
+                if (!Vec3Exact(c.FocusTr.localScale, fScale))
+                    c.FocusTr.localScale = fScale;
             }
         }
 

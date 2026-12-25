@@ -356,8 +356,22 @@ namespace RubCompat
             if (!ReferenceEquals(player, s_PlayerHurtColsOwner))
             {
                 s_PlayerHurtColsOwner = player;
-                PlayerHurtTrigger pht = player.GetComponentInChildren<PlayerHurtTrigger>(true);
-                s_PlayerHurtCols = pht != null ? pht.GetComponentsInChildren<Collider2D>(true) : null;
+                Collider2D[] allCols = player.GetComponentsInChildren<Collider2D>(true);
+                List<Collider2D> hurtCols = null;
+                if (allCols != null)
+                {
+                    for (int i = 0; i < allCols.Length; i++)
+                    {
+                        Collider2D col = allCols[i];
+                        if (col == null) continue;
+                        if (col.GetComponentInParent<PlayerHurtTrigger>(true) != null)
+                        {
+                            if (hurtCols == null) hurtCols = new List<Collider2D>(4);
+                            hurtCols.Add(col);
+                        }
+                    }
+                }
+                s_PlayerHurtCols = hurtCols != null ? hurtCols.ToArray() : null;
             }
 
             if (OverlapsLiveCollider(player.bodyCollier, triggerLayerMask, aMinX, aMaxX, aMinY, aMaxY))
@@ -500,9 +514,10 @@ namespace RubCompat
                 c.LavaAnim = c.Lava.GetComponentInChildren<Animator>(true);
             }
 
-            // Live AttackTriggers / PoisonTriggers may have Animator-resized or moving colliders,
-            // so read live col.bounds directly (1 synced AABB read vs full Box2D OverlapCollider narrowphase).
-            bool dynamicBounds = hasLiveAttack || hasLivePoison || (c.LavaAnim != null && c.LavaAnim.enabled);
+            // Live AttackTriggers / PoisonTriggers / CombustionTriggers may have Animator-resized or
+            // moving colliders, so read live col.bounds directly (1 synced AABB read vs full Box2D
+            // OverlapCollider narrowphase).
+            bool dynamicBounds = hasLiveAttack || hasLivePoison || c.Combustion != null || (c.LavaAnim != null && c.LavaAnim.enabled);
             if (!c.HasBounds || dynamicBounds)
             {
                 Bounds b = col.bounds;

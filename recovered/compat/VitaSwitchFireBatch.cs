@@ -14,13 +14,24 @@ namespace RubCompat
         static bool s_FireBatchPropIdsReady;
         static int s_IdYStretch;
         static int s_IdSeed;
+        static int s_IdBatchColor;
+        static int s_IdBatchColorAdd;
+        static int s_IdBatchNoiseScale;
         static int s_IdBatchSize;
         static int s_IdBatchScale;
         static int s_IdBatchOffset;
+        static int s_IdBatchCircleMaskOffset;
         static int s_IdBatchAngle;
         static int s_IdBatchDistortion;
         static int s_IdBatchBottomOffset;
         static int s_IdBatchPixelate;
+        static int s_IdBatchNoiseTex;
+        static int s_IdBatchMainTex;
+        static int s_IdBatchWorldToMask;
+        static int s_IdBatchAlphaTex;
+        static int s_IdBatchAlpha;
+        static int s_IdBatchBrightnessFade;
+        static int s_IdBatchHitEffectBlend;
         static MaterialPropertyBlock s_FireScratchMpb;
         static int s_FireTimeFrame = -1;
         static float s_FireTimeNow;
@@ -32,13 +43,48 @@ namespace RubCompat
             s_FireBatchPropIdsReady = true;
             s_IdYStretch = Shader.PropertyToID("_YStretch");
             s_IdSeed = Shader.PropertyToID("_Seed");
+            s_IdBatchColor = Shader.PropertyToID("_Color");
+            s_IdBatchColorAdd = Shader.PropertyToID("_ColorAdd");
+            s_IdBatchNoiseScale = Shader.PropertyToID("_NoiseScale");
             s_IdBatchSize = Shader.PropertyToID("_Size");
             s_IdBatchScale = Shader.PropertyToID("_Scale");
             s_IdBatchOffset = Shader.PropertyToID("_Offset");
+            s_IdBatchCircleMaskOffset = Shader.PropertyToID("_CircleMaskOffset");
             s_IdBatchAngle = Shader.PropertyToID("_Angle");
             s_IdBatchDistortion = Shader.PropertyToID("_DistortionStrength");
             s_IdBatchBottomOffset = Shader.PropertyToID("_FireBottomOffset");
             s_IdBatchPixelate = Shader.PropertyToID("_PixelateAmount");
+            s_IdBatchNoiseTex = Shader.PropertyToID("_NoiseTex");
+            s_IdBatchMainTex = Shader.PropertyToID("_MainTex");
+            s_IdBatchWorldToMask = Shader.PropertyToID("_WorldToMask");
+            s_IdBatchAlphaTex = Shader.PropertyToID("_AlphaTex");
+            s_IdBatchAlpha = Shader.PropertyToID("_Alpha");
+            s_IdBatchBrightnessFade = Shader.PropertyToID("_Brightness_Fade_1");
+            s_IdBatchHitEffectBlend = Shader.PropertyToID("_HitEffectBlend");
+        }
+
+        static bool HasExternalFireMpbProperties(MaterialPropertyBlock mpb)
+        {
+            if (mpb == null) return false;
+            EnsureFireBatchPropIds();
+            return mpb.HasProperty(s_IdBatchColor) ||
+                   mpb.HasProperty(s_IdBatchColorAdd) ||
+                   mpb.HasProperty(s_IdBatchNoiseScale) ||
+                   mpb.HasProperty(s_IdBatchSize) ||
+                   mpb.HasProperty(s_IdBatchScale) ||
+                   mpb.HasProperty(s_IdBatchOffset) ||
+                   mpb.HasProperty(s_IdBatchCircleMaskOffset) ||
+                   mpb.HasProperty(s_IdBatchAngle) ||
+                   mpb.HasProperty(s_IdBatchDistortion) ||
+                   mpb.HasProperty(s_IdBatchBottomOffset) ||
+                   mpb.HasProperty(s_IdBatchPixelate) ||
+                   mpb.HasProperty(s_IdBatchNoiseTex) ||
+                   mpb.HasProperty(s_IdBatchMainTex) ||
+                   mpb.HasProperty(s_IdBatchWorldToMask) ||
+                   mpb.HasProperty(s_IdBatchAlphaTex) ||
+                   mpb.HasProperty(s_IdBatchAlpha) ||
+                   mpb.HasProperty(s_IdBatchBrightnessFade) ||
+                   mpb.HasProperty(s_IdBatchHitEffectBlend);
         }
 
         sealed class FireBatchState
@@ -151,7 +197,9 @@ namespace RubCompat
             while (cur != null)
             {
                 if (ReferenceEquals(cur, ctrlTr)) sawController = true;
-                if (cur.GetComponent<PlayableDirector>() != null)
+                if (cur.GetComponent<PlayableDirector>() != null ||
+                    cur.GetComponent<SpriteFlasher>() != null ||
+                    cur.GetComponent<ToJ.Mask>() != null)
                     return true;
                 Animator a = cur.GetComponent<Animator>();
                 if (IsConflictingExternalAnimator(a, ownAnim, withoutAnimator))
@@ -325,6 +373,25 @@ namespace RubCompat
             {
                 if (st.HasConflict || !st.CanPackYStretch)
                     return false;
+                bool hadMpb = sr.HasPropertyBlock();
+                if (hadMpb)
+                {
+                    if (s_FireScratchMpb == null) s_FireScratchMpb = new MaterialPropertyBlock();
+                    sr.GetPropertyBlock(s_FireScratchMpb);
+                    if (HasExternalFireMpbProperties(s_FireScratchMpb))
+                    {
+                        Color curC = sr.color;
+                        if (curC.g != 1f)
+                        {
+                            curC.g = 1f;
+                            sr.color = curC;
+                        }
+                        st.LastColorG = 1f;
+                        st.ColorGDirty = false;
+                        st.HasConflict = true;
+                        return false;
+                    }
+                }
                 float g = ComputeFireColorGreenForYStretch(value, st.BaseYStretch);
                 if (g != st.LastColorG)
                 {
@@ -338,7 +405,7 @@ namespace RubCompat
                 }
                 st.LastYStretch = value;
                 st.ColorGDirty = (g != 1f);
-                if (sr.HasPropertyBlock())
+                if (hadMpb)
                 {
                     if (propertyBlock != null) propertyBlock.Clear();
                     sr.SetPropertyBlock(null);
@@ -466,6 +533,19 @@ namespace RubCompat
             {
                 if (s_FireScratchMpb == null) s_FireScratchMpb = new MaterialPropertyBlock();
                 sr.GetPropertyBlock(s_FireScratchMpb);
+                if (HasExternalFireMpbProperties(s_FireScratchMpb))
+                {
+                    Color curC = sr.color;
+                    if (curC.g != 1f)
+                    {
+                        curC.g = 1f;
+                        sr.color = curC;
+                    }
+                    st.LastColorG = 1f;
+                    st.ColorGDirty = false;
+                    st.HasConflict = true;
+                    return;
+                }
                 float ys = s_FireScratchMpb.GetFloat(yStretchId);
                 if (ys == 0f && !s_FireScratchMpb.HasFloat(yStretchId)) return;
                 float g = ComputeFireColorGreenForYStretch(ys, st.BaseYStretch);

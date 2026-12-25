@@ -711,8 +711,9 @@ namespace RubCompat
             bool hasExcludedHierarchy,
             string ancestorPath = null)
         {
-            if (hasExcludedHierarchy || layer == 5) return false;
+            if (hasExcludedHierarchy || layer == 5 || layer == 12 || layer == 28 || layer == 29 || layer == 30) return false;
             if (string.IsNullOrEmpty(name) || ContainsCI(name, "mask")) return false;
+            if (ContainsCI(ancestorPath, "mask")) return false;
             if (IsPreservedGlowPath(ancestorPath)) return false;
 
             if (!isParticleRenderer && !string.IsNullOrEmpty(shader) && shader.StartsWith("BlendModes/", StringComparison.Ordinal))
@@ -729,6 +730,12 @@ namespace RubCompat
             if (hasBlendModeEffect) return true;
             return !string.IsNullOrEmpty(spriteName) &&
                    (ContainsCI(spriteName, "light_fade") || ContainsCI(spriteName, "fade_circle") || ContainsCI(spriteName, "light_mask"));
+        }
+
+        public static bool ShouldUpdateAimUiOverlay(
+            bool aimUi, bool aimCamActive, float lastAlphaL, float lastAlphaR, bool aimGoActive)
+        {
+            return aimUi && (aimCamActive || lastAlphaL > 0f || lastAlphaR > 0f || aimGoActive);
         }
 
         public static bool ShouldRestoreOnRevert(
@@ -843,6 +850,8 @@ namespace RubCompat
                 case "GRADIENT_ON":
                 case "HSV_ON":
                 case "GLOW_ON":
+                case "UNITY_UI_CLIP_RECT":
+                case "UNITY_UI_ALPHACLIP":
                     return true;
                 default:
                     return false;

@@ -1306,18 +1306,18 @@ namespace RubFmod
             bool streamFull = streams >= MaxStreams;
             if (!envStreamFull && !streamFull) return true;
             if (reviving && RevivalRequiresFreeSlot(true, tier)) return false;
-            FmodVoice victim = FindVictim(streamFull, envStreamFull);
-            return victim != null && victim.Owner != excludeOwner && CanSteal(victim, tier, gain, reviving);
+            FmodVoice victim = FindVictim(streamFull, envStreamFull, excludeOwner);
+            return victim != null && victim.Owner != excludeOwner && CanSteal(victim, tier, gain, reviving, excludeOwner);
         }
 
         internal static FmodVoice Allocate(bool stream, int tier, float gain, bool reviving)
         {
             bool shed;
-            return Allocate(stream, false, tier, gain, reviving, false, 0, false, out shed);
+            return Allocate(stream, false, tier, gain, reviving, false, 0, false, out shed, null);
         }
 
         internal static FmodVoice Allocate(
-            bool stream, bool isEnvironment, int tier, float gain, bool reviving, bool isPlayerFeedback, int ownerVoiceCount, bool firstAudibility, out bool shedByBudget)
+            bool stream, bool isEnvironment, int tier, float gain, bool reviving, bool isPlayerFeedback, int ownerVoiceCount, bool firstAudibility, out bool shedByBudget, FmodInstance caller = null)
         {
             shedByBudget = false;
             if (Quitting) return null;
@@ -1343,8 +1343,8 @@ namespace RubFmod
             else
             {
                 if (reviving && RevivalRequiresFreeSlot(stream, tier)) return null;
-                FmodVoice victim = FindVictim(streamFull, envStreamFull);
-                if (!CanSteal(victim, tier, gain, reviving))
+                FmodVoice victim = FindVictim(streamFull, envStreamFull, caller);
+                if (!CanSteal(victim, tier, gain, reviving, caller))
                 {
                     if (!reviving && FmodNative.Tracing) Debug.Log("RUB_FMOD_EV f=" + Time.frameCount + " voice dropped (t=" + tier + " gain " + gain.ToString("0.0000") + ", " + usedVoices.Count + " busy)");
                     return null;
@@ -1364,14 +1364,21 @@ namespace RubFmod
             return voice;
         }
 
-        static bool IsMoreStealable(FmodVoice candidate, FmodVoice current)
+        static bool IsMoreStealable(FmodVoice candidate, FmodVoice current, FmodInstance caller)
         {
             if (current == null) return true;
             if (candidate.StealTier != current.StealTier) return candidate.StealTier > current.StealTier;
-            return candidate.CompareVolume < current.CompareVolume;
+            if (candidate.CompareVolume != current.CompareVolume) return candidate.CompareVolume < current.CompareVolume;
+            if (caller != null)
+            {
+                bool candSelf = candidate.Owner == caller;
+                bool curSelf = current.Owner == caller;
+                if (candSelf != curSelf) return !candSelf;
+            }
+            return candidate.StartDsp < current.StartDsp;
         }
 
-        static FmodVoice FindVictim(bool requireStream, bool requireEnvStream)
+        static FmodVoice FindVictim(bool requireStream, bool requireEnvStream, FmodInstance caller = null)
         {
             double now = AudioSettings.dspTime;
             FmodVoice victim = null;
@@ -1389,25 +1396,26 @@ namespace RubFmod
                 {
                     continue;
                 }
-                if (IsMoreStealable(candidate, victim)) victim = candidate;
+                if (IsMoreStealable(candidate, victim, caller)) victim = candidate;
             }
             return victim;
         }
 
-        static bool CanSteal(FmodVoice victim, int tier, float gain, bool reviving)
+        static bool CanSteal(FmodVoice victim, int tier, float gain, bool reviving, FmodInstance caller = null)
         {
             if (victim == null) return false;
             if (tier != victim.StealTier) return tier < victim.StealTier;
             if (reviving) return gain > victim.CompareVolume * 1.05f && gain > victim.CompareVolume + 1e-4f;
-            return gain > victim.CompareVolume;
+            if (caller != null && victim.Owner == caller) return gain > victim.CompareVolume;
+            return gain >= victim.CompareVolume;
         }
 
         internal static bool CanAllocate(bool stream, int tier, float gain, bool reviving)
         {
-            return CanAllocate(stream, false, tier, gain, reviving);
+            return CanAllocate(stream, false, tier, gain, reviving, null);
         }
 
-        internal static bool CanAllocate(bool stream, bool isEnvironment, int tier, float gain, bool reviving)
+        internal static bool CanAllocate(bool stream, bool isEnvironment, int tier, float gain, bool reviving, FmodInstance caller = null)
         {
             if (Quitting) return false;
             bool envStream = stream && isEnvironment;
@@ -1417,7 +1425,7 @@ namespace RubFmod
             if (host == null && freeVoices.Count == 0 && usedVoices.Count == 0) return !envStreamFull;
             if (!envStreamFull && !streamFull && freeVoices.Count > 0) return true;
             if (reviving && RevivalRequiresFreeSlot(stream, tier)) return false;
-            return CanSteal(FindVictim(streamFull, envStreamFull), tier, gain, reviving);
+            return CanSteal(FindVictim(streamFull, envStreamFull, caller), tier, gain, reviving, caller);
         }
 
         internal static void Free(FmodVoice voice)

@@ -20,6 +20,8 @@ static class VitaPerf
 {
 
     // Fixed-step counted fields (1 tick = 0.016 s in the game's 62.5 Hz FixedUpdate).
+    // HighSpeedTrigger.frameCounter is intentionally excluded: its `frameCounter <= 1` check counts
+    // FixedUpdate invocations to guard the spawn frame before backward-sweeping, not wall-clock ticks.
     static readonly string[][] StepCounterFields =
     {
         new[] { "DashAction", "FixedUpdate", "perfectDashFrameCount" },
@@ -27,7 +29,6 @@ static class VitaPerf
         new[] { "AimingAction", "FixedUpdate", "aimingEnterFrameCount" },
         new[] { "BeastThrowRock", "FixedUpdate", "hitPlayerFrame" },
         new[] { "GrabProjectile", "FixedUpdate", "checkingFrame" },
-        new[] { "HighSpeedTrigger", "FixedUpdate", "frameCounter" },
         new[] { "PerfectDodgeAction", "FixedProcess", "frameCounter" },
         new[] { "MoveStepSoundTrigger", "FixedUpdate", "counter" },
     };
@@ -120,7 +121,7 @@ static class VitaPerf
         return n;
     }
 
-    // Scales the game's 10 fixed-step counters (8 fields + 2 WaitForFixedUpdate coroutine loops) by
+    // Scales the game's 8 fixed-step counters (7 fields + 1 WaitForFixedUpdate coroutine loop) by
     // RubCompat.VitaPerf.StepTicks() so perfect-dodge, dash, aiming, grab, and footstep windows keep
     // the same real-time cadence when fixedDeltaTime is widened above 0.016 s.
     static int ScaleStepCounters(ModuleDefinition module, List<string> log, List<string> errors)

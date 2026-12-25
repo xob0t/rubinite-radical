@@ -510,7 +510,7 @@ namespace RubCompat
                 RenderTexture rt = all[i];
                 if (rt == null || IsLutRt(rt)) continue;
                 int id = rt.GetInstanceID();
-                if (resizerOwned != null && resizerOwned.Contains(id)) continue;
+                bool isResizerOwned = resizerOwned != null && resizerOwned.Contains(id);
                 RtOrigSize orig;
                 if (!s_RtOrig.TryGetValue(id, out orig))
                 {
@@ -521,53 +521,58 @@ namespace RubCompat
                     orig.DepthFmt = desc.depthStencilFormat;
                     s_RtOrig[id] = orig;
                 }
-                if (orig.W <= 0 || orig.H <= 0) continue;
+                if (!isResizerOwned && (orig.W <= 0 || orig.H <= 0)) continue;
 
-                int tw = orig.W;
-                int th = orig.H;
+                int tw = isResizerOwned ? rt.width : orig.W;
+                int th = isResizerOwned ? rt.height : orig.H;
                 GraphicsFormat targetColor = orig.ColorFmt;
                 GraphicsFormat targetDepth = orig.DepthFmt;
 
                 if (s_RtCap)
                 {
-                    // Cap any fixed-size screen-like RT larger than the display in both dimensions
-                    // (e.g. 1920x1080 -> 960x544 on Vita), leaving 1024x32 LUT strips untouched.
-                    if (tw > sw && th > sh)
-                    {
-                        if (tw == 1920 && th == 1080)
-                        {
-                            tw = sw;
-                            th = sh;
-                        }
-                        else
-                        {
-                            float fit = Mathf.Min((float)sw / (float)tw, (float)sh / (float)th);
-                            tw = Mathf.Max(1, Mathf.RoundToInt(tw * fit));
-                            th = Mathf.Max(1, Mathf.RoundToInt(th * fit));
-                        }
-                    }
-                    // Keep FoucsTutorial preview readable at 0.5x (360x240) regardless of quality level;
-                    // scale other screen-space masks by quality / <= 0.5x.
-                    if (string.Equals(rt.name, "FoucsTutorial", StringComparison.Ordinal))
-                    {
-                        if (s_HalfMasks)
-                        {
-                            tw = Mathf.Max(1, Mathf.RoundToInt(tw * 0.5f));
-                            th = Mathf.Max(1, Mathf.RoundToInt(th * 0.5f));
-                        }
-                    }
-                    else if (IsHalfMask(rt))
-                    {
-                        float maskMult = s_HalfMasks ? Mathf.Min(qScale, 0.5f) : qScale;
-                        tw = Mathf.Max(1, Mathf.RoundToInt(tw * maskMult));
-                        th = Mathf.Max(1, Mathf.RoundToInt(th * maskMult));
-                    }
                     // Downgrade HDR float color (RGBA16F -> RGBA8) and 64-bit depth (D32FS8 -> D24S8) on Vita
-                    // (matching rubinite-vita perf_rules.py: Vita cameras draw without HDR and use 24-bit depth+stencil).
+                    // for BOTH fixed-size and resizer-owned RTs (SliceScreenTexture, SliceScreenLightMaskTexture,
+                    // PlagueRoot mask RTs), matching rubinite-vita perf_rules.py before the resizerOwned width/height skip.
                     if (targetColor == GraphicsFormat.R16G16B16A16_SFloat)
                         targetColor = GraphicsFormat.R8G8B8A8_UNorm;
                     if (targetDepth == GraphicsFormat.D32_SFloat_S8_UInt)
                         targetDepth = GraphicsFormat.D24_UNorm_S8_UInt;
+
+                    if (!isResizerOwned)
+                    {
+                        // Cap any fixed-size screen-like RT larger than the display in both dimensions
+                        // (e.g. 1920x1080 -> 960x544 on Vita), leaving 1024x32 LUT strips untouched.
+                        if (tw > sw && th > sh)
+                        {
+                            if (tw == 1920 && th == 1080)
+                            {
+                                tw = sw;
+                                th = sh;
+                            }
+                            else
+                            {
+                                float fit = Mathf.Min((float)sw / (float)tw, (float)sh / (float)th);
+                                tw = Mathf.Max(1, Mathf.RoundToInt(tw * fit));
+                                th = Mathf.Max(1, Mathf.RoundToInt(th * fit));
+                            }
+                        }
+                        // Keep FoucsTutorial preview readable at 0.5x (360x240) regardless of quality level;
+                        // scale other screen-space masks by quality / <= 0.5x.
+                        if (string.Equals(rt.name, "FoucsTutorial", StringComparison.Ordinal))
+                        {
+                            if (s_HalfMasks)
+                            {
+                                tw = Mathf.Max(1, Mathf.RoundToInt(tw * 0.5f));
+                                th = Mathf.Max(1, Mathf.RoundToInt(th * 0.5f));
+                            }
+                        }
+                        else if (IsHalfMask(rt))
+                        {
+                            float maskMult = s_HalfMasks ? Mathf.Min(qScale, 0.5f) : qScale;
+                            tw = Mathf.Max(1, Mathf.RoundToInt(tw * maskMult));
+                            th = Mathf.Max(1, Mathf.RoundToInt(th * maskMult));
+                        }
+                    }
                 }
 
                 RenderTextureDescriptor curDesc = rt.descriptor;
@@ -578,8 +583,11 @@ namespace RubCompat
                     int prevH = rt.height;
                     bool wasCreated = rt.IsCreated();
                     if (wasCreated) rt.Release();
-                    rt.width = tw;
-                    rt.height = th;
+                    if (!isResizerOwned)
+                    {
+                        rt.width = tw;
+                        rt.height = th;
+                    }
                     if (curDesc.graphicsFormat != targetColor)
                         rt.graphicsFormat = targetColor;
                     if (curDesc.depthStencilFormat != targetDepth)

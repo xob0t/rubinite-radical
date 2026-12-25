@@ -2009,16 +2009,31 @@ namespace RubCompat
                 {
                     c.CheckedOwnership = true;
                     int compCount = r.GetComponents<MaterialPropertyAnimator>().Length;
+                    bool hasOtherMpbWriter =
+                        r.GetComponentInParent<ToJ.Mask>(true) != null ||
+                        r.GetComponent<ParticleFollowCanvasGroupAlpha>() != null ||
+                        r.GetComponent<USprite>() != null ||
+                        r.GetComponent<SlicedSprite>() != null;
                     c.BlockOwned = VitaMirrorRules.IsMaterialPropertyAnimatorExclusive(
                         activeCount,
                         compCount,
                         r.HasPropertyBlock(),
-                        r.GetComponent<SpriteFlasher>() != null,
-                        r.GetComponent<FireFXController>() != null);
+                        r.GetComponentInParent<SpriteFlasher>(true) != null,
+                        r.GetComponentInParent<FireFXController>(true) != null,
+                        hasOtherMpbWriter);
                 }
 
                 if (!c.BlockOwned)
                 {
+                    RestoreIdleCloneOnCache(c);
+                    c.HasApplied = false;
+                    c.BlockCleared = false;
+                    return false;
+                }
+
+                if (c.BlockCleared && r.HasPropertyBlock())
+                {
+                    c.BlockOwned = false;
                     RestoreIdleCloneOnCache(c);
                     c.HasApplied = false;
                     c.BlockCleared = false;

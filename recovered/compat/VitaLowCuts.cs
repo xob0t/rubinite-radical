@@ -201,6 +201,7 @@ namespace RubCompat
         static Texture2D s_AimUiTexture;
         static Sprite s_AimUiEdgeSprite;
         static Sprite s_AimUiFillSprite;
+        static GameObject s_AimGo;
         static AimingMaskAnimator s_AimMaskAnim;
         static SpriteRenderer s_AimSrcLeft;
         static SpriteRenderer s_AimSrcRight;
@@ -638,6 +639,7 @@ namespace RubCompat
                 return;
             }
             s_CleanPrefabIds.Clear();
+            RevertMaskWave();
             if (string.Equals(scene.name, FlatLightDefaultScene, StringComparison.OrdinalIgnoreCase) &&
                 s_Config.Light == "flat-nestling")
             {
@@ -675,6 +677,7 @@ namespace RubCompat
 
             s_Suspended = false;
             s_CleanPrefabIds.Clear();
+            RevertMaskWave();
             RestoreOverlayCull();
             PruneDeadTracked();
             string effLight = EffectiveLightMode(scene.name);
@@ -780,6 +783,7 @@ namespace RubCompat
             PruneMeshParticles();
             if (s_AimMaskAnim == null)
             {
+                s_AimGo = null;
                 s_AimSrcLeft = null;
                 s_AimSrcRight = null;
                 s_AimUiLeftEdge = null;
@@ -788,6 +792,10 @@ namespace RubCompat
                 s_AimUiRightFill = null;
                 s_AimUiLastAlphaL = -1f;
                 s_AimUiLastAlphaR = -1f;
+            }
+            else if (s_AimGo == null)
+            {
+                s_AimGo = null;
             }
             RefreshCameraKeepWork();
         }
@@ -1186,7 +1194,8 @@ namespace RubCompat
             bool named = isSr && HasGlowName(rname);
             if (!isBlendShader && !named) return false;
 
-            if (r.gameObject.layer == 5) return false;
+            int layer = r.gameObject.layer;
+            if (layer == 5 || layer == 12 || layer == 28 || layer == 29 || layer == 30) return false;
 
             string sortingLayer = isBlendShader ? r.sortingLayerName : "";
             bool hasBm = false;
@@ -1204,7 +1213,7 @@ namespace RubCompat
 
             string rootName;
             string ancestorPath = BuildPathScratch(r.transform, out rootName);
-            if (!ShouldHideGlow(rname, sortingLayer, shader, spriteName, isSr, false, hasBm, 0, false, ancestorPath))
+            if (!ShouldHideGlow(rname, sortingLayer, shader, spriteName, isSr, false, hasBm, layer, false, ancestorPath))
                 return false;
             return !IsExcludedRendererHierarchy(r);
         }
@@ -1971,6 +1980,7 @@ namespace RubCompat
             if (s_AimUiLeftFill != null) UnityEngine.Object.Destroy(s_AimUiLeftFill.gameObject);
             if (s_AimUiRightEdge != null) UnityEngine.Object.Destroy(s_AimUiRightEdge.gameObject);
             if (s_AimUiRightFill != null) UnityEngine.Object.Destroy(s_AimUiRightFill.gameObject);
+            s_AimGo = null;
             s_AimMaskAnim = null;
             s_AimSrcLeft = null;
             s_AimSrcRight = null;
@@ -1993,7 +2003,9 @@ namespace RubCompat
             GamePlayCore gpc = app != null ? app.GamePlayCore : null;
             PlayerCore player = gpc != null ? gpc.player : null;
             AimingAction act = player != null ? player.aimingAction : null;
-            bool aiming = act != null && act.aim != null && act.aim.activeInHierarchy;
+            GameObject aimGo = act != null ? act.aim : null;
+            if (aimGo != null) s_AimGo = aimGo;
+            bool aiming = aimGo != null && aimGo.activeInHierarchy;
             if (!aiming)
             {
                 if (s_AimUiLastAlphaL > 0f || s_AimUiLastAlphaR > 0f) HideAimUiOverlay();
@@ -2055,7 +2067,8 @@ namespace RubCompat
                     if (v.weight != 0f) v.weight = 0f;
                 }
             }
-            if (aimUi && (aimCamActive || s_AimUiLastAlphaL > 0f || s_AimUiLastAlphaR > 0f))
+            if (ShouldUpdateAimUiOverlay(aimUi, aimCamActive, s_AimUiLastAlphaL, s_AimUiLastAlphaR,
+                    s_AimGo != null && s_AimGo.activeInHierarchy))
                 UpdateAimUiOverlay(IsGameOverEffectActive());
             for (int i = s_UiFolds.Count - 1; i >= 0; i--)
             {
