@@ -21,12 +21,12 @@ python -I scripts/vita/run.py --frames 1000 --seconds 420 `
     --env RADICAL_RENDER_SHOT=700,850,999 --env RADICAL_FIXED_DT=1 --clear-saves
 ```
 
-Automated runs pin `RADICAL_SYSTEM_LANGUAGE=English` by default (`--system-language <name|none>` overrides); manual LiveArea launches keep the console's language (and any saved `PlayerPrefs["I2 Language"]` wins).
+Automated runs via `tools/determinism.py` / `vita_emu.sh` pin `RADICAL_SYSTEM_LANGUAGE=English` by default (`--system-language <name|none>` overrides); manual LiveArea launches keep the console's language (and any saved `PlayerPrefs["I2 Language"]` wins).
 
 ## Data Staging & First-Use List
 
 - **Atomic staging (`scripts/vita/stage_data.py`):** Publishes slim `Rubinite_Data` (~530 MiB vs 3.96 GiB shipped) to `ux0:radical-data/rubinite/Data` (leaving out 45 `.resS` files covered by the texture pack, 2 video `.resource` files, trimmed video tail in `resources.resource`, stripped inline readable texels, and 2 unused FMOD banks `Queen&King.bank`/`Master.strings.bank`), plus `StreamingAssets/FmodData/events.json`, `radical-textures.required`, `radical-first-use.txt`, and `typetrees/6000.3.23f1.bin`. On the Vita host, publishes atomically under `flock` via `stage.request` with per-run `.hold` locks (`scripts/vita/publish_check.py`). On a console (`--console <host>`), uploads under that console's lock, verifies hashes via the console agent, and publishes atomically.
-- **First-use list (`recovered/first-use.txt`, `tools/first_use_list.py`):** Generated from PC + console first-use traces (20,016 lines: assets, 3,286 textures, 683 shader variants, 17 FMOD banks) so Radical preloads first-draw assets, shader variants, and FMOD bank headers during scene load instead of stalling visible frames.
+- **First-use list (`recovered/first-use.txt`, `tools/first_use_list.py`):** Generated from PC + console first-use traces (20,176 lines: assets, textures, shader variants, and FMOD banks) so Radical preloads first-draw assets, shader variants, and FMOD bank headers during scene load instead of stalling visible frames.
 
 ### Scene cuts
 
@@ -82,7 +82,7 @@ All Vita passes are reflection-free, C# 5, idempotent, off by default on PC, and
   - `VitaScriptCuts`: 12 script/animator cuts (`NoKeyboardReads`, `RouteSpriteCulling`, `FocusItem` wall throttle, `ToJ.Mask` cache, `CanvasScaler` freeze, burn/icon cuts, `NestlingLava`/`SmallEye`/HUD animator sleep using `keepAnimatorStateOnDisable` with `HudShakeWake` reset and `KeepBossUiAnimatorState` preserving WriteDefaults across Ghost Phase 2, and `FrameClock.Count` per-frame cache).
   - `VitaRenderCuts` & `VitaStaticCosmetics`: `ShareGrass` static grass, `VitaStaticSprites` static sprite batching, static cosmetic & BlendMode cuts.
   - `VitaLowCuts`: low-preset cosmetic cuts (`glow`, `ambient`, `light-nestling`, `distort`, `mask-wave`, `mesh-particles`, `overlay-cull`, `slice-water`, `aim-ui` with GameOver `AimingEffectCore` exempt and volume weight restored, plus universal `Instantiate` cuts).
-  - `VitaFontAtlases`: trims oversized font atlases at runtime.
+  - `VitaFontAtlases`: hides and unloads unused foreign-script fallback TMP font atlases at runtime based on the active `I2.Loc` language (atlas resolution caps are applied at texture-pack build time in `tools/textures/rules.py`).
   - `VitaHotScriptCuts`, `VitaBossScriptCuts`, `VitaArenaScriptCuts`: zero-alloc per-instance caches, write-on-change guards, and throttle cuts across hot arena/boss scripts (`ColliderTrigger`, `AroundPoint`, `AnimatorController`, `CameraSync`, `PlayerHud`, `CanvasIdleDisabler`, `BezierCurve`, `_2dxFX_Liquid`, `CinemachineBrain`, `LightFlash`, `FocusItem`, `TreeRootLine`, `Combustion_Debuff`, `SpriteSync`, `SortOrder`, `PlagueRoot`, `Fmod_DistancePanObjects`, `Mirror`, `MaterialPropertyAnimator`, `USprite`).
   - `VitaChainBones` + `SpriteSkin`: 2D affine fast path and shared pose handoff for Queen's `WhiteLine` bone chains.
 

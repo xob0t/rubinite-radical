@@ -242,7 +242,7 @@ namespace RubCompat
 
         static void LoadTable()
         {
-            string folder = Environment.GetEnvironmentVariable("RUBINITE_VIDEO");
+            string folder = VitaEnv.Get("RUBINITE_VIDEO", "RADICAL_GAME_VIDEO");
             if (string.IsNullOrEmpty(folder) || !File.Exists(System.IO.Path.Combine(folder, "videos.tsv")))
                 folder = System.IO.Path.Combine(Application.streamingAssetsPath, "RubVideo");
             string table = System.IO.Path.Combine(folder, "videos.tsv");

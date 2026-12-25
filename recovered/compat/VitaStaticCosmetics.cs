@@ -79,6 +79,9 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (mode != LoadSceneMode.Single ||
+                string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
             if (s_ParkedBroken.Count > 0)
                 s_ParkedBroken.Clear();
             if (s_BlendModeRejected.Count > 0)

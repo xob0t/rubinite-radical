@@ -569,7 +569,12 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
         vpk.append([f"data/{e['path']}", "out", str(p)])
     for e in entries_by_how["required"]:
         p = out_data / e["path"]
-        _write_checked(p, (manifest_sha + "\n").encode("ascii"), e)
+        req_bytes = (manifest_sha + "\n").encode("ascii")
+        if summary["texture_pack"]["same_as_command_line"]:
+            _write_checked(p, req_bytes, e)
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(req_bytes)
         vpk.append([f"data/{e['path']}", "out", str(p)])
 
     # 3. The cut copies of game files.

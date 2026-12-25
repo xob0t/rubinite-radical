@@ -42,7 +42,7 @@ namespace RubCompat
                 if (!s_Checked)
                 {
                     s_Checked = true;
-                    string env = Environment.GetEnvironmentVariable("RUBINITE_VITA_PAD");
+                    string env = VitaEnv.Get("RUBINITE_VITA_PAD", "RADICAL_GAME_VITA_PAD");
                     if (env == "0")
                     {
                         s_Native = false;
@@ -53,10 +53,7 @@ namespace RubCompat
                     }
                     else
                     {
-                        bool vita = false;
-                        try { vita = string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
-                        catch { vita = false; }
-                        if (vita)
+                        if (VitaEnv.IsVita())
                         {
                             s_Native = true;
                         }

@@ -526,8 +526,8 @@ static class RubiniteFixes
         return 1;
     }
 
-    // Prepends RubCompat.RubFixes.PlotWalkStep(this) to PlotMoveAction.Process so stalled cutscene walks
-    // (MirrorRoom first-run memory) snap onto their target plot point after 0.5 s.
+    // Prepends RubCompat.RubFixes.PlotWalkStep(this.player) to PlotMoveAction.Process so stalled cutscene walks
+    // (MirrorRoom first-run memory) snap onto their target plot point after 0.5 s without runtime reflection.
     public static int PlotWalkArrives(ModuleDefinition module, List<string> log, List<string> errors)
     {
         TypeDefinition action = module.GetType("PlotMoveAction");
@@ -539,20 +539,37 @@ static class RubiniteFixes
             errors.Add("PlotWalkArrives: PlotMoveAction.Process not found");
             return 0;
         }
+        if (process.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).Name == "PlotWalkStep"))
+        {
+            return 0;
+        }
+
+        FieldDefinition playerField = null;
+        for (TypeDefinition cur = action; cur != null && playerField == null; cur = cur.BaseType != null ? cur.BaseType.Resolve() : null)
+            playerField = cur.Fields.SingleOrDefault(f => f.Name == "player" && !f.IsStatic);
+        if (playerField == null)
+        {
+            errors.Add("PlotWalkArrives: PlayerAction.player field not found");
+            return 0;
+        }
 
         TypeReference fixesType = PassHelpers.FindOrMakeCompatType(module, "RubFixes");
         var step = new MethodReference("PlotWalkStep", module.TypeSystem.Void, fixesType) { HasThis = false };
-        step.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+        step.Parameters.Add(new ParameterDefinition(playerField.FieldType));
 
         PassHelpers.ExpandShortBranches(process.Body);
         ILProcessor il = process.Body.GetILProcessor();
         Instruction first = process.Body.Instructions[0];
         Instruction ld0 = il.Create(OpCodes.Ldarg_0);
+        Instruction ldf = il.Create(OpCodes.Ldfld, playerField);
         Instruction call = il.Create(OpCodes.Call, step);
         il.InsertBefore(first, ld0);
+        il.InsertBefore(first, ldf);
         il.InsertBefore(first, call);
 
-        log.Add("FIXES PlotWalkArrives: prepended RubFixes.PlotWalkStep(this) to PlotMoveAction.Process");
+        log.Add("FIXES PlotWalkArrives: prepended RubFixes.PlotWalkStep(this.player) to PlotMoveAction.Process");
         return 1;
     }
 

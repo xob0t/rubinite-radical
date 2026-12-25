@@ -1054,7 +1054,7 @@ def cmd_pc(a):
     ga = Path(a.game_assembly) if a.game_assembly else REPO / "work" / "recovered-build" / "x64-dn2cpp" / "GameAssembly.dll"
     schemas = Path(a.schemas) if a.schemas else None
     if schemas is None:
-        for cand in (radical / "work" / "typetrees", Path(os.environ.get("USERPROFILE", "")) / ".t3" / "projects" / "radical" / "work" / "typetrees"):
+        for cand in (radical / "work" / "typetrees", REPO / "work" / "typetrees"):
             if (cand / "6000.3.23f1.bin").is_file():
                 schemas = cand
                 break

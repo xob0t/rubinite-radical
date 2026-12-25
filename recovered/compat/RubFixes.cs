@@ -7,7 +7,6 @@
 
 using System;
 using System.Collections;
-using System.Reflection;
 using System.Threading;
 using UnityEngine;
 
@@ -54,58 +53,35 @@ namespace RubCompat
         }
 
         // PlotWalkArrives: a cutscene walk (MirrorRoom first-run memory) that stops short of its point for 0.5 s
-        // snaps onto the plot point so the cutscene doesn't stall.
+        // snaps onto the plot point so the cutscene doesn't stall. Uses direct typed references (no reflection,
+        // safe under --dn2cpp-trim-reflection).
         const float StallSeconds = 0.5f;
         static Transform target;
         static float closest, since;
-        static FieldInfo playerField, plotField;
-        static MemberInfo instanceMember;
 
-        public static void PlotWalkStep(object action)
+        public static void PlotWalkStep(PlayerCore player)
         {
-            if (action == null) return;
-            try
+            if (player == null) return;
+            GamePlayCore gp = GamePlayCore.Instance;
+            Transform plot = gp != null ? gp.plotPoint : null;
+            if (plot == null) return;
+
+            float distance = Vector2.Distance(player.transform.position, plot.position);
+            if (plot != target || distance < closest - 0.01f)
             {
-                if (playerField == null)
-                {
-                    Type baseType = action.GetType().BaseType;
-                    if (baseType == null) return;
-                    playerField = baseType.GetField("player", BindingFlags.NonPublic | BindingFlags.Instance);
-                    Type core = action.GetType().Assembly.GetType("GamePlayCore");
-                    if (core == null) return;
-                    instanceMember = (MemberInfo)core.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)
-                        ?? core.GetField("Instance", BindingFlags.Public | BindingFlags.Static);
-                    plotField = core.GetField("plotPoint", BindingFlags.Public | BindingFlags.Instance);
-                    if (playerField == null || instanceMember == null || plotField == null) return;
-                }
-                var prop = instanceMember as PropertyInfo;
-                object instance = prop != null ? prop.GetValue(null, null) : ((FieldInfo)instanceMember).GetValue(null);
-                var plot = instance != null ? plotField.GetValue(instance) as Transform : null;
-                var player = playerField.GetValue(action) as Component;
-                if (plot == null || player == null) return;
-
-                float distance = Vector2.Distance(player.transform.position, plot.position);
-                if (plot != target || distance < closest - 0.01f)
-                {
-                    target = plot;
-                    closest = distance;
-                    since = Time.time;
-                    return;
-                }
-                if (distance < 0.05f || Time.time - since < StallSeconds) return;
-
-                Debug.Log("RUB_PLOTWALK stuck " + distance.ToString("F2") + " from " + plot.name + ": put on point");
-                player.transform.position = plot.position;
-                var body = player.GetComponent<Rigidbody2D>();
-                if (body != null) body.position = plot.position;
-                closest = 0f;
+                target = plot;
+                closest = distance;
                 since = Time.time;
+                return;
             }
-            catch (Exception e)
-            {
-                Debug.Log("RUB_PLOTWALK failed: " + e.GetType().Name + " " + e.Message);
-                playerField = null;
-            }
+            if (distance < 0.05f || Time.time - since < StallSeconds) return;
+
+            Debug.Log("RUB_PLOTWALK stuck " + distance.ToString("F2") + " from " + plot.name + ": put on point");
+            player.transform.position = plot.position;
+            var body = player.GetComponent<Rigidbody2D>();
+            if (body != null) body.position = plot.position;
+            closest = 0f;
+            since = Time.time;
         }
 
         // TitleMenu.Start starts WarmSaveMenuUI, the game's own warm-up: from the next frame it activates SaveMenu,
@@ -118,7 +94,7 @@ namespace RubCompat
 
         public static Coroutine StartWarmSaveMenu(MonoBehaviour host, IEnumerator warm)
         {
-            if (!RubFmod.FmodRuntime.IsVita || warm == null) return host.StartCoroutine(warm);
+            if (!VitaEnv.IsVita() || warm == null) return host.StartCoroutine(warm);
             // WarmSaveMenuUI: `yield return null`, activate, `yield return null` twice, deactivate and restore. Its
             // yields are only frames, so its steps can run back to back.
             if (!StepWarmSaveMenu(warm) || !StepWarmSaveMenu(warm)) return null;

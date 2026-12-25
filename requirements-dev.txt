@@ -1,0 +1,8 @@
+# Python dependencies for rubinite-radical tooling, staging, web builder, and tests.
+# Install with: python -I -m pip install -r requirements-dev.txt
+cryptography>=42,<47
+Pillow>=10,<12
+numpy>=1.26,<3
+lz4>=4.3,<5
+UnityPy>=1.20,<2
+tpk-ar>=0.1,<2

@@ -1,13 +1,10 @@
-"""End-to-end Cecil pass tests for recovered/passes/{Platform,RubiniteFixes,FmodRedirect,TextAnimatorEffects,VideoRedirect}.cs.
+"""End-to-end Cecil pass tests for all passes in recovered/passes/*.cs.
 
-Compiles all three passes with C# 5 (-langversion:5 -warnaserror+) against Mono.Cecil 0.10.0-beta6 and, when the
-Steam install and Mono.Cecil are present, executes them on copies of the real Rubinite build 27284952 assemblies:
-  - Platform + RubiniteFixes on Assembly-CSharp.dll
-  - RubiniteFixes on UniTask.dll and PugTool.dll
-  - FmodRedirect on FMODUnity.dll
-  - TextAnimatorEffects on Febucci.TextAnimator.Runtime.dll
-  - VideoRedirect on Assembly-CSharp.dll and Assembly-CSharp-firstpass.dll
-Verifies zero errors, expected site counts, clean round-trip PE write/read, and zero forbidden references/ImplMaps.
+Compiles PassHelpers.cs and all 18 pass files with C# 5 (-langversion:5 -warnaserror+) against Mono.Cecil 0.10.0-beta6
+and, when the Steam install and Mono.Cecil are present, executes them on copies of the real Rubinite build 27284952
+assemblies (Assembly-CSharp, Assembly-CSharp-firstpass, UniTask, PugTool, FMODUnity, Cinemachine, InControl,
+Unity.TextMeshPro, and Febucci.TextAnimator.Runtime). Verifies zero errors, expected site counts, idempotency,
+clean round-trip PE write/read, and zero forbidden references/ImplMaps.
 """
 
 import os
@@ -1056,7 +1053,7 @@ class CecilPassesTest(unittest.TestCase):
 
             managed_src = locate.default_game() / "Rubinite_Data" / "Managed"
             if not (managed_src / "Assembly-CSharp.dll").is_file():
-                return  # compiled cleanly; Steam install absent so skip runtime pass check
+                self.skipTest("passes compiled cleanly; Steam Rubinite install absent so runtime pass check skipped")
 
             # Stage ONLY the Managed DLLs pinned in recovered/game-pack.json so missing pre-strip refs fail here
             # just as they would in Radical's recover -> repair stage.

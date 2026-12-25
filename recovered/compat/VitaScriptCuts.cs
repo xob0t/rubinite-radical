@@ -167,8 +167,11 @@ namespace RubCompat
         {
             if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
                 return;
-            s_DisabledCullers.Clear();
-            s_IconPending.Clear();
+            if (mode == LoadSceneMode.Single)
+            {
+                s_DisabledCullers.Clear();
+                s_IconPending.Clear();
+            }
             PruneSleepAnims();
 
             float now = Time.realtimeSinceStartup;
