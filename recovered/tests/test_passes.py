@@ -273,9 +273,26 @@ static class PassTestDriver
             }
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
-            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(8, HighSpeedTrigger exempted) + FixPerfectDodgeWindow(8) + HoldFrameRate(4) + SkipReloadSameSceneUnload(1) = 24 sites, idempotent.
+            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(8, HighSpeedTrigger exempted) + FixPerfectDodgeWindow(8) + FixTreeRootPokeTunneling(1) + HoldFrameRate(4) + SkipReloadSameSceneUnload(1) = 25 sites, idempotent.
             int vpSites = RunPass("VitaPerf(Assembly-CSharp)", mod, VitaPerf.Run);
-            if (vpSites != 24) throw new Exception("Expected 24 VitaPerf sites on Assembly-CSharp, got " + vpSites);
+            if (vpSites != 25) throw new Exception("Expected 25 VitaPerf sites on Assembly-CSharp, got " + vpSites);
+            // Verify TreeRoot poke sweep bridge and ColliderTrigger poll helper were injected cleanly.
+            {
+                TypeDefinition tr = mod.GetType("TreeRoot");
+                TypeDefinition ct = mod.GetType("ColliderTrigger");
+                if (tr == null || tr.Methods.SingleOrDefault(m => m.Name == "_RubAdvancePointC") == null)
+                    throw new Exception("TreeRoot._RubAdvancePointC bridge missing after VitaPerf");
+                if (ct == null || ct.Methods.SingleOrDefault(m => m.Name == "_RubPollUpdate") == null)
+                    throw new Exception("ColliderTrigger._RubPollUpdate helper missing after VitaPerf");
+                TypeDefinition acIter = tr.NestedTypes.Single(t => t.Name.IndexOf("<AttackCoroutine>", StringComparison.Ordinal) >= 0);
+                MethodDefinition acMove = acIter.Methods.Single(m => m.Name == "MoveNext");
+                int advCalls = acMove.Body.Instructions.Count(i =>
+                    i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+                    ((MethodReference)i.Operand).DeclaringType.FullName == "TreeRoot" &&
+                    ((MethodReference)i.Operand).Name == "_RubAdvancePointC");
+                if (advCalls != 1)
+                    throw new Exception("Expected 1 TreeRoot._RubAdvancePointC call in AttackCoroutine.MoveNext, got " + advCalls);
+            }
             // HighSpeedTrigger.FixedUpdate MUST NOT scale frameCounter by StepTicks() (spawn-frame guard frameCounter <= 1).
             {
                 MethodDefinition hstFix = mod.GetType("HighSpeedTrigger").Methods.Single(m => m.Name == "FixedUpdate" && !m.HasParameters);

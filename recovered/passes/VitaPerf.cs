@@ -47,6 +47,7 @@ static class VitaPerf
         sites += RouteFixedStep(module, log, errors);
         sites += ScaleStepCounters(module, log, errors);
         sites += FixPerfectDodgeWindow(module, log, errors);
+        sites += FixTreeRootPokeTunneling(module, log, errors);
         sites += HoldFrameRate(module, log, errors);
         sites += SkipReloadSameSceneUnload(module, log, errors);
         sites += SkipIdleUniTaskRunners(module, log, errors);
@@ -637,6 +638,268 @@ static class VitaPerf
         sites += 4;
         log.Add("VITAPERF FixPerfectDodgeWindow: PlayerCore.CheckHurtPerfectDodgeTime (4 sites)");
         return sites;
+    }
+
+    // Prevents TreeRoot's high-speed poking branches (pokingSpeed = 150 u/s in WaitForFixedUpdate) from
+    // tunneling past Ruby's FootCollider_ForHurt under VitaPerf's widened fixed step or autoSyncTransforms=false.
+    // Routes pointC.position = nextPos in TreeRoot.<AttackCoroutine>.MoveNext through TreeRoot._RubAdvancePointC,
+    // which delegates the sub-step sweep policy to RubCompat.VitaPerf (OFF on PC default, ON on Vita / widened step)
+    // and polls ColliderTrigger.Update via ColliderTrigger._RubPollUpdate.
+    static int FixTreeRootPokeTunneling(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        TypeDefinition treeRoot = module.GetType("TreeRoot");
+        TypeDefinition colTrig = module.GetType("ColliderTrigger");
+        if (treeRoot == null || colTrig == null) return 0;
+
+        TypeDefinition iter = treeRoot.NestedTypes.SingleOrDefault(
+            t => t.Name.IndexOf("<AttackCoroutine>", StringComparison.Ordinal) >= 0);
+        MethodDefinition moveNext = iter == null ? null : iter.Methods.SingleOrDefault(
+            m => m.Name == "MoveNext" && !m.HasParameters && m.HasBody);
+        if (moveNext == null)
+        {
+            errors.Add("VitaPerf.FixTreeRootPokeTunneling: TreeRoot.<AttackCoroutine>.MoveNext not found");
+            return 0;
+        }
+        if (moveNext.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).DeclaringType != null &&
+            ((MethodReference)i.Operand).DeclaringType.FullName == "TreeRoot" &&
+            ((MethodReference)i.Operand).Name == "_RubAdvancePointC"))
+        {
+            log.Add("VITAPERF FixTreeRootPokeTunneling: TreeRoot.<AttackCoroutine>.MoveNext already patched");
+            return 0;
+        }
+
+        MethodDefinition colTrigUpdate = colTrig.Methods.SingleOrDefault(
+            m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        if (colTrigUpdate == null)
+        {
+            errors.Add("VitaPerf.FixTreeRootPokeTunneling: ColliderTrigger.Update not found");
+            return 0;
+        }
+
+        PassHelpers.ExpandShortBranches(moveNext.Body);
+        var ins = moveNext.Body.Instructions;
+
+        // 1. Validate local holding `this.<>4__this` (TreeRoot).
+        VariableDefinition rootLocal = null;
+        int rootLocalHits = 0;
+        for (int i = 0; i + 2 < ins.Count; i++)
+        {
+            var thisFld = ins[i + 1].Operand as FieldReference;
+            VariableDefinition stored = GetStoredLocal(ins[i + 2], moveNext.Body);
+            if (ins[i].OpCode == OpCodes.Ldarg_0 &&
+                ins[i + 1].OpCode == OpCodes.Ldfld && thisFld != null &&
+                thisFld.DeclaringType.FullName == iter.FullName &&
+                thisFld.FieldType.FullName == "TreeRoot" &&
+                stored != null && stored.VariableType.FullName == "TreeRoot")
+            {
+                rootLocal = stored;
+                rootLocalHits++;
+            }
+        }
+        if (rootLocalHits != 1 || rootLocal == null)
+        {
+            errors.Add("VitaPerf.FixTreeRootPokeTunneling: expected 1 TreeRoot local bound from <>4__this, found " + rootLocalHits);
+            return 0;
+        }
+
+        // 2. Locate the iterator's Vector3 targetC field (`<targerC>5__5` in shipped IL).
+        FieldDefinition[] targetCFields = iter.Fields.Where(f =>
+            f.FieldType.FullName == "UnityEngine.Vector3" &&
+            (f.Name.IndexOf("targerC", StringComparison.OrdinalIgnoreCase) >= 0 ||
+             f.Name.IndexOf("targetC", StringComparison.OrdinalIgnoreCase) >= 0)).ToArray();
+        if (targetCFields.Length != 1)
+        {
+            errors.Add("VitaPerf.FixTreeRootPokeTunneling: expected 1 targetC Vector3 field on " + iter.FullName + ", found " + targetCFields.Length);
+            return 0;
+        }
+        FieldDefinition targetCField = targetCFields[0];
+
+        // 3. Locate the unique forward poke step:
+        //    pointC.position = pointC.position + Time.fixedDeltaTime * pokingSpeed * direction
+        Instruction setPosCall = null;
+        TypeReference transformType = null;
+        TypeReference vector3Type = null;
+        int pokeHits = 0;
+        for (int i = 0; i + 11 < ins.Count; i++)
+        {
+            var fPointC = ins[i].Operand as FieldReference;
+            var mGetPos = ins[i + 2].Operand as MethodReference;
+            var mFixedDt = ins[i + 3].Operand as MethodReference;
+            var fSpeed = ins[i + 5].Operand as FieldReference;
+            var mAdd = ins[i + 10].Operand as MethodReference;
+            var mSetPos = ins[i + 11].Operand as MethodReference;
+
+            if (ins[i].OpCode == OpCodes.Ldfld && fPointC != null &&
+                fPointC.DeclaringType.FullName == "TreeRoot" && fPointC.Name == "pointC" &&
+                ins[i + 1].OpCode == OpCodes.Dup &&
+                (ins[i + 2].OpCode == OpCodes.Callvirt || ins[i + 2].OpCode == OpCodes.Call) && mGetPos != null &&
+                mGetPos.DeclaringType.FullName == "UnityEngine.Transform" && mGetPos.Name == "get_position" &&
+                ins[i + 3].OpCode == OpCodes.Call && mFixedDt != null &&
+                mFixedDt.DeclaringType.FullName == "UnityEngine.Time" && mFixedDt.Name == "get_fixedDeltaTime" &&
+                IsLoadLocal(ins[i + 4], moveNext.Body, rootLocal) &&
+                ins[i + 5].OpCode == OpCodes.Ldfld && fSpeed != null &&
+                fSpeed.DeclaringType.FullName == "TreeRoot" && fSpeed.Name == "pokingSpeed" &&
+                ins[i + 6].OpCode == OpCodes.Mul &&
+                ins[i + 10].OpCode == OpCodes.Call && mAdd != null &&
+                mAdd.DeclaringType.FullName == "UnityEngine.Vector3" && mAdd.Name == "op_Addition" &&
+                (ins[i + 11].OpCode == OpCodes.Callvirt || ins[i + 11].OpCode == OpCodes.Call) && mSetPos != null &&
+                mSetPos.DeclaringType.FullName == "UnityEngine.Transform" && mSetPos.Name == "set_position")
+            {
+                setPosCall = ins[i + 11];
+                transformType = fPointC.FieldType;
+                vector3Type = targetCField.FieldType;
+                pokeHits++;
+            }
+        }
+        if (pokeHits != 1 || setPosCall == null || transformType == null || vector3Type == null)
+        {
+            errors.Add("VitaPerf.FixTreeRootPokeTunneling: expected 1 forward poke pointC.set_position site, found " + pokeHits);
+            return 0;
+        }
+
+        // 4. Add internal static ColliderTrigger._RubPollUpdate(ColliderTrigger ct) to invoke private Update().
+        MethodDefinition pollMethod = colTrig.Methods.SingleOrDefault(m => m.Name == "_RubPollUpdate");
+        if (pollMethod == null)
+        {
+            pollMethod = new MethodDefinition(
+                "_RubPollUpdate",
+                MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            pollMethod.Parameters.Add(new ParameterDefinition("ct", ParameterAttributes.None, colTrig));
+            ILProcessor pil = pollMethod.Body.GetILProcessor();
+            Instruction pRet = pil.Create(OpCodes.Ret);
+            pil.Append(pil.Create(OpCodes.Ldarg_0));
+            pil.Append(pil.Create(OpCodes.Brfalse, pRet));
+            pil.Append(pil.Create(OpCodes.Ldarg_0));
+            pil.Append(pil.Create(OpCodes.Call, colTrigUpdate));
+            pil.Append(pRet);
+            colTrig.Methods.Add(pollMethod);
+        }
+
+        // 5. Add internal static TreeRoot._RubAdvancePointC(Transform pointC, Vector3 nextPos, TreeRoot root, Vector3 targetC).
+        MethodDefinition bridge = treeRoot.Methods.SingleOrDefault(m => m.Name == "_RubAdvancePointC");
+        if (bridge == null)
+        {
+            TypeReference compat = PassHelpers.FindOrMakeCompatType(module, "VitaPerf");
+            var vec3ByRef = new ByReferenceType(vector3Type);
+            var ctByRef = new ByReferenceType(colTrig);
+
+            var beginFn = new MethodReference("BeginTreeRootPokeSweep", module.TypeSystem.Int32, compat) { HasThis = false };
+            beginFn.Parameters.Add(new ParameterDefinition(transformType));
+            beginFn.Parameters.Add(new ParameterDefinition(vector3Type));
+            beginFn.Parameters.Add(new ParameterDefinition(treeRoot));
+            beginFn.Parameters.Add(new ParameterDefinition(vector3Type));
+            beginFn.Parameters.Add(new ParameterDefinition(vec3ByRef));
+            beginFn.Parameters.Add(new ParameterDefinition(vec3ByRef));
+            beginFn.Parameters.Add(new ParameterDefinition(ctByRef));
+
+            var stepFn = new MethodReference("StepTreeRootPoke", module.TypeSystem.Boolean, compat) { HasThis = false };
+            stepFn.Parameters.Add(new ParameterDefinition(transformType));
+            stepFn.Parameters.Add(new ParameterDefinition(treeRoot));
+            stepFn.Parameters.Add(new ParameterDefinition(colTrig));
+            stepFn.Parameters.Add(new ParameterDefinition(vector3Type));
+            stepFn.Parameters.Add(new ParameterDefinition(vector3Type));
+            stepFn.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+            stepFn.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+            var endFn = new MethodReference("EndTreeRootPokeSweep", module.TypeSystem.Void, compat) { HasThis = false };
+            endFn.Parameters.Add(new ParameterDefinition(transformType));
+            endFn.Parameters.Add(new ParameterDefinition(vector3Type));
+
+            bridge = new MethodDefinition(
+                "_RubAdvancePointC",
+                MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            bridge.Parameters.Add(new ParameterDefinition("pointC", ParameterAttributes.None, transformType));
+            bridge.Parameters.Add(new ParameterDefinition("nextPos", ParameterAttributes.None, vector3Type));
+            bridge.Parameters.Add(new ParameterDefinition("root", ParameterAttributes.None, treeRoot));
+            bridge.Parameters.Add(new ParameterDefinition("targetC", ParameterAttributes.None, vector3Type));
+            bridge.Body.InitLocals = true;
+
+            var vStart = new VariableDefinition(vector3Type);
+            var vEnd = new VariableDefinition(vector3Type);
+            var vCt = new VariableDefinition(colTrig);
+            var vSteps = new VariableDefinition(module.TypeSystem.Int32);
+            var vK = new VariableDefinition(module.TypeSystem.Int32);
+            bridge.Body.Variables.Add(vStart);
+            bridge.Body.Variables.Add(vEnd);
+            bridge.Body.Variables.Add(vCt);
+            bridge.Body.Variables.Add(vSteps);
+            bridge.Body.Variables.Add(vK);
+
+            ILProcessor bil = bridge.Body.GetILProcessor();
+            Instruction lblLoop = bil.Create(OpCodes.Ldloc, vK);
+            Instruction lblFinish = bil.Create(OpCodes.Ldarg_0);
+            Instruction lblDone = bil.Create(OpCodes.Ret);
+
+            // steps = VitaPerf.BeginTreeRootPokeSweep(pointC, nextPos, root, targetC, out startPos, out sweepEnd, out ct)
+            bil.Append(bil.Create(OpCodes.Ldarg_0));
+            bil.Append(bil.Create(OpCodes.Ldarg_1));
+            bil.Append(bil.Create(OpCodes.Ldarg_2));
+            bil.Append(bil.Create(OpCodes.Ldarg_3));
+            bil.Append(bil.Create(OpCodes.Ldloca, vStart));
+            bil.Append(bil.Create(OpCodes.Ldloca, vEnd));
+            bil.Append(bil.Create(OpCodes.Ldloca, vCt));
+            bil.Append(bil.Create(OpCodes.Call, beginFn));
+            bil.Append(bil.Create(OpCodes.Stloc, vSteps));
+            bil.Append(bil.Create(OpCodes.Ldloc, vSteps));
+            bil.Append(bil.Create(OpCodes.Ldc_I4_0));
+            bil.Append(bil.Create(OpCodes.Ble, lblDone));
+
+            // for (int k = 1; k <= steps; k++)
+            bil.Append(bil.Create(OpCodes.Ldc_I4_1));
+            bil.Append(bil.Create(OpCodes.Stloc, vK));
+
+            bil.Append(lblLoop);
+            bil.Append(bil.Create(OpCodes.Ldloc, vSteps));
+            bil.Append(bil.Create(OpCodes.Bgt, lblFinish));
+
+            // if (!VitaPerf.StepTreeRootPoke(pointC, root, ct, startPos, sweepEnd, k, steps)) break;
+            bil.Append(bil.Create(OpCodes.Ldarg_0));
+            bil.Append(bil.Create(OpCodes.Ldarg_2));
+            bil.Append(bil.Create(OpCodes.Ldloc, vCt));
+            bil.Append(bil.Create(OpCodes.Ldloc, vStart));
+            bil.Append(bil.Create(OpCodes.Ldloc, vEnd));
+            bil.Append(bil.Create(OpCodes.Ldloc, vK));
+            bil.Append(bil.Create(OpCodes.Ldloc, vSteps));
+            bil.Append(bil.Create(OpCodes.Call, stepFn));
+            bil.Append(bil.Create(OpCodes.Brfalse, lblFinish));
+
+            // ColliderTrigger._RubPollUpdate(ct);
+            bil.Append(bil.Create(OpCodes.Ldloc, vCt));
+            bil.Append(bil.Create(OpCodes.Call, pollMethod));
+
+            // k++;
+            bil.Append(bil.Create(OpCodes.Ldloc, vK));
+            bil.Append(bil.Create(OpCodes.Ldc_I4_1));
+            bil.Append(bil.Create(OpCodes.Add));
+            bil.Append(bil.Create(OpCodes.Stloc, vK));
+            bil.Append(bil.Create(OpCodes.Br, lblLoop));
+
+            // VitaPerf.EndTreeRootPokeSweep(pointC, nextPos);
+            bil.Append(lblFinish);
+            bil.Append(bil.Create(OpCodes.Ldarg_1));
+            bil.Append(bil.Create(OpCodes.Call, endFn));
+            bil.Append(lblDone);
+
+            treeRoot.Methods.Add(bridge);
+        }
+
+        // 6. Replace `pointC.set_position(nextPos)` with `TreeRoot._RubAdvancePointC(pointC, nextPos, root, this.<targerC>)`.
+        ILProcessor mnIl = moveNext.Body.GetILProcessor();
+        setPosCall.OpCode = OpCodes.Ldloc;
+        setPosCall.Operand = rootLocal;
+        Instruction t1 = mnIl.Create(OpCodes.Ldarg_0);
+        Instruction t2 = mnIl.Create(OpCodes.Ldfld, targetCField);
+        Instruction t3 = mnIl.Create(OpCodes.Call, bridge);
+        mnIl.InsertAfter(setPosCall, t1);
+        mnIl.InsertAfter(t1, t2);
+        mnIl.InsertAfter(t2, t3);
+
+        log.Add("VITAPERF FixTreeRootPokeTunneling: TreeRoot.<AttackCoroutine>.MoveNext (1 site)");
+        return 1;
     }
 
     static VariableDefinition GetStoredLocal(Instruction ins, MethodBody body)
