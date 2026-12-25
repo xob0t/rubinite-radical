@@ -60,10 +60,18 @@ namespace RubCompat
         static bool god, nearBoss, nearBossPlaced, toExit, toExitPlaced;
         static float godBelow = 0.5f;
         static int godRefills;
+        static bool s_TraceExact;
+        static bool s_TracePoison;
+        static string s_SeedOnLoad;
+        static string s_FixedDtAtStart;
 
         public static void Install(int interval)
         {
             if (instance != null) return;
+            s_TraceExact = !string.IsNullOrEmpty(VitaEnv.Get("RUBINITE_TRACE_EXACT", "RADICAL_GAME_TRACE_EXACT"));
+            s_TracePoison = !string.IsNullOrEmpty(VitaEnv.Get("RUBINITE_TRACE_POISON", "RADICAL_GAME_TRACE_POISON"));
+            s_SeedOnLoad = VitaEnv.Get("RUBINITE_SEED_ON_LOAD", "RADICAL_GAME_SEED_ON_LOAD");
+            s_FixedDtAtStart = VitaEnv.Get("RUBINITE_FIXED_DT_AT_START", "RADICAL_GAME_FIXED_DT_AT_START");
             var go = new GameObject("RubTrace");
             DontDestroyOnLoad(go);
             instance = go.AddComponent<RubTrace>();
@@ -183,7 +191,7 @@ namespace RubCompat
             {
                 fixedDtSet = true;
                 float fdt;
-                string v = Environment.GetEnvironmentVariable("RUBINITE_FIXED_DT_AT_START");
+                string v = s_FixedDtAtStart;
                 if (v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out fdt) && fdt > 0)
                 {
                     Time.fixedDeltaTime = fdt;
@@ -276,7 +284,7 @@ namespace RubCompat
         // (drawn and put back), to find where two runs of the same inputs part (tools/determinism.py).
         void FixedUpdate()
         {
-            if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_EXACT") == null) return;
+            if (!s_TraceExact) return;
             DetLine("fixed");
         }
 
@@ -285,9 +293,9 @@ namespace RubCompat
         // RUBINITE_SEED_ON_LOAD (see the top of the file), and the load's frame for the exact trace.
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_EXACT") != null)
+            if (s_TraceExact)
                 Debug.Log("RUB_DET load scene=" + scene.name + " f=" + Time.frameCount + " t=" + Time.time.ToString("R"));
-            string spec = Environment.GetEnvironmentVariable("RUBINITE_SEED_ON_LOAD");
+            string spec = s_SeedOnLoad;
             int colon = spec != null ? spec.LastIndexOf(':') : -1;
             if (seeded || colon <= 0 || spec.Substring(0, colon) != scene.name) return;
             int seed;
@@ -370,8 +378,8 @@ namespace RubCompat
 
         void LateUpdate()
         {
-            if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_EXACT") != null) DetLine("late");
-            if (Environment.GetEnvironmentVariable("RUBINITE_TRACE_POISON") != null) TracePoisonSmoke();
+            if (s_TraceExact) DetLine("late");
+            if (s_TracePoison) TracePoisonSmoke();
             string scene = SceneManager.GetActiveScene().name;
             if (scene != lastScene)
             {

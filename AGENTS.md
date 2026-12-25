@@ -31,6 +31,11 @@ The FMOD Studio shim (`recovered/compat/Fmod*.cs`, `FmodRedirect`, `tools/fmod/`
 - The game install and the `rubinite-vita` checkout are **read-only**.
 - **MIT vs GPL-3.0:** Code in `rubinite-vita` itself is **MIT** and may be copied/adapted with attribution in the file header and `THIRD_PARTY_NOTICES`. **`vita-port-kit` (`vitakit`, `kit:*` files) and `uscsandbox` / `assetripper` patches are GPL-3.0 — NEVER copy any code from them into `rubinite-radical` or `radical`.**
 
+## Running tests
+
+- Install Python tooling dependencies with `python -I -m pip install -r requirements-dev.txt`.
+- Run all four unit test suites (`recovered/tests`, `tools/tests`, `tools/fmod/tests`, `tools/reference-capture/tests`) via `python -I tools/run_tests.py` (use `--ci` for offline/pure-Python suites without a Steam install, `-k <substr>` to filter). Set `MONO_CECIL` if `Mono.Cecil.dll` is not provided by `rubinite-vita`.
+
 ## How changes land
 
 - Public repo `xob0t/rubinite-radical`, default branch `main`. Like Radical, it holds no local setup: console addresses, host names, user paths and lock paths stay in the local config and the gitignored `AGENTS.local.md`, never in tracked files, commits or PR text.

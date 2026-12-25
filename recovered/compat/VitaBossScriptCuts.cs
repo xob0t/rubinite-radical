@@ -101,7 +101,10 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            s_HubActive = false;
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (mode == LoadSceneMode.Single)
+                s_HubActive = false;
             FrameClock.ClearMainCamera();
             s_PlayerPosFrame = -1;
             s_CachedPlayer = null;

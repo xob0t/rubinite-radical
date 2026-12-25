@@ -2,6 +2,10 @@ work/
 build/
 __pycache__/
 *.pyc
+.pytest_cache/
+.venv/
 web/base/
+tools/reference-capture/RefCapture/bin/
+tools/reference-capture/RefCapture/obj/
 # Notes for agents about one PC (Radical's docs/local-config.md)
 AGENTS.local.md

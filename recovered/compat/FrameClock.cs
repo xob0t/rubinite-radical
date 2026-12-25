@@ -71,7 +71,7 @@ namespace RubCompat
             if (!s_Decided)
             {
                 s_Decided = true;
-                string env = Environment.GetEnvironmentVariable("RUBINITE_FRAME_CLOCK");
+                string env = VitaEnv.Get("RUBINITE_FRAME_CLOCK", "RADICAL_GAME_FRAME_CLOCK");
                 if (env == "0") s_Enabled = false;
                 else if (env == "1") s_Enabled = true;
                 else s_Enabled = VitaEnv.IsVita();

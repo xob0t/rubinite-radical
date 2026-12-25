@@ -1,6 +1,8 @@
 """Tests for recovered/game-pack.json, recovered/build.py, and MIT license hygiene."""
 
+import importlib.util
 import json
+import os
 import re
 import sys
 import unittest
@@ -235,14 +237,29 @@ class GamePackTest(unittest.TestCase):
             self.skipTest("Radical tools/recovered/pack.py not found")
         if "SCRIPTING_MODES" not in pack_py.read_text(encoding="utf-8"):
             self.skipTest("Radical checkout does not yet have Mono game-pack support (radical#82)")
-        import subprocess
-        res = subprocess.run(
-            [sys.executable, "-I", str(pack_py), str(REPO / "recovered" / "game-pack.json")],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(res.returncode, 0, f"pack.py rejected game-pack.json:\n{res.stdout}\n{res.stderr}")
-        self.assertIn("scripting: mono", res.stdout)
+        manifest_path = REPO / "recovered" / "game-pack.json"
+        if os.name == "nt":
+            import subprocess
+            res = subprocess.run(
+                [sys.executable, "-I", str(pack_py), str(manifest_path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"pack.py rejected game-pack.json:\n{res.stdout}\n{res.stderr}")
+            self.assertIn("scripting: mono", res.stdout)
+        else:
+            # On POSIX, pack.py's CLI calls p.install() with the Windows default path, so load the pack
+            # directly and validate with an explicit POSIX --game override.
+            pack_dir = str(pack_py.parent)
+            if pack_dir not in sys.path:
+                sys.path.insert(0, pack_dir)
+            spec = importlib.util.spec_from_file_location("radical_pack_test", pack_py)
+            pack_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(pack_mod)
+            p = pack_mod.load(manifest_path)
+            self.assertTrue(p.is_mono)
+            self.assertEqual(p.name, "rubinite")
+            self.assertGreater(len(p.assemblies), 0)
 
     def test_zero_gpl_references_in_code(self):
         code_dirs = [REPO / "scripts", REPO / "recovered" / "compat", REPO / "recovered" / "passes", REPO / "tools"]

@@ -1,0 +1,42 @@
+# Runs all pure-Python unit test suites across rubinite-radical (recovered/tests, tools/tests,
+# tools/fmod/tests, tools/reference-capture/tests) on every push and pull request.
+name: Unit tests
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout rubinite-radical
+        uses: actions/checkout@v4
+        with:
+          path: rubinite-radical
+
+      - name: Checkout radical
+        uses: actions/checkout@v4
+        with:
+          repository: xob0t/radical
+          path: radical
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        working-directory: rubinite-radical
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run all CI-compatible Python test suites
+        working-directory: rubinite-radical
+        env:
+          RADICAL_ROOT: ${{ github.workspace }}/radical
+        run: python -I tools/run_tests.py --ci

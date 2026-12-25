@@ -139,6 +139,8 @@ namespace RubCompat
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (string.Equals(scene.name, "SceneTransition", StringComparison.OrdinalIgnoreCase))
+                return;
             s_SortFrame = -1;
             s_SortCanRun = false;
             s_SortPlayerTransform = null;
@@ -157,9 +159,12 @@ namespace RubCompat
             s_MirrorLogActiveTicks = 0;
             s_MirrorLogCulledTicks = 0;
             s_MirrorLogCaptures = 0;
-            if (s_ActivePoisonWater.Count > 0)
-                s_ActivePoisonWater.Clear();
-            ClearIdleGlitchClones();
+            if (mode == LoadSceneMode.Single)
+            {
+                if (s_ActivePoisonWater.Count > 0)
+                    s_ActivePoisonWater.Clear();
+                ClearIdleGlitchClones();
+            }
             PruneMpaRegistry();
         }
 

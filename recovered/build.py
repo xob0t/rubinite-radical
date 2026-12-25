@@ -38,7 +38,10 @@ _VALUE_OPTS = frozenset({
     "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
     "--recovered", "--vita-host", "--vita-jobs", "--vita-heap-mb", "--vita-opt",
     "--vita-gc-time-slice-ms", "--vita-livearea", "--vita-trophy", "--vita-shader-cache",
-    "--dn2cpp-float-semantics",
+    "--vita-data-stage-sha256", "--vita-texture-subst-sha256", "--vita-texture-pack-sha256",
+    "--dn2cpp-float-semantics", "--dn2cpp-opt",
+    "--precompile-backend", "--psp2cgc", "--precompile-jobs",
+    "--schemas", "--radical-exe",
 })
 
 
@@ -80,9 +83,22 @@ def _stages_in(args):
     ]
 
 
+def _is_info_only(args):
+    head = _head(args)
+    return any(a in ("-h", "--help", "--api-version") for a in head)
+
+
+def _should_run_post_exports(args):
+    """Run FMOD/SpriteSkin/video/scene-cut exports only after a full build or package/vpk stage."""
+    if _is_info_only(args):
+        return False
+    stages = _stages_in(args)
+    return (not stages) or ("package" in stages) or ("vpk" in stages)
+
+
 def want_livearea(args):
     """Whether this invocation should auto-generate and inject PS Vita LiveArea art."""
-    if not _is_armv7(args):
+    if not _is_armv7(args) or _is_info_only(args):
         return False
     if _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
         return False
@@ -92,7 +108,7 @@ def want_livearea(args):
 
 def want_trophies(args):
     """Whether this invocation should auto-generate and inject PS Vita TROPHY.TRP."""
-    if not _is_armv7(args):
+    if not _is_armv7(args) or _is_info_only(args):
         return False
     if _has_opt(args, "no-trophies") or _has_opt(args, "vita-trophy"):
         return False
@@ -228,10 +244,7 @@ VITA_HEAP_MB = 128
 
 def with_vita_heap(args):
     """args with --vita-heap-mb VITA_HEAP_MB added for an armv7 build that doesn't give one."""
-    head = args[:args.index("--")] if "--" in args else args
-    armv7 = any(a == "--arch=armv7" for a in head) or any(
-        a == "--arch" and i + 1 < len(head) and head[i + 1] == "armv7" for i, a in enumerate(head))
-    if not armv7 or any(a == "--vita-heap-mb" or a.startswith("--vita-heap-mb=") for a in head):
+    if not _is_armv7(args) or _has_opt(args, "vita-heap-mb"):
         return args
     return ["--vita-heap-mb", str(VITA_HEAP_MB)] + args
 
@@ -344,7 +357,7 @@ def main(argv=None):
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(locate.sources(), indent=2) + "\n", encoding="utf-8")
     rc = subprocess.run(command(radical_root, args), env=env).returncode
-    if rc == 0 and any(stage in args for stage in ("package", "vpk", "all")) or (rc == 0 and not any(a in args for a in ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk"))):
+    if rc == 0 and _should_run_post_exports(args):
         out_json = export_fmod_events(_game_dir_from_args(args))
         if out_json is not None:
             print(f"staged FMOD events table: {out_json} (pass RUBINITE_FMOD_EVENTS={out_json} or copy to StreamingAssets/FmodData/events.json)")

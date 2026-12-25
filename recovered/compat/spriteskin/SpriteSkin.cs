@@ -1011,6 +1011,8 @@ namespace UnityEngine.U2D.Animation
                     if (ok)
                     {
                         s.Precompute();
+                        if (skins.ContainsKey(f[1]))
+                            Debug.Log("SpriteSkin: WARNING duplicate sprite name '" + f[1] + "' in " + table + " (overwriting previous skin)");
                         skins[f[1]] = s;
                     }
                 }

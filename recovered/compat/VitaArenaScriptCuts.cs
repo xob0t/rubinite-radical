@@ -1150,7 +1150,8 @@ namespace RubCompat
             float hideSpeed,
             ref object canvasCache)
         {
-            VitaBossScriptCuts.HandleBossUIUpdateCanvas(self, animator, alwaysHide, alpha, hideSpeed, ref canvasCache);
+            if (VitaBossScriptCuts.s_PlayerUI)
+                VitaBossScriptCuts.HandleBossUIUpdateCanvas(self, animator, alwaysHide, alpha, hideSpeed, ref canvasCache);
             if (alwaysHide || self.isFilling) return false;
             List<BossHPUIDetail> details = self.hPDetails;
             if (details == null || index < 0 || index >= details.Count) return false;

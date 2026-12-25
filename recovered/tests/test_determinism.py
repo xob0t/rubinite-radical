@@ -1,6 +1,7 @@
 """Tests for tools/determinism.py environment construction (RADICAL_SYSTEM_LANGUAGE pinning)."""
 
 import importlib.util
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ _spec.loader.exec_module(det)
 class DeterminismEnvTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="rub-det-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.route = self.tmp / "route.txt"
         self.route.write_text("frame 1 end\n", encoding="utf-8")
         self.calls = self.tmp / "calls.txt"

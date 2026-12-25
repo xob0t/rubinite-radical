@@ -121,6 +121,19 @@ class VitaLiveArea(unittest.TestCase):
                     self.assertEqual(cmd.count("--vita-trophy"), 1)
                     self.assertEqual(cmd[cmd.index("--vita-trophy") + 1], expect_trp)
 
+    def test_help_and_api_version_skip_exports_and_livearea(self):
+        for flag in ("--help", "-h", "--api-version"):
+            with self.subTest(flag=flag):
+                self.assertFalse(build.want_livearea(["--arch", "armv7", flag]))
+                self.assertFalse(build.want_trophies(["--arch", "armv7", flag]))
+                self.assertFalse(build._should_run_post_exports([flag]))
+                self.assertFalse(build._should_run_post_exports(["--arch", "armv7", flag]))
+
+        # Value options taking a path/value must not confuse stage detection.
+        self.assertEqual(build._stages_in(["--schemas", "package", "--radical-exe", "vpk", "repair"]), ["repair"])
+        self.assertFalse(build._should_run_post_exports(["--schemas", "package", "repair"]))
+        self.assertTrue(build._should_run_post_exports(["--schemas", "typetrees", "package"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -192,7 +192,18 @@
           "InControl.dll"
         ],
         "unsafe": true,
-        "new_assembly": true
+        "new_assembly": true,
+        "bound_by": [
+          "Unity.2D.Animation.Runtime",
+          "Assembly-CSharp",
+          "Assembly-CSharp-firstpass",
+          "PugTool",
+          "Unity.TextMeshPro",
+          "UniTask",
+          "Cinemachine",
+          "FMODUnity",
+          "InControl"
+        ]
       }
     },
     {

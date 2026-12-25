@@ -15,8 +15,20 @@ VITA = Path(__file__).resolve().parents[2] / "scripts" / "vita"
 # A placeholder Vita host and folder (Radical's docs/local-config.md): this PC's own local config is never read.
 VITA_HOST_ENV = {"RADICAL_VITA_HOST": "vita-host.example", "RADICAL_VITA_ROOT": "/srv/vita-test",
                  "RADICAL_LOCAL_CONFIG": str(Path(tempfile.gettempdir()) / "rubinite-no-such-local-config.json")}
-_env = mock.patch.dict(os.environ, VITA_HOST_ENV)
-_env.start()  # for the whole module: stage_data reads the Vita host when a path is first asked for
+_env = None
+
+
+def setUpModule():
+    global _env
+    _env = mock.patch.dict(os.environ, VITA_HOST_ENV)
+    _env.start()
+
+
+def tearDownModule():
+    global _env
+    if _env is not None:
+        _env.stop()
+        _env = None
 
 
 def load(name, file):
@@ -26,8 +38,9 @@ def load(name, file):
     return mod
 
 
-stage = load("rubinite_stage_data_test", "stage_data.py")
-run = load("rubinite_run_test", "run.py")
+with mock.patch.dict(os.environ, VITA_HOST_ENV):
+    stage = load("rubinite_stage_data_test", "stage_data.py")
+    run = load("rubinite_run_test", "run.py")
 
 
 class VitaHostConfig(unittest.TestCase):
