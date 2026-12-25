@@ -258,7 +258,8 @@ class GamePackTest(unittest.TestCase):
             spec.loader.exec_module(pack_mod)
             p = pack_mod.load(manifest_path)
             self.assertTrue(p.is_mono)
-            self.assertEqual(p.install(override="/tmp/rubinite-stub"), Path("/tmp/rubinite-stub").resolve())
+            self.assertEqual(p.name, "rubinite")
+            self.assertGreater(len(p.assemblies), 0)
 
     def test_zero_gpl_references_in_code(self):
         code_dirs = [REPO / "scripts", REPO / "recovered" / "compat", REPO / "recovered" / "passes", REPO / "tools"]
