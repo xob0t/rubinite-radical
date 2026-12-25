@@ -172,6 +172,8 @@ def cg_particles_unlit_eval(
     effect_bump: bool,
     distortion_blend: float | None = 0.5,
     mode: str = "_ALPHABLEND_ON",
+    cutoff: float | None = None,
+    shader_mode: float | None = None,
     source: str | None = None,
 ):
     """Execute the actual preprocessed recovered/cg/particles-unlit.frag.cg main() body in half precision.
@@ -179,12 +181,16 @@ def cg_particles_unlit_eval(
     if source is None:
         source = CG_PATH.read_text(encoding="utf-8")
     defines = {"HAS__Color"}
-    if mode != "OPAQUE":
+    if mode not in ("OPAQUE", "ADDITIVE"):
         defines.add(mode)
     if effect_bump:
         defines.add("EFFECT_BUMP")
         if distortion_blend is not None:
             defines.add("HAS__DistortionBlend")
+    if mode == "_ALPHATEST_ON" and cutoff is not None:
+        defines.add("HAS__Cutoff")
+    if shader_mode is not None:
+        defines.add("HAS__Mode")
 
     macros, stmts = extract_preprocessed_main_stmts(source, defines)
     env: dict[str, float] = {}
@@ -192,6 +198,12 @@ def cg_particles_unlit_eval(
         env["_DistortionBlend"] = f32(distortion_blend)
     elif "_DistortionBlend" in macros:
         env["_DistortionBlend"] = float(macros["_DistortionBlend"])
+    if cutoff is not None:
+        env["_Cutoff"] = f32(cutoff)
+    elif "_Cutoff" in macros:
+        env["_Cutoff"] = float(macros["_Cutoff"])
+    if shader_mode is not None:
+        env["_Mode"] = f32(shader_mode)
 
     c: list[float] | None = None
     for stmt in stmts:
@@ -206,16 +218,34 @@ def cg_particles_unlit_eval(
             env[m_decl.group(1)] = eval_cg_scalar(m_decl.group(2), env)
             continue
 
+        m_clip = re.match(r"^clip\((.+)\)$", stmt)
+        if m_clip:
+            if eval_cg_scalar(m_clip.group(1), env) < 0.0:
+                return (0.0, 0.0, 0.0), 0.0, True
+            continue
+
         m_ca_mul = re.match(r"^c\.a\s*\*=\s*(.+)$", stmt)
         if m_ca_mul:
             c[3] = f16(c[3] * eval_cg_scalar(m_ca_mul.group(1), env))
             env["c_a"] = c[3]
             continue
 
+        m_if_ca = re.match(r"^if\s*\((.+)\)\s*c\.a\s*=\s*(.+)$", stmt)
+        if m_if_ca:
+            if eval_cg_bool(m_if_ca.group(1), env):
+                c[3] = eval_cg_scalar(m_if_ca.group(2), env)
+                env["c_a"] = c[3]
+            continue
+
         m_ca_set = re.match(r"^c\.a\s*=\s*(.+)$", stmt)
         if m_ca_set:
             c[3] = eval_cg_scalar(m_ca_set.group(1), env)
             env["c_a"] = c[3]
+            continue
+
+        if stmt == "c.rgb = lerp(half3(1.0, 1.0, 1.0), c.rgb, c.a)":
+            a = c[3]
+            c = [f16(f16(1.0) + a * f16(c[i] - f16(1.0))) for i in range(3)] + [a]
             continue
 
         m_rgb_mul = re.match(r"^c\.rgb\s*\*=\s*(.+)$", stmt)
@@ -291,11 +321,24 @@ class ParticlesUnlitDistortionSourceTest(unittest.TestCase):
         self.assertEqual(stmts_pm[-2:], ["c.rgb *= c.a", "return c"])
         self.assertLess(stmts_pm.index("if (c.a <= half(0.001)) discard"), stmts_pm.index("c.rgb *= c.a"))
 
-        _, stmts_op = extract_preprocessed_main_stmts(
+        # Additive / un-keyworded without HAS__Mode must NOT clobber c.a = 1.0 (breaks SrcAlpha Additive blend!).
+        _, stmts_add = extract_preprocessed_main_stmts(
             src, {"EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend"}
         )
-        self.assertEqual(stmts_op[-2:], ["c.a = half(1.0)", "return c"])
-        self.assertLess(stmts_op.index("if (c.a <= half(0.001)) discard"), stmts_op.index("c.a = half(1.0)"))
+        self.assertEqual(stmts_add[-2:], ["if (c.a <= half(0.001)) discard", "return c"])
+
+        # Opaque with HAS__Mode gates c.a = half(1.0) on _Mode < 0.5, strictly after EFFECT_BUMP discard.
+        _, stmts_op = extract_preprocessed_main_stmts(
+            src, {"EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend", "HAS__Mode"}
+        )
+        self.assertEqual(stmts_op[-2:], ["if (_Mode < 0.5) c.a = half(1.0)", "return c"])
+        self.assertLess(stmts_op.index("if (c.a <= half(0.001)) discard"), stmts_op.index("if (_Mode < 0.5) c.a = half(1.0)"))
+
+        # _ALPHATEST_ON clips by _Cutoff; _ALPHAMODULATE_ON lerps RGB toward white by c.a.
+        _, stmts_at = extract_preprocessed_main_stmts(src, {"_ALPHATEST_ON", "HAS__Color", "HAS__Cutoff"})
+        self.assertIn("clip(c.a - (half)_Cutoff)", stmts_at)
+        _, stmts_mod = extract_preprocessed_main_stmts(src, {"_ALPHAMODULATE_ON", "HAS__Color"})
+        self.assertIn("c.rgb = lerp(half3(1.0, 1.0, 1.0), c.rgb, c.a)", stmts_mod)
 
         # EFFECT_BUMP without HAS__DistortionBlend falls back to Unity's default 0.5.
         pp_fallback = preprocess_cg(src, {"EFFECT_BUMP", "_ALPHABLEND_ON", "HAS__Color"})
@@ -387,6 +430,53 @@ class ParticlesUnlitDistortionMathParityTest(unittest.TestCase):
         self.assertRgbClose(rgb, (0.4, 0.4, 0.2), tol=0.003)
         self.assertAlmostEqual(a, 0.25, delta=0.002)
 
+    def test_alphatest_alphamodulate_and_additive_preserve_alpha(self):
+        # _ALPHATEST_ON clips pixels below _Cutoff and keeps pixels at/above _Cutoff.
+        _, _, disc_lo = cg_particles_unlit_eval(
+            (1.0, 0.5, 0.2, 0.3), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0),
+            effect_bump=False, mode="_ALPHATEST_ON", cutoff=0.5,
+        )
+        self.assertTrue(disc_lo, "_ALPHATEST_ON must clip c.a < _Cutoff")
+        rgb_hi, a_hi, disc_hi = cg_particles_unlit_eval(
+            (1.0, 0.5, 0.2, 0.7), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0),
+            effect_bump=False, mode="_ALPHATEST_ON", cutoff=0.5,
+        )
+        self.assertFalse(disc_hi)
+        self.assertAlmostEqual(a_hi, 0.7, delta=0.002)
+
+        # _ALPHAMODULATE_ON lerps RGB toward white (1,1,1) as alpha -> 0 so transparent margins don't darken dst.
+        rgb_m0, _, disc_m0 = cg_particles_unlit_eval(
+            (0.2, 0.4, 0.6, 0.0), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0),
+            effect_bump=False, mode="_ALPHAMODULATE_ON",
+        )
+        self.assertFalse(disc_m0)
+        self.assertRgbClose(rgb_m0, (1.0, 1.0, 1.0), tol=0.002)
+        rgb_m5, _, _ = cg_particles_unlit_eval(
+            (0.2, 0.4, 0.6, 0.5), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0),
+            effect_bump=False, mode="_ALPHAMODULATE_ON",
+        )
+        self.assertRgbClose(rgb_m5, (0.6, 0.7, 0.8), tol=0.003)
+
+        # Additive mode (no blend keywords) MUST preserve c.a for SrcAlpha hardware blending.
+        _, a_add, disc_add = cg_particles_unlit_eval(
+            (1.0, 0.8, 0.4, 0.25), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.5),
+            effect_bump=False, mode="ADDITIVE",
+        )
+        self.assertFalse(disc_add)
+        self.assertAlmostEqual(a_add, 0.125, delta=0.002)
+
+        # With HAS__Mode: Opaque (_Mode=0) forces c.a = 1.0, while Additive (_Mode=4) preserves c.a!
+        _, a_op_mode, _ = cg_particles_unlit_eval(
+            (1.0, 0.8, 0.4, 0.25), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0),
+            effect_bump=False, mode="OPAQUE", shader_mode=0.0,
+        )
+        self.assertAlmostEqual(a_op_mode, 1.0, delta=0.001)
+        _, a_add_mode, _ = cg_particles_unlit_eval(
+            (1.0, 0.8, 0.4, 0.25), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0),
+            effect_bump=False, mode="ADDITIVE", shader_mode=4.0,
+        )
+        self.assertAlmostEqual(a_add_mode, 0.25, delta=0.002)
+
 
 class ParticlesUnlitPsp2cgcCompileTest(unittest.TestCase):
     def test_psp2cgc_compiles_all_variants_cleanly(self):
@@ -397,13 +487,17 @@ class ParticlesUnlitPsp2cgcCompileTest(unittest.TestCase):
         variants = (
             ("base_no_has", ()),
             ("alphablend", ("_ALPHABLEND_ON", "HAS__Color")),
+            ("alphatest_has", ("_ALPHATEST_ON", "HAS__Color", "HAS__Cutoff")),
+            ("alphatest_default", ("_ALPHATEST_ON", "HAS__Color")),
             ("premult", ("_ALPHAPREMULTIPLY_ON", "HAS__Color")),
             ("modulate", ("_ALPHAMODULATE_ON", "HAS__Color")),
+            ("mode_opaque_additive", ("HAS__Color", "HAS__Mode")),
             ("bump_alphablend_has", ("_ALPHABLEND_ON", "_NORMALMAP", "EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend")),
             ("bump_alphablend_no_has", ("_ALPHABLEND_ON", "_NORMALMAP", "EFFECT_BUMP", "HAS__Color")),
+            ("bump_alphatest_has", ("_ALPHATEST_ON", "_NORMALMAP", "EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend", "HAS__Cutoff")),
             ("bump_premult_has", ("_ALPHAPREMULTIPLY_ON", "_NORMALMAP", "EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend")),
             ("bump_modulate_has", ("_ALPHAMODULATE_ON", "_NORMALMAP", "EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend")),
-            ("bump_opaque_has", ("_NORMALMAP", "EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend")),
+            ("bump_opaque_has", ("_NORMALMAP", "EFFECT_BUMP", "HAS__Color", "HAS__DistortionBlend", "HAS__Mode")),
             ("bump_opaque_no_has", ("EFFECT_BUMP",)),
         )
         with tempfile.TemporaryDirectory() as tmp:

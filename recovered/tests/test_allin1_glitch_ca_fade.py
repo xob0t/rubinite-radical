@@ -200,17 +200,40 @@ class AllIn1GlitchCaFadeSourceTest(unittest.TestCase):
         ca_pp = preprocess_cg(base_src, {"CHROMABERR_ON", "HAS__ChromAberrAmount", "HAS__ChromAberrAlpha"})
         self.assertIn("if (_ChromAberrAmount != 0.0)", ca_pp)
 
-        # DISTORT_ON must exclude CHROMABERR_ON and COLORRAMP_ON to match the former allin1-distort.frag.cg
-        # (no extra SGX543 instructions or translucent-pixel changes when CA is zero).
+        # DISTORT_ON must allow CHROMABERR_ON and COLORRAMP_ON (no !defined(DISTORT_ON) suppression).
         dist_ca_pp = preprocess_cg(base_src, {
             "DISTORT_ON", "CHROMABERR_ON", "COLORRAMP_ON",
             "HAS__ChromAberrAmount", "HAS__ChromAberrAlpha",
             "HAS__ColorRampLuminosity", "HAS__ColorRampBlend",
         })
-        self.assertNotIn("_ChromAberrAmount", dist_ca_pp)
-        self.assertNotIn("_ColorRampTex", dist_ca_pp)
-        self.assertNotIn("caOff", dist_ca_pp)
-        self.assertNotIn("crLum", dist_ca_pp)
+        self.assertIn("_ChromAberrAmount", dist_ca_pp)
+        self.assertIn("_ColorRampTex", dist_ca_pp)
+        self.assertIn("caOff", dist_ca_pp)
+        self.assertIn("crLum", dist_ca_pp)
+
+        # AllIn1SpriteShaderUiMask: UNITY_UI_CLIP_RECT and UNITY_UI_ALPHACLIP across plain, DISTORT_ON, and FADE_ON.
+        vert_src = (CG_DIR / "allin1.vert.cg").read_text(encoding="utf-8")
+        for combo, expected_slot in (
+            ({"UNITY_UI_CLIP_RECT", "UNITY_UI_ALPHACLIP", "HAS__ClipRect", "HAS__ScreenParams", "HAS_glstate_matrix_projection"}, "TEXCOORD1"),
+            ({"DISTORT_ON", "UNITY_UI_CLIP_RECT", "UNITY_UI_ALPHACLIP", "HAS__ClipRect"}, "TEXCOORD1"),
+            ({"FADE_ON", "UNITY_UI_CLIP_RECT", "UNITY_UI_ALPHACLIP", "HAS__ClipRect"}, "TEXCOORD3"),
+        ):
+            v_pp = preprocess_cg(vert_src, combo)
+            f_pp = preprocess_cg(base_src, combo)
+            self.assertIn(f"o_mask : {expected_slot}", v_pp)
+            self.assertIn(f"uiMask : {expected_slot}", f_pp)
+            self.assertIn("c.a *= (half)(uiM.x * uiM.y);", f_pp)
+            self.assertIn("clip(c.a - half(0.001));", f_pp)
+        plain_v_pp = preprocess_cg(vert_src, {"HAS__MainTex_ST"})
+        self.assertNotIn("o_mask", plain_v_pp)
+        plain_f_pp = preprocess_cg(base_src, {"HAS__Color", "HAS__Alpha"})
+        self.assertNotIn("uiMask", plain_f_pp)
+
+        # TextMeshPro/Bitmap straight-alpha clip: col.a *= clipMul (never premultiply col.rgb *= clipMul).
+        tmp_src = (CG_DIR / "tmp-bitmap.frag.cg").read_text(encoding="utf-8")
+        tmp_pp = preprocess_cg(tmp_src, {"UNITY_UI_CLIP_RECT", "UNITY_UI_ALPHACLIP", "HAS__ClipRect"})
+        self.assertIn("col.a *= clipMul;", tmp_pp)
+        self.assertNotIn("col *= clipMul;", tmp_pp)
 
         for fname in ALLIN1_FRAGS:
             src = (CG_DIR / fname).read_text(encoding="utf-8")
@@ -434,8 +457,12 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
             ("allin1.frag.cg", ["FADE_ON", "CHROMABERR_ON", "GLITCH_ON"] + base_u + glitch_u + ca_u + fade_u, 108, 3),
             ("allin1.frag.cg", ["BLURISHD_ON", "BLUR_ON", "GLITCH_ON"] + base_u + blur_u + glitch_u, 40, 1),
             ("allin1.frag.cg", ["DISTORT_ON"] + base_u + dist_u, 10, 2),
-            ("allin1.frag.cg", ["DISTORT_ON", "CHROMABERR_ON", "COLORRAMP_ON"] + base_u + dist_u + ca_u, 10, 2),
+            ("allin1.frag.cg", ["DISTORT_ON", "CHROMABERR_ON", "COLORRAMP_ON"] + base_u + dist_u + ca_u + ["HAS__ColorRampLuminosity", "HAS__ColorRampBlend"], 60, 3),
             ("allin1.frag.cg", ["BLURISHD_ON", "BLUR_ON", "DISTORT_ON", "GLITCH_ON"] + base_u + blur_u + dist_u + glitch_u, 45, 2),
+            ("allin1.frag.cg", ["UNITY_UI_CLIP_RECT", "UNITY_UI_ALPHACLIP", "HAS__ClipRect"] + base_u, 20, 1),
+            ("allin1.frag.cg", ["DISTORT_ON", "UNITY_UI_CLIP_RECT", "UNITY_UI_ALPHACLIP", "HAS__ClipRect"] + base_u + dist_u, 28, 2),
+            ("allin1.frag.cg", ["FADE_ON", "UNITY_UI_CLIP_RECT", "UNITY_UI_ALPHACLIP", "HAS__ClipRect"] + base_u + fade_u, 45, 3),
+            ("tmp-bitmap.frag.cg", ["UNITY_UI_CLIP_RECT", "UNITY_UI_ALPHACLIP", "HAS__ClipRect"], 25, 2),
         ]
 
         with tempfile.TemporaryDirectory() as td:
@@ -456,6 +483,21 @@ class AllIn1Psp2cgcCompileTest(unittest.TestCase):
                 )
                 self.assertLessEqual(instr, max_instr, f"{fname} {defs}: {instr} > {max_instr} SGX543 instructions")
                 self.assertEqual(samp, exp_samp, f"{fname} {defs}: expected {exp_samp} samplers, got {samp}")
+
+            # Verify allin1.vert.cg compiles cleanly under UNITY_UI_CLIP_RECT for plain, DISTORT_ON, and FADE_ON.
+            ui_vert_u = ["HAS__MainTex_ST", "HAS__ClipRect", "HAS__ScreenParams", "HAS_glstate_matrix_projection",
+                         "HAS__UIMaskSoftnessX", "HAS__UIMaskSoftnessY"]
+            for vdefs in (
+                ["UNITY_UI_CLIP_RECT"] + ui_vert_u,
+                ["DISTORT_ON", "UNITY_UI_CLIP_RECT", "HAS__DistortTex_ST"] + ui_vert_u,
+                ["FADE_ON", "UNITY_UI_CLIP_RECT"] + ui_vert_u,
+            ):
+                out_v = Path(td) / "out_v.gxp"
+                vcmd = [psp2cgc, "-profile", "sce_vp_psp2", "-O3", "-W4", "-Werror", "-o", str(out_v)]
+                vcmd += [f"-D{d}" for d in vdefs]
+                vcmd.append(str(CG_DIR / "allin1.vert.cg"))
+                vr = subprocess.run(vcmd, capture_output=True, text=True)
+                self.assertEqual(vr.returncode, 0, f"allin1.vert.cg {vdefs} failed:\n{vr.stdout}\n{vr.stderr}")
 
             # Also verify shipping precompile_shaders.py flags (-nofastmath -nofastint) stay within budget.
             ship_cases = [

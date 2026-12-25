@@ -222,6 +222,42 @@ namespace RubCompat
                     s_DistortSwaps.RemoveAt(i);
                 }
             }
+            if (s_DistortClones.Count == 0) return;
+            HashSet<int> liveCloneIds = null;
+            for (int i = 0; i < s_DistortSwaps.Count; i++)
+            {
+                Material clone = s_DistortSwaps[i].Clone;
+                if (clone == null) continue;
+                if (liveCloneIds == null) liveCloneIds = new HashSet<int>();
+                liveCloneIds.Add(clone.GetInstanceID());
+            }
+            List<int> deadKeys = null;
+            foreach (KeyValuePair<int, Material> kv in s_DistortClones)
+            {
+                Material clone = kv.Value;
+                if (clone == null || liveCloneIds == null || !liveCloneIds.Contains(clone.GetInstanceID()))
+                {
+                    if (deadKeys == null) deadKeys = new List<int>();
+                    deadKeys.Add(kv.Key);
+                }
+            }
+            if (deadKeys != null)
+            {
+                for (int i = 0; i < deadKeys.Count; i++)
+                {
+                    int key = deadKeys[i];
+                    Material clone;
+                    if (s_DistortClones.TryGetValue(key, out clone))
+                    {
+                        s_DistortClones.Remove(key);
+                        if (clone != null)
+                        {
+                            VitaHotScriptCuts.DisposeIdleGlitchCloneForBase(clone.GetInstanceID());
+                            UnityEngine.Object.Destroy(clone);
+                        }
+                    }
+                }
+            }
         }
 
         static void RevertDistort()

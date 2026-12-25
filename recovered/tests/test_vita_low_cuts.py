@@ -610,10 +610,27 @@ static class VitaLowCutsUnitDriver
             true, false, true, 0, false), "BlendModes on Default sorting layer without glow name must NOT hide");
         Assert(!VitaLowCuts.ShouldHideGlow("Light_Glow_01", "Near", "BlendModes/SpriteDefault/Grab", "light_fade",
             true, false, true, 5, false), "UI layer 5 must NOT hide");
+        Assert(!VitaLowCuts.ShouldHideGlow("GlowCircle", "Near", "BlendModes/SpriteDefault/Grab", "light_fade",
+            true, false, true, 12, false, "PlayerTransform/GlowCircle"), "LightMask layer 12 must NOT hide");
+        Assert(!VitaLowCuts.ShouldHideGlow("GlobalLight", "Near", "BlendModes/SpriteDefault/Grab", "light_fade",
+            true, false, true, 28, false, "DarkRubyLevel/GlobalLight"), "LightMask layer 28 must NOT hide");
+        Assert(!VitaLowCuts.ShouldHideGlow("GlobalLight", "Near", "BlendModes/SpriteDefault/Grab", "light_fade",
+            true, false, true, 29, false, "DarkRubyLevel/GlobalLight"), "LightMask layer 29 must NOT hide");
+        Assert(!VitaLowCuts.ShouldHideGlow("GlobalLight", "Near", "BlendModes/SpriteDefault/Grab", "light_fade",
+            true, false, true, 30, false, "DarkRubyLevel/GlobalLight"), "LightMask layer 30 must NOT hide");
+        Assert(!VitaLowCuts.ShouldHideGlow("GlobalLight", "Near", "BlendModes/SpriteDefault/Grab", "light_fade",
+            true, false, true, 0, false, "GhostLevel/GlobalLight_Mask/GlobalLight"), "ancestorPath containing 'mask' must NOT hide");
         Assert(!VitaLowCuts.ShouldHideGlow("LightMaskSprite", "Near", "BlendModes/SpriteDefault/Grab", "light_mask",
             true, false, true, 0, false), "mask-named sprite must NOT hide");
         Assert(!VitaLowCuts.ShouldHideGlow("LightParticle", "Near", "BlendModes/ParticleDefault/Grab", "",
             false, true, false, 0, false), "ParticleSystemRenderer must NOT hide as glow");
+        // Focus Aiming aim-ui overlay must continue updating while aimGo is active even after the 1-frame aimCamActive edge pulse.
+        Assert(VitaLowCuts.ShouldUpdateAimUiOverlay(true, true, 0f, 0f, false), "aim-ui updates on aimCamActive edge pulse");
+        Assert(VitaLowCuts.ShouldUpdateAimUiOverlay(true, false, 0f, 0f, true), "aim-ui updates while cached aimGo is active even when alphas are still 0");
+        Assert(VitaLowCuts.ShouldUpdateAimUiOverlay(true, false, 0.5f, 0f, false), "aim-ui updates to fade/hide while lastAlphaL > 0");
+        Assert(VitaLowCuts.ShouldUpdateAimUiOverlay(true, false, 0f, 0.5f, false), "aim-ui updates to fade/hide while lastAlphaR > 0");
+        Assert(!VitaLowCuts.ShouldUpdateAimUiOverlay(true, false, 0f, 0f, false), "aim-ui idle when not aiming and alphas are 0");
+        Assert(!VitaLowCuts.ShouldUpdateAimUiOverlay(false, true, 0.5f, 0.5f, true), "aim-ui never updates when aimUi is off");
         // Magic gate / barrier BMOverlay lights stay visible while ambient room/combat lights still hide.
         Assert(!VitaLowCuts.ShouldHideGlow("light", "Near", "BlendModes/SpriteDefault/Grab", "512light_fade_circle",
             true, false, true, 0, false, "MagicLockDoor/Barrier/WallSprite/light"),
@@ -1438,13 +1455,35 @@ static class PlanAudit {
             self.assertEqual(run.returncode, 0, f"VitaLowCutsUnitDriver failed:\n{run.stdout}\n{run.stderr}")
             self.assertIn("VITA_LOW_CUTS_UNIT_OK", run.stdout)
 
-        # Source-level revert-symmetry checks for new sprite-masks and trails parts.
+        # Source-level revert-symmetry and P1 correctness checks.
         low_src = (REPO / "recovered" / "compat" / "VitaLowCuts.cs").read_text(encoding="utf-8")
         self.assertIn("s_OffSpriteMasks.Clear();", low_src)
         self.assertIn("ShouldRestoreStoppedRendererOnRevert(true, sm.Mask.enabled, sm.Mask.gameObject.activeInHierarchy, sm.WasInactive)", low_src)
         self.assertIn("s_TrimmedTrails.Clear();", low_src)
         self.assertIn("tt.Trail.minVertexDistance == tt.TargetMinVertexDistance", low_src)
         self.assertIn("ShouldCacheCleanPrefab(origId, count + trailCount", low_src)
+        # Fix #1: Aiming UI caches s_AimGo and gates KeepCameras on s_AimGo.activeInHierarchy.
+        self.assertIn("static GameObject s_AimGo;", low_src)
+        self.assertIn("if (aimGo != null) s_AimGo = aimGo;", low_src)
+        self.assertIn("ShouldUpdateAimUiOverlay(aimUi, aimCamActive, s_AimUiLastAlphaL, s_AimUiLastAlphaR", low_src)
+        self.assertIn("s_AimGo != null && s_AimGo.activeInHierarchy", low_src)
+        # Fix #2: IsGlow passes actual r.gameObject.layer (not hardcoded 0) to ShouldHideGlow.
+        self.assertIn("ShouldHideGlow(rname, sortingLayer, shader, spriteName, isSr, false, hasBm, layer, false, ancestorPath)", low_src)
+        self.assertNotIn("ShouldHideGlow(rname, sortingLayer, shader, spriteName, isSr, false, hasBm, 0, false, ancestorPath)", low_src)
+        # Fix #3: OnSceneUnloaded and OnSceneLoaded both call RevertMaskWave() for non-SceneTransition scenes.
+        unloaded_start = low_src.index("static void OnSceneUnloaded(")
+        loaded_start = low_src.index("static void OnSceneLoaded(")
+        prune_start = low_src.index("static void PruneDeadTracked(")
+        self.assertIn("RevertMaskWave();", low_src[unloaded_start:loaded_start])
+        self.assertIn("RevertMaskWave();", low_src[loaded_start:prune_start])
+        # Fix #4: PruneDistortSwaps disposes orphaned s_DistortClones entries.
+        distort_src = (REPO / "recovered" / "compat" / "VitaLowDistort.cs").read_text(encoding="utf-8")
+        prune_distort_start = distort_src.index("static void PruneDistortSwaps()")
+        revert_distort_start = distort_src.index("static void RevertDistort()")
+        prune_distort_body = distort_src[prune_distort_start:revert_distort_start]
+        self.assertIn("s_DistortClones", prune_distort_body)
+        self.assertIn("VitaHotScriptCuts.DisposeIdleGlitchCloneForBase(clone.GetInstanceID());", prune_distort_body)
+        self.assertIn("UnityEngine.Object.Destroy(clone);", prune_distort_body)
 
 
 if __name__ == "__main__":

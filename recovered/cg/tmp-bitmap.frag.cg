@@ -16,7 +16,7 @@ half4 main(half4 color : COLOR0, float4 uv : TEXCOORD0, float4 mask : TEXCOORD1)
 #ifdef UNITY_UI_ALPHACLIP
     if (col.a * clipMul - half(0.001) < half(0.0)) discard;
 #endif
-    col *= clipMul;
+    col.a *= clipMul;
 #else
 #ifdef UNITY_UI_ALPHACLIP
     if (col.a - half(0.001) < half(0.0)) discard;

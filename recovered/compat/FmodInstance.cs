@@ -1786,7 +1786,7 @@ namespace RubFmod
                                     out requestGain, out preAudible, out fadingOut);
                 int tier = FmodRuntime.ComputeStealTier(IsMusic, IsEnvironment, IsPlayerFeedback, fadingOut);
                 bool shedByBudget;
-                FmodVoice voice = FmodRuntime.Allocate(stream, IsEnvironment, tier, requestGain, false, IsPlayerFeedback, voices.Count, !hasPlayedAnyVoice && voices.Count == 0, out shedByBudget);
+                FmodVoice voice = FmodRuntime.Allocate(stream, IsEnvironment, tier, requestGain, false, IsPlayerFeedback, voices.Count, !hasPlayedAnyVoice && voices.Count == 0, out shedByBudget, this);
                 if (voice == null) continue;
                 voice.Owner = this;
                 voice.Placement = saved.Placement;
@@ -2941,7 +2941,7 @@ namespace RubFmod
                 }
                 bool envStream = stream && IsEnvironment;
                 bool releasesStream = !stream || (envStream ? replaceLocal.EnvStream : replaceLocal.Stream);
-                if (!releasesStream && !FmodRuntime.CanAllocate(stream, IsEnvironment, tier, requestGain, reviving))
+                if (!releasesStream && !FmodRuntime.CanAllocate(stream, IsEnvironment, tier, requestGain, reviving, this))
                 {
                     if (IsRevivable(placement)) needsRevive = true;
                     return;
@@ -2950,7 +2950,7 @@ namespace RubFmod
                 FmodRuntime.Free(replaceLocal);
                 concurrent--;
             }
-            FmodVoice voice = FmodRuntime.Allocate(stream, IsEnvironment, tier, requestGain, reviving, IsPlayerFeedback, concurrent, firstAudibility, out shedByBudget);
+            FmodVoice voice = FmodRuntime.Allocate(stream, IsEnvironment, tier, requestGain, reviving, IsPlayerFeedback, concurrent, firstAudibility, out shedByBudget, this);
             if (voice == null)
             {
                 if (IsRevivable(placement)) needsRevive = true;

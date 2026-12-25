@@ -212,20 +212,22 @@ namespace RubCompat
         }
 
         // Exclusive MPB ownership check for MaterialPropertyAnimator optimizations:
-        // Only when a single MaterialPropertyAnimator targets the renderer and no external MPB/flash/fire
+        // Only when a single MaterialPropertyAnimator targets the renderer and no external MPB/flash/fire/mask
         // writer shares it may we skip redundant MPB writes, clear the block, or swap an idle-glitch clone.
         public static bool IsMaterialPropertyAnimatorExclusive(
             int activeMpasOnRenderer,
             int rendererMpaComponentCount,
             bool hadExternalPropertyBlock,
             bool hasSpriteFlasher,
-            bool hasFireFx)
+            bool hasFireFx,
+            bool hasOtherMpbWriter = false)
         {
             return activeMpasOnRenderer <= 1 &&
                    rendererMpaComponentCount <= 1 &&
                    !hadExternalPropertyBlock &&
                    !hasSpriteFlasher &&
-                   !hasFireFx;
+                   !hasFireFx &&
+                   !hasOtherMpbWriter;
         }
     }
 }

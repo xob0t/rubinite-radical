@@ -252,12 +252,18 @@ namespace UnityEngine
         public bool activeInHierarchy = true;
         public Transform transform;
         public readonly List<Component> Components = new List<Component>();
+        public readonly List<GameObject> Children = new List<GameObject>();
         public GameObject(int layer)
         {
             this.layer = layer;
             transform = new Transform { gameObject = this };
             transform.transform = transform;
             Components.Add(transform);
+        }
+        public void AddChild(GameObject child)
+        {
+            child.transform.parent = this.transform;
+            Children.Add(child);
         }
         public T AddComponent<T>() where T : Component, new()
         {
@@ -272,33 +278,47 @@ namespace UnityEngine
     {
         public GameObject gameObject;
         public Transform transform;
+        void CollectInChildren<T>(GameObject go, List<T> res) where T : class
+        {
+            if (go == null) return;
+            for (int i = 0; i < go.Components.Count; i++)
+            {
+                var t = go.Components[i] as T;
+                if (t != null) res.Add(t);
+            }
+            for (int i = 0; i < go.Children.Count; i++)
+                CollectInChildren<T>(go.Children[i], res);
+        }
         public T GetComponentInChildren<T>(bool includeInactive) where T : class
         {
-            if (gameObject == null) return null;
-            for (int i = 0; i < gameObject.Components.Count; i++)
-            {
-                var t = gameObject.Components[i] as T;
-                if (t != null) return t;
-            }
-            return null;
+            var res = new List<T>();
+            CollectInChildren<T>(gameObject, res);
+            return res.Count > 0 ? res[0] : null;
         }
         public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class
         {
             var res = new List<T>();
-            if (gameObject != null)
+            CollectInChildren<T>(gameObject, res);
+            return res.ToArray();
+        }
+        public T GetComponentInParent<T>(bool includeInactive) where T : class
+        {
+            for (Transform cur = transform; cur != null; cur = cur.parent)
             {
-                for (int i = 0; i < gameObject.Components.Count; i++)
+                if (cur.gameObject == null) continue;
+                for (int i = 0; i < cur.gameObject.Components.Count; i++)
                 {
-                    var t = gameObject.Components[i] as T;
-                    if (t != null) res.Add(t);
+                    var t = cur.gameObject.Components[i] as T;
+                    if (t != null) return t;
                 }
             }
-            return res.ToArray();
+            return null;
         }
     }
 
     public class Transform : Component
     {
+        public Transform parent;
         public Vector3 position;
     }
 
@@ -567,6 +587,53 @@ static class AttackTriggerCullDriver
         Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(pSmokeTrig, cb, pSmokeCol, res, ref pSmokeCache),
             "(d5) Player PoisonTrigger fires when poisonable enemy enters");
 
+        // (e) P1 regression: CombustionTrigger MUST use dynamicBounds so animated/scaled colliders
+        //     whose transform.position does NOT change still detect player overlap immediately!
+        var combGo = new GameObject(0);
+        var combTrig = combGo.AddComponent<ColliderTrigger>();
+        combTrig.layerMask = new LayerMask { value = (1 << 14) };
+        var combCol = combGo.AddComponent<Collider2D>();
+        combCol.bounds = Box(80f, 0f, 0.5f);
+        var comb = combGo.AddComponent<CombustionTrigger>();
+        comb.teamType = TeamType.Enemy;
+        object combCache = null;
+        VitaArenaScriptCuts.RegisterCombustionTrigger(comb, combTrig, null, cb, ref combCache);
+        Assert(VitaArenaScriptCuts.ShouldSkipColliderTrigger(combTrig, cb, combCol, res, ref combCache),
+            "(e1) distant CombustionTrigger safely skipped");
+        // Expand collider bounds onto Ruby WITHOUT changing combGo.transform.position (simulates Animator scale/size).
+        combCol.bounds = new Bounds(new Vector3(-1f, -1f, 0f), new Vector3(81f, 1f, 0f));
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(combTrig, cb, combCol, res, ref combCache),
+            "(e2) animated/scaled CombustionTrigger MUST NOT use stale cached AABB");
+
+        // (f) P1 regression: OverlapsLivePlayer MUST collect ALL Collider2Ds under ALL PlayerHurtTrigger children,
+        //     not just the first PlayerHurtTrigger!
+        VitaArenaScriptCuts.ResetColliderTriggerState();
+        var hurt1Go = new GameObject(14);
+        hurt1Go.AddComponent<PlayerHurtTrigger>();
+        var hurt1Col = hurt1Go.AddComponent<Collider2D>();
+        hurt1Col.bounds = Box(0f, 0f, 0.5f);
+        playerGo.AddChild(hurt1Go);
+        var hurt2Go = new GameObject(14);
+        hurt2Go.AddComponent<PlayerHurtTrigger>();
+        var hurt2ChildGo = new GameObject(14);
+        var hurt2Col = hurt2ChildGo.AddComponent<Collider2D>();
+        hurt2Col.bounds = Box(65f, 0f, 0.5f);
+        hurt2Go.AddChild(hurt2ChildGo);
+        playerGo.AddChild(hurt2Go);
+
+        var eAtkGo = new GameObject(0);
+        var eAtkTrig = eAtkGo.AddComponent<ColliderTrigger>();
+        eAtkTrig.layerMask = new LayerMask { value = (1 << 14) };
+        var eAtkCol = eAtkGo.AddComponent<Collider2D>();
+        eAtkCol.bounds = Box(65f, 0f, 0.5f);
+        var eAtk = eAtkGo.AddComponent<AttackTrigger>();
+        eAtk.userTeam = TeamType.Enemy;
+        eAtk.atk = 5f;
+        object eAtkCache = null;
+        VitaArenaScriptCuts.RegisterAttackTrigger(eAtk, eAtkTrig, null, cb, ref eAtkCache);
+        Assert(!VitaArenaScriptCuts.ShouldSkipColliderTrigger(eAtkTrig, cb, eAtkCol, res, ref eAtkCache),
+            "(f) enemy AttackTrigger overlapping second PlayerHurtTrigger child collider MUST NOT be skipped");
+
         Console.WriteLine("ATTACK_TRIGGER_CULL_PROD_OK");
         return 0;
     }
@@ -667,53 +734,99 @@ static class WorldCanvasRulesDriver
             self.assertIn("WORLD_CANVAS_RULES_OK", r2.stdout)
 
     def test_bezier_sync_detects_same_frame_point_movement(self):
-        """Regression: querying an unlocked clean BezierCurve, moving point 2 in the SAME frame,
-        and querying again in the SAME frame MUST mark the curve dirty immediately."""
+        """Regression: querying an unlocked or locked/dirty BezierCurve, moving a point in the SAME frame,
+        or calling TryBezierGetPointAt twice while dirty MUST never return stale cached points."""
         src = ARENA.read_text(encoding="utf-8")
         sync_body = handler_body(src, "SyncCurvePointsIfClean")
         self.assertNotIn("SyncFrame", sync_body, "SyncCurvePointsIfClean must not skip same-frame movement checks")
         self.assertNotIn("SyncFrame", class_body(src, "BezierCurveCache"))
+        self.assertNotIn("LastDirty", class_body(src, "BezierCurveCache"))
+        get_pt_body = handler_body(src, "TryBezierGetPointAt")
+        self.assertIn("c.Frame = dirty ? -1 : frame;", get_pt_body)
+        self.assertNotIn("(dirty && !c.LastDirty)", get_pt_body)
 
         csc = find_csc()
         if csc is None:
             self.skipTest("csc not found")
-        # Extract and execute the exact SyncCurvePointsIfClean + TryBezierGetPointAt dirty-sync contract.
+        # Extract and execute the exact SyncCurvePointsIfClean + TryBezierGetPointAt + HandleBasicEnemyFlip contracts.
         m_sync = re.search(r"(public static void SyncCurvePointsIfClean\(.*?\n        \})", src, re.S)
+        m_get = re.search(r"(public static bool TryBezierGetPointAt\(.*?\n        \})", src, re.S)
+        m_flip = re.search(r"(public static void HandleBasicEnemyFlip\(.*?\n        \})", src, re.S)
         self.assertIsNotNone(m_sync)
+        self.assertIsNotNone(m_get)
+        self.assertIsNotNone(m_flip)
         driver = r"""
 using System;
 using UnityEngine;
 
 namespace UnityEngine
 {
+    public struct Vector2 { public float x, y; }
     public struct Vector3
     {
         public float x, y, z;
         public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+        public static Vector3 zero { get { return new Vector3(0f, 0f, 0f); } }
+        public static bool operator ==(Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+        public static bool operator !=(Vector3 a, Vector3 b) { return !(a == b); }
+        public override bool Equals(object o) { return o is Vector3 && this == (Vector3)o; }
+        public override int GetHashCode() { return 0; }
     }
+    public struct Matrix4x4
+    {
+        public float m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33;
+        public static Matrix4x4 identity { get { return new Matrix4x4 { m00 = 1f, m11 = 1f, m22 = 1f, m33 = 1f }; } }
+    }
+    public static class Mathf { public static float Abs(float v) { return v < 0f ? -v : v; } }
     public class Transform
     {
         public Vector3 position;
+        public Vector3 localScale = new Vector3(1f, 1f, 1f);
+        public Matrix4x4 localToWorldMatrix = Matrix4x4.identity;
     }
-    public class MonoBehaviour
-    {
-        public bool enabled = true;
-        public Transform transform = new Transform();
-    }
+    public class Component { public Transform transform = new Transform(); }
+    public class Behaviour : Component { public bool enabled = true; }
+    public class MonoBehaviour : Behaviour { }
+    public class Animator : Behaviour { }
 }
 
-public class BezierPoint : MonoBehaviour { }
+public class BezierPoint : MonoBehaviour
+{
+    public Vector3 position { get { return transform.position; } }
+    public Vector3 handle1;
+    public Vector3 handle2;
+    public Vector3 globalHandle1 { get { return new Vector3(position.x + handle1.x, position.y + handle1.y, position.z + handle1.z); } }
+    public Vector3 globalHandle2 { get { return new Vector3(position.x + handle2.x, position.y + handle2.y, position.z + handle2.z); } }
+}
 
 public class BezierCurve : MonoBehaviour
 {
     public bool dirty;
     public void SetDirty() { dirty = true; }
+    public static Vector3 GetLinearPoint(Vector3 p1, Vector3 p2, float t)
+    {
+        return new Vector3(p1.x + (p2.x - p1.x) * t, p1.y + (p2.y - p1.y) * t, p1.z + (p2.z - p1.z) * t);
+    }
+    public static Vector3 GetQuadraticCurvePoint(Vector3 p1, Vector3 c, Vector3 p2, float t) { return p1; }
+    public static Vector3 GetCubicCurvePoint(Vector3 p1, Vector3 c1, Vector3 c2, Vector3 p2, float t) { return p1; }
+}
+
+public class FocusItem : MonoBehaviour { }
+public class BasicEnemyCore : MonoBehaviour
+{
+    public bool enableFlip = true;
+    public Vector2 currentDirection;
+    public Animator animator;
+    public FocusItem focusItem;
 }
 
 static class FrameClock { public static int Count = 42; }
 
-static class BezierSyncHarness
+static class BezierAndFlipHarness
 {
+    static bool s_ColliderTrigger = false;
+    static void TrackEnemy(BasicEnemyCore self) { }
+
     sealed class BezierCurveCache
     {
         public Transform CurveTr;
@@ -722,11 +835,29 @@ static class BezierSyncHarness
         public BezierPoint[] TrackedPoints;
         public Transform[] PointTrs;
         public Vector3[] LastPointPos;
+        public Matrix4x4 Matrix;
+        public int Count;
+        public Vector3[] Pos;
+        public Vector3[] GlobalH1;
+        public Vector3[] GlobalH2;
+        public bool[] HasH1;
+        public bool[] HasH2;
+    }
+
+    sealed class EnemyFlipCache
+    {
+        public Transform SelfTr;
+        public Animator Anim;
+        public Transform AnimTr;
+        public FocusItem Focus;
+        public Transform FocusTr;
+        public bool Tracked;
     }
 
     static bool Vec3Exact(Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+    static bool Mat4Exact(ref Matrix4x4 a, ref Matrix4x4 b) { return a.m00 == b.m00 && a.m03 == b.m03 && a.m11 == b.m11 && a.m13 == b.m13; }
 
-    """ + m_sync.group(1) + r"""
+    """ + m_sync.group(1) + "\n" + m_get.group(1) + "\n" + m_flip.group(1) + r"""
 
     static void Assert(bool cond, string msg)
     {
@@ -739,22 +870,58 @@ static class BezierSyncHarness
         var p0 = new BezierPoint(); p0.transform.position = new Vector3(0f, 0f, 0f);
         var p1 = new BezierPoint(); p1.transform.position = new Vector3(1f, 0f, 0f);
         var pts = new[] { p0, p1 };
+        var segs = new[] { 1f };
         object cache = null;
 
-        // First query at frame 42 on a clean unlocked curve: captures baseline positions, stays clean.
+        // 1. Clean unlocked curve: same-frame point move marks dirty immediately.
         FrameClock.Count = 42;
         SyncCurvePointsIfClean(curve, pts, false, ref cache);
         Assert(!curve.dirty, "initial clean query keeps curve clean");
-
-        // Move second point X=1 -> X=2 in the SAME frame (frame 42), then query again in frame 42!
         p1.transform.position = new Vector3(2f, 0f, 0f);
         SyncCurvePointsIfClean(curve, pts, false, ref cache);
         Assert(curve.dirty, "moving point 2 in the SAME frame MUST mark curve dirty immediately");
 
-        // After curve recomputes lengths (dirty = false), querying again without movement stays clean.
+        // 2. Locked curve (lockLength == true): moving a point MUST still invalidate cache and reflect new position!
         curve.dirty = false;
-        SyncCurvePointsIfClean(curve, pts, false, ref cache);
-        Assert(!curve.dirty, "unchanged positions stay clean");
+        Vector3 res;
+        Assert(TryBezierGetPointAt(curve, 0.5f, pts, segs, 1f, false, true, ref cache, out res), "locked query 1");
+        Assert(Math.Abs(res.x - 1f) < 1e-5f, "locked query 1 midpoint x==1");
+        p1.transform.position = new Vector3(6f, 0f, 0f);
+        Assert(TryBezierGetPointAt(curve, 0.5f, pts, segs, 1f, false, true, ref cache, out res), "locked query 2");
+        Assert(Math.Abs(res.x - 3f) < 1e-5f, "locked query 2 after same-frame move MUST return updated midpoint x==3, got " + res.x);
+
+        // 3. Two consecutive queries in the SAME frame while dirty == true (e.g. handle/point updated while already dirty):
+        //    MUST refresh on EVERY dirty query (never skipped by stale LastDirty!).
+        curve.dirty = true;
+        p1.transform.position = new Vector3(10f, 0f, 0f);
+        Assert(TryBezierGetPointAt(curve, 0.5f, pts, segs, 1f, false, true, ref cache, out res), "dirty query 1");
+        Assert(Math.Abs(res.x - 5f) < 1e-5f, "dirty query 1 x==5");
+        p1.transform.position = new Vector3(20f, 0f, 0f);
+        Assert(TryBezierGetPointAt(curve, 0.5f, pts, segs, 1f, false, true, ref cache, out res), "dirty query 2");
+        Assert(Math.Abs(res.x - 10f) < 1e-5f, "dirty query 2 in same frame MUST refresh to x==10, got " + res.x);
+
+        // 4. HandleBasicEnemyFlip: derives animTr.localScale from root selfTr.localScale (not animTr.localScale)
+        //    and compares focus scale directly against live FocusTr.localScale!
+        var enemy = new BasicEnemyCore
+        {
+            enableFlip = true,
+            currentDirection = new Vector2 { x = -1f, y = 0f },
+            animator = new Animator(),
+            focusItem = new FocusItem(),
+        };
+        enemy.transform.localScale = new Vector3(1.5f, 2.0f, 1.0f);
+        enemy.animator.transform.localScale = new Vector3(0.5f, 0.5f, 0.5f);
+        object flipCache = null;
+        HandleBasicEnemyFlip(enemy, ref flipCache);
+        Assert(Vec3Exact(enemy.animator.transform.localScale, new Vector3(-1.5f, 2.0f, 1.0f)),
+            "HandleBasicEnemyFlip MUST derive animTr.localScale from root selfTr.localScale");
+        Assert(Vec3Exact(enemy.focusItem.transform.localScale, new Vector3(-1f, 1f, 1f)),
+            "HandleBasicEnemyFlip sets focus scale (-1,1,1)");
+        // External script/animator mutates focusItem.localScale while facing sign stays -1 -> next Flip restores it!
+        enemy.focusItem.transform.localScale = new Vector3(1f, 2f, 1f);
+        HandleBasicEnemyFlip(enemy, ref flipCache);
+        Assert(Vec3Exact(enemy.focusItem.transform.localScale, new Vector3(-1f, 1f, 1f)),
+            "HandleBasicEnemyFlip MUST compare against live FocusTr.localScale and restore (-1,1,1)");
 
         Console.WriteLine("BEZIER_SAME_FRAME_SYNC_OK");
         return 0;

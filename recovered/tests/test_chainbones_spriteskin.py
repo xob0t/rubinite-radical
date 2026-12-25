@@ -710,6 +710,8 @@ namespace UnityEngine
     {
         public Sprite sprite;
         public Color32 color = new Color32(255, 255, 255, 255);
+        public bool flipX;
+        public bool flipY;
     }
 
     public class MeshFilter : Component { public Mesh sharedMesh; }
@@ -1495,7 +1497,73 @@ static class Driver
             long sm1 = GC.GetTotalMemory(false);
             Assert(sm1 == sm0, "VitaChainBones+SpriteSkin moving hot path allocated " + (sm1 - sm0) + " bytes over 20 frames");
 
-            Console.WriteLine("  OK WhiteLine89 handoff, root-move, Animator rejection, and zero-alloc hot path");
+            // Regression #3: SpriteRenderer.flipX / flipY negates deformed vertex X/Y and swaps triangle winding iff flipX != flipY,
+            // waking immediately from O(1) handoff sleep, 2D walk sleep, and 3D fallback!
+            {
+                // Run one handoff frame to establish the exact stationary pose, then verify a second LateUpdate sleeps.
+                Time.frameCount++;
+                VitaChainBones.TryUpdate(cb, lp, ll, off, true, pinPos);
+                lateUpdate();
+                int vertsBeforeSleep = TestCounters.MeshVerticesSetCalls;
+                lateUpdate();
+                Assert(TestCounters.MeshVerticesSetCalls == vertsBeforeSleep, "stationary pose entered O(1) handoff sleep");
+                Vector3[] baseVerts = new Vector3[mesh.vertices.Length];
+                Array.Copy(mesh.vertices, baseVerts, baseVerts.Length);
+                int[] baseTris = new int[mesh.triangles.Length];
+                Array.Copy(mesh.triangles, baseTris, baseTris.Length);
+
+                // Toggle flipX = true while pose is stationary (same frame / same handoff poseVersion) -> wakes sleep, negates X, reverses winding!
+                sr.flipX = true;
+                sr.flipY = false;
+                lateUpdate();
+                Assert(TestCounters.MeshVerticesSetCalls == vertsBeforeSleep + 1, "flipX toggle woke O(1) handoff sleep");
+                for (int i = 0; i < baseVerts.Length; i++)
+                    AssertVecNear(mesh.vertices[i], new Vector3(-baseVerts[i].x, baseVerts[i].y, baseVerts[i].z), 1e-5f, "flipX v" + i);
+                for (int i = 0; i + 2 < baseTris.Length; i += 3)
+                    Assert(mesh.triangles[i] == baseTris[i] && mesh.triangles[i + 1] == baseTris[i + 2] && mesh.triangles[i + 2] == baseTris[i + 1],
+                        "flipX must swap triangle winding at tri " + i);
+
+                // Toggle flipY = true as well (both flipped -> even reflection) -> negates X & Y, restores original winding!
+                sr.flipY = true;
+                lateUpdate();
+                for (int i = 0; i < baseVerts.Length; i++)
+                    AssertVecNear(mesh.vertices[i], new Vector3(-baseVerts[i].x, -baseVerts[i].y, baseVerts[i].z), 1e-5f, "flipXY v" + i);
+                for (int i = 0; i < baseTris.Length; i++)
+                    Assert(mesh.triangles[i] == baseTris[i], "flipX+flipY must keep original winding at idx " + i);
+
+                // Toggle flipX = false, flipY = true -> negates Y only, reverses winding!
+                sr.flipX = false;
+                lateUpdate();
+                for (int i = 0; i < baseVerts.Length; i++)
+                    AssertVecNear(mesh.vertices[i], new Vector3(baseVerts[i].x, -baseVerts[i].y, baseVerts[i].z), 1e-5f, "flipY v" + i);
+                for (int i = 0; i + 2 < baseTris.Length; i += 3)
+                    Assert(mesh.triangles[i] == baseTris[i] && mesh.triangles[i + 1] == baseTris[i + 2] && mesh.triangles[i + 2] == baseTris[i + 1],
+                        "flipY must swap triangle winding at tri " + i);
+
+                // Force 3D fallback path (non-planar root rotation) with flipX=true, flipY=false -> 3D path applies flip & winding too!
+                sr.flipX = true;
+                sr.flipY = false;
+                rootGo.transform.SetLocalNoCount(new Vector3(0f, 2f, -3f), Quaternion.FromEulerNoCount(25f, 0f, 0f), Vector3.one);
+                Time.frameCount++;
+                lateUpdate();
+                Vector3[] exp3d = ReferenceSkin(layerGo.transform, ss.boneTransforms, bp, rest, wt, bi);
+                for (int i = 0; i < exp3d.Length; i++)
+                    AssertVecNear(mesh.vertices[i], new Vector3(-exp3d[i].x, exp3d[i].y, exp3d[i].z), 2e-4f, "3D flipX v" + i);
+                for (int i = 0; i + 2 < baseTris.Length; i += 3)
+                    Assert(mesh.triangles[i] == baseTris[i] && mesh.triangles[i + 1] == baseTris[i + 2] && mesh.triangles[i + 2] == baseTris[i + 1],
+                        "3D flipX must swap triangle winding at tri " + i);
+
+                // Restore unflipped state.
+                sr.flipX = false;
+                sr.flipY = false;
+                rootGo.transform.SetLocalNoCount(new Vector3(0f, 2f, -3f), Quaternion.identity, Vector3.one);
+                Time.frameCount++;
+                lateUpdate();
+                for (int i = 0; i < baseTris.Length; i++)
+                    Assert(mesh.triangles[i] == baseTris[i], "unflipped restores original winding");
+            }
+
+            Console.WriteLine("  OK WhiteLine89 handoff, root-move, Animator rejection, flipX/flipY winding, and zero-alloc hot path");
         }
     }
 

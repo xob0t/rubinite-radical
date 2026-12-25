@@ -67,6 +67,9 @@ namespace UnityEngine.U2D.Animation
         bool m_HasPose3D;
 
         Vector3[] m_Deformed;
+        bool m_LastFlipX;
+        bool m_LastFlipY;
+        bool m_TrianglesFlipped;
         Color32[] m_Colors;
         Color32 m_Color;
         bool m_HasColor;
@@ -176,15 +179,17 @@ namespace UnityEngine.U2D.Animation
 
             Matrix4x4 toLocal = transform.worldToLocalMatrix;
             bool carry = VitaChainBones.IsEnabled();
+            bool flipX = m_Renderer.flipX;
+            bool flipY = m_Renderer.flipY;
 
             if (m_Skin.isPlanar2D && RubCompat.VitaChainBones.IsPlanarMatrix(ref toLocal))
             {
-                if (carry && TryUpdateFromHandoff2D(bones, ref toLocal))
+                if (carry && TryUpdateFromHandoff2D(bones, ref toLocal, flipX, flipY))
                 {
                     Mirror(sprite);
                     return;
                 }
-                int res2D = TryUpdateWalk2D(bones, ref toLocal, carry);
+                int res2D = TryUpdateWalk2D(bones, ref toLocal, carry, flipX, flipY);
                 if (res2D > 0)
                 {
                     Mirror(sprite);
@@ -193,11 +198,19 @@ namespace UnityEngine.U2D.Animation
                 if (res2D < 0) return; // destroyed bone -> Unbind() already called
             }
 
-            if (!UpdatePose3D(bones, ref toLocal, carry)) return;
+            if (!UpdatePose3D(bones, ref toLocal, carry, flipX, flipY)) return;
             Mirror(sprite);
         }
 
-        unsafe bool TryUpdateFromHandoff2D(int bones, ref Matrix4x4 toLocal)
+        void SyncFlipTriangles(bool flipX, bool flipY)
+        {
+            bool wantFlipped = flipX != flipY;
+            if (wantFlipped == m_TrianglesFlipped) return;
+            m_TrianglesFlipped = wantFlipped;
+            m_Mesh.triangles = wantFlipped ? m_Skin.FlippedTriangles() : m_Skin.triangles;
+        }
+
+        unsafe bool TryUpdateFromHandoff2D(int bones, ref Matrix4x4 toLocal, bool flipX, bool flipY)
         {
             float[] world2D;
             Transform handoffRoot;
@@ -255,9 +268,10 @@ namespace UnityEngine.U2D.Animation
             }
 
             float zConst = toLocal.m22 * curPlaneZ + toLocal.m23;
+            bool flipChanged = (flipX != m_LastFlipX || flipY != m_LastFlipY);
 
-            // O(1) sleep check: neither the chain's world poses, bone permutation, nor root-to-local transform changed.
-            if (!boneMapChanged && m_HasPose2D && m_LastFromHandoff && poseVersion == m_LastPoseVersion &&
+            // O(1) sleep check: neither the chain's world poses, bone permutation, flip state, nor root-to-local transform changed.
+            if (!boneMapChanged && !flipChanged && m_HasPose2D && m_LastFromHandoff && poseVersion == m_LastPoseVersion &&
                 Mathf.Abs(zConst - m_LastZConst) <= kPoseEps &&
                 Mathf.Abs(ma - m_LastM0) <= kPoseEps && Mathf.Abs(mb - m_LastM1) <= kPoseEps &&
                 Mathf.Abs(mtx - m_LastM2) <= kPoseEps && Mathf.Abs(mc - m_LastM3) <= kPoseEps &&
@@ -266,7 +280,7 @@ namespace UnityEngine.U2D.Animation
                 return true;
             }
 
-            bool changed = boneMapChanged || !m_HasPose2D || Mathf.Abs(zConst - m_LastZConst) > kPoseEps;
+            bool changed = boneMapChanged || flipChanged || !m_HasPose2D || Mathf.Abs(zConst - m_LastZConst) > kPoseEps;
 
             fixed (float* pose = m_Pose2D, last = m_LastPose2D, bp = m_Skin.bindPoses2D, w2 = world2D)
             fixed (int* bmap = m_HandoffBoneMap)
@@ -321,12 +335,12 @@ namespace UnityEngine.U2D.Animation
 
             if (!changed) return true;
 
-            CommitSkin2D(bones, zConst);
+            CommitSkin2D(bones, zConst, flipX, flipY);
             return true;
         }
 
         // Returns 1 on 2D success, 0 to fall back to 3D, -1 if a bone was destroyed (Unbind already called).
-        unsafe int TryUpdateWalk2D(int bones, ref Matrix4x4 toLocal, bool carry)
+        unsafe int TryUpdateWalk2D(int bones, ref Matrix4x4 toLocal, bool carry, bool flipX, bool flipY)
         {
             Transform[] bt = m_BoneTransforms;
             float ta = toLocal.m00, tb = toLocal.m01, ttx = toLocal.m03;
@@ -336,7 +350,7 @@ namespace UnityEngine.U2D.Animation
             float wc = 0f, wd = 1f, wty = 0f;
             float planeZ = 0f;
             bool hasPlaneZ = false;
-            bool changed = !m_HasPose2D;
+            bool changed = !m_HasPose2D || flipX != m_LastFlipX || flipY != m_LastFlipY;
 
             fixed (float* pose = m_Pose2D, last = m_LastPose2D, bp = m_Skin.bindPoses2D)
             {
@@ -424,11 +438,11 @@ namespace UnityEngine.U2D.Animation
             float zConst = toLocal.m22 * planeZ + toLocal.m23;
             if (!changed && Mathf.Abs(zConst - m_LastZConst) <= kPoseEps) return 1;
 
-            CommitSkin2D(bones, zConst);
+            CommitSkin2D(bones, zConst, flipX, flipY);
             return 1;
         }
 
-        unsafe void CommitSkin2D(int bones, float zConst)
+        unsafe void CommitSkin2D(int bones, float zConst, bool flipX, bool flipY)
         {
             Array.Copy(m_Pose2D, m_LastPose2D, bones * 6);
             m_HasPose2D = true;
@@ -529,13 +543,28 @@ namespace UnityEngine.U2D.Animation
                         }
                     }
                 }
+
+                if (flipX || flipY)
+                {
+                    float fx = flipX ? -1f : 1f;
+                    float fy = flipY ? -1f : 1f;
+                    int nv = dstArr.Length;
+                    for (int i = 0; i < nv; i++)
+                    {
+                        dst[i].x *= fx;
+                        dst[i].y *= fy;
+                    }
+                }
             }
 
             // Mesh.vertices (MeshUpdateFlags.Default) recalculates bounds natively on upload.
             m_Mesh.vertices = dstArr;
+            SyncFlipTriangles(flipX, flipY);
+            m_LastFlipX = flipX;
+            m_LastFlipY = flipY;
         }
 
-        bool UpdatePose3D(int bones, ref Matrix4x4 toLocal, bool carry)
+        bool UpdatePose3D(int bones, ref Matrix4x4 toLocal, bool carry, bool flipX, bool flipY)
         {
             if (m_Pose3D == null || m_Pose3D.Length != bones)
             {
@@ -545,7 +574,7 @@ namespace UnityEngine.U2D.Animation
             }
             Transform[] bt = m_BoneTransforms;
             Matrix4x4[] bp = m_Skin.bindPoses;
-            bool changed = !m_HasPose3D;
+            bool changed = !m_HasPose3D || flipX != m_LastFlipX || flipY != m_LastFlipY;
             Matrix4x4 world = Matrix4x4.identity;
             Transform prevBone = null;
             for (int b = 0; b < bones; b++)
@@ -621,7 +650,21 @@ namespace UnityEngine.U2D.Animation
                 }
             }
 
+            if (flipX || flipY)
+            {
+                float fx = flipX ? -1f : 1f;
+                float fy = flipY ? -1f : 1f;
+                for (int i = 0; i < dst.Length; i++)
+                {
+                    dst[i].x *= fx;
+                    dst[i].y *= fy;
+                }
+            }
+
             m_Mesh.vertices = dst;
+            SyncFlipTriangles(flipX, flipY);
+            m_LastFlipX = flipX;
+            m_LastFlipY = flipY;
             return true;
         }
 
@@ -743,6 +786,9 @@ namespace UnityEngine.U2D.Animation
             m_HandoffSlot = -1;
             m_HandoffBoneMap = null;
             m_Deformed = new Vector3[skin.positions.Length];
+            m_LastFlipX = false;
+            m_LastFlipY = false;
+            m_TrianglesFlipped = false;
             m_Colors = new Color32[skin.positions.Length];
             ResetMirrorCache();
             if (m_Mesh == null)
@@ -786,7 +832,25 @@ namespace UnityEngine.U2D.Animation
             public Vector3[] positions;
             public Vector2[] uvs;
             public int[] triangles;
+            int[] m_FlippedTriangles;
             public Matrix4x4[] bindPoses;
+
+            public int[] FlippedTriangles()
+            {
+                if (m_FlippedTriangles == null)
+                {
+                    int n = triangles.Length;
+                    var f = new int[n];
+                    for (int i = 0; i + 2 < n; i += 3)
+                    {
+                        f[i] = triangles[i];
+                        f[i + 1] = triangles[i + 2];
+                        f[i + 2] = triangles[i + 1];
+                    }
+                    m_FlippedTriangles = f;
+                }
+                return m_FlippedTriangles;
+            }
             public float[] weights;
             public int[] boneIndices;
 

@@ -573,21 +573,22 @@ namespace RubFmod
             Assert(oneShot.Update(2.0), "oneShot timeline still running");
             Assert(VoicesOf(oneShot).Count == 0, "stolen async one-shot must NOT restart from 0");
 
-            // Hysteresis: two equal-gain sync events competing for 1 voice must not ping-pong.
+            // Hysteresis: a fresh equal-gain trigger (eq2) steals the older voice (eq1), and the
+            // virtualized voice (eq1) must NOT ping-pong revive back at equal gain.
             SetupPool(1, data, clips);
             FmodInstance eq1 = StartEvent(2, 0.0);
             FmodInstance eq2 = StartEvent(2, 0.0);
-            Assert(VoicesOf(eq1).Count == 1 && VoicesOf(eq2).Count == 0, "eq1 holds voice, eq2 virtual");
+            Assert(VoicesOf(eq2).Count == 1 && VoicesOf(eq1).Count == 0, "fresh equal-gain eq2 steals older eq1");
             UnityEngine.AudioSettings.dspTime = 1.0;
             Assert(eq1.Update(1.0) && eq2.Update(1.0), "both alive");
-            Assert(VoicesOf(eq1).Count == 1 && VoicesOf(eq2).Count == 0, "no equal-gain ping-pong steal");
+            Assert(VoicesOf(eq2).Count == 1 && VoicesOf(eq1).Count == 0, "no equal-gain ping-pong revive steal");
 
-            // If eq1 drops to -12 dB (Volume=0.25), eq2 (0 dB relative) revives and steals cleanly!
-            eq1.Volume = 0.25f;
+            // If eq2 drops to -12 dB (Volume=0.25), eq1 (0 dB relative) revives and steals cleanly!
+            eq2.Volume = 0.25f;
             UnityEngine.AudioSettings.dspTime = 1.1;
-            Assert(eq1.Update(1.1), "eq1 updated with lower volume");
-            Assert(eq2.Update(1.1), "eq2 revived over quieter eq1");
-            Assert(VoicesOf(eq2).Count == 1 && VoicesOf(eq1).Count == 0, "louder virtualized voice stole quieter voice");
+            Assert(eq2.Update(1.1), "eq2 updated with lower volume");
+            Assert(eq1.Update(1.1), "eq1 revived over quieter eq2");
+            Assert(VoicesOf(eq1).Count == 1 && VoicesOf(eq2).Count == 0, "louder virtualized voice stole quieter voice");
         }
 
         // Scenario 6 (Blocking #1): Loop transition with outgoing crossfade voice at MaxStreams cap (MemoryScene-style).
@@ -711,13 +712,15 @@ namespace RubFmod
             UnityEngine.AudioSource soleSource = VoicesOf(instA)[0].Source;
             Assert(soleSource.playCount == 1, "initial playCount == 1");
 
-            // Second identical instance starts during instA's attack envelope (t=0.01s).
+            // Second identical instance starts during instA's attack envelope (t=0.01s):
+            // fresh non-reviving trigger steals older equal-gain instA once, then zero ping-pong!
             UnityEngine.AudioSettings.dspTime = 0.01;
             Assert(instA.Update(0.01), "instA alive at 0.01");
             FmodInstance instB = StartEvent(0, 0.01);
-            Assert(VoicesOf(instA).Count == 1 && VoicesOf(instB).Count == 0, "instB must NOT steal instA during attack");
+            Assert(VoicesOf(instB).Count == 1 && VoicesOf(instA).Count == 0, "fresh equal-gain instB steals older instA");
+            Assert(soleSource.playCount == 2, "one fresh-trigger steal, playCount == 2");
 
-            // Step 12 frames over 120 ms: zero ping-pong, playCount stays 1, instA's attack ramps monotonically.
+            // Step 12 frames over 120 ms: zero ping-pong, playCount stays 2, instB's attack ramps monotonically.
             float prevVol = soleSource.volume;
             for (int step = 2; step <= 14; step++)
             {
@@ -725,12 +728,12 @@ namespace RubFmod
                 UnityEngine.AudioSettings.dspTime = now;
                 Assert(instA.Update(now), "instA alive at " + now);
                 Assert(instB.Update(now), "instB alive at " + now);
-                Assert(VoicesOf(instA).Count == 1 && VoicesOf(instB).Count == 0, "no ping-pong at t=" + now);
-                Assert(soleSource.playCount == 1, "zero extra starts at t=" + now + ", got " + soleSource.playCount);
+                Assert(VoicesOf(instB).Count == 1 && VoicesOf(instA).Count == 0, "no ping-pong at t=" + now);
+                Assert(soleSource.playCount == 2, "zero extra starts at t=" + now + ", got " + soleSource.playCount);
                 Assert(soleSource.volume >= prevVol, "attack volume ramps monotonically at t=" + now);
                 prevVol = soleSource.volume;
             }
-            Assert(soleSource.volume > 0.4f, "instA actually ramped up, vol=" + soleSource.volume);
+            Assert(soleSource.volume > 0.35f, "instB actually ramped up, vol=" + soleSource.volume);
 
             // Part B: Steal instA mid-attack (t=0.04s) with louder interrupt (ends at 0.10s), then verify revival at 0.11s
             // continues attack from ~55% instead of resetting attack to 0!
@@ -5667,6 +5670,61 @@ namespace RubFmod
             }
         }
 
+        // Regression: equal-tier, equal-volume voice ties break by oldest StartDsp, and non-reviving triggers
+        // (gain >= victim.CompareVolume) steal the oldest equal-gain voice while reviving triggers still keep
+        // anti-thrash hysteresis (must strictly exceed victim.CompareVolume * 1.05).
+        static void TestEqualVolumeOldestTieBreakSteal()
+        {
+            var data = FmodJson.Deserialize(@"{
+                ""buses"":[
+                    {""path"":""bus:/"",""parent"":-1,""volume"":0},
+                    {""path"":""bus:/SFX"",""parent"":0,""volume"":0},
+                    {""path"":""bus:/SFX/Enemy"",""parent"":1,""volume"":0}
+                ],
+                ""clips"":[
+                    {""samples"":240000,""rate"":48000,""channels"":1,""stream"":false}
+                ],
+                ""instruments"":[
+                    {""kind"":0,""clip"":0,""loopCount"":0,""volume"":0,""probability"":100}
+                ],
+                ""events"":[
+                    {""path"":""event:/2D/SoundEvents/Enemy/EqualGainSfx"",""snapshot"":-1,""length"":240000,""bus"":2,""oneshot"":false,""volume"":0,
+                     ""placements"":[
+                        {""instrument"":0,""start"":0,""length"":240000,""async"":false,""volume"":0}
+                     ]}
+                ]
+            }");
+            var clips = new[] { new UnityEngine.AudioClip { samples = 240000, frequency = 48000 } };
+            SetupPool(2, data, clips);
+            Field(typeof(FmodRuntime), "isVita").SetValue(null, false);
+            FmodRuntime.BurstCoalesceEnabled = false;
+
+            UnityEngine.Time.frameCount = 1;
+            UnityEngine.AudioSettings.dspTime = 1.0;
+            FmodInstance oldest = StartEvent(0, 1.0);
+
+            UnityEngine.Time.frameCount = 2;
+            UnityEngine.AudioSettings.dspTime = 2.0;
+            FmodInstance newer = StartEvent(0, 2.0);
+            Assert(VoicesOf(oldest).Count == 1 && VoicesOf(newer).Count == 1, "pool filled with 2 equal-gain voices");
+
+            // Reviving trigger with equal gain MUST NOT steal (preserves anti-thrash hysteresis).
+            int tier = VoicesOf(oldest)[0].StealTier;
+            float eqGain = VoicesOf(oldest)[0].CompareVolume;
+            Assert(!FmodRuntime.CanAllocate(false, false, tier, eqGain, true),
+                "reviving trigger at equal volume must NOT steal");
+
+            // Non-reviving trigger with equal gain MUST steal the OLDEST voice (StartDsp=1.0), leaving newer (StartDsp=2.0) playing!
+            Assert(FmodRuntime.CanAllocate(false, false, tier, eqGain, false),
+                "non-reviving trigger at equal volume must be allowed to steal");
+            UnityEngine.Time.frameCount = 3;
+            UnityEngine.AudioSettings.dspTime = 3.0;
+            FmodInstance fresh = StartEvent(0, 3.0);
+            Assert(VoicesOf(fresh).Count == 1, "fresh equal-gain trigger acquired a voice");
+            Assert(VoicesOf(oldest).Count == 0, "oldest equal-gain voice (StartDsp=1.0) was stolen");
+            Assert(VoicesOf(newer).Count == 1, "newer equal-gain voice (StartDsp=2.0) remained playing");
+        }
+
         static int Main()
         {
             try
@@ -5708,6 +5766,7 @@ namespace RubFmod
                 TestVitaPerInstanceVoiceFanOutCapAndZeroHotPathAlloc();
                 TestVitaInstanceCapLoopsCrossfadesPhasesSheetsAndMixedStreams();
                 TestVitaInstanceCapDeactivatedTailReviveAndExternalStreamFallback();
+                TestEqualVolumeOldestTieBreakSteal();
                 Console.WriteLine("VOICE_REVIVE_OK");
                 return 0;
             }

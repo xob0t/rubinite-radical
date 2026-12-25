@@ -160,7 +160,7 @@ uniform float4 _GreyscaleTintColor;
 #define _GreyscaleTintColor float4(1.0, 1.0, 1.0, 1.0)
 #endif
 #endif
-#if defined(COLORRAMP_ON) && !defined(DISTORT_ON)
+#ifdef COLORRAMP_ON
 uniform sampler2D _ColorRampTex;
 #ifdef HAS__ColorRampLuminosity
 uniform float _ColorRampLuminosity;
@@ -173,7 +173,7 @@ uniform float _ColorRampBlend;
 #define _ColorRampBlend 1.0
 #endif
 #endif
-#if defined(CHROMABERR_ON) && !defined(DISTORT_ON)
+#ifdef CHROMABERR_ON
 #ifdef HAS__ChromAberrAmount
 uniform float _ChromAberrAmount;
 #else
@@ -378,6 +378,13 @@ uniform float _GlowGlobal;
 #define _GlowGlobal 1.0
 #endif
 #endif
+#ifdef UNITY_UI_CLIP_RECT
+#ifdef HAS__ClipRect
+uniform float4 _ClipRect;
+#else
+#define _ClipRect float4(-32767.0, -32767.0, 32767.0, 32767.0)
+#endif
+#endif
 #ifdef CHANGECOLOR_ON
 half3 apply_cc(half3 rgb, half3 satRgb, half lum, float4 target, float4 newCol, float tol) {
     half3 d = abs(satRgb - (half3)target.rgb);
@@ -403,7 +410,11 @@ float glitchHash12(float2 p) {
 }
 #endif
 #ifdef DISTORT_ON
-half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
+half4 main(float4 texcoord : TEXCOORD0,
+#ifdef UNITY_UI_CLIP_RECT
+           float4 uiMask : TEXCOORD1,
+#endif
+           half4 color : COLOR0) : COLOR {
     float2 scroll = signed_frac((_Time.x + _RandomSeed) * float2(_DistortTexXSpeed, _DistortTexYSpeed));
     float2 duv = texcoord.zw;
 #ifdef ATLAS_ON
@@ -412,10 +423,18 @@ half4 main(float4 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     float distOff = (tex2D(_DistortTex, duv + scroll).r - 0.5) * 0.2 * _DistortAmount;
     float2 uv = texcoord.xy + distOff;
 #elif defined(FADE_ON)
-half4 main(float2 texcoord : TEXCOORD0, float2 fadeuv : TEXCOORD1, float2 fadebuv : TEXCOORD2, half4 color : COLOR0) : COLOR {
+half4 main(float2 texcoord : TEXCOORD0, float2 fadeuv : TEXCOORD1, float2 fadebuv : TEXCOORD2,
+#ifdef UNITY_UI_CLIP_RECT
+           float4 uiMask : TEXCOORD3,
+#endif
+           half4 color : COLOR0) : COLOR {
     float2 uv = texcoord.xy;
 #else
-half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
+half4 main(float2 texcoord : TEXCOORD0,
+#ifdef UNITY_UI_CLIP_RECT
+           float4 uiMask : TEXCOORD1,
+#endif
+           half4 color : COLOR0) : COLOR {
     float2 uv = texcoord.xy;
 #endif
 #ifdef GLITCH_ON
@@ -455,7 +474,7 @@ half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     half baseAlpha = raw.a;
 #endif
 #endif
-#if defined(CHROMABERR_ON) && !defined(DISTORT_ON)
+#ifdef CHROMABERR_ON
     if (_ChromAberrAmount != 0.0) {
         float caOff = _ChromAberrAmount * 0.1;
         half4 caR = (half4)tex2D(_MainTex, uv + float2(caOff, 0.0)) * color;
@@ -515,7 +534,7 @@ half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     half lum = saturate(dot(c.rgb, half3(0.3, 0.59, 0.11)) + (half)_GreyscaleLuminosity);
     c.rgb = lerp(c.rgb, lum * (half3)_GreyscaleTintColor.rgb, (half)_GreyscaleBlend);
 #endif
-#if defined(COLORRAMP_ON) && !defined(DISTORT_ON)
+#ifdef COLORRAMP_ON
     float crLum = saturate((float)dot(c.rgb, half3(0.3, 0.59, 0.11)) + _ColorRampLuminosity);
     half3 crCol = (half3)tex2D(_ColorRampTex, float2(crLum, 0.0)).rgb;
     c.rgb = lerp(c.rgb, crCol, (half)_ColorRampBlend);
@@ -666,6 +685,14 @@ half4 main(float2 texcoord : TEXCOORD0, half4 color : COLOR0) : COLOR {
     half2 hdrMax2 = max(half2((half)1.0, c.r), c.gb);
     half hdrPeak = max(hdrMax2.x, hdrMax2.y);
     c.rgb /= hdrPeak;
+#endif
+#ifdef UNITY_UI_CLIP_RECT
+    float4 cr = clamp(_ClipRect, float4(-2e10, -2e10, -2e10, -2e10), float4(2e10, 2e10, 2e10, 2e10));
+    float2 uiM = saturate((cr.zw - cr.xy - abs(uiMask.xy)) * uiMask.zw);
+    c.a *= (half)(uiM.x * uiM.y);
+#endif
+#ifdef UNITY_UI_ALPHACLIP
+    clip(c.a - half(0.001));
 #endif
     return c;
 }

@@ -276,6 +276,11 @@ using RubCompat;
 public class MaterialPropertyAnimator : Component { }
 public class SpriteFlasher : Component { }
 
+namespace ToJ
+{
+    public class Mask : UnityEngine.Component { }
+}
+
 namespace RubCompat
 {
     public static class FrameClock { public static int Count; }
@@ -334,6 +339,7 @@ namespace UnityEngine
         public float GetFloat(int id) { float v; return Floats.TryGetValue(id, out v) ? v : 0f; }
         public bool HasFloat(int id) { return Floats.ContainsKey(id); }
         public bool HasVector(int id) { return Vectors.ContainsKey(id); }
+        public bool HasProperty(int id) { return Floats.ContainsKey(id) || Vectors.ContainsKey(id); }
         public void Clear() { Floats.Clear(); Vectors.Clear(); }
         public void CopyFrom(MaterialPropertyBlock other)
         {
@@ -726,6 +732,73 @@ static class FireBatchDriver
             // Pool reuse (ResetFireBatchState called by FireOnEnable): cleanly re-enables both Animator & SR!
             VitaSwitchCuts.ResetFireBatchState(ref cache);
             Assert(ownAnim.enabled && sr.enabled, "pool reuse cleanly re-enables parked Animator and hidden SR");
+        }
+
+        // 10. P1 regression: external non-_YStretch/_Seed MPB properties (_Color, _DistortionStrength, _WorldToMask)
+        //     on an otherwise unconflicted fire MUST NEVER be wiped by FireSetFloat or FireLateUpdate!
+        {
+            var fireGo = new GameObject();
+            var ownAnim = fireGo.AddComponent<Animator>();
+            var sr = fireGo.AddComponent<SpriteRenderer>();
+            sr.sharedMaterial = MakeFireMat(0.66f, 1.22f);
+            int colorId = Shader.PropertyToID("_Color");
+            int maskId = Shader.PropertyToID("_WorldToMask");
+
+            // (a) FireSetFloat sees _Color on MPB -> must NOT call SetPropertyBlock(null) and must keep color.g = 1.0.
+            var extMpb = new MaterialPropertyBlock();
+            extMpb.SetFloat(yId, 1.8f);
+            extMpb.SetVector(colorId, new Vector4(0.5f, 0.8f, 1f, 1f));
+            sr.SetPropertyBlock(extMpb);
+            MaterialPropertyBlock ctrlMpb = null;
+            object cache = null;
+            Assert(!VitaSwitchCuts.FireSetFloat(sr, ownAnim, false, ref ctrlMpb, seedId, yId, 1.22f, yId, 2.44f, ref cache),
+                "FireSetFloat must refuse to wipe MPB containing _Color");
+            Assert(sr.HasPropertyBlock() && sr.ClearCalls == 0, "FireSetFloat preserved MPB with _Color");
+            Assert(Math.Abs(sr.color.g - 1.0f) < 1e-6f, "FireSetFloat kept color.g == 1.0 on external MPB");
+
+            // (b) FireLateUpdate sees _WorldToMask on MPB after previous color.g pack -> must preserve MPB and reset color.g = 1.0.
+            var fireGo2 = new GameObject();
+            var ownAnim2 = fireGo2.AddComponent<Animator>();
+            var sr2 = fireGo2.AddComponent<SpriteRenderer>();
+            sr2.sharedMaterial = MakeFireMat(0.66f, 1.22f);
+            object cache2 = null;
+            MaterialPropertyBlock ctrlMpb2 = null;
+            Assert(VitaSwitchCuts.FireSetFloat(sr2, ownAnim2, false, ref ctrlMpb2, seedId, yId, 1.22f, yId, 2.44f, ref cache2),
+                "clean fire initially packs _YStretch");
+            Assert(Math.Abs(sr2.color.g - 2.0f) < 1e-5f, "initial color.g == 2.0");
+            var maskMpb = new MaterialPropertyBlock();
+            maskMpb.SetFloat(yId, 1.5f);
+            maskMpb.SetFloat(maskId, 1f);
+            sr2.SetPropertyBlock(maskMpb);
+            FrameClock.Count = 200;
+            VitaSwitchCuts.FireLateUpdate(sr2, ownAnim2, ownAnim2, false, yId, ref cache2);
+            Assert(sr2.HasPropertyBlock() && sr2.ClearCalls == 0, "FireLateUpdate preserved MPB containing _WorldToMask");
+            Assert(Math.Abs(sr2.color.g - 1.0f) < 1e-6f, "FireLateUpdate reset color.g to 1.0 when external MPB appeared");
+
+            // (c) Ancestor ToJ.Mask and ancestor SpriteFlasher both exclude packing upfront.
+            var maskRoot = new GameObject();
+            maskRoot.AddComponent<ToJ.Mask>();
+            var maskedFire = new GameObject();
+            maskedFire.transform.parent = maskRoot.transform;
+            var maskedCtrl = maskedFire.AddComponent<Component>();
+            var maskedSr = maskedFire.AddComponent<SpriteRenderer>();
+            maskedSr.sharedMaterial = MakeFireMat(0.4f, 1.22f);
+            object cache3 = null;
+            MaterialPropertyBlock ctrlMpb3 = null;
+            Assert(!VitaSwitchCuts.FireSetFloat(maskedSr, maskedCtrl, true, ref ctrlMpb3, seedId, yId, 1.22f, yId, 2.0f, ref cache3),
+                "ancestor ToJ.Mask excludes fire batching");
+
+            var flashRoot = new GameObject();
+            flashRoot.AddComponent<SpriteFlasher>();
+            var flashedFire = new GameObject();
+            flashedFire.transform.parent = flashRoot.transform;
+            var flashedCtrl = flashedFire.AddComponent<Component>();
+            var flashedSr = flashedFire.AddComponent<SpriteRenderer>();
+            flashedSr.sharedMaterial = MakeFireMat(0.4f, 1.22f);
+            object cache4 = null;
+            MaterialPropertyBlock ctrlMpb4 = null;
+            Assert(!VitaSwitchCuts.FireSetFloat(flashedSr, flashedCtrl, true, ref ctrlMpb4, seedId, yId, 1.22f, yId, 2.0f, ref cache4),
+                "ancestor SpriteFlasher excludes fire batching");
         }
 
         Console.WriteLine("FIRE_BATCH_PRODUCTION_OK");

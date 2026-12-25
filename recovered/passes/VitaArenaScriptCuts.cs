@@ -1172,11 +1172,30 @@ static class VitaArenaScriptCuts
             sites++;
         }
 
-        MethodDefinition iiAwake = PassHelpers.EnsureLifecycleMethod(module, ii, "Awake");
+        MethodReference notify = PassHelpers.MakeCompatMethod(compat, "NotifyInteractItemAwake", module.TypeSystem.Void);
+        MethodDefinition iiAwake = ii.Methods.FirstOrDefault(m => m.Name == "Awake" && !m.HasParameters && !m.IsStatic);
+        if (iiAwake == null)
+        {
+            iiAwake = new MethodDefinition(
+                "Awake",
+                MethodAttributes.Family | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            iiAwake.Body.GetILProcessor().Emit(OpCodes.Ret);
+            ii.Methods.Add(iiAwake);
+        }
         if (!HasCallTo(iiAwake, "NotifyInteractItemAwake"))
         {
-            MethodReference notify = PassHelpers.MakeCompatMethod(compat, "NotifyInteractItemAwake", module.TypeSystem.Void);
             PassHelpers.PrependIfFlag(iiAwake, flag,
+                Instruction.Create(OpCodes.Call, notify));
+            sites++;
+        }
+        for (int i = 0; i < module.Types.Count; i++)
+        {
+            TypeDefinition td = module.Types[i];
+            if (td == ii || td.IsAbstract || !DerivesFromTypeName(td, "InteractItem")) continue;
+            MethodDefinition subAwake = PassHelpers.EnsureLifecycleMethod(module, td, "Awake");
+            if (HasCallTo(subAwake, "NotifyInteractItemAwake")) continue;
+            PassHelpers.PrependIfFlag(subAwake, flag,
                 Instruction.Create(OpCodes.Call, notify));
             sites++;
         }

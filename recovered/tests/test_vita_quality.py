@@ -20,6 +20,7 @@ STUBS_AND_DRIVER_CS = r"""
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.UI;
 using RubCompat;
 
@@ -374,12 +375,18 @@ static class VitaQualityUnitDriver
         // SliceScreenTexture (crisp screen slice, NOT in HalfMaskNames, ignoreGraphicQuality=true, switchOnly=false),
         // LightingMap (HalfMaskNames with ignoreGraphicQuality=false, switchOnly=false),
         // and a shown one whose resizer ignores the quality everywhere.
-        var characterMask = new RenderTexture { name = "CharacterMask", width = 960, height = 544 };
-        var aimingMask = new RenderTexture { name = "AimingMask", width = 240, height = 136 };
-        var lightingMap = new RenderTexture { name = "LightingMap", width = 240, height = 136 };
-        var sliceLightMask = new RenderTexture { name = "SliceScreenLightMaskTexture", width = 1920, height = 1080 };
-        var sliceScreen = new RenderTexture { name = "SliceScreenTexture", width = 1920, height = 1080 };
-        var shownNoQuality = new RenderTexture { name = "ShownNoQuality", width = 960, height = 544 };
+        var characterMask = new RenderTexture { name = "CharacterMask", width = 960, height = 544, graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm, depthStencilFormat = GraphicsFormat.D24_UNorm_S8_UInt };
+        var aimingMask = new RenderTexture { name = "AimingMask", width = 240, height = 136, graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm, depthStencilFormat = GraphicsFormat.D24_UNorm_S8_UInt };
+        var lightingMap = new RenderTexture { name = "LightingMap", width = 240, height = 136, graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm, depthStencilFormat = GraphicsFormat.D24_UNorm_S8_UInt };
+        var sliceLightMask = new RenderTexture { name = "SliceScreenLightMaskTexture", width = 480, height = 272, graphicsFormat = GraphicsFormat.R16G16B16A16_SFloat, depthStencilFormat = GraphicsFormat.D32_SFloat_S8_UInt };
+        var sliceScreen = new RenderTexture { name = "SliceScreenTexture", width = 960, height = 544, graphicsFormat = GraphicsFormat.R16G16B16A16_SFloat, depthStencilFormat = GraphicsFormat.D32_SFloat_S8_UInt };
+        var shownNoQuality = new RenderTexture { name = "ShownNoQuality", width = 960, height = 544, graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm, depthStencilFormat = GraphicsFormat.D24_UNorm_S8_UInt };
+        Resources.All.Add(characterMask);
+        Resources.All.Add(aimingMask);
+        Resources.All.Add(lightingMap);
+        Resources.All.Add(sliceLightMask);
+        Resources.All.Add(sliceScreen);
+        Resources.All.Add(shownNoQuality);
         var rowImage = new GameObject("RowImage").AddComponent<RawImage>();
         rowImage.texture = characterMask;
         rowImage.color = new Color(1f, 1f, 1f, 0f);
@@ -510,6 +517,21 @@ static class VitaQualityUnitDriver
             Assert(aimingMask.IsCreated() && aimingMask.ReleaseCount == 0,
                 "Vita: non-shown AimingMask not released on scene load");
             Assert(overlay.pixelPerfect, "Vita: overlay canvas pixel-perfect");
+            // Resizer-owned RTs (SliceScreenTexture, SliceScreenLightMaskTexture) MUST still get Vita format
+            // downgrades (R16G16B16A16_SFloat -> R8G8B8A8_UNorm, D32_SFloat_S8_UInt -> D24_UNorm_S8_UInt)
+            // while preserving their resizer-managed width/height untouched.
+            Assert(sliceScreen.graphicsFormat == GraphicsFormat.R8G8B8A8_UNorm,
+                "Vita: resizer-owned SliceScreenTexture color format downgraded to R8G8B8A8_UNorm");
+            Assert(sliceScreen.depthStencilFormat == GraphicsFormat.D24_UNorm_S8_UInt,
+                "Vita: resizer-owned SliceScreenTexture depth format downgraded to D24_UNorm_S8_UInt");
+            Assert(sliceScreen.width == 960 && sliceScreen.height == 544,
+                "Vita: resizer-owned SliceScreenTexture dimensions left to resizer");
+            Assert(sliceLightMask.graphicsFormat == GraphicsFormat.R8G8B8A8_UNorm,
+                "Vita: resizer-owned SliceScreenLightMaskTexture color format downgraded to R8G8B8A8_UNorm");
+            Assert(sliceLightMask.depthStencilFormat == GraphicsFormat.D24_UNorm_S8_UInt,
+                "Vita: resizer-owned SliceScreenLightMaskTexture depth format downgraded to D24_UNorm_S8_UInt");
+            Assert(sliceLightMask.width == 480 && sliceLightMask.height == 272,
+                "Vita: resizer-owned SliceScreenLightMaskTexture dimensions left to resizer");
             Assert(icon.Dirtied == 1, "Vita: the overlay canvas's graphics are rebuilt");
             Assert(!world.pixelPerfect, "Vita: world-space canvas untouched");
             Assert(!nested.pixelPerfect, "Vita: nested canvas untouched (it takes its root's)");
@@ -619,6 +641,10 @@ static class VitaQualityUnitDriver
             VitaQuality.OnGameWinReset();
             Assert(characterMask.IsCreated() && characterMask.ReleaseCount == 0, "PC does not release CharacterMask");
             Assert(!overlay.pixelPerfect, "PC leaves canvases as the scene has them");
+            Assert(sliceScreen.graphicsFormat == GraphicsFormat.R16G16B16A16_SFloat,
+                "PC keeps resizer-owned SliceScreenTexture HDR color format");
+            Assert(sliceScreen.depthStencilFormat == GraphicsFormat.D32_SFloat_S8_UInt,
+                "PC keeps resizer-owned SliceScreenTexture D32S8 depth format");
             Assert(icon.Dirtied == 0, "PC rebuilds nothing");
             Assert(VitaQuality.DefaultGraphicQuality() == 0, "PC DefaultGraphicQuality == High");
             Assert(VitaQuality.OverrideGraphicQuality() == -1, "PC OverrideGraphicQuality == -1 (use save)");

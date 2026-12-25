@@ -246,7 +246,15 @@ static class PassTestDriver
             int vbSites = RunPass("VitaBossScriptCuts(Assembly-CSharp)", mod, VitaBossScriptCuts.Run);
             if (vbSites != 34) throw new Exception("Expected 34 VitaBossScriptCuts sites on Assembly-CSharp, got " + vbSites);
             int vaSites = RunPass("VitaArenaScriptCuts(Assembly-CSharp)", mod, VitaArenaScriptCuts.Run);
-            if (vaSites != 56) throw new Exception("Expected 56 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
+            if (vaSites != 61) throw new Exception("Expected 61 VitaArenaScriptCuts sites on Assembly-CSharp, got " + vaSites);
+            // Verify InteractItem and all 5 concrete subclasses inject NotifyInteractItemAwake() into Awake().
+            foreach (string itName in new[] { "InteractItem", "Campfire", "DialogueItem", "LockItem", "MemoryAreaEntrance", "TreasureChest" })
+            {
+                TypeDefinition it = mod.GetType(itName);
+                MethodDefinition itAwake = it == null ? null : it.Methods.SingleOrDefault(m => m.Name == "Awake" && !m.HasParameters);
+                if (itAwake == null || !itAwake.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "NotifyInteractItemAwake"))
+                    throw new Exception(itName + ".Awake missing VitaArenaScriptCuts.NotifyInteractItemAwake call");
+            }
             // Verify EyeMoveController.Update still runs VitaLowCuts.ParkCosmetic BEFORE VitaBossScriptCuts.s_EyeMove,
             // and ParkCosmetic's brfalse jumps to s_EyeMove (not over it).
             {
@@ -265,9 +273,15 @@ static class PassTestDriver
             }
             int leftVideo = VideoCalls(mod, "Play", "get_isPlaying", "get_clip", "set_clip", "get_length");
             if (leftVideo != 0) throw new Exception("VideoRedirect left " + leftVideo + " VideoPlayer/VideoClip calls it implements");
-            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(9, incl. MoveStepSoundTrigger) + FixPerfectDodgeWindow(8) + HoldFrameRate(4) + SkipReloadSameSceneUnload(1) = 25 sites, idempotent.
+            // VitaPerf: Install(1) + RouteFixedStep(2) + ScaleStepCounters(8, HighSpeedTrigger exempted) + FixPerfectDodgeWindow(8) + HoldFrameRate(4) + SkipReloadSameSceneUnload(1) = 24 sites, idempotent.
             int vpSites = RunPass("VitaPerf(Assembly-CSharp)", mod, VitaPerf.Run);
-            if (vpSites != 25) throw new Exception("Expected 25 VitaPerf sites on Assembly-CSharp, got " + vpSites);
+            if (vpSites != 24) throw new Exception("Expected 24 VitaPerf sites on Assembly-CSharp, got " + vpSites);
+            // HighSpeedTrigger.FixedUpdate MUST NOT scale frameCounter by StepTicks() (spawn-frame guard frameCounter <= 1).
+            {
+                MethodDefinition hstFix = mod.GetType("HighSpeedTrigger").Methods.Single(m => m.Name == "FixedUpdate" && !m.HasParameters);
+                if (hstFix.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "StepTicks"))
+                    throw new Exception("HighSpeedTrigger.FixedUpdate must NOT scale frameCounter by VitaPerf.StepTicks()");
+            }
             int vpAgain = RunPass("VitaPerf(Assembly-CSharp, again)", mod, VitaPerf.Run);
             if (vpAgain != 0) throw new Exception("VitaPerf(Assembly-CSharp) not idempotent: " + vpAgain);
             string outPath = Path.Combine(outDir, "Assembly-CSharp.dll");
