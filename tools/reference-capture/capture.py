@@ -28,13 +28,19 @@ import shutil
 import subprocess
 import sys
 import time
-import winreg
+try:
+    import winreg
+except ImportError:
+    winreg = None
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-import hidden_launch  # noqa: E402
+try:
+    import hidden_launch  # noqa: E402
+except (ImportError, AttributeError):
+    hidden_launch = None
 
 COMPANY, PRODUCT = "Cup Dog Games", "Rubinite"
 REG_KEY = rf"Software\{COMPANY}\{PRODUCT}"
