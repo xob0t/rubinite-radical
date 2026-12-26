@@ -1,23 +1,27 @@
-// Rubinite browser builder: the Python side's setup, shared by web/worker.js (the page) and
-// scripts/vita/web_headless.mjs (the same build under Node, for checks). Nothing here touches the DOM.
+// Rubinite browser builder: Pyodide setup and worker RPC helpers (zero-encryption format-3).
+// Shared by web/worker.js and tests. Nothing here touches the DOM.
 'use strict';
-import { BaseCryptoError, deriveBaseKey, readBaseFile } from './base_crypto.js';
 
 export const PACKAGES = ['numpy', 'pillow', 'lz4', 'brotli', 'attrs', 'fsspec'];
-// The base files the Python side reads, each checked against the pinned base-manifest.json; and every file under
-// store/: the site's copies of Steam's store images the LiveArea art is cut from (scripts/vita/stage_web.py downloads
-// them and checks them against recovered/livearea.json's pins when it stages the site; the page never asks Steam).
+
 export const PY_BASE_FILES = [
-  'plan.json', 'first-use.txt', 'livearea.json', 'game-pack.json', 'trophies.json', 'trophy_icons.zip',
+  'game-pack.json',
+  'livearea.json',
+  'trophies.json',
+  'trophy_icons.zip',
+  'first-use.txt',
+  'builtin-cg.json',
+  'cg/cg-programs.txt',
 ];
 export const STORE_DIR = 'store/';
+export const CG_DIR = 'cg/';
 
 export async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function checked(bytes, spec, what) {
+export async function checkedBytes(bytes, spec, what) {
   if (bytes.byteLength !== spec.size) {
     throw new Error(`${what} changed on the server (${bytes.byteLength} != ${spec.size} bytes). Reload the page.`);
   }
@@ -34,13 +38,11 @@ function writeFsFile(py, fullPath, bytes) {
   py.FS.writeFile(fullPath, bytes);
 }
 
-// The port's Python (py/files.json lists each with its SHA-256) into /py, UnityPy's pure-Python reader unpacked
-// beside it, then builder.setup(): texture_codecs.py stands in for etcpak and texture2ddecoder.
 export async function installPython(py, fetchBytes) {
   const listing = JSON.parse(new TextDecoder().decode(await fetchBytes('py/files.json')));
   py.FS.mkdirTree('/py');
   await Promise.all(listing.files.map(async (f) => {
-    const bytes = await checked(await fetchBytes(`py/${f.path}`), f, `py/${f.path}`);
+    const bytes = await checkedBytes(await fetchBytes(`py/${f.path}`), f, `py/${f.path}`);
     if (f.path === 'packages.zip') {
       py.unpackArchive(bytes, 'zip', { extractDir: '/py' });
     } else {
@@ -51,83 +53,83 @@ export async function installPython(py, fetchBytes) {
   return listing.packages;
 }
 
-// The base files the Python side reads before the key is known: the game pack's pins, the LiveArea config,
-// and the same-origin trophy metadata/icons (all plain). plan.json and first-use.txt are served encrypted
-// (docs/web-builder.md, "Encrypted base").
-export const PY_PLAIN_BASE_FILES = ['game-pack.json', 'livearea.json', 'trophies.json', 'trophy_icons.zip'];
-
-// pinned: base-manifest.json as the server has it (files: [{path, size, sha256, encrypted?}]). Writes `names` into
-// /base, each checked (and decrypted with `master`, the key from deriveBaseKey, when the base serves it encrypted).
-// store: also every file under store/ (plain: Steam's store images are ours to serve).
-export async function installBase(py, fetchBytes, pinned, { names = PY_BASE_FILES, master = null, store = false } = {}) {
+export async function installBase(py, fetchBytes, pinned, { names = PY_BASE_FILES, store = true, cg = true } = {}) {
   py.FS.mkdirTree('/base');
   const files = Object.fromEntries((pinned.files || []).map((e) => [e.path, e]));
-  const storeFiles = store ? Object.keys(files).filter((rel) => rel.startsWith(STORE_DIR)).sort() : [];
-  if (store && !storeFiles.length) {
-    throw new Error(`base-manifest.json lists no ${STORE_DIR} images; the site is incomplete.`);
+  const extra = [];
+  if (cg) {
+    const cgFiles = Object.keys(files).filter((rel) => rel.startsWith(CG_DIR) && rel !== 'cg/cg-programs.txt').sort();
+    extra.push(...cgFiles);
   }
-  const inputs = await Promise.all([...names, ...storeFiles].map(async (rel) => {
+  const allNames = [...new Set([...names, ...extra])];
+  const inputs = await Promise.all(allNames.map(async (rel) => {
     const spec = files[rel];
     if (!spec) throw new Error(`base-manifest.json doesn't list ${rel}; the site is incomplete.`);
-    const bytes = spec.encrypted
-      ? await readBaseFile((p) => fetchBytes(`base/${p}`), spec, master)
-      : await checked(await fetchBytes(`base/${rel}`), spec, `base/${rel}`);
+    if (spec.encrypted) throw new Error(`base-manifest.json unexpectedly marks ${rel} encrypted.`);
+    const bytes = await checkedBytes(await fetchBytes(`base/${rel}`), spec, `base/${rel}`);
     return [rel, bytes];
   }));
+  const byRel = new Map(inputs);
   for (const [rel, bytes] of inputs) writeFsFile(py, `/base/${rel}`, bytes);
+
+  if (store) {
+    let liveareaBytes = byRel.get('livearea.json');
+    if (!liveareaBytes) {
+      const spec = files['livearea.json'];
+      if (!spec) throw new Error("base-manifest.json doesn't list livearea.json.");
+      liveareaBytes = await checkedBytes(await fetchBytes('base/livearea.json'), spec, 'base/livearea.json');
+      writeFsFile(py, '/base/livearea.json', liveareaBytes);
+      inputs.push(['livearea.json', liveareaBytes]);
+    }
+    const la = JSON.parse(new TextDecoder('utf-8').decode(liveareaBytes));
+    const laSources = la && typeof la === 'object' && la.sources && typeof la.sources === 'object' ? la.sources : null;
+    if (!laSources || Object.keys(laSources).length === 0) {
+      throw new Error('base/livearea.json declares no store image sources.');
+    }
+    const wantStore = new Map();
+    for (const [name, cfg] of Object.entries(laSources)) {
+      const sha = Array.isArray(cfg) ? cfg[1] : (cfg && typeof cfg === 'object' ? cfg.sha256 : null);
+      if (typeof name !== 'string' || !name || typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) {
+        throw new Error(`base/livearea.json has malformed source entry for ${name}.`);
+      }
+      wantStore.set(`${STORE_DIR}${name}`, sha);
+    }
+    const manifestStore = Object.keys(files).filter((rel) => rel.startsWith(STORE_DIR)).sort();
+    if (manifestStore.length !== wantStore.size || manifestStore.some((rel) => !wantStore.has(rel))) {
+      throw new Error('base-manifest.json store/ entries do not match base/livearea.json sources.');
+    }
+    const storeInputs = await Promise.all([...wantStore.entries()].map(async ([rel, pinnedSha]) => {
+      const spec = files[rel];
+      if (!spec || spec.sha256 !== pinnedSha) {
+        throw new Error(`base-manifest.json SHA-256 for ${rel} does not match base/livearea.json.`);
+      }
+      const bytes = await checkedBytes(await fetchBytes(`base/${rel}`), spec, `base/${rel}`);
+      return [rel, bytes];
+    }));
+    for (const [rel, bytes] of storeInputs) {
+      writeFsFile(py, `/base/${rel}`, bytes);
+      inputs.push([rel, bytes]);
+    }
+  }
+  return inputs;
 }
 
-// Checks the install mounted at gameDir: first against the game pack's pins (builder.inspect names the first differing
-// file), then derives the base's key from the install's managed DLLs (base-manifest.json's encryption.key_files;
-// readKeyFile(rel) -> Uint8Array or null) and decrypts the base files Python reads into /base. Returns inspect's
-// verdict plus, when it is ok, `key` (the 32-byte key the rest of the base decrypts with); a refusal has `error`, the
-// message the player sees.
-export async function checkInstall(py, { fetchBytes, pinned, gameDir, readKeyFile }) {
-  await installBase(py, fetchBytes, pinned, { names: PY_PLAIN_BASE_FILES, store: true });
-  // The site's build from base-manifest.json (plan.json, which names it too, is encrypted until the key is known).
+export async function checkInstall(py, { fetchBytes, pinned, gameDir }) {
+  const baseEntries = await installBase(py, fetchBytes, pinned, { names: PY_BASE_FILES, store: true, cg: true });
   const verdict = py.globals.get('builder').inspect(gameDir, '/base/game-pack.json', pinned.build)
     .toJs({ dict_converter: Object.fromEntries });
-  if (!verdict.ok) return verdict;
-  try {
-    const key = await deriveBaseKey(pinned.encryption, readKeyFile);
-    await installBase(py, fetchBytes, pinned, {
-      names: PY_BASE_FILES.filter((n) => !PY_PLAIN_BASE_FILES.includes(n)), master: key,
-    });
-    return { ...verdict, key };
-  } catch (e) {
-    if (e instanceof BaseCryptoError) return { ok: false, error: baseCryptoMessage(e) };
-    throw e;
-  }
+  return { verdict, baseEntries };
 }
 
-// A base file as the VPK gets it (base_crypto.js readBaseFile), with the player's message on a decryption failure.
-export async function readBaseChecked(fetchBase, entry, key) {
-  try {
-    return await readBaseFile(fetchBase, entry, key);
-  } catch (e) {
-    if (e instanceof BaseCryptoError) throw new Error(baseCryptoMessage(e));
-    throw e;
+export async function readBaseChecked(fetchBase, entry) {
+  if (!entry || entry.encrypted) {
+    throw new Error('Invalid or encrypted base entry in format-3 open-source base.');
   }
+  return checkedBytes(await fetchBase(entry.path), entry, `base/${entry.path}`);
 }
 
-// What the player sees when the base doesn't decrypt (err: a BaseCryptoError, or its kind).
-export function baseCryptoMessage(err) {
-  const kind = typeof err === 'string' ? err : err && err.kind;
-  if (kind === 'wrong-key') {
-    return 'This site needs the current Steam build of Rubinite: your copy\'s game code doesn\'t unlock its Vita '
-      + 'base (it is made from, and encrypted with, that build). Update the game in Steam, or wait for a site made '
-      + 'from your build.';
-  }
-  return `The site's Vita base didn't decrypt (${(err && err.message) || err}): a file changed or got damaged on the `
-    + 'server, or this site needs the current Steam build of Rubinite. Reload the page and try again.';
-}
-
-// A validation refusal from a helper worker (Refused in Python) that will also fail serially.
 export class BuildFailure extends Error {}
 
-// Attaches RPC + error handling to a browser helper Web Worker. Validation refusals (`{ refused }`)
-// reject with BuildFailure (fail fast); transport, deserialization, crash, postMessage, and unexpected
-// runtime/OOM failures reject with a plain Error so the coordinator falls back to a single worker.
 export function attachHelperWorker(helper, index, onLine, onStep) {
   let nextId = 0;
   const pending = new Map();
@@ -164,7 +166,6 @@ export function attachHelperWorker(helper, index, onLine, onStep) {
       } else if (data.result?.unavailable) {
         entry.reject(new Error(data.result.unavailable));
       } else if ('failure' in data) {
-        // Any uncaught bindWorkerApi / postMessage / transfer error is a retryable worker failure.
         entry.reject(new Error(data.failure || 'Worker RPC failed'));
       } else {
         entry.resolve(data.result);
@@ -193,9 +194,6 @@ export function attachHelperWorker(helper, index, onLine, onStep) {
   };
 }
 
-// Attaches RPC + crash/deserialization handling to the page's coordinator Web Worker.
-// Rejects all pending calls and terminates/resets the worker on error, native messageerror,
-// or an incoming `{ event: 'messageerror' }` sent by the worker's own messageerror listener.
 export function attachCoordinatorWorker(worker, { onLine = () => {}, onStep = () => {}, onDead = () => {} } = {}) {
   const waiting = new Map();
   let lastId = 0;
@@ -238,13 +236,13 @@ export function attachCoordinatorWorker(worker, { onLine = () => {}, onStep = ()
   });
 
   return {
-    call(fn, args) {
+    call(fn, args, transfer = []) {
       if (dead) return Promise.reject(new Error('The builder worker stopped. Try again.'));
       const id = ++lastId;
       return new Promise((resolve, reject) => {
         waiting.set(id, { resolve, reject });
         try {
-          worker.postMessage({ id, fn, args });
+          worker.postMessage({ id, fn, args }, transfer);
         } catch (err) {
           waiting.delete(id);
           reject(err instanceof Error ? err : new Error(String(err)));
@@ -257,13 +255,13 @@ export function attachCoordinatorWorker(worker, { onLine = () => {}, onStep = ()
   };
 }
 
-// Keep the checked Python inputs alive while optional parallel helpers prepare worker parts.
-export async function runBuild(py, { gameDir, log, progress, prepare = () => 0, onlyTextures = undefined }) {
+export async function runBuild(py, { gameDir, buildName, log, progress, prepare = () => 0, onlyTextures = undefined }) {
   const builder = py.globals.get('builder');
   let inputs, result;
   try {
-    inputs = builder.check_inputs(gameDir, '/base', log, progress);
-    const parts = onlyTextures ? 0 : await prepare();
+    inputs = builder.check_inputs(gameDir, '/base', buildName, log, progress);
+    const workPlanJson = builder.worker_plan_json(inputs);
+    const parts = onlyTextures ? 0 : await prepare(workPlanJson);
     const finishProgress = parts ? (f, text) => progress(0.88 + 0.12 * f, text) : progress;
     result = builder.finish_build(inputs, '/out', log, finishProgress, parts, onlyTextures);
     return result.toJs({ dict_converter: Object.fromEntries });

@@ -1,12 +1,12 @@
-// Runs the browser builder's build under Node, headless: the staged site's own Python (web/builder.py in Pyodide,
-// the same Pyodide release the page loads), its own JS (web/pyrun.js, web/dxt.js, web/vpk.js) and Radical's
-// zip_stream.js, on the install folder read-only (NODEFS instead of the page's WORKERFS). The base's key comes from
-// the install's managed DLLs, as on the page (pyrun.js checkInstall). For checks and timings without a browser window
-// (docs/web-builder.md, "Checking it"). A refused install prints the player's message and exits 2.
+// Runs the browser builder's data-prep build under Node, headless: the staged site's own Python (web/builder.py
+// in Pyodide, the same Pyodide release the page loads), its own JS (web/pyrun.js, web/dxt.js, web/vpk.js) and
+// Radical's zip_stream.js, on the install folder read-only (NODEFS instead of the page's WORKERFS). Format-3
+// zero-encryption open-source base: pass --eboot <eboot.bin> to assemble a full VPK, or --no-vpk to benchmark
+// data preparation only. A refused install prints the player's message and exits 2.
 //
 //   npm install --prefix work/web-node pyodide@314.0.8          (once)
 //   node scripts/vita/web_headless.mjs --site work/web-site --game "<Rubinite>" --out work/web-headless/Rubinite.vpk
-//        [--pyodide work/web-node/node_modules/pyodide] [--workers N] [--no-js-dxt]
+//        [--eboot <eboot.bin>] [--pyodide work/web-node/node_modules/pyodide] [--workers N] [--no-js-dxt]
 //        [--only-textures sharedassets1.assets,...] [--no-vpk]
 //
 // Like the page, it reads the LiveArea art's sources only from the site (base/store/, staged by stage_web.py) and asks
@@ -51,6 +51,12 @@ async function sha256File(path) {
   return hash.digest('hex');
 }
 
+function writeFsFile(py, fullPath, bytes) {
+  const slash = fullPath.lastIndexOf('/');
+  if (slash > 0) py.FS.mkdirTree(fullPath.slice(0, slash));
+  py.FS.writeFile(fullPath, bytes);
+}
+
 if (!isMainThread) {
   const { web, game, pyodide, useJsDxt, failWorker, workerIndex } = workerData;
   const { loadPyodide } = await import(pathToFileURL(join(pyodide, 'pyodide.mjs')).href);
@@ -70,7 +76,7 @@ if (!isMainThread) {
       py.FS.mkdirTree('/game');
       py.FS.mount(py.FS.filesystems.NODEFS, { root: game }, '/game');
       py.FS.mkdirTree('/base');
-      for (const [name, bytes] of base) py.FS.writeFile('/base/' + name, bytes);
+      for (const [name, bytes] of base) writeFsFile(py, '/base/' + name, bytes);
       py.FS.mkdirTree('/out');
       return py;
     })().catch((e) => {
@@ -114,20 +120,20 @@ if (!isMainThread) {
           parentPort.postMessage({ id, result: { unavailable: 'Simulated worker resource failure' } });
           return;
         }
-        const [index, count, auditJson] = args;
+        const [index, count, workPlanJson, auditJson] = args;
         const py = await getPy();
         clearOutput(py);
         const builder = py.globals.get('builder');
         let pathsProxy = null;
         try {
-          pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, auditJson, log, progress);
+          pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, workPlanJson, auditJson, log, progress);
           const paths = pathsProxy.toJs();
           const outputs = paths.map((path) => [path, ownedBytes(py.FS.readFile(path))]);
-          clearOutput(py);
           parentPort.postMessage({ id, result: { outputs } }, outputs.map(([, bytes]) => bytes.buffer));
         } finally {
           pathsProxy?.destroy();
           builder.destroy();
+          clearOutput(py);
         }
       } else {
         throw new Error(`Unknown worker rpc: ${fn}`);
@@ -151,6 +157,7 @@ if (!isMainThread) {
       site: { type: 'string', default: 'work/web-site' },
       game: { type: 'string', default: 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Rubinite' },
       out: { type: 'string', default: 'work/web-headless/Rubinite.vpk' },
+      eboot: { type: 'string' },
       pyodide: { type: 'string', default: 'work/web-node/node_modules/pyodide' },
       workers: { type: 'string', default: String(defaultWorkers) },
       'no-js-dxt': { type: 'boolean', default: false },
@@ -159,6 +166,9 @@ if (!isMainThread) {
       'no-vpk': { type: 'boolean', default: false },
     },
   });
+  if (a['only-textures'] && !a['no-vpk']) {
+    throw new Error('--only-textures requires --no-vpk (partial texture builds cannot produce a playable VPK).');
+  }
   const web = resolve(a.site, 'web');
   const gameDirHost = resolve(a.game);
   const pyodideDir = resolve(a.pyodide);
@@ -202,18 +212,16 @@ if (!isMainThread) {
   py.FS.mkdirTree('/out');
   t = mark('pyodide_setup', t);
 
-  const verdict = await checkInstall(py, {
+  const { verdict, baseEntries } = await checkInstall(py, {
     fetchBytes,
     pinned: manifest,
     gameDir: '/game',
-    readKeyFile: async (rel) => {
-      try { return new Uint8Array(await readFile(join(gameDirHost, rel))); } catch { return null; }
-    },
   });
   if (!verdict.ok) {
     console.error(verdict.error);
     process.exit(2);
   }
+  const helperBaseEntries = baseEntries.filter(([rel]) => rel === 'builtin-cg.json' || rel.startsWith('cg/'));
   log(`checked: ${verdict.build} (workers=${requestedWorkers}, js_dxt=${useJsDxt})`);
   t = mark('identity_check', t);
 
@@ -288,18 +296,17 @@ if (!isMainThread) {
   }
 
   let usedWorkers = 1;
-  async function prepareParts() {
+  async function prepareParts(workPlanJson) {
     if (requestedWorkers <= 1) return 0;
     const count = requestedWorkers;
     const helpers = [];
-    const baseData = [['plan.json', py.FS.readFile('/base/plan.json')]];
-    log(`Rebuilding textures and tables with ${count} workers`);
+    log(`Rebuilding textures, shaders, and tables with ${count} workers`);
     const builder = py.globals.get('builder');
     let planProxy = null;
     let merged = null;
     let auditsProxy = null;
     try {
-      planProxy = builder.plan_audit_shards('/game', count, '/base');
+      planProxy = builder.plan_audit_shards('/game', count);
       const { all_files: allFiles, shards } = planProxy.toJs({ dict_converter: Object.fromEntries });
       planProxy.destroy();
       planProxy = null;
@@ -308,7 +315,7 @@ if (!isMainThread) {
 
       let tp = Date.now();
       progress(0.09, 'Auditing sprite textures (pass 1)');
-      const p1Done = await Promise.all(helpers.map((h, i) => h.call('audit1', [baseData, shards[i]])));
+      const p1Done = await Promise.all(helpers.map((h, i) => h.call('audit1', [helperBaseEntries, shards[i]])));
       const p1Jsons = p1Done.map((r) => r.json);
       merged = builder.audit_merge_pass1(allFiles, p1Jsons);
       const queryJson = builder.audit_pass2_query(merged);
@@ -320,7 +327,7 @@ if (!isMainThread) {
         const p2Done = await Promise.all(helpers.map((h, i) => h.call('audit2', [shards[i], queryJson])));
         p2Jsons = p2Done.map((r) => r.json);
       }
-      auditsProxy = builder.audit_finalize_parts(merged, p2Jsons, '/base', count);
+      auditsProxy = builder.audit_finalize_parts(merged, p2Jsons, workPlanJson, count);
       const workerAudits = auditsProxy.toJs();
       auditsProxy.destroy();
       auditsProxy = null;
@@ -328,16 +335,15 @@ if (!isMainThread) {
       merged = null;
       tp = mark('audit_pass2', tp);
 
-      progress(0.18, 'Packing textures and tables');
+      progress(0.18, 'Packing textures, shaders, and tables');
       const parts = await Promise.all(helpers.map(async (h, i) => {
-        const res = await h.call('part', [i, count, workerAudits[i]]);
+        const res = await h.call('part', [i, count, workPlanJson, workerAudits[i]]);
         await h.terminate();
         return res.outputs;
       }));
       while (parts.length) {
         for (const [path, bytes] of parts.pop()) {
-          py.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
-          py.FS.writeFile(path, bytes);
+          writeFsFile(py, path, bytes);
         }
       }
       mark('parallel_parts', tp);
@@ -362,7 +368,14 @@ if (!isMainThread) {
   const only = a['only-textures'] ? py.toPy(a['only-textures'].split(',')) : undefined;
   let res;
   try {
-    res = await runBuild(py, { gameDir: '/game', log, progress, prepare: prepareParts, onlyTextures: only });
+    res = await runBuild(py, {
+      gameDir: '/game',
+      buildName: verdict.build,
+      log,
+      progress,
+      prepare: prepareParts,
+      onlyTextures: only,
+    });
   } finally {
     only?.destroy();
   }
@@ -385,8 +398,10 @@ if (!isMainThread) {
   let vpkSize = null;
   let vpkSha = null;
   if (!a['no-vpk']) {
-    // Write next to the destination and rename only once the whole VPK is written, so a failure (a base file that
-    // doesn't decrypt or verify) never leaves a partial VPK or truncates an earlier output.
+    if (!a.eboot) {
+      throw new Error('--eboot <path> is required to write a VPK (or pass --no-vpk for data-prep only).');
+    }
+    const ebootBytes = new Uint8Array(await readFile(resolve(a.eboot)));
     const dest = resolve(a.out);
     const part = `${dest}.part`;
     await mkdir(dirname(dest), { recursive: true });
@@ -398,9 +413,9 @@ if (!isMainThread) {
       abort: async () => { if (!closed) { closed = true; await fh.close(); } },
     };
     const fetchBase = async (path) => new Uint8Array(await readFile(join(web, 'base', path)));
-    const readBase = (rel) => readBaseChecked(fetchBase, base.files[rel], verdict.key);
+    const readBase = (rel) => readBaseChecked(fetchBase, base.files[rel]);
     try {
-      vpkSize = await writeVpk(new ZipStreamWriter(writable), { base, readBase, outputs, gameFiles });
+      vpkSize = await writeVpk(new ZipStreamWriter(writable), { base, readBase, ebootBytes, outputs, gameFiles });
     } catch (err) {
       await writable.abort();
       await rm(part, { force: true });

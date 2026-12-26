@@ -1,13 +1,14 @@
-// Rubinite PS Vita browser builder: the page. Flow after xob0t/t2d-radical's web/app.js (MIT, (c) 2026 xob0t).
-// Needs Chrome / Edge (File System Access API) to stream the ~600 MB VPK to disk.
+// Rubinite PS Vita zero-encryption in-browser VPK builder: the page.
+// Builds textures, tables, cg-jobs.bin, LiveArea, and TROPHY.TRP in Pyodide, then compiles eboot.bin
+// in-browser via .NET 11 WASM + llvm.wasm + sdk-2d + vita-elf-create.wasm + relpack.js + fself.js,
+// and streams Rubinite.vpk directly to disk (Chrome / Edge File System Access API).
 import { ZipStreamWriter } from './zip_stream.js';
-import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=3';
-import { readBaseManifest, writeVpk } from './vpk.js';
+import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=4';
+import { readBaseManifest, writeVpk } from './vpk.js?v=4';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
 const DATA_DIR = 'Rubinite_Data';
 const VPK_NAME = 'Rubinite.vpk';
-// Folders of the install the Vita build never reads: not mounted, not scanned.
 const SKIP_TOP = new Set(['monobleedingedge', 'd3d12']);
 const CHROMIUM = typeof window.showSaveFilePicker === 'function';
 
@@ -17,9 +18,8 @@ const ui = {
   step: [0, ''],
   started: 0,
   base: null,
-  key: null, // the base's key (Uint8Array), derived from the player's managed DLLs by the worker's check
-  files: null, // {relPath -> File} of the selected Rubinite folder
-  result: null, // {summary, outputs: [[name, ArrayBuffer]], game: [[name, relPath]]}
+  files: null, // Map<relPath, File>
+  result: null, // {summary, ebootBytes: Uint8Array, outputs: [[name, Uint8Array]], game: [[name, relPath]]}
   log: [],
 };
 
@@ -70,6 +70,7 @@ function render() {
   el.drop.hidden = !accepting();
   el['drop-label'].textContent = state === 'saved' ? 'Select another folder' : 'Select game folder';
   el['drag-hint'].hidden = !accepting() || state === 'saved';
+  if (el.cancel) el.cancel.hidden = state !== 'scanning' && state !== 'building';
   el.save.hidden = state !== 'ready' && state !== 'saved';
   el['save-label'].textContent = state === 'saved' ? 'Save another copy' : 'Save VPK';
 
@@ -80,19 +81,49 @@ function render() {
   el.log.textContent = ui.log.join('\n');
 }
 
-// --- the worker -----------------------------------------------------------------------------------------------------
+// --- workers --------------------------------------------------------------------------------------------------------
 
 let workerClient = null;
+let aotClientActive = null;
+let buildSeq = 0;
 
-function call(fn, ...args) {
+function stopPyWorker() {
+  if (workerClient) {
+    try { workerClient.terminate(); } catch { /* ignore */ }
+    workerClient = null;
+  }
+}
+
+function stopAotWorker() {
+  if (aotClientActive) {
+    try { aotClientActive.terminate(); } catch { /* ignore */ }
+    aotClientActive = null;
+  }
+}
+
+function cancelBuild() {
+  if (ui.state !== 'scanning' && ui.state !== 'building') return;
+  buildSeq += 1;
+  stopAotWorker();
+  stopPyWorker();
+  ui.log.push('Build cancelled by user.');
+  Object.assign(ui, {
+    state: 'failed',
+    step: [0, 'Cancelled'],
+    note: ['err', 'Build cancelled. Select the folder again to retry.'],
+  });
+  render();
+}
+
+function callPy(fn, ...args) {
   if (!workerClient) {
-    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=3', { type: 'module' }), {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=4', { type: 'module' }), {
       onLine(text) {
         ui.log.push(text);
         render();
       },
       onStep(fraction, text) {
-        ui.step = [fraction, text];
+        ui.step = [fraction * 0.55, text];
         render();
       },
       onDead() {
@@ -103,7 +134,64 @@ function call(fn, ...args) {
   return workerClient.call(fn, args);
 }
 
-// --- the folder -----------------------------------------------------------------------------------------------------
+async function runAotCompile({ seq, baseManifest, filesMap, persistentCallsBytes, engineClassesBytes }) {
+  const managedPrefix = `${DATA_DIR.toLowerCase()}/managed/`;
+  const managedEntries = [];
+  for (const [rel, file] of filesMap.entries()) {
+    const low = rel.toLowerCase();
+    if (!low.startsWith(managedPrefix) || !low.endsWith('.dll')) continue;
+    const rest = rel.slice(managedPrefix.length);
+    if (rest.includes('/')) continue;
+    managedEntries.push([rest, file]);
+  }
+  managedEntries.sort((a, b) => a[0].localeCompare(b[0]));
+  if (managedEntries.length === 0) {
+    throw new Error(`${DATA_DIR}/Managed/*.dll files are missing.`);
+  }
+
+  const managedDlls = [];
+  const transfer = [];
+  for (const [name, file] of managedEntries) {
+    if (seq !== buildSeq) return null;
+    const buf = await file.arrayBuffer();
+    if (seq !== buildSeq) return null;
+    managedDlls.push([name, buf]);
+    transfer.push(buf);
+  }
+  if (seq !== buildSeq) return null;
+  const pcBuf = persistentCallsBytes ? persistentCallsBytes.slice(0) : null;
+  const ecBuf = engineClassesBytes ? engineClassesBytes.slice(0) : null;
+  if (pcBuf) transfer.push(pcBuf);
+  if (ecBuf) transfer.push(ecBuf);
+
+  const aotClient = attachCoordinatorWorker(new Worker('aot_rub_worker.js?v=4', { type: 'module' }), {
+    onLine(text) {
+      ui.log.push(text);
+      render();
+    },
+    onStep(fraction, text) {
+      ui.step = [0.55 + 0.45 * Math.max(0, Math.min(1, fraction || 0)), text];
+      render();
+    },
+    onDead() {
+      if (aotClientActive === aotClient) aotClientActive = null;
+    },
+  });
+  aotClientActive = aotClient;
+  try {
+    return await aotClient.call('buildEboot', [{
+      baseManifest,
+      managedDlls,
+      persistentCallsBytes: pcBuf,
+      engineClassesBytes: ecBuf,
+    }], transfer);
+  } finally {
+    if (aotClientActive === aotClient) aotClientActive = null;
+    aotClient.terminate();
+  }
+}
+
+// --- folder selection -----------------------------------------------------------------------------------------------
 
 function scan(entries) {
   const byLower = new Map(entries.map((e) => [e.relPath.toLowerCase(), e]));
@@ -161,61 +249,96 @@ async function loadBase() {
 
 async function start(rootName, entries) {
   if (!entries || !entries.length || !accepting()) return;
+  const seq = ++buildSeq;
+  stopAotWorker();
+  stopPyWorker();
   Object.assign(ui, {
     state: 'scanning', note: ['', `Checking "${rootName}". The first build also loads Pyodide (~30 MB).`],
-    step: [0, ''], files: null, key: null, result: null, log: [],
+    step: [0, ''], files: null, result: null, log: [],
   });
   render();
+
   let base;
   let picked;
   try {
     base = await loadBase();
+    if (seq !== buildSeq) return;
     picked = scan(entries);
   } catch (e) {
+    if (seq !== buildSeq) return;
     Object.assign(ui, { state: 'rejected', note: ['err', e.message] });
     render();
     return;
   }
-  ui.log.push(`Vita base ${base.titleId} for ${base.build} (VPK ${base.vpkSha256.slice(0, 12)}...)`
-    + (base.stale ? ' [test site: stale Radical sources]' : ''));
+  ui.log.push(`Open-source Vita base ${base.titleId} for ${base.build} (Radical ${base.radicalSources.slice(0, 12)}..., sdk-${base.aotToolchain.sdk_variant})`);
+
   let verdict;
   try {
-    verdict = await call('check', picked.map(({ relPath, file }) => ({ relPath, file })), base.raw);
+    verdict = await callPy('check', picked.map(({ relPath, file }) => ({ relPath, file })), base.raw);
   } catch (e) {
     verdict = { ok: false, error: e.message };
   }
+  if (seq !== buildSeq) return;
   if (!verdict.ok) {
+    stopPyWorker();
     Object.assign(ui, { state: 'rejected', note: ['err', verdict.error] });
     render();
     return;
   }
+
   ui.base = base;
-  ui.key = new Uint8Array(verdict.key);
   ui.files = new Map(picked.map((e) => [e.relPath, e.file]));
   ui.log.push(`${verdict.build}: checked`);
   Object.assign(ui, {
-    state: 'building', note: ['ok', `${verdict.build} verified. Keep this tab open while textures are rebuilt.`],
+    state: 'building',
+    note: ['ok', `${verdict.build} verified. Keep this tab open while assets and eboot.bin are built locally.`],
     step: [0.01, 'Starting'], started: Date.now(),
   });
   const tick = setInterval(renderProgress, 500);
   render();
+
   try {
-    ui.result = await call('build');
-    const size = ui.result.outputs.reduce((n, [, b]) => n + b.byteLength, 0)
-      + ui.result.game.reduce((n, [, rel]) => n + ui.files.get(rel).size, 0)
+    const dataRes = await callPy('build');
+    if (seq !== buildSeq) return;
+    // Release Pyodide's WASM heap before compiling C++ TUs in parallel LLVM workers.
+    stopPyWorker();
+    ui.log.push(`Data built (${dataRes.summary.texture_pack.textures} textures, cg-jobs ${(dataRes.summary.cg_jobs_bytes / 1048576).toFixed(1)} MiB)`);
+
+    const aotRes = await runAotCompile({
+      seq,
+      baseManifest: base.raw,
+      filesMap: ui.files,
+      persistentCallsBytes: dataRes.persistentCallsBytes,
+      engineClassesBytes: dataRes.engineClassesBytes,
+    });
+    if (seq !== buildSeq || !aotRes) return;
+    const ebootBytes = new Uint8Array(aotRes.ebootBytes);
+    const outputs = dataRes.outputs.map(([n, b]) => [n, new Uint8Array(b)]);
+
+    ui.result = {
+      summary: dataRes.summary,
+      ebootBytes,
+      outputs,
+      game: dataRes.game,
+    };
+
+    const size = ebootBytes.byteLength
+      + outputs.reduce((n, [, b]) => n + b.byteLength, 0)
+      + dataRes.game.reduce((n, [, rel]) => n + ui.files.get(rel).size, 0)
       + base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0);
-    const left = ui.result.summary.left_out || [];
-    ui.log.push(`Build verified (${ui.result.summary.texture_pack.textures} textures)`);
+
     Object.assign(ui, {
       state: 'ready', step: [1, 'Built'],
-      note: ['ok', `${VPK_NAME} · About ${MB(size)}`
-        + (left.length ? '. Tutorial video images are missing in this version.' : '')],
+      note: ['ok', `${VPK_NAME} · About ${MB(size)} · Compiled 100% locally in your browser.`],
     });
   } catch (e) {
+    if (seq !== buildSeq) return;
+    stopAotWorker();
+    stopPyWorker();
     Object.assign(ui, { state: 'failed', note: ['err', `${e.message} Select the folder again to retry.`] });
   } finally {
     clearInterval(tick);
-    render();
+    if (seq === buildSeq) render();
   }
 }
 
@@ -225,8 +348,7 @@ async function fetchBase(path) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-// A base file as the VPK gets it: checked, and decrypted with the key from the player's files when it is encrypted.
-const readBase = (rel) => readBaseChecked(fetchBase, ui.base.files[rel], ui.key);
+const readBase = (rel) => readBaseChecked(fetchBase, ui.base.files[rel]);
 
 async function save() {
   if (!ui.result || ui.state === 'saving') return;
@@ -251,7 +373,8 @@ async function save() {
     const size = await writeVpk(new ZipStreamWriter(writable), {
       base: ui.base,
       readBase,
-      outputs: ui.result.outputs.map(([n, b]) => [n, new Uint8Array(b)]),
+      ebootBytes: ui.result.ebootBytes,
+      outputs: ui.result.outputs,
       gameFiles: ui.result.game.map(([n, rel]) => [n, ui.files.get(rel)]),
       onStep: (fraction, text) => { ui.step = [fraction, text]; },
     });
@@ -281,6 +404,8 @@ el['dir-input'].addEventListener('change', async () => {
   if (picked) await start(picked.rootName, picked.entries);
 });
 el.save.addEventListener('click', () => { save(); });
+if (el.cancel) el.cancel.addEventListener('click', () => { cancelBuild(); });
+
 let dragDepth = 0;
 function setDragging(on) {
   document.body.classList.toggle('dragging', on);

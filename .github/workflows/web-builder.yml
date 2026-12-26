@@ -1,32 +1,26 @@
-# Tests the Rubinite browser VPK builder against Radical's tools/web-builder and publishes the GitHub Pages site
-# (fetching and verifying the encrypted clean-room dn2cpp web/base/ bundle from GitHub Releases so zero
-# game binaries or game data stay in git).
+# Tests Rubinite's 100% open-source, zero-encryption browser VPK builder and automatically publishes
+# GitHub Pages on push to main (zero encrypted game files or hosted game binaries).
 name: Web builder
 
 on:
   push:
     branches: ['main']
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/vita/stage_data.py', 'scripts/vita/web_headless.mjs', 'scripts/locate.py',
+    paths: ['web/**', 'tools/web-aot/**', 'scripts/vita/stage_web.py', 'scripts/locate.py',
             'tools/textures/**', 'tools/fmod/**', 'tools/spriteskin/**', 'tools/video/**',
             'tools/rubinite_livearea.py', 'tools/rubinite_trophies.py',
             'recovered/game-pack.json', 'recovered/livearea.json', 'recovered/first-use.txt',
+            'recovered/cg/**', 'recovered/compat/**', 'recovered/passes/**', 'recovered/postprocessing/**',
             'recovered/tests/test_web_builder.py', 'trophies.lock', 'requirements-dev.txt',
             '.github/workflows/web-builder.yml']
   pull_request:
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'scripts/vita/stage_data.py', 'scripts/vita/web_headless.mjs', 'scripts/locate.py',
+    paths: ['web/**', 'tools/web-aot/**', 'scripts/vita/stage_web.py', 'scripts/locate.py',
             'tools/textures/**', 'tools/fmod/**', 'tools/spriteskin/**', 'tools/video/**',
             'tools/rubinite_livearea.py', 'tools/rubinite_trophies.py',
             'recovered/game-pack.json', 'recovered/livearea.json', 'recovered/first-use.txt',
+            'recovered/cg/**', 'recovered/compat/**', 'recovered/passes/**', 'recovered/postprocessing/**',
             'recovered/tests/test_web_builder.py', 'trophies.lock', 'requirements-dev.txt',
             '.github/workflows/web-builder.yml']
-  release:
-    types: [published]
   workflow_dispatch:
-    inputs:
-      base_release_tag:
-        description: 'Optional GitHub Release tag holding rubinite-web-base.tar.gz (blank = the one web/base-release.txt names)'
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -39,14 +33,24 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: rubinite-radical
-          # A published release deploys main's builder (its tag may name another commit, e.g. a release branch head).
-          ref: ${{ github.event_name == 'release' && 'main' || '' }}
 
-      - name: Checkout radical
+      - name: Checkout radical (pinned)
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
+          ref: 61fbff2ff6a1d8347f2ac862266b7542255a7b4f
           path: radical
+
+      - name: Checkout pinned dn2cpp + apply Radical patch
+        uses: actions/checkout@v4
+        with:
+          repository: takuma-komatsu/dn2cpp
+          ref: 8c1bb5ac8ea9f3ff2e1105a7b20361c97f513c78
+          path: dn2cpp
+
+      - name: Apply Radical dn2cpp patch
+        working-directory: dn2cpp
+        run: git apply ../radical/tools/dn2cpp-radical/dn2cpp-radical.patch
 
       - uses: actions/setup-python@v5
         with:
@@ -55,6 +59,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Setup .NET 11 Preview SDK + wasm-tools
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+          dotnet-quality: 'preview'
+
+      - name: Install wasm-tools workload
+        run: dotnet workload install wasm-tools --skip-manifest-update || dotnet workload install wasm-tools
 
       - name: Install Python dependencies
         working-directory: rubinite-radical
@@ -68,7 +81,13 @@ jobs:
           python -I -B -m unittest discover -v -s tools/web-builder/tests
           node --check tools/web-builder/zip_stream.js
           node --check tools/web-builder/worker_helpers.js
-          node --check tools/web-builder/base_crypto.js
+          node --check tools/web-builder/aot_tar.js
+          node --check tools/web-builder/aot_compile.js
+          node --check tools/web-builder/aot_pool.js
+          node --check tools/web-builder/aot_worker.js
+          node --check tools/web-builder/wasi_vfs.js
+          node --check tools/web-builder/relpack.js
+          node --check tools/web-builder/fself.js
 
       - name: Run Rubinite web-builder tests
         working-directory: rubinite-radical
@@ -78,10 +97,37 @@ jobs:
           python -I -B -m unittest discover -v -s recovered/tests -p test_web_builder.py
           node --check web/app.js
           node --check web/worker.js
+          node --check web/aot_rub_worker.js
           node --check web/pyrun.js
           node --check web/dxt.js
           node --check web/vpk.js
-          node --check scripts/vita/web_headless.mjs
+          node --check tools/web-aot/rub_aot_wasm.mjs
+
+      - name: Publish RubAotWasm (.NET 11 Browser WASM)
+        run: |
+          dotnet publish rubinite-radical/tools/web-aot/RubAotWasm.csproj \
+            -c Release \
+            -p:RadicalRoot="${{ github.workspace }}/radical" \
+            -p:Dn2CppRoot="${{ github.workspace }}/dn2cpp" \
+            -o "${{ github.workspace }}/rub-aot-wasm-out"
+
+      - name: Download pinned open-source AOT toolchain (xob0t/radical aot-toolchain-v1, sdk-2d)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ github.workspace }}/aot-tc"
+          gh release download aot-toolchain-v1 --repo xob0t/radical \
+            --pattern "llvm.wasm.gz" \
+            --pattern "vita-elf-create.wasm" \
+            --pattern "headers.tar.gz" \
+            --pattern "sdk-2d.tar.gz" \
+            --pattern "bcl-win-11.tar.gz" \
+            --dir "${{ github.workspace }}/aot-tc"
+
+      - name: Generate Unity type-tree schema
+        working-directory: radical
+        run: python -I tools/typetrees/gen_schema.py 6000.3.23f1
 
       - name: Assemble clean static UI site
         working-directory: rubinite-radical
@@ -92,52 +138,32 @@ jobs:
             --assemble-site "${{ github.workspace }}/site" \
             --radical "${{ github.workspace }}/radical"
 
-      - name: Fetch and verify encrypted dn2cpp web/base/ from GitHub Release
-        if: github.event_name != 'pull_request'
+      - name: Stage and verify 100% open-source zero-encryption web/base/
+        working-directory: rubinite-radical
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          INPUT_TAG: ${{ inputs.base_release_tag }}
           RADICAL_ROOT: ${{ github.workspace }}/radical
         run: |
           set -euo pipefail
-          TAG="$INPUT_TAG"
-          if [ -z "$TAG" ]; then
-            TAG=$(tr -d '[:space:]' < rubinite-radical/web/base-release.txt)
-          fi
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::web/base-release.txt names '$TAG', not a vMAJOR.MINOR.PATCH release tag"
-            exit 1
-          fi
-          if [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "$TAG" ]; then
-            echo "::notice::Release $RELEASE_TAG published; deploying the pinned base $TAG (web/base-release.txt)."
-          fi
-          HAS_ASSET=$(gh api "repos/$REPO/releases/tags/$TAG" \
-            --jq '.draft == false and ([.assets[].name] | index("rubinite-web-base.tar.gz") != null) and ([.assets[].name] | index("rubinite-web-base.tar.gz.sha256") != null)' 2>/dev/null || echo false)
-          if [ "$HAS_ASSET" != "true" ]; then
-            echo "::error::Release $TAG (web/base-release.txt) isn't published with rubinite-web-base.tar.gz + .sha256; publish it, or pass base_release_tag."
-            exit 1
-          fi
-          echo "Downloading encrypted dn2cpp web-base bundle from release $TAG"
-          mkdir -p base-dl
-          gh release download "$TAG" --repo "$REPO" \
-            --pattern "rubinite-web-base.tar.gz" \
-            --pattern "rubinite-web-base.tar.gz.sha256" \
-            --dir base-dl
-          python -I rubinite-radical/scripts/vita/stage_web.py \
-            --verify-bundle base-dl/rubinite-web-base.tar.gz \
-            --sha256-file base-dl/rubinite-web-base.tar.gz.sha256 \
-            --extract-to site/web/base \
+          python -I scripts/vita/stage_web.py \
+            --stage-open-base "${{ github.workspace }}/site/web/base" \
+            --radical "${{ github.workspace }}/radical" \
+            --schemas "${{ github.workspace }}/radical/work/typetrees" \
+            --aot-toolchain-dir "${{ github.workspace }}/aot-tc" \
+            --rub-aot-wasm-dir "${{ github.workspace }}/rub-aot-wasm-out"
+          python -I scripts/vita/stage_web.py \
+            --verify-base "${{ github.workspace }}/site/web/base" \
             --radical "${{ github.workspace }}/radical"
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: site
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch')
     needs: build
     runs-on: ubuntu-latest
     permissions:

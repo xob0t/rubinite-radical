@@ -67,6 +67,17 @@ def substitutable(tex, key=None, approved=None):
     return approved is not None and key in approved and approved[key] == tex.m_Name
 
 
+def substitutable_inventory_entry(entry, approved=None):
+    """Inventory-dict equivalent of `substitutable()` for `subst.inventory()` texture entries."""
+    info = entry["info"]
+    if info["width"] <= 0 or info["height"] <= 0:
+        return False
+    if not info["readable"]:
+        return True
+    key = (entry["file"], entry["path_id"])
+    return approved is not None and key in approved and approved[key] == info["name"]
+
+
 def read_stream(data_dir, tex):
     sd = tex.m_StreamData
     with open(Path(data_dir) / sd.path, "rb") as f:
