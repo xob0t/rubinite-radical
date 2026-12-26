@@ -5,14 +5,19 @@ Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) recovered/build.py.
     python -I recovered/build.py --check-pins [--game <install>]
     python -I recovered/build.py --export-livearea
     python -I recovered/build.py --export-trophies
-    python -I recovered/build.py [--no-livearea] [--no-trophies] [options or stages forwarded to Radical's tools/recovered/build.py]
+    python -I recovered/build.py [--no-livearea] [--no-trophies] [--no-shaders] [options or stages forwarded to Radical's tools/recovered/build.py]
 
 --pack and --work are owned by this wrapper (recovered/, work/) and refused if passed directly.
-For PS Vita VPK builds (--arch armv7 running the vpk stage), this wrapper automatically generates
-verified LiveArea artwork in work/livearea/ from recovered/livearea.json (tools/rubinite_livearea.py)
-and passes --vita-livearea unless --no-livearea or an explicit --vita-livearea is given, and generates
-work/trophies/TROPHY.TRP from trophies.lock (tools/rubinite_trophies.py) and passes
---vita-trophy RUBI00001_00=<trp> unless --no-trophies or an explicit --vita-trophy is given.
+For PS Vita builds (--arch armv7):
+- When the `package` stage runs (including default all-stage builds), this wrapper defaults to
+  `--precompile-shaders` (app0:shader-cache.bin) for fast local development unless `--first-launch-shaders`,
+  `--vita-shader-cache`, or `--no-shaders` is passed. Regular-user browser VPKs ship `app0:cg-jobs.bin`
+  for first-launch compilation on the Vita.
+- When the `vpk` stage runs, this wrapper automatically generates verified LiveArea artwork in
+  work/livearea/ from recovered/livearea.json (tools/rubinite_livearea.py) and passes --vita-livearea
+  unless --no-livearea or an explicit --vita-livearea is given, and generates work/trophies/TROPHY.TRP
+  from trophies.lock (tools/rubinite_trophies.py) and passes --vita-trophy RUBI00001_00=<trp> unless
+  --no-trophies or an explicit --vita-trophy is given.
 Before invoking Radical's pipeline, this wrapper verifies Radical's API via scripts/locate.py and records
 work/recovered/sources.json.
 """
@@ -114,6 +119,25 @@ def want_trophies(args):
         return False
     stages = _stages_in(args)
     return (not stages) or ("vpk" in stages)
+
+
+def resolve_vita_shader_mode(args):
+    """Validates Vita shader flags and returns whether to inject default `--precompile-shaders` for local dev."""
+    has_precomp = _has_opt(args, "precompile-shaders")
+    has_first = _has_opt(args, "first-launch-shaders")
+    has_cache = _has_opt(args, "vita-shader-cache")
+    has_none = _has_opt(args, "no-shaders")
+    if sum(bool(x) for x in (has_precomp, has_first, has_cache, has_none)) > 1:
+        raise ValueError(
+            "Choose at most one of --precompile-shaders, --first-launch-shaders, "
+            "--vita-shader-cache, or --no-shaders."
+        )
+    if not _is_armv7(args) or _is_info_only(args):
+        return False
+    if has_precomp or has_first or has_cache or has_none:
+        return False
+    stages = _stages_in(args)
+    return (not stages) or ("package" in stages)
 
 
 def reserved(args):
@@ -318,12 +342,19 @@ def main(argv=None):
         if _is_armv7(args) and not _has_opt(args, "no-trophies") and not _has_opt(args, "vita-trophy"):
             args = ["--vita-trophy", f"{TROPHIES_COMM_ID}={trp_path}"] + args
 
+    try:
+        auto_precompile = resolve_vita_shader_mode(args)
+    except ValueError as e:
+        sys.exit(str(e))
     do_livearea = want_livearea(args)
     do_trophies = want_trophies(args)
     api_needs = needs(args)
     args = _strip_flag(args, "no-livearea")
     args = _strip_flag(args, "no-trophies")
+    args = _strip_flag(args, "no-shaders")
     radical_root = locate.radical(needs=api_needs, exe=False)
+    if auto_precompile:
+        args = ["--precompile-shaders"] + args
     if do_livearea:
         la_dir = export_livearea(radical_root)
         args = ["--vita-livearea", str(la_dir)] + args

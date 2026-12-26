@@ -382,7 +382,7 @@ async function save() {
     ui.log.push(`Wrote ${handle.name}: ${MB(size)}`);
     Object.assign(ui, {
       state: 'saved', step: [1, 'Done'],
-      note: ['ok', `${handle.name} saved (${MB(size)}). Copy it to ux0:VPK/ and install it with VitaShell.`],
+      note: ['ok', `${handle.name} saved (${MB(size)}). Copy it to ux0:VPK/ and install it with VitaShell. Install libshacccg.suprx before playing. The first launch prepares shaders.`],
     });
   } catch (e) {
     if (writable) {

@@ -14,12 +14,14 @@ Rubinite ships on **Unity 6000.3.23f1 (Mono, Built-in Render Pipeline)** with **
 
 Build a self-contained `Rubinite.vpk` directly in desktop Chrome, Edge, or another Chromium browser from your own Steam PC copy (Steam build `27284952`, app `1845250`) — no compiler, no Unity editor, and no uploads:
 
-- Everything runs locally in your browser via Pyodide Web Workers, `WORKERFS`, and the File System Access API. **Nothing leaves your computer.**
-- Game-derived base files (`eboot.bin`, `shader-cache.bin`, `plan.json`, and `first-use.txt`) are served encrypted and decrypted locally with a key derived from your shipped Steam `Managed/*.dll` files (`recovered/game-pack.json`).
-- Rebuilds the PS Vita texture substitution pack, strips inline texels, generates FMOD/SpriteSkin/video tables, composes LiveArea art and `TROPHY.TRP`, and writes `Rubinite.vpk`.
-- Copy `Rubinite.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (~1.2 GB free while installing, ~600 MB installed).
+1. On a PS Vita with HENkaku or Ensō and VitaShell, [install `libshacccg.suprx`](https://cimmerian.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx) in `ur0:data/` or `ur0:data/external/`. **No `kubridge` or `FdFix` required.**
+2. Open the **[Web VPK Builder](https://xob0t.github.io/rubinite-radical/)** in desktop Chrome or Edge and select or drop your Steam `Rubinite` folder.
+   - Everything runs locally in your browser via `.NET 11` WebAssembly, `llvm.wasm`, Pyodide Web Workers, `WORKERFS`, and the File System Access API. **Zero game files or encrypted binaries are hosted, and nothing leaves your computer.**
+   - Verifies your install (`recovered/game-pack.json`), AOT-compiles `eboot.bin` locally from your `Managed/*.dll` files, rebuilds the PS Vita texture substitution pack, strips inline texels, generates FMOD/SpriteSkin/video tables, prepares first-launch shader jobs (`cg-jobs.bin`), composes LiveArea art and `TROPHY.TRP`, and streams `Rubinite.vpk` directly to disk.
+3. Copy `Rubinite.vpk` to `ux0:VPK/` over USB or FTP and install it in VitaShell (~1.2 GB free while installing, ~600 MB once you delete the VPK).
+4. The first time you start the game, the Vita shows a progress bar while it compiles the shaders from `cg-jobs.bin` and caches them under `ux0:data/radical-game/RUBI00001/`. If you close the game partway through, it resumes from the last checkpoint next time. Later launches reuse the cached shaders.
 
-GitHub Pages fetches and SHA-256/manifest-verifies `rubinite-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/rubinite-radical/releases) at deploy time (pinned by `web/base-release.txt`). See [docs/web-builder.md](docs/web-builder.md) to stage a local site (`python -I scripts/vita/stage_web.py --serve`) or produce a release base bundle (`--bundle`).
+GitHub Actions automatically builds and deploys the zero-encryption browser AOT site to GitHub Pages on push to `main`. See [docs/web-builder.md](docs/web-builder.md) to stage a local site (`python -I scripts/vita/stage_web.py --serve`).
 
 ## Status
 
@@ -27,9 +29,9 @@ GitHub Pages fetches and SHA-256/manifest-verifies `rubinite-web-base.tar.gz` fr
 - **PS Vita features:**
   - Persistent saves under `ux0:data/radical/`.
   - Native PS Vita pad adapter (`InControl.RubVitaInputDevice`) with dynamic Vita button prompt glyphs (Start, Select, L, R).
-  - Precompiled Vita Cg shaders (`shader-cache.bin`), hardware-paletted `P4`/`P8` + DXT texture substitution pack, verified scene cuts, and zero-transcode FMOD Studio 2.3.8 playback.
+  - Vita Cg shaders (compiled on first launch from `cg-jobs.bin` in browser VPKs, or locally precompiled into `shader-cache.bin` for dev builds), hardware-paletted `P4`/`P8` + DXT texture substitution pack, verified scene cuts, and zero-transcode FMOD Studio 2.3.8 playback.
   - Auto-generated LiveArea artwork (`tools/rubinite_livearea.py`) and 39 native PS Vita trophies (`RUBI00001_00`: 1 Platinum + 38 Steam achievements; see [docs/trophies.md](docs/trophies.md)).
-- **PS Vita requirements:** HENkaku or Ensō and VitaShell. Precompiled Cg shaders ship inside the VPK (`shader-cache.bin`), so **`libshacccg.suprx`, `kubridge`, and `FdFix` are not required**. On retail firmware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` if you want native PS Vita trophy popups (without it, gameplay continues unaffected).
+- **PS Vita requirements:** HENkaku or Ensō, VitaShell, and [`libshacccg.suprx`](https://cimmerian.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx) in `ur0:data/` or `ur0:data/external/` (for first-launch shader compilation, cached afterwards). **`kubridge` and `FdFix` are not required.** On retail firmware, install **NoTrpDrm** under `*main` in `ur0:tai/config.txt` if you want native PS Vita trophy popups (without it, gameplay continues unaffected).
 - **PS Vita performance:** Runs at or near **60 fps** on real PS Vita hardware (444/222/166 MHz, real time) through menus, the church hub, exploration, and most boss fights, with brief dips only in a few heavy moments. Head-to-head on the same PS Vita against the earlier Unity 2018.2 downgrade port ([docs/vs-unity.md](docs/vs-unity.md)):
   - **Boss fights (9 arenas):** **52.6–59.9 fps** (median **59.8 fps**, `p99` 17–35 ms) vs **15.9–37.9 fps** (`p99` 53–160 ms) on Unity 2018.2 (**~2.2× faster**).
   - **Church hub (`NamelessChurch`):** **59.9 fps** vs **33.7 fps**.
@@ -46,7 +48,7 @@ There are no game files in this repository. You bring your own copy of Rubinite,
 ```sh
 python -I -m pip install -r requirements-dev.txt                                      # install Python tooling dependencies
 python -I tools/textures/build_pack.py                                                # build the PS Vita texture substitution pack
-python -I recovered/build.py                                                          # build PC GameAssembly.dll (add --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe for PS Vita VPK)
+python -I recovered/build.py                                                          # build PC GameAssembly.dll (add --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection for local dev PS Vita VPK with precompiled shaders; pass --first-launch-shaders for cg-jobs.bin)
 python -I scripts/vita/stage_data.py --schemas <radical>/work/typetrees               # stage slim data and schema to Vita3K or --console <host>
 python -I tools/run_tests.py                                                          # run all unit test suites (pass --ci for pure-Python offline suites)
 ```
