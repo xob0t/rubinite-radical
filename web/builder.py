@@ -644,16 +644,35 @@ def check_inputs(game_dir, base_dir, build_name, log, progress):
 
     progress(0.02, "Scanning game assets and texture inventory")
     work_plan = _inventory_work_plan(data_dir, build_name)
-    top_by_lower = {p.name.lower() for p in data_dir.iterdir() if p.is_file()}
+    top_sizes = {p.name.lower(): p.stat().st_size for p in data_dir.iterdir() if p.is_file()}
     import subst
-    missing_streams = sorted({
-        subst.stream_key(s["path"])
-        for s in work_plan["streams"]
-        if subst.stream_key(s["path"]) not in top_by_lower
-    })
+    missing_streams = set()
+    max_stream_end: dict[str, int] = {}
+    for s in work_plan["streams"]:
+        key = subst.stream_key(s["path"])
+        if key not in top_sizes:
+            missing_streams.add(key)
+            continue
+        off = int(s["offset"])
+        sz = int(s["size"])
+        if off < 0 or sz < 0:
+            raise Refused(f"Corrupt stream reference for {key} (offset={off}, size={sz})")
+        end_pos = off + sz
+        if end_pos > max_stream_end.get(key, 0):
+            max_stream_end[key] = end_pos
     if missing_streams:
+        missing_list = sorted(missing_streams)
         raise Refused(
-            f"Incomplete Rubinite install: missing referenced stream file(s): {', '.join(missing_streams[:5])}"
+            f"Incomplete Rubinite install: missing referenced stream file(s): {', '.join(missing_list[:5])}"
+        )
+    truncated_streams = [
+        f"{key} ({top_sizes[key]} < {req_end} bytes)"
+        for key, req_end in sorted(max_stream_end.items())
+        if top_sizes[key] < req_end
+    ]
+    if truncated_streams:
+        raise Refused(
+            f"Incomplete Rubinite install: truncated stream file(s): {', '.join(truncated_streams[:5])}"
         )
     log(f"Inventory: {len(work_plan['textures'])} textures, {len(work_plan['stripped_files'])} inline-strip files, "
         f"{len(work_plan['video_streams'])} video-only streams ({time.time() - t_start:.1f} s)")
@@ -730,8 +749,12 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
 
     # 3. Inline-stripped serialized files.
     progress(0.55 if parts else 0.74, "Cutting substituted inline texels")
+    only_set = set(only_textures) if only_textures is not None else None
     replaced_top = set()
+    stripped_count = 0
     for fname, meta in sorted(work_plan["stripped_files"].items()):
+        if only_set is not None and fname not in only_set:
+            continue
         dst = out_data / fname
         if not parts:
             dst = _strip_one(data_dir, out_data, fname, meta["path_ids"])
@@ -739,6 +762,7 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
             raise Refused(f"missing worker output: {fname}")
         replaced_top.add(fname.lower())
         vpk.append([f"data/{fname}", "out", str(dst)])
+        stripped_count += 1
 
     # 4. Trimmed stream files (cut VideoClip tails from kept stream files like resources.resource).
     trimmed_count = 0
@@ -750,13 +774,17 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
             raise Refused(f"{DATA_DIR}/{spec['name']} is missing")
         with open(src, "rb") as f:
             trimmed_bytes = f.read(spec["keep"])
+        if len(trimmed_bytes) != spec["keep"]:
+            raise Refused(
+                f"{DATA_DIR}/{spec['name']} is truncated ({len(trimmed_bytes)} < {spec['keep']} bytes)"
+            )
         dst = out_data / spec["name"]
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(trimmed_bytes)
         replaced_top.add(spec["name"].lower())
         vpk.append([f"data/{spec['name']}", "out", str(dst)])
         trimmed_count += 1
-    log(f"{len(work_plan['stripped_files'])} files stripped, {trimmed_count} stream files trimmed, "
+    log(f"{stripped_count} files stripped, {trimmed_count} stream files trimmed, "
         f"{len(skippable)} .resS + {len(video_streams)} video streams omitted")
 
     # 5. Port tables & client-side shader compile jobs.

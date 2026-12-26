@@ -610,6 +610,12 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             "aot/llvm.wasm.gz": b"\x1f\x8b" + b"\x00" * 14,
             "aot/vita-elf-create.wasm": b"\x00asm\x01\x00\x00\x00",
             "aot/rub-aot-wasm/_framework/dotnet.js": b"export const dotnet = {};\n",
+            "aot/rub-aot-wasm/_framework/dotnet.runtime.test.js": b"export const rt = 1;\n",
+            "aot/rub-aot-wasm/_framework/dotnet.native.test.js": b"export const nat = 1;\n",
+            "aot/rub-aot-wasm/_framework/dotnet.native.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "aot/rub-aot-wasm/_framework/dn2cpp.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "aot/rub-aot-wasm/_framework/Dn2Cpp.Transpiler.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "aot/rub-aot-wasm/_framework/Mono.Cecil.test.wasm": b"\x00asm\x01\x00\x00\x00",
         }
         for name, blob in sorted(store_blobs.items()):
             files_to_write[f"store/{name}"] = blob
@@ -742,7 +748,22 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
                     self.stage_web.validate_base_dir(base, radical_root=self.radical)
             cg_m.write_bytes(orig_cg)
 
-            # 6. Tampered SHA-256 on disk is rejected.
+            # 6. Missing required .NET WASM runtime/managed framework files are rejected.
+            for drop_fw in (
+                "aot/rub-aot-wasm/_framework/dotnet.native.test.wasm",
+                "aot/rub-aot-wasm/_framework/dn2cpp.test.wasm",
+            ):
+                m = json.loads(orig)
+                fp = base / drop_fw
+                saved_fw = fp.read_bytes()
+                fp.unlink()
+                m["files"] = [e for e in m["files"] if e["path"] != drop_fw]
+                mpath.write_text(json.dumps(m), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "incomplete RubAotWasm _framework"):
+                    self.stage_web.validate_base_dir(base, radical_root=self.radical)
+                fp.write_bytes(saved_fw)
+
+            # 7. Tampered SHA-256 on disk is rejected.
             mpath.write_text(orig, encoding="utf-8")
             sfo = base / "param.sfo"
             orig_sfo = sfo.read_bytes()
@@ -862,6 +883,13 @@ const badEboot = structuredClone(manifest);
 badEboot.files.push({{ path: 'eboot.bin', size: 4, sha256: '0'.repeat(64) }});
 assert.throws(() => vpk.readBaseManifest(badEboot), /forbidden|eboot/i);
 
+// Reject incomplete .NET WASM framework (missing dotnet.native.*.wasm or dn2cpp.*.wasm).
+for (const dropFw of ['aot/rub-aot-wasm/_framework/dotnet.native.test.wasm', 'aot/rub-aot-wasm/_framework/dn2cpp.test.wasm']) {{
+  const badFw = structuredClone(manifest);
+  badFw.files = badFw.files.filter((e) => e.path !== dropFw);
+  assert.throws(() => vpk.readBaseManifest(badFw), /missing required \\.NET WASM framework files/i);
+}}
+
 // Validate Cg manifest parser parity (rejects op= without blend=, rejects comma/duplicate keywords).
 assert.throws(() => vpk.parseCgProgramsManifest('radical-cg-programs 1\\nprogram\\tTest/Sprite\\t0\\t-\\tsprite.vert.cg\\tsprite.frag.cg\\top=Add\\n'), /blend/i);
 assert.throws(() => vpk.parseCgProgramsManifest('radical-cg-programs 1\\nprogram\\tTest/Sprite\\t0\\tA,B\\tsprite.vert.cg\\tsprite.frag.cg\\n'), /keyword/i);
@@ -915,8 +943,13 @@ console.log('JS_GRAPH_OK');
             wasm_fw = root / "rub-aot-wasm" / "wwwroot" / "_framework"
             wasm_fw.mkdir(parents=True)
             (wasm_fw / "dotnet.js").write_bytes(b"export const dotnet = {};\n")
-            (wasm_fw / "dotnet.native.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
-            (wasm_fw / "dotnet.native.wasm.br").write_bytes(b"skip-br")
+            (wasm_fw / "dotnet.runtime.test.js").write_bytes(b"export const rt = 1;\n")
+            (wasm_fw / "dotnet.native.test.js").write_bytes(b"export const nat = 1;\n")
+            (wasm_fw / "dotnet.native.test.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+            (wasm_fw / "dn2cpp.test.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+            (wasm_fw / "Dn2Cpp.Transpiler.test.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+            (wasm_fw / "Mono.Cecil.test.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+            (wasm_fw / "dotnet.native.test.wasm.br").write_bytes(b"skip-br")
 
             schemas_dir = root / "typetrees"
             schemas_dir.mkdir()
@@ -962,9 +995,100 @@ console.log('JS_GRAPH_OK');
             self.assertEqual(manifest["aot_toolchain"]["sdk_variant"], "2d")
             paths = {e["path"] for e in manifest["files"]}
             self.assertIn("aot/rub-aot-wasm/_framework/dotnet.js", paths)
-            self.assertNotIn("aot/rub-aot-wasm/_framework/dotnet.native.wasm.br", paths)
+            self.assertNotIn("aot/rub-aot-wasm/_framework/dotnet.native.test.wasm.br", paths)
             self.assertIn("first-use.txt", paths)
             self.assertEqual(self.stage_web.pack_rub_aot_sources(fake_repo), self.stage_web.pack_rub_aot_sources(fake_repo))
+
+    def test_truncated_streams_and_partial_only_textures_guards(self):
+        from unittest.mock import patch
+
+        for p in (
+            str(REPO / "web"),
+            str(self.radical / "tools" / "recovered"),
+            str(self.radical / "tools" / "texture-subst"),
+        ):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        import builder
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            game = root / "Rubinite"
+            data = game / "Rubinite_Data"
+            data.mkdir(parents=True)
+            (data / "globalgamemanagers").write_bytes(b"GGM")
+            # 1-byte truncated stream when inventory requires 328,000 bytes.
+            (data / "sharedassets20.resource").write_bytes(b"\x00")
+            fake_wp = {
+                "build": "Steam build 1",
+                "textures": [],
+                "stripped_files": {},
+                "video_streams": [],
+                "trim_candidates": {},
+                "streams": [{"path": "archive:/sharedassets20.resource", "class": "AudioClip", "offset": 0, "size": 328000}],
+            }
+            with patch.object(builder, "_inventory_work_plan", return_value=fake_wp):
+                with self.assertRaisesRegex(builder.Refused, "truncated stream.*sharedassets20.resource"):
+                    builder.check_inputs(game, root / "base", "Steam build 1", lambda *_: None, lambda *_: None)
+
+            # finish_build must reject short trim reads and only strip files present in only_textures.
+            (data / "a.assets").write_bytes(b"A")
+            (data / "b.assets").write_bytes(b"B")
+            (data / "resources.resource").write_bytes(b"short")
+            base = root / "base"
+            base.mkdir()
+            (base / "first-use.txt").write_bytes(b"fu\n")
+            out = root / "out"
+            stripped_seen = []
+
+            def fake_strip(_dd, out_d, fname, _pids):
+                stripped_seen.append(fname)
+                p = out_d / fname
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"stripped")
+                return p
+
+            def fake_pack(_dd, _wp, pack_dir, *_args, **_kw):
+                from types import SimpleNamespace
+                pack_dir.mkdir(parents=True, exist_ok=True)
+                (pack_dir / "manifest.bin").write_bytes(b"m")
+                return SimpleNamespace(textures=[]), "a" * 64, {"textures": 0, "stored": 0, "seconds": 0.0, "containers": []}
+
+            inputs_trim = {
+                "t_start": 0.0,
+                "game": game,
+                "data_dir": data,
+                "base": base,
+                "work_plan": {
+                    "build": "Steam build 1",
+                    "textures": [],
+                    "stripped_files": {
+                        "a.assets": {"path_ids": [1], "source_size": 1},
+                        "b.assets": {"path_ids": [2], "source_size": 1},
+                    },
+                    "video_streams": [],
+                    "trim_candidates": {"resources.resource": {"name": "resources.resource", "keep": 100}},
+                    "streams": [],
+                },
+                "worker_plan_json": "{}",
+                "pc_targets": [],
+                "ec_classes": [],
+            }
+            with patch.object(builder, "build_texture_pack", side_effect=fake_pack), \
+                    patch.object(builder, "_strip_one", side_effect=fake_strip):
+                with self.assertRaisesRegex(builder.Refused, "resources.resource is truncated"):
+                    builder.finish_build(inputs_trim, out, lambda *_: None, lambda *_: None, parts=0, only_textures=["a.assets"])
+            self.assertEqual(stripped_seen, ["a.assets"])
+
+            # web_headless.mjs must refuse --only-textures without --no-vpk.
+            node = shutil.which("node")
+            if node:
+                r = subprocess.run(
+                    [node, str(REPO / "scripts" / "vita" / "web_headless.mjs"), "--only-textures", "a.assets"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("--no-vpk", r.stderr)
 
 
 class TestParallelBuild(unittest.TestCase):

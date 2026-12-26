@@ -5,6 +5,15 @@
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const FLAT_CG_RE = /^cg\/[A-Za-z0-9_.-]+\.cg$/;
 const FLAT_FW_RE = /^aot\/rub-aot-wasm\/_framework\/[A-Za-z0-9_.-]+\.(?:js|wasm)$/;
+const REQUIRED_FW_PATTERNS = [
+  ['dotnet.js', /^dotnet\.js$/],
+  ['dotnet.runtime.*.js', /^dotnet\.runtime(?:\.[A-Za-z0-9_-]+)?\.js$/],
+  ['dotnet.native.*.js', /^dotnet\.native(?:\.[A-Za-z0-9_-]+)?\.js$/],
+  ['dotnet.native.*.wasm', /^dotnet\.native(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
+  ['dn2cpp.*.wasm', /^dn2cpp(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
+  ['Dn2Cpp.Transpiler.*.wasm', /^Dn2Cpp\.Transpiler(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
+  ['Mono.Cecil.*.wasm', /^Mono\.Cecil(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
+];
 const ALLOWED_STORE_PATHS = new Set([
   'store/capsule.jpg',
   'store/library.jpg',
@@ -211,6 +220,14 @@ export function readBaseManifest(manifest) {
 
   for (const req of ALLOWED_EXACT_BASE_PATHS) {
     if (!files[req]) throw new Error(`base/base-manifest.json is missing required file ${req}.`);
+  }
+  const fwPrefix = 'aot/rub-aot-wasm/_framework/';
+  const fwNames = Object.keys(files).filter((p) => p.startsWith(fwPrefix)).map((p) => p.slice(fwPrefix.length));
+  const missingFw = REQUIRED_FW_PATTERNS
+    .filter(([, re]) => !fwNames.some((n) => re.test(n)))
+    .map(([label]) => label);
+  if (missingFw.length) {
+    throw new Error(`base/base-manifest.json is missing required .NET WASM framework files: ${missingFw.join(', ')}.`);
   }
 
   const extra = Object.keys(files)

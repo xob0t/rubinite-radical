@@ -166,6 +166,9 @@ if (!isMainThread) {
       'no-vpk': { type: 'boolean', default: false },
     },
   });
+  if (a['only-textures'] && !a['no-vpk']) {
+    throw new Error('--only-textures requires --no-vpk (partial texture builds cannot produce a playable VPK).');
+  }
   const web = resolve(a.site, 'web');
   const gameDirHost = resolve(a.game);
   const pyodideDir = resolve(a.pyodide);

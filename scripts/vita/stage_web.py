@@ -69,6 +69,15 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 REL_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
 FLAT_CG_RE = re.compile(r"^cg/[A-Za-z0-9_.-]+\.cg$")
 FLAT_FW_RE = re.compile(r"^aot/rub-aot-wasm/_framework/[A-Za-z0-9_.-]+\.(?:js|wasm)$")
+REQUIRED_FW_PATTERNS = (
+    ("dotnet.js", re.compile(r"^dotnet\.js$")),
+    ("dotnet.runtime.*.js", re.compile(r"^dotnet\.runtime(?:\.[A-Za-z0-9_-]+)?\.js$")),
+    ("dotnet.native.*.js", re.compile(r"^dotnet\.native(?:\.[A-Za-z0-9_-]+)?\.js$")),
+    ("dotnet.native.*.wasm", re.compile(r"^dotnet\.native(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
+    ("dn2cpp.*.wasm", re.compile(r"^dn2cpp(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
+    ("Dn2Cpp.Transpiler.*.wasm", re.compile(r"^Dn2Cpp\.Transpiler(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
+    ("Mono.Cecil.*.wasm", re.compile(r"^Mono\.Cecil(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
+)
 ALLOWED_STORE_PATHS = frozenset((
     "store/capsule.jpg",
     "store/library.jpg",
@@ -737,16 +746,17 @@ def stage_open_base(
                 )
             write_entry(f"aot/{dst_name}", blob)
 
-        fw_count = 0
+        fw_names = []
         for p in sorted(wasm_fw.iterdir()):
             if not p.is_file() or _is_link_or_reparse(p):
                 continue
             if p.suffix not in (".js", ".wasm"):
                 continue
             write_entry(f"aot/rub-aot-wasm/_framework/{p.name}", p.read_bytes())
-            fw_count += 1
-        if fw_count == 0:
-            raise ValueError(f"No .js/.wasm files found in {wasm_fw}")
+            fw_names.append(p.name)
+        missing_fw = [label for label, pat in REQUIRED_FW_PATTERNS if not any(pat.fullmatch(n) for n in fw_names)]
+        if missing_fw:
+            raise ValueError(f"Incomplete RubAotWasm _framework in {wasm_fw}: missing {', '.join(missing_fw)}")
 
         files_list.sort(key=lambda e: e["path"])
         llvm_pin = pin["artifacts"]["llvm.wasm.gz"]
@@ -849,8 +859,13 @@ def validate_base_dir(base_dir: Path, *, radical_root: Path | None = None) -> di
     missing = sorted(ALLOWED_EXACT_BASE_PATHS - set(by_path))
     if missing:
         raise ValueError(f"{manifest_path}: missing required files: {', '.join(missing)}")
-    if "aot/rub-aot-wasm/_framework/dotnet.js" not in by_path:
-        raise ValueError(f"{manifest_path}: missing aot/rub-aot-wasm/_framework/dotnet.js")
+    fw_prefix = "aot/rub-aot-wasm/_framework/"
+    fw_names = [rel[len(fw_prefix):] for rel in by_path if rel.startswith(fw_prefix)]
+    missing_fw = [label for label, pat in REQUIRED_FW_PATTERNS if not any(pat.fullmatch(n) for n in fw_names)]
+    if missing_fw:
+        raise ValueError(
+            f"{manifest_path}: incomplete RubAotWasm _framework (missing {', '.join(missing_fw)})"
+        )
 
     actual_files = set()
     for p in base.rglob("*"):
