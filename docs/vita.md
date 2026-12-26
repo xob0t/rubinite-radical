@@ -1,6 +1,6 @@
 # Rubinite on the PS Vita (Radical)
 
-Rubinite (`RUBI00001`, ARMv7 `dn2cpp`) runs on real PS Vita hardware and Vita3K across the title menu, tutorial, church hub, memory sequences, and all 14 boss arenas with precompiled Cg shaders (`app0:shader-cache.bin`), whole-texture substitution, verified scene cuts, native Vita pad input & glyphs, LiveArea, and 39 native trophies ([trophies.md](trophies.md)). End users build a self-contained VPK in the browser: [web-builder.md](web-builder.md).
+Rubinite (`RUBI00001`, ARMv7 `dn2cpp`) runs on real PS Vita hardware and Vita3K across the title menu, tutorial, church hub, memory sequences, and all 14 boss arenas with Vita Cg shaders (locally precompiled into `app0:shader-cache.bin` for dev builds; compiled once on first launch from `app0:cg-jobs.bin` in browser VPKs), whole-texture substitution, verified scene cuts, native Vita pad input & glyphs, LiveArea, and 39 native trophies ([trophies.md](trophies.md)). End users build a self-contained VPK in the browser: [web-builder.md](web-builder.md).
 
 ## Build, Stage & Run
 
@@ -9,9 +9,8 @@ Rubinite (`RUBI00001`, ARMv7 `dn2cpp`) runs on real PS Vita hardware and Vita3K 
 $env:RADICAL_ROOT = "<radical>"
 python -I tools/textures/build_pack.py
 
-# 2. Build ARMv7 VPK (wrapper adds LiveArea, TROPHY.TRP, FMOD/SpriteSkin/video tables & scene cuts; inherits Radical's automatic Vita heap headroom)
-python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection `
-    --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
+# 2. Build ARMv7 VPK (wrapper defaults to --precompile-shaders for local dev, and adds LiveArea, TROPHY.TRP, FMOD/SpriteSkin/video tables & scene cuts; pass --first-launch-shaders for cg-jobs.bin or --no-shaders for on-demand)
+python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
 
 # 3. Stage slim data + schemas to Vita host (or pass --console <host> for direct console FTP staging)
 python -I scripts/vita/stage_data.py --schemas <radical>/work/typetrees
@@ -53,6 +52,7 @@ Radical's built-in Cg covers Unity built-ins and PPv2 `Uber` (`VIGNETTE`). `reco
 - **Half-precision & SGX543 optimizations:** Fragment color math runs in `half` while UV/time/noise/LUT coordinates stay `float`. Heavy shaders (`AllIn1` FADE/Glitch/ChromaAberr, `WaterShader`, `WaterCaustic`, `Fire_BakedNoise`, `Hovl CenterGlow`, `Amplify Color` Mobile single-tap LUTs) are simplified for SGX543 ALU/tap budgets.
 - **PostFX (`PostFx.cs`/`PostFxX.cs`):** Vita runs a lightweight whitelist (`Vignette` as single alpha-blended quad, `RapidVignetteV2`, `EdgeDetectionRoberts`, and `Glitch*`), disabling `OnRenderImage` on idle frames and drawing the final pass directly to `dst` (`RUBINITE_POSTFX=0` disables).
 - **Skipped GrabPass-only shaders:** `Standard` (unused placeholders), `Game/Distortion*`, `Particles/Standard Surface` (`EFFECT_BUMP`). `Particles/Standard Unlit` `EFFECT_BUMP` discards pure-refraction fragments (`saturate(c.a - _DistortionBlend) <= 0.001`) so no black quads render.
+- **Shader delivery (matching MRB):** Local dev builds (`recovered/build.py --arch armv7 ...`) default to `--precompile-shaders`, packing GXP blobs into `app0:shader-cache.bin` for fast iteration. Regular-user browser VPKs (and local `--first-launch-shaders` builds) ship `app0:cg-jobs.bin` so the PS Vita compiles shaders once on first launch via `libshacccg.suprx` with a resumable progress bar and caches them under `ux0:data/radical-game/RUBI00001/`.
 
 ## Memory
 

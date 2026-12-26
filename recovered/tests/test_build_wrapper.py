@@ -166,5 +166,65 @@ class VitaLiveArea(unittest.TestCase):
         self.assertTrue(build._should_run_post_exports(["--schemas", "typetrees", "package"]))
 
 
+class VitaShaderModes(unittest.TestCase):
+    def _run_main(self, argv):
+        calls = []
+        import tempfile
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(build.locate, "WORK", Path(td)), \
+                mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")), \
+                mock.patch.object(build.locate, "port", return_value=None), \
+                mock.patch.object(build.locate, "sources", return_value={}), \
+                mock.patch.object(build, "export_fmod_events", return_value=None), \
+                mock.patch.object(build, "export_sprite_skins", return_value={"sprites": 0, "bytes": 0}), \
+                mock.patch.object(build, "export_video_stills",
+                                  return_value={"clips": 0, "stills": 0, "bytes": 0, "problems": []}), \
+                mock.patch.object(scene_cuts, "export", return_value={"files": []}), \
+                mock.patch.object(build.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            with self.assertRaises(SystemExit) as e:
+                build.main(argv)
+        self.assertEqual(e.exception.code, 0)
+        return calls[0]
+
+    def test_armv7_defaults_to_precompile_shaders_when_package_runs(self):
+        for argv in (
+            ["--arch", "armv7", "--no-livearea", "--no-trophies"],
+            ["--arch=armv7", "--no-livearea", "--no-trophies", "package"],
+        ):
+            with self.subTest(argv=argv):
+                cmd = self._run_main(argv)
+                self.assertIn("--precompile-shaders", cmd)
+                self.assertNotIn("--first-launch-shaders", cmd)
+
+        # vpk-only, link-only, and x64 builds do not inject --precompile-shaders.
+        for argv in (
+            ["--arch", "armv7", "--no-livearea", "--no-trophies", "vpk"],
+            ["--arch", "armv7", "link"],
+            ["--arch", "x64"],
+        ):
+            with self.subTest(argv=argv):
+                cmd = self._run_main(argv)
+                self.assertNotIn("--precompile-shaders", cmd)
+
+    def test_explicit_shader_modes_and_conflicts(self):
+        cmd_fl = self._run_main(["--arch", "armv7", "--no-livearea", "--no-trophies", "--first-launch-shaders"])
+        self.assertIn("--first-launch-shaders", cmd_fl)
+        self.assertNotIn("--precompile-shaders", cmd_fl)
+
+        cmd_cache = self._run_main(["--arch", "armv7", "--no-livearea", "--no-trophies", "--vita-shader-cache", "C:/sc"])
+        self.assertIn("--vita-shader-cache", cmd_cache)
+        self.assertNotIn("--precompile-shaders", cmd_cache)
+
+        cmd_none = self._run_main(["--arch", "armv7", "--no-livearea", "--no-trophies", "--no-shaders"])
+        self.assertNotIn("--precompile-shaders", cmd_none)
+        self.assertNotIn("--first-launch-shaders", cmd_none)
+        self.assertNotIn("--no-shaders", cmd_none)
+
+        with self.assertRaises(SystemExit) as e:
+            build.main(["--arch", "armv7", "--precompile-shaders", "--first-launch-shaders"])
+        self.assertIn("Choose at most one", str(e.exception.code))
+
+
 if __name__ == "__main__":
     unittest.main()

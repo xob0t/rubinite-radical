@@ -68,10 +68,9 @@
     <section>
       <h2>Install on PS Vita</h2>
       <ol>
-        <li>You'll need HENkaku or Ensō, VitaShell, <code>libshacccg.suprx</code> (installed by ShaRKBR33D or CrystalPSM) and <strong>1.2 GB</strong> of free space.</li>
-        <li>Copy <code>Rubinite.vpk</code> to <code>ux0:VPK/</code> over USB or FTP.</li>
-        <li>In VitaShell, select the VPK and press <strong>×</strong> to install. Delete the VPK afterwards to bring storage use down to about 600 MB.</li>
-        <li>On first launch, Radical compiles Rubinite's shaders once on your PS Vita and caches them under <code>ux0:data/radical-game/RUBI00001/</code>.</li>
+        <li>You'll need HENkaku or Ensō, VitaShell and <strong>1.2 GB</strong> of free space. Install <a href="https://cimmerian.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx"><code>libshacccg.suprx</code></a> in <code>ur0:data/</code> or <code>ur0:data/external/</code>.</li>
+        <li>Copy <code>Rubinite.vpk</code> to <code>ux0:VPK/</code> over USB or FTP. In VitaShell, select the VPK and press <strong>×</strong> to install. Delete the VPK afterwards to bring storage use down to about 600 MB.</li>
+        <li>Launch the game and let it prepare shaders. If you close it, preparation resumes next time.</li>
       </ol>
     </section>
     <section>
@@ -108,6 +107,6 @@
 </main>
 <footer>Unofficial fan project. Not affiliated with Rubinite's developers or publisher.</footer>
 <div class="release" aria-hidden="true">Drop the game folder to begin</div>
-<script type="module" src="app.js?v=4"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>
