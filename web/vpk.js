@@ -5,12 +5,19 @@
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const FLAT_CG_RE = /^cg\/[A-Za-z0-9_.-]+\.cg$/;
 const FLAT_FW_RE = /^aot\/rub-aot-wasm\/_framework\/[A-Za-z0-9_.-]+\.(?:js|wasm)$/;
+const FW_BASENAME_RE = /^[A-Za-z0-9_.-]+\.(?:js|wasm)$/;
+const DOTNET_BOOT_JSON_RE = /\/\*json-start\*\/([\s\S]*?)\/\*json-end\*\//;
+const REQUIRED_FW_SECTIONS = ['jsModuleNative', 'jsModuleRuntime', 'wasmNative', 'coreAssembly', 'assembly'];
 const REQUIRED_FW_PATTERNS = [
   ['dotnet.js', /^dotnet\.js$/],
   ['dotnet.runtime.*.js', /^dotnet\.runtime(?:\.[A-Za-z0-9_-]+)?\.js$/],
   ['dotnet.native.*.js', /^dotnet\.native(?:\.[A-Za-z0-9_-]+)?\.js$/],
   ['dotnet.native.*.wasm', /^dotnet\.native(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
+  ['System.Private.CoreLib.*.wasm', /^System\.Private\.CoreLib(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
+  ['Microsoft.CodeAnalysis.CSharp.*.wasm', /^Microsoft\.CodeAnalysis\.CSharp(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
+  ['Microsoft.CodeAnalysis.*.wasm', /^Microsoft\.CodeAnalysis(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
   ['dn2cpp.*.wasm', /^dn2cpp(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
+  ['Dn2Cpp.Runtime.*.wasm', /^Dn2Cpp\.Runtime(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
   ['Dn2Cpp.Transpiler.*.wasm', /^Dn2Cpp\.Transpiler(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
   ['Mono.Cecil.*.wasm', /^Mono\.Cecil(?:\.[A-Za-z0-9_-]+)?\.wasm$/],
 ];
@@ -173,6 +180,59 @@ export function parseCgProgramsManifest(text) {
   }
   if (!sawHeader) throw new Error('cg-programs.txt missing header');
   if (seenPrograms.size === 0) throw new Error('cg-programs.txt declares zero shader programs');
+  return declared;
+}
+
+export function parseDotnetBootResources(dotnetJsText) {
+  const m = DOTNET_BOOT_JSON_RE.exec(String(dotnetJsText));
+  if (!m) {
+    throw new Error('base/aot/rub-aot-wasm/_framework/dotnet.js is missing embedded bootConfig.');
+  }
+  let cfg;
+  try {
+    cfg = JSON.parse(m[1]);
+  } catch (err) {
+    throw new Error(`base/aot/rub-aot-wasm/_framework/dotnet.js bootConfig is invalid JSON: ${err.message}`);
+  }
+  const resources = cfg && typeof cfg === 'object' ? cfg.resources : null;
+  if (!resources || typeof resources !== 'object') {
+    throw new Error('base/aot/rub-aot-wasm/_framework/dotnet.js bootConfig is missing resources.');
+  }
+  const declared = new Set(['dotnet.js']);
+  for (const sec of REQUIRED_FW_SECTIONS) {
+    const entries = resources[sec];
+    if (!Array.isArray(entries) || entries.length === 0) {
+      throw new Error(`dotnet.js bootConfig resources.${sec} must be a non-empty list.`);
+    }
+    for (const item of entries) {
+      const name = item && typeof item === 'object' ? item.name : null;
+      if (typeof name !== 'string' || !FW_BASENAME_RE.test(name)) {
+        throw new Error(`dotnet.js bootConfig resources.${sec} has invalid entry name.`);
+      }
+      declared.add(name);
+    }
+  }
+  const missingCore = REQUIRED_FW_PATTERNS
+    .filter(([, re]) => ![...declared].some((n) => re.test(n)))
+    .map(([label]) => label);
+  if (missingCore.length) {
+    throw new Error(`dotnet.js bootConfig is missing required core files: ${missingCore.join(', ')}.`);
+  }
+  return declared;
+}
+
+export function validateDotnetBootInventory(dotnetJsText, manifestFiles) {
+  const declared = parseDotnetBootResources(dotnetJsText);
+  const fwPrefix = 'aot/rub-aot-wasm/_framework/';
+  const keys = manifestFiles instanceof Map ? [...manifestFiles.keys()] : Object.keys(manifestFiles || {});
+  const present = new Set(keys.filter((p) => p.startsWith(fwPrefix)).map((p) => p.slice(fwPrefix.length)));
+  const missing = [...declared].filter((n) => !present.has(n)).sort();
+  const extra = [...present].filter((n) => !declared.has(n)).sort();
+  if (missing.length || extra.length) {
+    throw new Error(
+      `base-manifest.json .NET WASM framework inventory mismatch (missing=${missing.slice(0, 6).join(',')}, extra=${extra.slice(0, 6).join(',')}).`,
+    );
+  }
   return declared;
 }
 

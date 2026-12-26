@@ -561,6 +561,45 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
         cls.stage_web = _stage_web()
         cls.radical = cls.stage_web.locate.radical(needs=("web_builder",), exe=False)
 
+    @staticmethod
+    def _synthetic_fw_files() -> dict[str, bytes]:
+        boot_cfg = {
+            "mainAssemblyName": "dn2cpp.dll",
+            "resources": {
+                "jsModuleNative": [{"name": "dotnet.native.test.js"}],
+                "jsModuleRuntime": [{"name": "dotnet.runtime.test.js"}],
+                "wasmNative": [{"name": "dotnet.native.test.wasm"}],
+                "coreAssembly": [{"name": "System.Private.CoreLib.test.wasm"}],
+                "assembly": [
+                    {"name": "dn2cpp.test.wasm"},
+                    {"name": "Dn2Cpp.Runtime.test.wasm"},
+                    {"name": "Dn2Cpp.Transpiler.test.wasm"},
+                    {"name": "Mono.Cecil.test.wasm"},
+                    {"name": "Microsoft.CodeAnalysis.test.wasm"},
+                    {"name": "Microsoft.CodeAnalysis.CSharp.test.wasm"},
+                    {"name": "System.Runtime.test.wasm"},
+                ],
+            },
+        }
+        dotnet_js = (
+            f"const boot = /*json-start*/{json.dumps(boot_cfg)}/*json-end*/;\n"
+            "export const dotnet = { boot };\n"
+        ).encode("utf-8")
+        return {
+            "dotnet.js": dotnet_js,
+            "dotnet.runtime.test.js": b"export const rt = 1;\n",
+            "dotnet.native.test.js": b"export const nat = 1;\n",
+            "dotnet.native.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "System.Private.CoreLib.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "dn2cpp.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "Dn2Cpp.Runtime.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "Dn2Cpp.Transpiler.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "Mono.Cecil.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "Microsoft.CodeAnalysis.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "Microsoft.CodeAnalysis.CSharp.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            "System.Runtime.test.wasm": b"\x00asm\x01\x00\x00\x00",
+        }
+
     def _make_open_base(self, root: Path) -> Path:
         base = root / "base"
         base.mkdir(parents=True, exist_ok=True)
@@ -609,13 +648,7 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             "aot/sdk.tar.gz": b"\x1f\x8b" + b"\x00" * 14,
             "aot/llvm.wasm.gz": b"\x1f\x8b" + b"\x00" * 14,
             "aot/vita-elf-create.wasm": b"\x00asm\x01\x00\x00\x00",
-            "aot/rub-aot-wasm/_framework/dotnet.js": b"export const dotnet = {};\n",
-            "aot/rub-aot-wasm/_framework/dotnet.runtime.test.js": b"export const rt = 1;\n",
-            "aot/rub-aot-wasm/_framework/dotnet.native.test.js": b"export const nat = 1;\n",
-            "aot/rub-aot-wasm/_framework/dotnet.native.test.wasm": b"\x00asm\x01\x00\x00\x00",
-            "aot/rub-aot-wasm/_framework/dn2cpp.test.wasm": b"\x00asm\x01\x00\x00\x00",
-            "aot/rub-aot-wasm/_framework/Dn2Cpp.Transpiler.test.wasm": b"\x00asm\x01\x00\x00\x00",
-            "aot/rub-aot-wasm/_framework/Mono.Cecil.test.wasm": b"\x00asm\x01\x00\x00\x00",
+            **{f"aot/rub-aot-wasm/_framework/{k}": v for k, v in self._synthetic_fw_files().items()},
         }
         for name, blob in sorted(store_blobs.items()):
             files_to_write[f"store/{name}"] = blob
@@ -748,9 +781,12 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
                     self.stage_web.validate_base_dir(base, radical_root=self.radical)
             cg_m.write_bytes(orig_cg)
 
-            # 6. Missing required .NET WASM runtime/managed framework files are rejected.
+            # 6. Missing ANY bootConfig-declared .NET WASM runtime or managed assembly is rejected.
             for drop_fw in (
                 "aot/rub-aot-wasm/_framework/dotnet.native.test.wasm",
+                "aot/rub-aot-wasm/_framework/System.Private.CoreLib.test.wasm",
+                "aot/rub-aot-wasm/_framework/Microsoft.CodeAnalysis.CSharp.test.wasm",
+                "aot/rub-aot-wasm/_framework/System.Runtime.test.wasm",
                 "aot/rub-aot-wasm/_framework/dn2cpp.test.wasm",
             ):
                 m = json.loads(orig)
@@ -759,7 +795,7 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
                 fp.unlink()
                 m["files"] = [e for e in m["files"] if e["path"] != drop_fw]
                 mpath.write_text(json.dumps(m), encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, "incomplete RubAotWasm _framework"):
+                with self.assertRaisesRegex(ValueError, "incomplete or mismatched RubAotWasm _framework"):
                     self.stage_web.validate_base_dir(base, radical_root=self.radical)
                 fp.write_bytes(saved_fw)
 
@@ -883,12 +919,23 @@ const badEboot = structuredClone(manifest);
 badEboot.files.push({{ path: 'eboot.bin', size: 4, sha256: '0'.repeat(64) }});
 assert.throws(() => vpk.readBaseManifest(badEboot), /forbidden|eboot/i);
 
-// Reject incomplete .NET WASM framework (missing dotnet.native.*.wasm or dn2cpp.*.wasm).
-for (const dropFw of ['aot/rub-aot-wasm/_framework/dotnet.native.test.wasm', 'aot/rub-aot-wasm/_framework/dn2cpp.test.wasm']) {{
+// Reject incomplete .NET WASM framework (core runtime/Roslyn/CoreLib + full bootConfig inventory).
+for (const dropFw of [
+  'aot/rub-aot-wasm/_framework/dotnet.native.test.wasm',
+  'aot/rub-aot-wasm/_framework/System.Private.CoreLib.test.wasm',
+  'aot/rub-aot-wasm/_framework/Microsoft.CodeAnalysis.CSharp.test.wasm',
+  'aot/rub-aot-wasm/_framework/dn2cpp.test.wasm',
+]) {{
   const badFw = structuredClone(manifest);
   badFw.files = badFw.files.filter((e) => e.path !== dropFw);
   assert.throws(() => vpk.readBaseManifest(badFw), /missing required \\.NET WASM framework files/i);
 }}
+const dotnetJsText = {json.dumps(self._synthetic_fw_files()["dotnet.js"].decode("utf-8"))};
+vpk.validateDotnetBootInventory(dotnetJsText, out.files);
+const missingDepFiles = Object.fromEntries(
+  Object.entries(out.files).filter(([k]) => k !== 'aot/rub-aot-wasm/_framework/System.Runtime.test.wasm')
+);
+assert.throws(() => vpk.validateDotnetBootInventory(dotnetJsText, missingDepFiles), /inventory mismatch/i);
 
 // Validate Cg manifest parser parity (rejects op= without blend=, rejects comma/duplicate keywords).
 assert.throws(() => vpk.parseCgProgramsManifest('radical-cg-programs 1\\nprogram\\tTest/Sprite\\t0\\t-\\tsprite.vert.cg\\tsprite.frag.cg\\top=Add\\n'), /blend/i);
@@ -942,13 +989,8 @@ console.log('JS_GRAPH_OK');
 
             wasm_fw = root / "rub-aot-wasm" / "wwwroot" / "_framework"
             wasm_fw.mkdir(parents=True)
-            (wasm_fw / "dotnet.js").write_bytes(b"export const dotnet = {};\n")
-            (wasm_fw / "dotnet.runtime.test.js").write_bytes(b"export const rt = 1;\n")
-            (wasm_fw / "dotnet.native.test.js").write_bytes(b"export const nat = 1;\n")
-            (wasm_fw / "dotnet.native.test.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
-            (wasm_fw / "dn2cpp.test.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
-            (wasm_fw / "Dn2Cpp.Transpiler.test.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
-            (wasm_fw / "Mono.Cecil.test.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+            for fw_name, fw_data in self._synthetic_fw_files().items():
+                (wasm_fw / fw_name).write_bytes(fw_data)
             (wasm_fw / "dotnet.native.test.wasm.br").write_bytes(b"skip-br")
 
             schemas_dir = root / "typetrees"

@@ -9,6 +9,7 @@ import { gunzipBytes, unpackTarGz } from './aot_tar.js';
 import { buildVitaEboot, detectCxxVersion, recommendWorkerCount } from './aot_compile.js';
 import { createBrowserCompilePool } from './aot_pool.js';
 import { loadRubAotWasm } from './rub_aot_wasm.mjs';
+import { validateDotnetBootInventory } from './vpk.js';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -98,10 +99,14 @@ bindWorkerApi({
     }
 
     step(0.15, 'Loading .NET 11 WASM managed AOT compiler...');
+    const dotnetJsBytes = await fetchBaseVerified(filesByPath, `${fwPrefix}dotnet.js`);
+    validateDotnetBootInventory(new TextDecoder('utf-8').decode(dotnetJsBytes), filesByPath);
     const fwBaseUrl = new URL(`base/${fwPrefix}`, self.location.href).href;
     const rubAot = await loadRubAotWasm(fwBaseUrl, {
       frameworkJsNames,
-      verifyResource: (name) => fetchBaseVerified(filesByPath, `${fwPrefix}${name}`),
+      verifyResource: (name) => (name === 'dotnet.js'
+        ? Promise.resolve(dotnetJsBytes)
+        : fetchBaseVerified(filesByPath, `${fwPrefix}${name}`)),
       onStdout: (txt) => {
         if (txt.startsWith('[') || txt.startsWith('pass ') || txt.startsWith('replaced ')) line(`  ${txt}`);
       },

@@ -69,12 +69,19 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 REL_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
 FLAT_CG_RE = re.compile(r"^cg/[A-Za-z0-9_.-]+\.cg$")
 FLAT_FW_RE = re.compile(r"^aot/rub-aot-wasm/_framework/[A-Za-z0-9_.-]+\.(?:js|wasm)$")
+FW_BASENAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:js|wasm)$")
+DOTNET_BOOT_JSON_RE = re.compile(r"/\*json-start\*/(.*?)/\*json-end\*/", re.DOTALL)
+REQUIRED_FW_SECTIONS = ("jsModuleNative", "jsModuleRuntime", "wasmNative", "coreAssembly", "assembly")
 REQUIRED_FW_PATTERNS = (
     ("dotnet.js", re.compile(r"^dotnet\.js$")),
     ("dotnet.runtime.*.js", re.compile(r"^dotnet\.runtime(?:\.[A-Za-z0-9_-]+)?\.js$")),
     ("dotnet.native.*.js", re.compile(r"^dotnet\.native(?:\.[A-Za-z0-9_-]+)?\.js$")),
     ("dotnet.native.*.wasm", re.compile(r"^dotnet\.native(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
+    ("System.Private.CoreLib.*.wasm", re.compile(r"^System\.Private\.CoreLib(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
+    ("Microsoft.CodeAnalysis.CSharp.*.wasm", re.compile(r"^Microsoft\.CodeAnalysis\.CSharp(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
+    ("Microsoft.CodeAnalysis.*.wasm", re.compile(r"^Microsoft\.CodeAnalysis(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
     ("dn2cpp.*.wasm", re.compile(r"^dn2cpp(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
+    ("Dn2Cpp.Runtime.*.wasm", re.compile(r"^Dn2Cpp\.Runtime(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
     ("Dn2Cpp.Transpiler.*.wasm", re.compile(r"^Dn2Cpp\.Transpiler(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
     ("Mono.Cecil.*.wasm", re.compile(r"^Mono\.Cecil(?:\.[A-Za-z0-9_-]+)?\.wasm$")),
 )
@@ -235,6 +242,50 @@ def load_game_pack(path: Path = GAME_PACK_PATH) -> dict:
         if not any(rel.startswith(managed_prefix) and rel.endswith("/Assembly-CSharp.dll") for rel in files):
             raise SystemExit(f"{path}: build {b['name']!r} does not pin {managed_prefix}Assembly-CSharp.dll")
     return doc
+
+
+def parse_dotnet_boot_resources(dotnet_js_text: str) -> set[str]:
+    """Extracts the complete required _framework/ resource inventory from .NET 11 dotnet.js."""
+    m = DOTNET_BOOT_JSON_RE.search(dotnet_js_text)
+    if not m:
+        raise ValueError("dotnet.js is missing embedded /*json-start*/.../*json-end*/ bootConfig")
+    try:
+        cfg = json.loads(m.group(1))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"dotnet.js embedded bootConfig is invalid JSON: {exc}") from None
+    resources = cfg.get("resources") if isinstance(cfg, dict) else None
+    if not isinstance(resources, dict):
+        raise ValueError("dotnet.js embedded bootConfig is missing resources object")
+
+    declared = {"dotnet.js"}
+    for sec in REQUIRED_FW_SECTIONS:
+        entries = resources.get(sec)
+        if not isinstance(entries, list) or not entries:
+            raise ValueError(f"dotnet.js bootConfig resources.{sec} must be a non-empty list")
+        for item in entries:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not FW_BASENAME_RE.fullmatch(name):
+                raise ValueError(f"dotnet.js bootConfig resources.{sec} has invalid entry name {name!r}")
+            declared.add(name)
+
+    missing_core = [label for label, pat in REQUIRED_FW_PATTERNS if not any(pat.fullmatch(n) for n in declared)]
+    if missing_core:
+        raise ValueError(f"dotnet.js bootConfig is missing core runtime/managed files: {', '.join(missing_core)}")
+    return declared
+
+
+def validate_framework_inventory(dotnet_js_text: str, fw_names: set[str], *, where: str) -> set[str]:
+    """Verifies `fw_names` matches the complete runtime + managed resource inventory in `dotnet.js`."""
+    declared = parse_dotnet_boot_resources(dotnet_js_text)
+    missing = sorted(declared - fw_names)
+    extra = sorted(fw_names - declared)
+    if missing or extra:
+        raise ValueError(
+            f"{where}: incomplete or mismatched RubAotWasm _framework "
+            f"(missing={missing[:8]}{'...' if len(missing) > 8 else ''}, "
+            f"extra={extra[:8]}{'...' if len(extra) > 8 else ''})"
+        )
+    return declared
 
 
 def load_aot_toolchain_pin(pin_path: Path | None = None) -> dict:
@@ -746,17 +797,19 @@ def stage_open_base(
                 )
             write_entry(f"aot/{dst_name}", blob)
 
-        fw_names = []
+        fw_names = set()
         for p in sorted(wasm_fw.iterdir()):
             if not p.is_file() or _is_link_or_reparse(p):
                 continue
             if p.suffix not in (".js", ".wasm"):
                 continue
             write_entry(f"aot/rub-aot-wasm/_framework/{p.name}", p.read_bytes())
-            fw_names.append(p.name)
-        missing_fw = [label for label, pat in REQUIRED_FW_PATTERNS if not any(pat.fullmatch(n) for n in fw_names)]
-        if missing_fw:
-            raise ValueError(f"Incomplete RubAotWasm _framework in {wasm_fw}: missing {', '.join(missing_fw)}")
+            fw_names.add(p.name)
+        validate_framework_inventory(
+            (wasm_fw / "dotnet.js").read_text(encoding="utf-8"),
+            fw_names,
+            where=str(wasm_fw),
+        )
 
         files_list.sort(key=lambda e: e["path"])
         llvm_pin = pin["artifacts"]["llvm.wasm.gz"]
@@ -860,12 +913,15 @@ def validate_base_dir(base_dir: Path, *, radical_root: Path | None = None) -> di
     if missing:
         raise ValueError(f"{manifest_path}: missing required files: {', '.join(missing)}")
     fw_prefix = "aot/rub-aot-wasm/_framework/"
-    fw_names = [rel[len(fw_prefix):] for rel in by_path if rel.startswith(fw_prefix)]
-    missing_fw = [label for label, pat in REQUIRED_FW_PATTERNS if not any(pat.fullmatch(n) for n in fw_names)]
-    if missing_fw:
-        raise ValueError(
-            f"{manifest_path}: incomplete RubAotWasm _framework (missing {', '.join(missing_fw)})"
-        )
+    fw_names = {rel[len(fw_prefix):] for rel in by_path if rel.startswith(fw_prefix)}
+    dotnet_js_path = base / f"{fw_prefix}dotnet.js"
+    if not dotnet_js_path.is_file():
+        raise ValueError(f"{manifest_path}: missing {fw_prefix}dotnet.js on disk")
+    validate_framework_inventory(
+        dotnet_js_path.read_text(encoding="utf-8"),
+        fw_names,
+        where=str(manifest_path),
+    )
 
     actual_files = set()
     for p in base.rglob("*"):
