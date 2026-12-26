@@ -919,7 +919,7 @@ BeastLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 BeastLevel	tex	resources.assets	472	L	28	160	WCH03_Idle_2_EffectMask
 BeastLevel	tex	resources.assets	557	L	28	148	WCH03_Idle_2
 BeastLevel	tex	resources.assets	662	L	28	144	Round
-BeastLevel	bank	Beast.bank	0	L	0	86	Beast.bank
+BeastLevel	bank	Beast.bank	0	L	0	86	
 BloodSea	tex	sharedassets1.assets	165	LP	28	152	light_fade1
 BloodSea	tex	resources.assets	191	LP	28	708	_ColorRampTexGradientTex{"mode":0,"colorKeys":[{"color":{"r":0.0,"g":0.0,"b":0.0
 BloodSea	tex	sharedassets1.assets	75	LP	28	160	Wichiwi_Common_Idle
@@ -2065,7 +2065,7 @@ CultLevel	tex	resources.assets	265	L	28	144	AllBlack
 CultLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 CultLevel	tex	resources.assets	459	L	28	144	Thorns
 CultLevel	tex	resources.assets	662	L	28	144	Round
-CultLevel	bank	PriestCore.bank	0	L	0	23	PriestCore.bank
+CultLevel	bank	PriestCore.bank	0	L	0	23	
 DarkRubyLevel	tex	sharedassets1.assets	78	LP	28	152	Water_Tile
 DarkRubyLevel	tex	sharedassets1.assets	229	LP	28	160	Water_Tile_FoamBlur
 DarkRubyLevel	tex	sharedassets1.assets	231	LP	28	152	Water_Sheet
@@ -3085,7 +3085,7 @@ DarkRubyLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 DarkRubyLevel	tex	resources.assets	228	L	28	152	FireNoise_Baked
 DarkRubyLevel	tex	resources.assets	265	L	28	144	AllBlack
 DarkRubyLevel	tex	resources.assets	662	L	28	144	Round
-DarkRubyLevel	bank	Campfire.bank	0	L	0	49	Campfire.bank
+DarkRubyLevel	bank	Campfire.bank	0	L	0	49	
 EndingSea	tex	sharedassets1.assets	235	LP	28	152	amp_dark2
 EndingSea	tex	sharedassets48.assets	6	LP	28	160	Turnsound_1400x1400
 EndingSea	tex	sharedassets48.assets	10	LP	28	180	GameWorks_Identity_logo-Horizon-White
@@ -11039,8 +11039,8 @@ MasterLevel	tex	resources.assets	680	L	28	148	frame0003
 MasterLevel	tex	resources.assets	227	L	28	148	frame0004
 MasterLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 MasterLevel	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
-MasterLevel	bank	MasterMT.bank	0	L	0	74	MasterMT.bank
-MasterLevel	bank	WitchCore.bank	0	L	0	114	WitchCore.bank
+MasterLevel	bank	MasterMT.bank	0	L	0	74	
+MasterLevel	bank	WitchCore.bank	0	L	0	114	
 MasterLevel	tex	sharedassets21.assets	23	L	28	152	Smoke_10_1-1
 MasterLevel	tex	sharedassets21.assets	84	L	28	152	Smoke_10_1-2
 MasterLevel	tex	sharedassets21.assets	50	L	28	152	BigCircle
@@ -12285,7 +12285,7 @@ NestlingLevel	tex	resources.assets	459	L	28	144	Thorns
 NestlingLevel	tex	resources.assets	557	L	28	148	WCH03_Idle_2
 NestlingLevel	tex	resources.assets	472	L	28	160	WCH03_Idle_2_EffectMask
 NestlingLevel	tex	resources.assets	512	L	28	160	Wichihat_Bullet_Hit_FX
-NestlingLevel	bank	Nestling.bank	0	L	0	95	Nestling.bank
+NestlingLevel	bank	Nestling.bank	0	L	0	95	
 PlagueLevel	tex	resources.assets	451	LP	28	300948	2048light_fade_circle 2
 PlagueLevel	tex	resources.assets	419	LP	28	1000132	Particle_Collection
 PlagueLevel	tex	resources.assets	682	LP	28	160	Particle_RetrieveFocus_

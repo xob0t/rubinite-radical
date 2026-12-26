@@ -459,6 +459,8 @@ static class RubVideoTestDriver
         string rvidA = Path.Combine(dir, "ClipA.rvid");
         string rvidB = Path.Combine(dir, "ClipB.rvid");
         string rvidC = Path.Combine(dir, "ClipC.rvid");
+        string rvidSlowMulti = Path.Combine(dir, "SlowMulti.rvid");
+        string rvidSlowOne = Path.Combine(dir, "SlowOne.rvid");
         string rvidBad = Path.Combine(dir, "BadClip.rvid");
         string looseDir = Path.Combine(dir, "Loose");
         Directory.CreateDirectory(looseDir);
@@ -467,6 +469,15 @@ static class RubVideoTestDriver
         WriteRvid(rvidA, new byte[][] { fA0, fA1 });
         WriteRvid(rvidB, new byte[][] { fB0 });
         WriteRvid(rvidC, new byte[][] { fC0 });
+        WriteRvid(rvidSlowMulti, new byte[][] {
+            Encoding.ASCII.GetBytes("SLOW_M0"),
+            Encoding.ASCII.GetBytes("SLOW_M1"),
+            Encoding.ASCII.GetBytes("SLOW_M2"),
+            Encoding.ASCII.GetBytes("SLOW_M3"),
+            Encoding.ASCII.GetBytes("SLOW_M4"),
+            Encoding.ASCII.GetBytes("SLOW_M5"),
+        });
+        WriteRvid(rvidSlowOne, new byte[][] { Encoding.ASCII.GetBytes("SLOW_ONE_0") });
         File.WriteAllBytes(rvidBad, Encoding.ASCII.GetBytes("NOPE0000"));
         string rvidTrunc = Path.Combine(dir, "Trunc.rvid");
         File.WriteAllBytes(rvidTrunc, Encoding.ASCII.GetBytes("RVID"));
@@ -489,10 +500,13 @@ static class RubVideoTestDriver
 
         // Write videos.tsv with all clips and one RenderTexture VideoPlayer
         string tsv = string.Join("\n", new string[] {
-            "step\t0.1",
+            "step\t0.083333",
             "clip\tClipA\t2.0\tClipA.rvid\t60.0",
             "clip\tClipB\t2.0\tClipB.rvid\t60.0",
             "clip\tClipC\t2.0\tClipC.rvid\t60.0",
+            "clip\tSlowMulti\t0.5\tSlowMulti.rvid\t60.0",
+            "clip\tSlowOne\t0.5\tSlowOne.rvid\t60.0",
+            "clip\tNoStills\t2.0\t\t60.0",
             "clip\tBadClip\t2.0\tBadClip.rvid\t60.0",
             "clip\tMissingClip\t2.0\tMissing.rvid\t60.0",
             "clip\tLooseClip\t2.0\tLoose/001.jpg\t60.0",
@@ -593,14 +607,108 @@ static class RubVideoTestDriver
         WaitForDecodedCount(st, decodedBeforeLoose + 1);
         Assert(StartsWith(ImageConversion.Decoded[decodedBeforeLoose], fLoose0), "loose jpg decoded asynchronously");
 
-        // 6. Stop + ShutdownWorker releases all FileStream handles (verified via File.Delete on Windows)
+        // 6. Sustained > s_Step I/O latency (115 ms per I/O at step=83.3 ms) must NOT starve multi-frame playback
+        int decodedBeforeSlowMulti = ImageConversion.Decoded.Count;
+        RubVideo.OnBeforeIoForTests = delegate(string p) { Thread.Sleep(115); };
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "SlowMulti" });
+        for (int i = 0; i < 36; i++)
+        {
+            Time.unscaledDeltaTime = 0.0167f;
+            RubVideo.Step(st);
+            Thread.Sleep(17);
+        }
+        RubVideo.OnBeforeIoForTests = null;
+        int slowMultiDecoded = ImageConversion.Decoded.Count - decodedBeforeSlowMulti;
+        Assert(slowMultiDecoded >= 2 && st.shownStill >= 0,
+               "sustained >s_Step I/O latency starved multi-frame clip (decoded=" + slowMultiDecoded +
+               ", shownStill=" + st.shownStill + ")");
+
+        // 7. Sustained > s_Step I/O latency on a 1-frame archive must deliver frame 0 and clamp requestedStill
+        int decodedBeforeSlowOne = ImageConversion.Decoded.Count;
+        int slowOneIoCount = 0;
+        RubVideo.OnBeforeIoForTests = delegate(string p)
+        {
+            Interlocked.Increment(ref slowOneIoCount);
+            Thread.Sleep(115);
+        };
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "SlowOne" });
+        for (int i = 0; i < 20; i++)
+        {
+            Time.unscaledDeltaTime = 0.0167f;
+            RubVideo.Step(st);
+            Thread.Sleep(17);
+        }
+        RubVideo.OnBeforeIoForTests = null;
+        int slowOneDecoded = ImageConversion.Decoded.Count - decodedBeforeSlowOne;
+        Assert(slowOneDecoded >= 1 && st.shownStill == 0 && st.requestedStill == 0,
+               "sustained >s_Step I/O latency starved 1-frame clip (decoded=" + slowOneDecoded +
+               ", shownStill=" + st.shownStill + ", requestedStill=" + st.requestedStill + ")");
+        int ioAfterClamp = slowOneIoCount;
+        for (int i = 0; i < 6; i++)
+        {
+            Time.unscaledDeltaTime = 0.05f;
+            RubVideo.Step(st);
+        }
+        Thread.Sleep(30);
+        Assert(slowOneIoCount == ioAfterClamp, "1-frame archive should not re-issue I/O once frame 0 is shown");
+
+        // 8. Blocked-worker ShutdownWorker(false) timeout (>500 ms) must not strand subsequent requests
+        var stuckWorkerEntered = new ManualResetEvent(false);
+        var releaseStuckWorker = new ManualResetEvent(false);
+        RubVideo.OnBeforeIoForTests = delegate(string p)
+        {
+            if (p.EndsWith("ClipB.rvid", StringComparison.Ordinal))
+            {
+                stuckWorkerEntered.Set();
+                releaseStuckWorker.WaitOne(5000);
+            }
+        };
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipB" });
+        Time.unscaledDeltaTime = 0f;
+        RubVideo.Step(st);
+        Assert(stuckWorkerEntered.WaitOne(5000), "old worker entered blocked I/O");
+        // ShutdownWorker(false) times out after 500 ms while old worker is still blocked on ClipB
+        RubVideo.ShutdownWorker(false);
+        // Fresh playback on ClipC must spawn a new worker and deliver immediately without waiting for old worker
+        int decodedAfterTimeout = ImageConversion.Decoded.Count;
         RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipC" });
         RubVideo.Step(st);
-        WaitForDecodedCount(st, decodedBeforeLoose + 2);
+        WaitForDecodedCount(st, decodedAfterTimeout + 1);
+        Assert(StartsWith(ImageConversion.Decoded[decodedAfterTimeout], fC0) && st.shownStill == 0,
+               "fresh clip after ShutdownWorker timeout must deliver via replacement worker");
+        // Now release old worker; it must exit cleanly without publishing stale ClipB or breaking the new worker
+        releaseStuckWorker.Set();
+        Thread.Sleep(50);
+        RubVideo.OnBeforeIoForTests = null;
+        int decodedBeforeStillA = ImageConversion.Decoded.Count;
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipA" });
+        RubVideo.Step(st);
+        WaitForDecodedCount(st, decodedBeforeStillA + 1);
+        Assert(StartsWith(ImageConversion.Decoded[decodedBeforeStillA], fA0),
+               "replacement worker remains healthy after stale worker exits");
+
+        // 9. Switching from an .rvid clip to a still-less clip closes the previous .rvid FD without Stop()
+        int decodedBeforeNoStills = ImageConversion.Decoded.Count;
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipC" });
+        RubVideo.Step(st);
+        WaitForDecodedCount(st, decodedBeforeNoStills + 1);
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "NoStills" });
+        int delDeadline = Environment.TickCount + 3000;
+        bool deletedC = false;
+        while (Environment.TickCount < delDeadline)
+        {
+            try { File.Delete(rvidC); deletedC = true; break; }
+            catch (IOException) { Thread.Sleep(10); }
+        }
+        Assert(deletedC, "switching to still-less clip should close previous .rvid handle on worker");
+
+        // 10. Stop + ShutdownWorker releases all FileStream handles (verified via File.Delete on Windows)
         RubVideo.VideoPlayer_Stop(vp);
         RubVideo.ShutdownWorker(false);
         File.Delete(rvidA);
-        File.Delete(rvidC);
+        File.Delete(rvidB);
+        File.Delete(rvidSlowMulti);
+        File.Delete(rvidSlowOne);
 
         Assert(Debug.ThreadViolations.Count == 0,
                "Unity API thread violations: " + string.Join("; ", Debug.ThreadViolations.ToArray()));

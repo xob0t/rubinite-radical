@@ -300,7 +300,7 @@ namespace RubCompat
         static readonly Dictionary<int, long> s_latestGenByPlayer = new Dictionary<int, long>();
         static readonly HashSet<int> s_closeIds = new HashSet<int>();
         static Thread s_ioThread;
-        static bool s_ioShutdown;
+        static long s_workerGen;
         static bool s_ioQuitting;
         static int s_NextStateId;
         internal static Action<string> OnBeforeIoForTests;
@@ -537,8 +537,8 @@ namespace RubCompat
                 s_pendingByPlayer[s.stateId] = req;
                 if (s_ioThread == null)
                 {
-                    s_ioShutdown = false;
-                    s_ioThread = new Thread(IoWorkerLoop);
+                    long myGen = s_workerGen;
+                    s_ioThread = new Thread(delegate() { IoWorkerLoop(myGen); });
                     s_ioThread.IsBackground = true;
                     s_ioThread.Name = "RubVideoWorker";
                     s_ioThread.Start();
@@ -566,7 +566,7 @@ namespace RubCompat
             if (buf == null) return;
             lock (s_ioLock)
             {
-                if (!s_ioShutdown && s_latestGenByPlayer.ContainsKey(stateId) && !s_closeIds.Contains(stateId))
+                if (!s_ioQuitting && s_latestGenByPlayer.ContainsKey(stateId) && !s_closeIds.Contains(stateId))
                     s_returnedBufByPlayer[stateId] = buf;
             }
         }
@@ -610,7 +610,7 @@ namespace RubCompat
             lock (s_ioLock)
             {
                 if (quitting) s_ioQuitting = true;
-                s_ioShutdown = true;
+                s_workerGen++;
                 s_pendingByPlayer.Clear();
                 s_pendingOrder.Clear();
                 s_queuedOrderIds.Clear();
@@ -618,14 +618,11 @@ namespace RubCompat
                 s_returnedBufByPlayer.Clear();
                 s_closeIds.Clear();
                 t = s_ioThread;
+                s_ioThread = null;
                 Monitor.PulseAll(s_ioLock);
             }
             if (t != null && t != Thread.CurrentThread)
                 t.Join(500);
-            lock (s_ioLock)
-            {
-                if (s_ioThread == null) s_ioShutdown = false;
-            }
         }
 
         internal static void ResetForTests()
@@ -635,7 +632,6 @@ namespace RubCompat
             {
                 s_latestGenByPlayer.Clear();
                 s_ioQuitting = false;
-                s_ioShutdown = false;
             }
             OnBeforeIoForTests = null;
             s_States.Clear();
@@ -649,7 +645,7 @@ namespace RubCompat
             s_Installed = false;
         }
 
-        static void IoWorkerLoop()
+        static void IoWorkerLoop(long myGen)
         {
             var readers = new Dictionary<int, WorkerReader>();
             var closeBatch = new List<int>();
@@ -662,9 +658,9 @@ namespace RubCompat
                     closeBatch.Clear();
                     lock (s_ioLock)
                     {
-                        while (!s_ioShutdown && s_closeIds.Count == 0 && s_pendingOrder.Count == 0)
+                        while (s_workerGen == myGen && !s_ioQuitting && s_closeIds.Count == 0 && s_pendingOrder.Count == 0)
                             Monitor.Wait(s_ioLock);
-                        if (s_ioShutdown) break;
+                        if (s_workerGen != myGen || s_ioQuitting) break;
                         if (s_closeIds.Count > 0)
                         {
                             foreach (int cid in s_closeIds) closeBatch.Add(cid);
@@ -717,9 +713,9 @@ namespace RubCompat
                     lock (s_ioLock)
                     {
                         long latest;
-                        bool current = !s_ioShutdown
+                        bool current = s_workerGen == myGen
+                                       && !s_ioQuitting
                                        && !s_closeIds.Contains(req.stateId)
-                                       && !s_pendingByPlayer.ContainsKey(req.stateId)
                                        && s_latestGenByPlayer.TryGetValue(req.stateId, out latest)
                                        && req.gen == latest;
                         if (!current)
@@ -742,11 +738,8 @@ namespace RubCompat
                 readers.Clear();
                 lock (s_ioLock)
                 {
-                    if (s_ioThread == Thread.CurrentThread)
-                    {
+                    if (s_workerGen == myGen && s_ioThread == Thread.CurrentThread)
                         s_ioThread = null;
-                        s_ioShutdown = false;
-                    }
                     Monitor.PulseAll(s_ioLock);
                 }
             }
@@ -808,6 +801,10 @@ namespace RubCompat
                 {
                     res.warning = "RubVideo: " + e.Message;
                 }
+                // Drop the open archive handle on read failure (e.g. stale FD after Vita sleep/resume) so the
+                // next frame transparently reopens it; archiveFailed stays scoped to ArchiveReader.Open errors.
+                if (reader.archive != null) { reader.archive.Dispose(); reader.archive = null; }
+                reader.path = null;
                 reader.workBuf = buf;
                 return res;
             }
@@ -870,7 +867,7 @@ namespace RubCompat
             {
                 if (res.warning != null) Debug.LogWarning(res.warning);
                 if (res.gen != s.requestGen || res.clipName != s.clipName) return;
-                ClipInfo clip;
+                ClipInfo clip = null;
                 if (s.clipName != null && s_Clips.TryGetValue(s.clipName, out clip))
                 {
                     if (res.archiveFailed) { clip.archiveFailed = true; return; }
@@ -878,7 +875,8 @@ namespace RubCompat
                 }
                 if (res.buf == null || res.size <= 0 || res.buf.data == null) return;
                 ApplyStill(s, res.buf.data, res.index);
-                s.requestedStill = res.index;
+                if (clip != null && clip.archiveCount > 0 && s.requestedStill >= clip.archiveCount)
+                    s.requestedStill = res.index;
             }
             finally
             {
@@ -1105,7 +1103,7 @@ namespace RubCompat
             if (name == s.clipName) return;
             s.clipName = name;
             s.time = 0;
-            InvalidatePlayer(s, name == null, false);
+            InvalidatePlayer(s, true, false);
             // Unity keeps playing, the new clip from its start (I2 Localize swaps a clip on a language change); a
             // stopped player is unprepared until it plays or prepares again.
             if (s.playing && name == null) VideoPlayer_Stop(self);

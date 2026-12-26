@@ -558,8 +558,8 @@ static class SortParticleDriver
         self.assertNotIn("WitchLevel\ttex\tresources.assets\t280\tL\t28\t168\tBlackBlockAround_MissionFailed", fu_set)
         # Boss audio banks and combat VFX textures must be preopened/prewarmed via L (not LP) so mid-fight loads never stall.
         for row in (
-            "MasterLevel\tbank\tMasterMT.bank\t0\tL\t0\t74\tMasterMT.bank",
-            "MasterLevel\tbank\tWitchCore.bank\t0\tL\t0\t114\tWitchCore.bank",
+            "MasterLevel\tbank\tMasterMT.bank\t0\tL\t0\t74\t",
+            "MasterLevel\tbank\tWitchCore.bank\t0\tL\t0\t114\t",
             "MasterLevel\ttex\tsharedassets21.assets\t89\tL\t28\t152\tSmoke_10-1",
             "MasterLevel\ttex\tsharedassets21.assets\t90\tL\t28\t152\tSmoke_10-2",
             "MasterLevel\ttex\tsharedassets21.assets\t23\tL\t28\t152\tSmoke_10_1-1",
@@ -569,10 +569,10 @@ static class SortParticleDriver
             "EyesTreeLevel\ttex\tresources.assets\t583\tL\t28\t148\tpalette-cool",
             "EyesTreeLevel\ttex\tresources.assets\t542\tL\t28\t160\tUI_DistanceWarningArc",
             "EyesTreeLevel\ttex\tresources.assets\t259\tL\t28\t148\tRock_Crack",
-            "BeastLevel\tbank\tBeast.bank\t0\tL\t0\t86\tBeast.bank",
-            "NestlingLevel\tbank\tNestling.bank\t0\tL\t0\t95\tNestling.bank",
-            "CultLevel\tbank\tPriestCore.bank\t0\tL\t0\t23\tPriestCore.bank",
-            "DarkRubyLevel\tbank\tCampfire.bank\t0\tL\t0\t49\tCampfire.bank",
+            "BeastLevel\tbank\tBeast.bank\t0\tL\t0\t86\t",
+            "NestlingLevel\tbank\tNestling.bank\t0\tL\t0\t95\t",
+            "CultLevel\tbank\tPriestCore.bank\t0\tL\t0\t23\t",
+            "DarkRubyLevel\tbank\tCampfire.bank\t0\tL\t0\t49\t",
         ):
             self.assertIn(row, fu_set, f"first-use.txt missing required boss prewarm row: {row!r}")
         for lp_row in (
