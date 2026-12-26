@@ -1,26 +1,16 @@
 # Layout after xob0t/t2d-radical's web/builder.py and xob0t/mrb-radical's web/builder.py (MIT, (c) 2026 xob0t).
 """Builds Rubinite's PS Vita data in the browser, from the player's own install (docs/web-builder.md).
 
-web/worker.js runs this under Pyodide with the port's own build code beside it: tools/textures/{texture_build,
-rules, strip_inline, texture_codecs}.py, tools/fmod/{fmod_bank,fmod_rules}.py, tools/spriteskin/skin_rules.py,
-tools/video/video_rules.py, tools/rubinite_livearea.py, tools/rubinite_trophies.py, and Radical's
-tools/texture-subst/subst.py and tools/web-builder/{livearea,trp}.py, with UnityPy's pure-Python reader. tools/textures/texture_codecs.py stands in for
-etcpak and texture2ddecoder, which have no Pyodide build; tests and scripts/vita/web_headless.mjs run it the same way.
-
-What it makes is what scripts/vita/stage_data.py stages, for the self-contained VPK's app0:/data: the base's
-plan.json (scripts/vita/stage_web.py) lists every file of that folder, with its size and SHA-256 from the
-command-line build of the same Steam build, and how each one is made:
-- "game": the install's own file, copied as it is;
-- "pack": the texture substitution pack (radical-textures/), built here by the very code tools/textures/build_pack.py
-  runs, each texture checked against the command-line pack's record (format, size, mips, the SHA-256 of its texels);
-- "required": radical-textures.required, the manifest's SHA-256;
-- "stripped", "trimmed": the cut copies of game files (tools/textures/strip_inline.py; a stream file's video tail);
-- "events", "skins", "videos": the FMOD events table, the SpriteSkin stand-in's skins and the VideoPlayer
-  stand-in's table, made from the install as recovered/build.py makes them;
-- "first-use": Radical's first-use list (recovered/first-use.txt, in the base);
-- "still": the VideoPlayer stand-in's stills, which need a video decoder (ffmpeg on the command line): not made here
-  yet (docs/web-builder.md, "Not yet").
-Every file it makes, and every game file it copies, must match plan.json, or the build stops.
+Zero-encryption, zero-`plan.json` client-side data preparation:
+- Scans `Rubinite_Data` directly (`subst.inventory`, `persistent_calls`, `engine_classes`).
+- Builds the texture substitution pack (`radical-textures/{manifest.bin,textures.bin}` + `radical-textures.required`)
+  using `tools/textures/texture_build.py` and `web/dxt.js` across parallel Pyodide workers (with automatic 1-worker
+  fallback).
+- Strips substituted inline texel ranges (`tools/textures/strip_inline.py`), trims VideoClip tails (`resources.resource`),
+  omits fully substituted `.resS` / video-only `.resource` / unplayed FMOD `.bank` files.
+- Generates `StreamingAssets/FmodData/events.json`, `StreamingAssets/RubSpriteSkin/skins.tsv`,
+  `StreamingAssets/RubVideo/videos.tsv`, `cg-jobs.bin`, LiveArea art, and `TROPHY.TRP`.
+- Extracts `persistent-calls.tsv` and `engine-classes.txt` for the in-browser .NET 11 WASM AOT compiler.
 """
 
 import collections
@@ -34,11 +24,14 @@ import time
 from pathlib import Path
 
 DATA_DIR = "Rubinite_Data"
-PLAN_FORMAT = 1
-STORE_DIR = "store"  # the site's copies of Steam's store images (base/store/<source name>), staged by stage_web.py
-OPTIONAL_HOWS = frozenset({"still"})  # what this builder can't make yet; the VPK goes without it
+STORE_DIR = "store"
+LEFT_OUT_TOP = frozenset({"managed", "plugins"})
+FMOD_EVENTS_REL = "StreamingAssets/FmodData/events.json"
+SPRITE_SKINS_REL = "StreamingAssets/RubSpriteSkin/skins.tsv"
+VIDEOS_REL = "StreamingAssets/RubVideo/videos.tsv"
+FIRST_USE_REL = "radical-first-use.txt"
 # Byte-equivalent scheduling hints for LPT worker partitioning (scheduling only; never affects outputs).
-TABLE_WEIGHTS = {"videos": 120 << 20, "skins": 60 << 20, "events": 30 << 20}
+TABLE_WEIGHTS = {"videos": 120 << 20, "cg_jobs": 90 << 20, "skins": 60 << 20, "events": 30 << 20}
 
 
 class Refused(Exception):
@@ -46,9 +39,8 @@ class Refused(Exception):
 
 
 def setup(stand_ins=None):
-    """Makes the build's imports work: tools/textures/texture_codecs.py stands in for etcpak and texture2ddecoder (and an
-    empty astc_encoder), always in Pyodide and when `stand_ins` is True on a desktop Python (a test of the browser's
-    path). Returns the module names it stood in for."""
+    """Makes the build's imports work: tools/textures/texture_codecs.py stands in for etcpak and texture2ddecoder
+    (and empty astc_encoder/fmod_toolkit), always in Pyodide and when `stand_ins` is True on desktop Python."""
     import texture_codecs
 
     if stand_ins is None:
@@ -70,19 +62,101 @@ def sha256_file(path, chunk=4 << 20):
     return h.hexdigest()
 
 
-def load_plan(base_dir):
-    plan = json.loads((Path(base_dir) / "plan.json").read_text(encoding="utf-8"))
-    if plan.get("format") != PLAN_FORMAT:
-        raise Refused(f"plan.json format {plan.get('format')!r}, this builder reads {PLAN_FORMAT}")
-    return plan
+def _read_build_settings_scene_count(ggm_path: Path) -> int:
+    """Reads Unity BuildSettings (ClassID 141) scene count from globalgamemanagers."""
+    import UnityPy
+
+    env = UnityPy.load(ggm_path.read_bytes())
+    for obj in env.objects:
+        if obj.type.name == "BuildSettings" or obj.class_id == 141:
+            d = obj.read_typetree()
+            scenes = d.get("scenes")
+            if isinstance(scenes, list) and len(scenes) > 0:
+                return len(scenes)
+    raise Refused(f"{ggm_path.name}: missing or empty BuildSettings scene list")
+
+
+def _read_serialized_externals(path: Path) -> list[str]:
+    """Reads external serialized-file dependencies from a Unity serialized file header/metadata only."""
+    import struct
+    from UnityPy.files import SerializedFile
+    from UnityPy.streams import EndianBinaryReader
+
+    with open(path, "rb") as fh:
+        hdr = fh.read(48)
+        if len(hdr) < 20:
+            raise ValueError("truncated serialized file")
+        meta_size, file_size, version, data_offset = struct.unpack(">IIII", hdr[:16])
+        if version >= 22:
+            if len(hdr) < 48:
+                raise ValueError("truncated v22 serialized header")
+            meta_size, file_size, data_offset = struct.unpack(">IQQ", hdr[20:40])
+            read_len = max(48 + meta_size, min(file_size, data_offset))
+        else:
+            read_len = max(20 + meta_size, min(file_size, data_offset))
+        fh.seek(0)
+        buf = fh.read(min(read_len, 64 << 20))
+    sf = SerializedFile(EndianBinaryReader(buf))
+    return [getattr(ext, "path", "") or "" for ext in getattr(sf, "externals", ())]
+
+
+def _validate_install_data_inventory(game: Path) -> str | None:
+    """Checks required Rubinite_Data files, all BuildSettings scenes (level0..level{N-1}),
+    and their transitive serialized external dependencies (e.g. sharedassets*.assets)."""
+    data_dir = game / DATA_DIR
+    for rel in (
+        "globalgamemanagers",
+        "globalgamemanagers.assets",
+        "resources.assets",
+        "Resources/unity_builtin_extra",
+        "Resources/unity default resources",
+        "StreamingAssets/Master.bank",
+    ):
+        if not (data_dir / rel).is_file():
+            return f"{DATA_DIR}/{rel} is missing"
+    try:
+        scene_count = _read_build_settings_scene_count(data_dir / "globalgamemanagers")
+    except Exception as exc:  # noqa: BLE001
+        return f"{DATA_DIR}/globalgamemanagers could not be parsed ({exc})"
+
+    queue = [
+        "globalgamemanagers",
+        "globalgamemanagers.assets",
+        "resources.assets",
+        *(f"level{idx}" for idx in range(scene_count)),
+    ]
+    seen: set[str] = set()
+    while queue:
+        sub = queue.pop()
+        low = sub.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        target = data_dir / sub
+        if not target.is_file():
+            return f"{DATA_DIR}/{sub} is missing"
+        try:
+            exts = _read_serialized_externals(target)
+        except Exception as exc:  # noqa: BLE001
+            return f"{DATA_DIR}/{sub} could not be parsed ({exc})"
+        for ep in exts:
+            ep = ep.replace("\\", "/")
+            if not ep or ep.lower().startswith("library/"):
+                continue
+            if ep.lower().startswith("resources/"):
+                dep = "Resources/" + ep.split("/", 1)[1]
+                if dep.lower() not in seen:
+                    queue.append(dep)
+            elif "/" not in ep:
+                if ep.lower() not in seen:
+                    queue.append(ep)
+    return None
 
 
 def inspect(game_dir, game_pack_path, site):
-    """Checks the install against the one Steam build this site supports, `site` (base-manifest.json's build, the same
-    as plan.json's, which is encrypted until this check passes): the newest the game pack pins
-    (scripts/vita/stage_web.py). Its pinned files (Rubinite.exe, UnityPlayer.dll, globalgamemanagers and every managed
-    DLL) by SHA-256, as recovered/build.py's verify_build_pins does. {"ok": True, "build": name} or
-    {"ok": False, "error": why}: the player sees `error`."""
+    """Checks the install against the pinned Steam build `site` in `game-pack.json` (Rubinite.exe, UnityPlayer.dll,
+    globalgamemanagers, every pinned managed DLL by SHA-256, and required Rubinite_Data scenes/assets).
+    Returns {"ok": True, "build": name} or {"ok": False, "error": why}."""
     game = Path(game_dir)
     gp = json.loads(Path(game_pack_path).read_text(encoding="utf-8"))
     build = next((b for b in gp["game"]["builds"] if b["name"] == site), None)
@@ -90,7 +164,6 @@ def inspect(game_dir, game_pack_path, site):
         return {"ok": False, "error": f"This site's files don't agree ({site} isn't in its game pack). Reload the page."}
     expected = dict(build.get("files") or {})
     expected[gp["game"]["binary"]] = build["binary"]
-    # The small, telling files first: a Steam update changes Assembly-CSharp.dll and globalgamemanagers.
     order = sorted(expected, key=lambda rel: (not rel.endswith(("Assembly-CSharp.dll", "globalgamemanagers")), rel))
     for rel in order:
         target = game / rel
@@ -105,33 +178,83 @@ def inspect(game_dir, game_pack_path, site):
             f"({why}). If Steam has an update for Rubinite, install it (Steam, Library, Rubinite) and select the "
             "folder again. If your copy is already up to date, Steam has shipped a newer build than this site; "
             "wait for the site to catch up.")}
+    missing_why = _validate_install_data_inventory(game)
+    if missing_why is not None:
+        return {"ok": False, "error": (
+            f"Your Rubinite installation is incomplete ({missing_why}). Verify the game files in Steam "
+            "(Library, Rubinite, Properties, Installed Files) and select the folder again.")}
     return {"ok": True, "build": site}
 
 
-def _texture_records(plan):
-    """{(file, path_id): record} from plan.json's texture pack records."""
-    keys = plan["texture_pack"]["fields"]
-    return {(r[0], r[1]): dict(zip(keys, r)) for r in plan["texture_pack"]["records"]}
+def _inventory_work_plan(data_dir, build_name):
+    """Scans `data_dir` once and computes the deterministic client-side work plan (no plan.json needed)."""
+    import subst
+    import texture_build
+
+    inv = subst.inventory(data_dir)
+    approved = texture_build.load_allowlist()
+    textures = []
+    inline_by_file = collections.defaultdict(list)
+    for entry in inv["textures"]:
+        if not texture_build.substitutable_inventory_entry(entry, approved):
+            continue
+        info = entry["info"]
+        rec = {
+            "file": entry["file"],
+            "path_id": int(entry["path_id"]),
+            "width": int(info["width"]),
+            "height": int(info["height"]),
+            "data_size": int(info["data_size"]),
+            "inline": info["data_kind"] == subst.INLINE,
+        }
+        textures.append(rec)
+        if rec["inline"]:
+            inline_by_file[entry["file"]].append(int(entry["path_id"]))
+
+    # Video-only stream files and trimmable stream files (exact tools/textures/build_pack.py logic).
+    refs = collections.defaultdict(set)
+    ends = {}
+    video_ends = {}
+    stream_names = {}
+    for s in inv["streams"]:
+        key = subst.stream_key(s["path"])
+        refs[key].add(s["class"])
+        stream_names[key] = s["path"].rpartition("/")[2]
+        end_pos = int(s["offset"]) + int(s["size"])
+        if s["class"] != "VideoClip":
+            ends[key] = max(ends.get(key, 0), end_pos)
+        else:
+            video_ends[key] = max(video_ends.get(key, 0), end_pos)
+    video_streams = sorted(p for p, classes in refs.items() if classes == {"VideoClip"})
+    trim_candidates = {}
+    for key, name in sorted(stream_names.items()):
+        keep = ends.get(key, 0)
+        if keep and video_ends.get(key, 0) > keep:
+            trim_candidates[key] = {"name": name, "keep": keep}
+
+    stripped_files = {}
+    for fname, pids in sorted(inline_by_file.items()):
+        p = Path(data_dir) / fname
+        stripped_files[fname] = {"path_ids": sorted(pids), "source_size": p.stat().st_size if p.is_file() else 0}
+
+    return {
+        "build": build_name,
+        "textures": textures,
+        "stripped_files": stripped_files,
+        "video_streams": video_streams,
+        "trim_candidates": trim_candidates,
+        "streams": inv["streams"],
+    }
 
 
-def _check_texture(key, rec, fmt, w, h, mips, texels, info):
-    got = {"format": fmt, "width": w, "height": h, "mips": mips,
-           "texels_sha256": hashlib.sha256(texels).hexdigest(), "source_sha256": info["source_sha256"].hex()}
-    diff = [f"{k} {got[k]} (want {rec[k]})" for k in got if got[k] != rec[k]]
-    if diff:
-        raise Refused(f"{key[0]} {key[1]} ({rec['name']}): " + ", ".join(diff))
-
-
-def _finish_pack(writer, plan, out_dir, by_format, t0):
+def _finish_pack(writer, out_dir, by_format, t0):
     import subst
 
-    # The command-line pack's order (its manifest names files in the order its builder added them, biggest job first,
-    # weighed over every Texture2D): with it the manifest is the same bytes, not only the same textures.
-    order = {(r[0], r[1]): i for i, r in enumerate(plan["texture_pack"]["records"])}
-    writer.items.sort(key=lambda it: order[(it[0], it[1])])
-    manifest = writer.write(out_dir)
-    m, digests = subst.verify_pack(manifest)
-    return digests[manifest.name], {
+    # Deterministic canonical order matching subst.merge_packs.
+    writer.items.sort(key=lambda it: (it[0].lower(), it[0], it[1]))
+    manifest_path = writer.write(out_dir)
+    m, digests = subst.verify_pack(manifest_path)
+    return m, digests[manifest_path.name], {
         "textures": len(m.textures),
         "containers": [cname for cname, _ in m.containers],
         "seconds": round(time.time() - t0, 1),
@@ -140,21 +263,25 @@ def _finish_pack(writer, plan, out_dir, by_format, t0):
     }
 
 
-def build_texture_pack(data_dir, plan, out_dir, log, progress, frac=(0.0, 1.0), only_files=None, sprite_audit=None):
-    """The texture substitution pack into out_dir (manifest.bin, textures.bin), every record checked against the
-    command-line pack's. Returns the manifest's SHA-256 (hex) and the stats."""
+def build_texture_pack(data_dir, work_plan, out_dir, log, progress, frac=(0.0, 1.0), only_files=None, sprite_audit=None):
+    """Builds the texture substitution pack into `out_dir` (manifest.bin, textures.bin) directly from the
+    player's install. Returns `(Manifest, manifest_sha256, stats)`."""
     import subst
     import texture_build
 
-    want = _texture_records(plan)
     approved = texture_build.load_allowlist()
-    textures = [{"file": f, "path_id": pid, "info": {"data_size": r["data_size"]}}
-                for (f, pid), r in sorted(want.items()) if only_files is None or f in only_files]
-    # Keep one job per serialized file here: iter_file streams textures one at a time directly into LZ4-compressed
-    # writer items, avoiding re-parsing large .assets files (e.g. 178 MiB sharedassets9.assets) multiple times.
-    jobs = texture_build.plan_jobs(textures, data_dir, None, approved, chunk_bytes=1 << 32, sprite_audit=sprite_audit)
-    writer = subst.Writer(plan["build"], lz4=True)
-    total = sum(t["info"]["data_size"] for t in textures) or 1
+    selected = [
+        t for t in work_plan["textures"]
+        if only_files is None or t["file"] in only_files
+    ]
+    inv_textures = [
+        {"file": t["file"], "path_id": t["path_id"], "info": {"data_size": t["data_size"]}}
+        for t in selected
+    ]
+    size_by_key = {(t["file"], t["path_id"]): t["data_size"] for t in selected}
+    jobs = texture_build.plan_jobs(inv_textures, data_dir, None, approved, chunk_bytes=1 << 32, sprite_audit=sprite_audit)
+    writer = subst.Writer(work_plan["build"], lz4=True)
+    total = sum(t["data_size"] for t in selected) or 1
     done_bytes = 0
     t0 = time.time()
     seen = set()
@@ -162,44 +289,34 @@ def build_texture_pack(data_dir, plan, out_dir, log, progress, frac=(0.0, 1.0), 
     lo, hi = frac
     for i, job in enumerate(jobs):
         for key, info, fmt, w, h, mips, texels, decision in texture_build.iter_file(job):
-            rec = want.get(key)
             if info is None:
                 raise Refused(f"{key[0]} {key[1]} ({decision['name']}): not decoded: {decision['error']}")
-            if rec is None:
-                raise Refused(f"{key[0]} {key[1]} ({decision['name']}): not in the command-line pack")
-            _check_texture(key, rec, fmt, w, h, mips, texels, info)
             asset = subst.AssetInfo(**info)
             writer.add(key[0], key[1], asset, texture_build.FORMATS[fmt], w, h, mips, texels,
                        approved_readable=asset.readable)
             seen.add(key)
             by_format[fmt] += len(texels)
-            done_bytes += rec["data_size"]
+            done_bytes += size_by_key.get(key, 0)
             if len(seen) % 8 == 0:
-                progress(lo + (hi - lo) * done_bytes / total, f"Textures: {len(seen)} of {len(textures)}")
+                progress(lo + (hi - lo) * done_bytes / total, f"Textures: {len(seen)} of {len(selected)}")
         gc.collect()
-        progress(lo + (hi - lo) * done_bytes / total, f"Textures: {len(seen)} of {len(textures)}")
+        progress(lo + (hi - lo) * done_bytes / total, f"Textures: {len(seen)} of {len(selected)}")
         if i % 8 == 0 or i == len(jobs) - 1:
             log(f"  {i + 1}/{len(jobs)} files, {len(seen)} textures ({time.time() - t0:.0f} s)")
-    missing = sorted({(t["file"], t["path_id"]) for t in textures} - seen)
+    missing = sorted(set(size_by_key) - seen)
     if missing:
-        raise Refused(f"{len(missing)} textures of the command-line pack weren't made, first {missing[0]}")
-    return _finish_pack(writer, plan, out_dir, by_format, t0)
+        raise Refused(f"{len(missing)} expected textures were not built, first {missing[0]}")
+    return _finish_pack(writer, out_dir, by_format, t0)
 
 
-def plan_audit_shards(game_dir, count, base_dir=None):
-    """Partitions serialized files by non-texture metadata size (largest-first LPT) for sharded sprite auditing."""
+def plan_audit_shards(game_dir, count):
+    """Partitions serialized files by file size (largest-first LPT) for sharded sprite auditing."""
     import subst
 
     count = max(1, int(count))
     data_dir = Path(game_dir) / DATA_DIR
     files = subst.serialized_files(data_dir)
-    stripped_sizes = {}
-    if base_dir is not None:
-        plan = load_plan(base_dir)
-        for e in plan["data"]:
-            if e["how"] == "stripped":
-                stripped_sizes[e["path"].lower()] = e["size"]
-    weights = {f: stripped_sizes.get(f.lower(), (data_dir / f).stat().st_size) for f in files}
+    weights = {f: (data_dir / f).stat().st_size for f in files}
     groups = [[] for _ in range(count)]
     loads = [0] * count
     for name in sorted(files, key=lambda f: (-weights[f], f)):
@@ -235,32 +352,27 @@ def audit_pass2_part(game_dir, files, query_json):
     return texture_build.audit_pass2_shard(Path(game_dir) / DATA_DIR, list(files), query_json)
 
 
-def audit_finalize_parts(merged, hit_jsons, base_dir, count):
+def audit_finalize_parts(merged, hit_jsons, work_plan_json, count):
     """Coordinator finalization of sharded sprite audit. Returns a list of `count` JSON subsets, one per worker."""
     import texture_build
 
     sprite_audit = texture_build.audit_finalize_shards(merged[0], list(hit_jsons))
-    plan = load_plan(base_dir)
-    groups = split_work(plan, count)
+    work_plan = json.loads(work_plan_json)
+    groups = split_work(work_plan, count)
     return [texture_build.dump_sprite_audit_subset(sprite_audit, g["files"]) for g in groups]
 
 
-def split_work(plan, count):
-    """Keep each serialized file with its textures and strip_inline cut; spread port tables across workers.
-    Schedule the largest items first (LPT)."""
+def split_work(work_plan, count):
+    """Keep each serialized file with its textures and strip_inline cut; spread port tables across workers (LPT)."""
     count = max(1, int(count))
     weights = collections.defaultdict(int)
-    for (name, _), rec in _texture_records(plan).items():
-        weights[name] += rec.get("width", 0) * rec.get("height", 0) * 4 + rec.get("data_size", 0)
-    entries_by_how = collections.defaultdict(list)
-    for e in plan["data"]:
-        entries_by_how[e["how"]].append(e)
-    for e in entries_by_how["stripped"]:
-        weights[e["path"]] += e["source_size"] // 4
+    for rec in work_plan["textures"]:
+        weights[rec["file"]] += rec.get("width", 0) * rec.get("height", 0) * 4 + rec.get("data_size", 0)
+    for fname, meta in work_plan["stripped_files"].items():
+        weights[fname] += meta.get("source_size", 0) // 4
     items = [(w, "file", name) for name, w in weights.items()]
     for how, w in TABLE_WEIGHTS.items():
-        if entries_by_how[how]:
-            items.append((w, "table", how))
+        items.append((w, "table", how))
     groups = [{"files": [], "tables": []} for _ in range(count)]
     loads = [0] * count
     for w, kind, name in sorted(items, key=lambda it: (-it[0], it[1], it[2])):
@@ -270,97 +382,75 @@ def split_work(plan, count):
     return groups
 
 
-def _write_checked(path, data, entry):
-    sha = hashlib.sha256(data).hexdigest()
-    if len(data) != entry["size"] or sha != entry["sha256"]:
-        raise Refused(f"{entry['path']}: made {len(data)} bytes, SHA-256 {sha[:12]}..., the command-line build has "
-                      f"{entry['size']} bytes, {entry['sha256'][:12]}...")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-
-
-def _inline_by_file(plan):
-    inline = collections.defaultdict(set)
-    for (f, pid), r in _texture_records(plan).items():
-        if r["inline"]:
-            inline[f].add(pid)
-    return inline
-
-
-def _strip_one(data_dir, out_data, entry, inline_ids, plan_build):
+def _strip_one(data_dir, out_data, fname, inline_ids):
     import strip_inline
 
-    src = data_dir / entry["path"]
+    src = Path(data_dir) / fname
     if not src.is_file():
-        raise Refused(f"{DATA_DIR}/{entry['path']} is missing")
+        raise Refused(f"{DATA_DIR}/{fname} is missing")
     raw = src.read_bytes()
-    if len(raw) != entry["source_size"] or hashlib.sha256(raw).hexdigest() != entry["source_sha256"]:
-        raise Refused(f"{DATA_DIR}/{entry['path']} isn't the file of {plan_build}")
-    data, _cut = strip_inline.strip(src, inline_ids, data=raw)
+    data, _cut = strip_inline.strip(src, set(inline_ids), data=raw)
     del raw
-    dst = out_data / entry["path"]
-    _write_checked(dst, data, entry)
+    dst = Path(out_data) / fname
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(data)
     return dst
 
 
-def _build_table(how, entry, entries_by_how, game, data_dir, out):
-    dst = out / "data" / entry["path"]
+def _build_table(how, game, data_dir, base, out):
     tmp_root = out / "tmp"
+    tmp_root.mkdir(parents=True, exist_ok=True)
     if how == "events":
         import fmod_rules
 
-        tmp = tmp_root / "events.json"
-        fmod_rules.write_events_json(data_dir / "StreamingAssets", tmp)
-        made = tmp.read_bytes()
-        tmp.unlink(missing_ok=True)
-        _write_checked(dst, made, entry)
-    elif how == "skins":
+        dst = out / "data" / FMOD_EVENTS_REL
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fmod_rules.write_events_json(data_dir / "StreamingAssets", dst)
+        return dst
+    if how == "skins":
         import skin_rules
 
         tmp_dir = tmp_root / "spriteskin"
         skin_rules.export(game, tmp_dir)
         made = (tmp_dir / "skins.tsv").read_bytes()
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        _write_checked(dst, made, entry)
-    elif how == "videos":
+        dst = out / "data" / SPRITE_SKINS_REL
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(made)
+        return dst
+    if how == "videos":
         import video_rules
 
         tmp_dir = tmp_root / "video"
         video_rules.export(game, tmp_dir, ffmpeg=False)
         made = (tmp_dir / "videos.tsv").read_bytes()
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        if entries_by_how["still"]:
-            # Without stills the table names none; the command line's names its .rvid archives.
-            want = entry.get("without_stills") or {}
-            if hashlib.sha256(made).hexdigest() != want.get("sha256"):
-                raise Refused("videos.tsv (without stills) isn't the command-line table's")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(made)
-        else:
-            _write_checked(dst, made, entry)
-    else:
-        raise Refused(f"unknown table kind {how!r}")
-    return dst
+        dst = out / "data" / VIDEOS_REL
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(made)
+        return dst
+    if how == "cg_jobs":
+        import cg_jobs
+
+        jobs = cg_jobs.generate_cg_jobs_from_data_dir(
+            data_dir,
+            cg_manifest=base / "cg" / "cg-programs.txt",
+            builtin_cg=base / "builtin-cg.json",
+        )
+        blob = cg_jobs.encode_cg_jobs(jobs)
+        dst = out / "cg-jobs.bin"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(blob)
+        return dst
+    raise Refused(f"unknown table kind {how!r}")
 
 
-def _verify_worker_entry(path, entry, has_stills=False):
-    if not path.is_file():
-        raise Refused(f"missing worker output: {entry['path']}")
-    if entry["how"] == "videos" and has_stills:
-        want = entry.get("without_stills") or {}
-        if sha256_file(path) != want.get("sha256"):
-            raise Refused("invalid videos.tsv (without stills) from workers")
-        return
-    if path.stat().st_size != entry["size"] or sha256_file(path) != entry["sha256"]:
-        raise Refused(f"invalid output from workers: {entry['path']}")
-
-
-def prepare_part(game_dir, base_dir, out_dir, index, count, audit_json, log, progress):
+def prepare_part(game_dir, base_dir, out_dir, index, count, work_plan_json, audit_json, log, progress):
     """Packs textures, strips inline texels, and builds assigned port tables for one disjoint worker slice."""
     import texture_build
 
-    plan = load_plan(base_dir)
-    group = split_work(plan, count)[index]
+    work_plan = json.loads(work_plan_json)
+    group = split_work(work_plan, count)[index]
     names = set(group["files"])
     tables = list(group["tables"])
     if not names and not tables:
@@ -369,58 +459,63 @@ def prepare_part(game_dir, base_dir, out_dir, index, count, audit_json, log, pro
 
     game = Path(game_dir)
     data_dir = game / DATA_DIR
+    base = Path(base_dir)
     out = Path(out_dir)
     out_data = out / "data"
-    entries_by_how = collections.defaultdict(list)
-    for e in plan["data"]:
-        entries_by_how[e["how"]].append(e)
 
-    has_tex = any(row[0] in names for row in plan["texture_pack"]["records"])
-    stripped = [e for e in entries_by_how["stripped"] if e["path"] in names]
+    has_tex = any(t["file"] in names for t in work_plan["textures"])
+    stripped = [
+        (fname, meta["path_ids"])
+        for fname, meta in sorted(work_plan["stripped_files"].items())
+        if fname in names
+    ]
     has_extra = bool(stripped or tables)
-    tex_end = 0.85 if has_extra else 1.0
+    tex_end = 0.80 if has_extra else 1.0
 
     paths = []
     if has_tex:
         sprite_audit = texture_build.load_sprite_audit_subset(audit_json)
         pack = out / f"part-{index}"
-        _, stats = build_texture_pack(
-            data_dir, plan, pack, log, progress, (0.0, tex_end), only_files=names, sprite_audit=sprite_audit,
+        _, _, stats = build_texture_pack(
+            data_dir, work_plan, pack, log, progress, (0.0, tex_end), only_files=names, sprite_audit=sprite_audit,
         )
         paths.extend(str(pack / name) for name in ["manifest.bin", *stats["containers"]])
         del sprite_audit
         gc.collect()
 
     if stripped:
-        inline = _inline_by_file(plan)
-        for i, e in enumerate(stripped):
-            progress(tex_end + 0.08 * i / len(stripped), f"Cutting {e['path']}")
-            dst = _strip_one(data_dir, out_data, e, inline[e["path"]], plan["build"])
+        for i, (fname, pids) in enumerate(stripped):
+            progress(tex_end + 0.08 * i / len(stripped), f"Cutting {fname}")
+            dst = _strip_one(data_dir, out_data, fname, pids)
             paths.append(str(dst))
             gc.collect()
 
     if tables:
         table_base = tex_end + (0.08 if stripped else 0.0)
         table_span = 1.0 - table_base
-        labels = {"events": "FMOD events table", "skins": "Sprite skins", "videos": "Video table"}
+        labels = {
+            "events": "FMOD events table",
+            "skins": "Sprite skins",
+            "videos": "Video table",
+            "cg_jobs": "Shader compile jobs",
+        }
         for i, how in enumerate(tables):
             progress(table_base + table_span * i / len(tables), labels.get(how, how))
-            for e in entries_by_how[how]:
-                dst = _build_table(how, e, entries_by_how, game, data_dir, out)
-                paths.append(str(dst))
-                gc.collect()
+            dst = _build_table(how, game, data_dir, base, out)
+            paths.append(str(dst))
+            gc.collect()
 
     progress(1.0, "Batch complete")
     return paths
 
 
-def merge_parts(plan, out, count, progress):
+def merge_parts(work_plan, out, count, progress):
     """Consume temporary worker packs in release order without recompressing their LZ4 blocks."""
     import subst
 
     start = time.time()
-    writer = subst.Writer(plan["build"])
-    expected = _texture_records(plan)
+    writer = subst.Writer(work_plan["build"])
+    expected = {(t["file"], t["path_id"]) for t in work_plan["textures"]}
     by_format = collections.Counter()
     try:
         for i in range(count):
@@ -432,8 +527,10 @@ def merge_parts(plan, out, count, progress):
                 raise Refused(f"unexpected texture pack from worker {i + 1}")
             with (folder / subst.CONTAINER).open("rb") as f:
                 for r in manifest.textures:
-                    if expected.pop((r.file, r.path_id), None) is None:
+                    key = (r.file, r.path_id)
+                    if key not in expected:
                         raise Refused(f"unexpected or duplicate texture {r.file} {r.path_id}")
+                    expected.remove(key)
                     f.seek(r.offset)
                     block = f.read(r.stored_size)
                     if len(block) != r.stored_size or hashlib.sha256(block).digest() != r.sha256:
@@ -442,8 +539,6 @@ def merge_parts(plan, out, count, progress):
                         r.file, r.path_id, r.asset, r.fmt, r.codec, r.mips, r.width, r.height, block, r.texel_bytes,
                     ))
                     by_format[subst.FORMAT_NAMES[r.fmt]] += r.texel_bytes
-            # The writer owns the blocks now. Release the temporary MEMFS copy
-            # before reading the next worker part or allocating the combined container.
             (folder / subst.CONTAINER).unlink()
             (folder / "manifest.bin").unlink()
             folder.rmdir()
@@ -456,13 +551,46 @@ def merge_parts(plan, out, count, progress):
             if folder.exists():
                 shutil.rmtree(folder, ignore_errors=True)
     progress(0.45, "Verifying texture pack")
-    return _finish_pack(writer, plan, out / "data" / "radical-textures", by_format, start)
+    return _finish_pack(writer, out / "data" / "radical-textures", by_format, start)
+
+
+def _clip_bank_file(clip):
+    name = clip.get("bankFile") or (clip["bank"] + ".bank" if clip.get("bank") else None)
+    return name.replace("\\", "/").lower() if name else None
+
+
+def _used_fmod_banks(events_path):
+    table = json.loads(Path(events_path).read_text(encoding="utf-8"))
+    named = {b for b in (_clip_bank_file(c) for c in table.get("clips", ())) if b}
+    if not named:
+        raise Refused("FMOD events.json names no bank files")
+    return named
+
+
+def _collect_game_entries(data_dir, *, skip_top_lower, used_banks):
+    """Walks `data_dir` (excluding Managed/Plugins, replaced/omitted top-level files, and unplayed FMOD banks)."""
+    data_dir = Path(data_dir)
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(data_dir):
+        d = Path(dirpath)
+        if d == data_dir:
+            dirnames[:] = sorted(n for n in dirnames if n.lower() not in LEFT_OUT_TOP)
+        else:
+            dirnames.sort()
+        for n in sorted(filenames):
+            rel = (d / n).relative_to(data_dir).as_posix()
+            low = rel.lower()
+            if "/" not in rel and low in skip_top_lower:
+                continue
+            folder, _, rest = low.partition("/")
+            if folder == "streamingassets" and rest.endswith(".bank") and rest not in used_banks:
+                continue
+            entries.append([f"data/{rel}", "game", f"{DATA_DIR}/{rel}"])
+    return entries
 
 
 def make_livearea(base_dir, out_dir, log=print):
-    """The LiveArea art into out_dir/sce_sys/..., from Steam's store images as the site ships them
-    (base_dir/store/<source name>: stage_web.py downloaded them and checked them against recovered/livearea.json's pins
-    when it staged the site; checked against the pins again here). Returns its [vpk path, "out", path] entries."""
+    """Generates LiveArea art into out_dir/sce_sys/... from base/store/ images pinned in base/livearea.json."""
     import livearea
     import rubinite_livearea
 
@@ -488,8 +616,7 @@ def make_livearea(base_dir, out_dir, log=print):
 
 
 def make_trophies(base_dir, out_dir, log=print):
-    """Packs `sce_sys/trophy/RUBI00001_00/TROPHY.TRP` from the site's `base/trophies.json`, `base/trophy_icons.zip`,
-    and `base/store/` (for ICON0.PNG). Returns its `[vpk path, "out", path]` entry."""
+    """Packs `sce_sys/trophy/RUBI00001_00/TROPHY.TRP` from staged metadata + same-origin icon archive + store art."""
     import rubinite_trophies
 
     base = Path(base_dir)
@@ -503,142 +630,177 @@ def make_trophies(base_dir, out_dir, log=print):
     return [[vpk_name, "out", str(dst)]]
 
 
-def check_inputs(game_dir, base_dir, log, progress):
-    """Reject a bad plan or damaged game file before starting parallel workers."""
+def check_inputs(game_dir, base_dir, build_name, log, progress):
+    """Scans the verified game install once to build the client-side work plan and AOT metadata."""
+    import engine_classes
+    import persistent_calls
+
     t_start = time.time()
     game = Path(game_dir)
     data_dir = game / DATA_DIR
     base = Path(base_dir)
-    plan = load_plan(base)
-    entries_by_how = collections.defaultdict(list)
-    for e in plan["data"]:
-        entries_by_how[e["how"]].append(e)
-    unknown = set(entries_by_how) - {"game", "pack", "required", "stripped", "trimmed", "events", "skins", "videos",
-                                     "first-use", "still"}
-    if unknown:
-        raise Refused(f"plan.json names files this builder can't make ({sorted(unknown)}); reload the page")
+    if not (data_dir / "globalgamemanagers").is_file():
+        raise Refused(f"{DATA_DIR}/globalgamemanagers is missing")
 
-    # 1. The game's files that go as they are, each checked (the lists of what to leave out hold only for them).
-    vpk = []
-    progress(0.01, "Checking the game's files")
-    copies = entries_by_how["game"]
-    total = sum(e["size"] for e in copies) or 1
-    done = 0
-    t0 = time.time()
-    for e in copies:
-        src = data_dir / e["path"]
-        if not src.is_file():
-            raise Refused(f"{DATA_DIR}/{e['path']} is missing")
-        if src.stat().st_size != e["size"] or sha256_file(src) != e["sha256"]:
-            raise Refused(f"{DATA_DIR}/{e['path']} isn't the file of {plan['build']}: did Steam update the game "
-                          "while this page was open?")
-        done += e["size"]
-        progress(0.01 + 0.07 * done / total, "Checking the game's files")
-        vpk.append([f"data/{e['path']}", "game", f"{DATA_DIR}/{e['path']}"])
-    log(f"{len(copies)} game files checked, {total / 2**20:.1f} MiB ({time.time() - t0:.0f} s)")
-    return t_start, game, data_dir, base, plan, entries_by_how, vpk
+    progress(0.02, "Scanning game assets and texture inventory")
+    work_plan = _inventory_work_plan(data_dir, build_name)
+    top_by_lower = {p.name.lower() for p in data_dir.iterdir() if p.is_file()}
+    import subst
+    missing_streams = sorted({
+        subst.stream_key(s["path"])
+        for s in work_plan["streams"]
+        if subst.stream_key(s["path"]) not in top_by_lower
+    })
+    if missing_streams:
+        raise Refused(
+            f"Incomplete Rubinite install: missing referenced stream file(s): {', '.join(missing_streams[:5])}"
+        )
+    log(f"Inventory: {len(work_plan['textures'])} textures, {len(work_plan['stripped_files'])} inline-strip files, "
+        f"{len(work_plan['video_streams'])} video-only streams ({time.time() - t_start:.1f} s)")
+
+    progress(0.06, "Scanning UnityEvent targets and engine classes for AOT")
+    t_meta = time.time()
+    pc_targets, _pc_unresolved = persistent_calls.scan(data_dir)
+    ec_classes = engine_classes.scan(data_dir)
+    if isinstance(ec_classes, tuple):
+        ec_classes = ec_classes[0]
+    log(f"AOT metadata: {len(pc_targets)} persistent-call targets, {len(ec_classes)} engine classes "
+        f"({time.time() - t_meta:.1f} s)")
+
+    # Compact JSON for helper workers (excludes large raw streams list they don't need).
+    worker_plan_json = json.dumps({
+        "build": work_plan["build"],
+        "textures": work_plan["textures"],
+        "stripped_files": work_plan["stripped_files"],
+    }, separators=(",", ":"))
+    return {
+        "t_start": t_start,
+        "game": game,
+        "data_dir": data_dir,
+        "base": base,
+        "work_plan": work_plan,
+        "worker_plan_json": worker_plan_json,
+        "pc_targets": pc_targets,
+        "ec_classes": ec_classes,
+    }
+
+
+def worker_plan_json(inputs):
+    return inputs["worker_plan_json"]
 
 
 def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
-    """Use worker outputs if available, otherwise run the build serially on this worker."""
-    t_start, game, data_dir, base, plan, entries_by_how, vpk = inputs
-    vpk = list(vpk)
+    """Finalizes data preparation using worker outputs when `parts > 0`, or serial execution otherwise."""
+    import engine_classes
+    import persistent_calls
+    import subst
+
+    t_start = inputs["t_start"]
+    game = inputs["game"]
+    data_dir = inputs["data_dir"]
+    base = inputs["base"]
+    work_plan = inputs["work_plan"]
     out = Path(out_dir)
     out_data = out / "data"
-    summary = {"build": plan["build"]}
+    vpk = []
+    summary = {"build": work_plan["build"]}
 
-    # 2. The texture pack.
+    # 1. Texture substitution pack.
     pack_dir = out_data / "radical-textures"
     if parts:
-        manifest_sha, stats = merge_parts(plan, out, parts, progress)
+        manifest, manifest_sha, stats = merge_parts(work_plan, out, parts, progress)
     else:
-        manifest_sha, stats = build_texture_pack(
-            data_dir, plan, pack_dir, log, progress, (0.08, 0.85), only_files=only_textures,
+        manifest, manifest_sha, stats = build_texture_pack(
+            data_dir, work_plan, pack_dir, log, progress, (0.08, 0.72), only_files=only_textures,
         )
-    summary["texture_pack"] = stats | {"manifest_sha256": manifest_sha,
-                                       "same_as_command_line": manifest_sha == plan["texture_pack"]["manifest_sha256"]}
-    log(f"texture pack: {stats['textures']} textures, {stats['stored'] / 2**20:.1f} MiB stored, manifest "
-        f"{manifest_sha[:12]}... ({'the same bytes as' if summary['texture_pack']['same_as_command_line'] else 'the same textures as, other LZ4 bytes than'}"
-        f" the command-line pack; {'merge and verification ' if parts else ''}{stats['seconds']:.0f} s)")
-    for e in entries_by_how["pack"]:
-        p = out_data / e["path"]
-        if not p.is_file():
-            raise Refused(f"the texture pack has no {e['path']}")
-        if summary["texture_pack"]["same_as_command_line"] and sha256_file(p) != e["sha256"]:
-            raise Refused(f"{e['path']}: not the command-line pack's bytes")
-        vpk.append([f"data/{e['path']}", "out", str(p)])
-    for e in entries_by_how["required"]:
-        p = out_data / e["path"]
-        req_bytes = (manifest_sha + "\n").encode("ascii")
-        if summary["texture_pack"]["same_as_command_line"]:
-            _write_checked(p, req_bytes, e)
-        else:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(req_bytes)
-        vpk.append([f"data/{e['path']}", "out", str(p)])
+    summary["texture_pack"] = stats | {"manifest_sha256": manifest_sha}
+    log(f"Texture pack: {stats['textures']} textures, {stats['stored'] / 2**20:.1f} MiB stored, "
+        f"manifest {manifest_sha[:12]}... ({stats['seconds']:.0f} s)")
+    for name in [*stats["containers"], "manifest.bin"]:
+        p = pack_dir / name
+        vpk.append([f"data/radical-textures/{name}", "out", str(p)])
+    req_path = out_data / subst.REQUIRED_NAME
+    req_path.parent.mkdir(parents=True, exist_ok=True)
+    req_path.write_bytes((manifest_sha + "\n").encode("ascii"))
+    vpk.append([f"data/{subst.REQUIRED_NAME}", "out", str(req_path)])
 
-    # 3. The cut copies of game files.
-    progress(0.55 if parts else 0.86, "Cutting the textures' bytes out of the game's files")
-    if parts:
-        for e in entries_by_how["stripped"]:
-            dst = out_data / e["path"]
-            _verify_worker_entry(dst, e)
-            vpk.append([f"data/{e['path']}", "out", str(dst)])
-    else:
-        inline = _inline_by_file(plan)
-        for e in entries_by_how["stripped"]:
-            dst = _strip_one(data_dir, out_data, e, inline[e["path"]], plan["build"])
-            vpk.append([f"data/{e['path']}", "out", str(dst)])
-    for e in entries_by_how["trimmed"]:
-        src = data_dir / e["path"]
+    # 2. Compute skippable streams from the built manifest + inventory.
+    skippable = set(subst.skippable_streams(manifest, {"streams": work_plan["streams"]}))
+    video_streams = set(work_plan["video_streams"])
+
+    # 3. Inline-stripped serialized files.
+    progress(0.55 if parts else 0.74, "Cutting substituted inline texels")
+    replaced_top = set()
+    for fname, meta in sorted(work_plan["stripped_files"].items()):
+        dst = out_data / fname
+        if not parts:
+            dst = _strip_one(data_dir, out_data, fname, meta["path_ids"])
+        elif not dst.is_file():
+            raise Refused(f"missing worker output: {fname}")
+        replaced_top.add(fname.lower())
+        vpk.append([f"data/{fname}", "out", str(dst)])
+
+    # 4. Trimmed stream files (cut VideoClip tails from kept stream files like resources.resource).
+    trimmed_count = 0
+    for key, spec in sorted(work_plan["trim_candidates"].items()):
+        if key in skippable or key in video_streams:
+            continue
+        src = data_dir / spec["name"]
         if not src.is_file():
-            raise Refused(f"{DATA_DIR}/{e['path']} is missing")
-        if src.stat().st_size != e["source_size"] or sha256_file(src) != e["source_sha256"]:
-            raise Refused(f"{DATA_DIR}/{e['path']} isn't the file of {plan['build']}")
+            raise Refused(f"{DATA_DIR}/{spec['name']} is missing")
         with open(src, "rb") as f:
-            data = f.read(e["size"])
-        dst = out_data / e["path"]
-        _write_checked(dst, data, e)
-        vpk.append([f"data/{e['path']}", "out", str(dst)])
-    log(f"{len(entries_by_how['stripped'])} files cut, {len(entries_by_how['trimmed'])} trimmed")
+            trimmed_bytes = f.read(spec["keep"])
+        dst = out_data / spec["name"]
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(trimmed_bytes)
+        replaced_top.add(spec["name"].lower())
+        vpk.append([f"data/{spec['name']}", "out", str(dst)])
+        trimmed_count += 1
+    log(f"{len(work_plan['stripped_files'])} files stripped, {trimmed_count} stream files trimmed, "
+        f"{len(skippable)} .resS + {len(video_streams)} video streams omitted")
 
-    # 4. The port's tables, made from the install.
-    has_stills = bool(entries_by_how["still"])
-    if parts:
-        progress(0.62, "Verifying port tables")
-        for how in ("events", "skins", "videos"):
-            for e in entries_by_how[how]:
-                dst = out_data / e["path"]
-                _verify_worker_entry(dst, e, has_stills=has_stills)
-                vpk.append([f"data/{e['path']}", "out", str(dst)])
-    else:
-        for frac, label, how in (
-            (0.88, "FMOD events table", "events"),
-            (0.91, "Sprite skins", "skins"),
-            (0.94, "Video table", "videos"),
-        ):
+    # 5. Port tables & client-side shader compile jobs.
+    table_specs = (
+        ("events", f"data/{FMOD_EVENTS_REL}", out_data / FMOD_EVENTS_REL, 0.78, "FMOD events table"),
+        ("skins", f"data/{SPRITE_SKINS_REL}", out_data / SPRITE_SKINS_REL, 0.82, "Sprite skins"),
+        ("videos", f"data/{VIDEOS_REL}", out_data / VIDEOS_REL, 0.86, "Video table"),
+        ("cg_jobs", "cg-jobs.bin", out / "cg-jobs.bin", 0.90, "Shader compile jobs"),
+    )
+    for how, vpk_name, expected_path, frac, label in table_specs:
+        if parts:
+            if not expected_path.is_file():
+                raise Refused(f"missing worker output: {vpk_name}")
+            dst = expected_path
+        else:
             progress(frac, label)
-            for e in entries_by_how[how]:
-                dst = _build_table(how, e, entries_by_how, game, data_dir, out)
-                vpk.append([f"data/{e['path']}", "out", str(dst)])
-    for e in entries_by_how["first-use"]:
-        dst = out_data / e["path"]
-        _write_checked(dst, (base / "first-use.txt").read_bytes(), e)
-        vpk.append([f"data/{e['path']}", "out", str(dst)])
-    skipped = entries_by_how["still"]
-    summary["left_out"] = [e["path"] for e in skipped]
-    if skipped:
-        log(f"not made yet: {len(skipped)} video still archives ({sum(e['size'] for e in skipped) / 2**20:.1f} MiB); "
-            "the tutorial windows keep their timing and show no picture")
+            dst = _build_table(how, game, data_dir, base, out)
+        vpk.append([vpk_name, "out", str(dst)])
+    summary["cg_jobs_bytes"] = (out / "cg-jobs.bin").stat().st_size
 
-    # 5. LiveArea art, as recovered/build.py makes it, from the site's copies of Steam's store images.
-    progress(0.68 if parts else 0.96, "LiveArea art")
+    # 6. First-use preload list (staged from open-source recovered/first-use.txt).
+    fu_src = base / "first-use.txt"
+    if not fu_src.is_file():
+        raise Refused("the site has no base/first-use.txt; reload the page")
+    fu_dst = out_data / FIRST_USE_REL
+    fu_dst.parent.mkdir(parents=True, exist_ok=True)
+    fu_dst.write_bytes(fu_src.read_bytes())
+    vpk.append([f"data/{FIRST_USE_REL}", "out", str(fu_dst)])
+
+    # 7. Remaining verbatim game data files (pruning unplayed FMOD banks).
+    used_banks = _used_fmod_banks(out_data / FMOD_EVENTS_REL)
+    skip_top_lower = skippable | video_streams | replaced_top
+    game_entries = _collect_game_entries(data_dir, skip_top_lower=skip_top_lower, used_banks=used_banks)
+    vpk.extend(game_entries)
+    log(f"{len(game_entries)} game data files selected ({len(used_banks)} played FMOD banks kept)")
+
+    # 8. LiveArea art and native PS Vita trophies.
+    progress(0.92, "LiveArea art")
     vpk += make_livearea(base, out, log)
-    summary["livearea_sources"] = sorted(f"{STORE_DIR}/{name}" for name in json.loads(
-        (base / "livearea.json").read_text(encoding="utf-8"))["sources"])
-
-    # 6. Native PS Vita trophy pack (TROPHY.TRP) from staged metadata + same-origin icon archive + store art.
-    progress(0.90 if parts else 0.98, "PS Vita trophies")
+    summary["livearea_sources"] = sorted(
+        f"{STORE_DIR}/{name}"
+        for name in json.loads((base / "livearea.json").read_text(encoding="utf-8"))["sources"]
+    )
+    progress(0.96, "PS Vita trophies")
     trophy_entries = make_trophies(base, out, log)
     vpk += trophy_entries
     summary["trophies"] = {
@@ -646,19 +808,32 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
         "bytes": os.path.getsize(trophy_entries[0][2]),
     }
 
+    # 9. Emit AOT metadata files for the browser .NET 11 WASM AOT worker.
+    aot_dir = out / "_aot"
+    aot_dir.mkdir(parents=True, exist_ok=True)
+    pc_path = aot_dir / "persistent-calls.tsv"
+    ec_path = aot_dir / "engine-classes.txt"
+    persistent_calls.write_tsv(inputs["pc_targets"], pc_path)
+    engine_classes.write_list(inputs["ec_classes"], ec_path)
+
     names = [v[0] for v in vpk]
     dup = [n for n, c in collections.Counter(n.lower() for n in names).items() if c > 1]
     if dup:
         raise Refused(f"two files named {dup[0]}")
     summary["seconds"] = round(time.time() - t_start, 1)
     summary["data_bytes"] = sum(os.path.getsize(v[2]) if v[1] == "out" else 0 for v in vpk)
-    progress(1.0, "Ready to save the VPK")
-    return {"entries": vpk, "summary": summary}
+    progress(1.0, "Data ready")
+    return {
+        "entries": vpk,
+        "summary": summary,
+        "aot_metadata": {
+            "persistent_calls": str(pc_path),
+            "engine_classes": str(ec_path),
+        },
+    }
 
 
-def build(game_dir, base_dir, out_dir, log=print, progress=lambda f, t: None, only_textures=None):
-    """Makes everything the VPK needs that isn't the game's own file or the base's: out_dir/data/... (the files
-    plan.json says are made) and out_dir/sce_sys/... (LiveArea art, from the site's copies of Steam's store images in
-    base_dir/store/). Returns {"entries": [[vpk path, "game"|"out", path], ...], "summary": {...}}."""
-    inputs = check_inputs(game_dir, base_dir, log, progress)
+def build(game_dir, base_dir, out_dir, build_name, log=print, progress=lambda f, t: None, only_textures=None):
+    """Serial end-to-end data preparation entrypoint."""
+    inputs = check_inputs(game_dir, base_dir, build_name, log, progress)
     return finish_build(inputs, out_dir, log, progress, only_textures=only_textures)

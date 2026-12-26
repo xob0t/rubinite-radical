@@ -1,17 +1,16 @@
-// Rubinite browser builder: the Pyodide worker. The player's folder is mounted read-only (WORKERFS) at /game; the
-// port's Python (web/builder.py and the port's build tools) makes the data in /out. Generic RPC from Radical's
-// tools/web-builder/worker_helpers.js (staged beside this file). Parallel worker-pool flow after xob0t/mrb-radical's
-// web/worker.js (MIT, (c) 2026 xob0t).
+// Rubinite browser builder: Pyodide data-prep coordinator & helper worker (zero-encryption format-3).
 import { encode } from './dxt.js';
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { BuildFailure, PACKAGES, attachHelperWorker, checkInstall, installPython, runBuild } from './pyrun.js?v=3';
+import { BuildFailure, PACKAGES, attachHelperWorker, checkInstall, installPython, runBuild } from './pyrun.js?v=4';
 
 const HINT = 'Stage the site with python -I scripts/vita/stage_web.py.';
 const fetchBytes = (url) => downloadBytes(url, HINT);
 let pyPromise = null;
 let mounted = false;
 let verified = null;
+let verifiedBuild = null;
+let helperBaseEntries = [];
 
 const scripts = new Map();
 function python(sources) {
@@ -34,19 +33,19 @@ function python(sources) {
   return pyPromise;
 }
 
-// files: [{relPath, file}] of the Rubinite folder (relPath inside it, '/'-separated).
 function mountGame(py, files) {
   if (mounted) {
     try { py.FS.unmount('/game'); } catch { /* not mounted */ }
   }
   py.FS.mkdirTree('/game');
-  py.FS.mount(py.FS.filesystems.WORKERFS, { blobs: files.map(({ relPath, file }) => ({ name: relPath, data: file })) },
-    '/game');
+  py.FS.mount(
+    py.FS.filesystems.WORKERFS,
+    { blobs: files.map(({ relPath, file }) => ({ name: relPath, data: file })) },
+    '/game',
+  );
   mounted = true;
 }
 
-// Each helper needs its own Python heap. Leave room for the tab, the final pack
-// and the rest of the system. Use the original serial build on small machines.
 function workerCount() {
   const cores = navigator.hardwareConcurrency || 1;
   const memory = navigator.deviceMemory || 4;
@@ -62,6 +61,12 @@ function ownedBytes(bytes) {
   return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
     ? bytes
     : bytes.slice();
+}
+
+function writeFsFile(py, fullPath, bytes) {
+  const slash = fullPath.lastIndexOf('/');
+  if (slash > 0) py.FS.mkdirTree(fullPath.slice(0, slash));
+  py.FS.writeFile(fullPath, bytes);
 }
 
 function workerErrorResult(error) {
@@ -80,16 +85,13 @@ function spawnHelper(index, onLine, onStep) {
   return attachHelperWorker(new Worker(import.meta.url, { type: 'module' }), index, onLine, onStep);
 }
 
-async function prepareParts(py, files, log, progress) {
+async function prepareParts(py, files, workPlanJson, log, progress) {
   const count = workerCount();
   if (count === 1) return 0;
 
   const helpers = [];
   const fractions = Array(count).fill(0);
-  // Share the checked plan, never the decryption key. Game files are structured-cloned
-  // File handles, not copies of the 3.9 GiB install.
-  const base = [['plan.json', py.FS.readFile('/base/plan.json')]];
-  log(`Rebuilding textures and tables with ${count} workers`);
+  log(`Rebuilding textures, shaders, and tables with ${count} workers`);
   const start = performance.now();
   progress(0.08, 'Starting build workers');
 
@@ -98,7 +100,7 @@ async function prepareParts(py, files, log, progress) {
   let merged = null;
   let auditsProxy = null;
   try {
-    planProxy = builder.plan_audit_shards('/game', count, '/base');
+    planProxy = builder.plan_audit_shards('/game', count);
     const { all_files: allFiles, shards } = planProxy.toJs({ dict_converter: Object.fromEntries });
     planProxy.destroy();
     planProxy = null;
@@ -107,52 +109,48 @@ async function prepareParts(py, files, log, progress) {
       helpers.push(spawnHelper(i, log, (fraction) => {
         fractions[i] = fraction;
         const done = fractions.reduce((a, b) => a + b, 0);
-        progress(0.18 + 0.70 * done / count, 'Packing textures and tables');
+        progress(0.18 + 0.70 * done / count, 'Packing textures, shaders, and tables');
       }));
     }
 
-    // Phase 1: sharded sprite audit pass 1 across all helpers (also boots Pyodide + WORKERFS once).
     progress(0.09, 'Auditing sprite textures (pass 1)');
-    const p1Done = await Promise.all(helpers.map((h, i) => h.call('audit1', [files, base, scripts, shards[i]])));
+    const p1Done = await Promise.all(
+      helpers.map((h, i) => h.call('audit1', [files, helperBaseEntries, scripts, shards[i]])),
+    );
     const p1Jsons = p1Done.map((r) => r.json);
     merged = builder.audit_merge_pass1(allFiles, p1Jsons);
     const queryJson = builder.audit_pass2_query(merged);
 
-    // Phase 2: sharded sprite audit pass 2 raw-byte scans when candidates exist.
     let p2Jsons = [];
     if (queryJson) {
       progress(0.14, 'Auditing sprite textures (pass 2)');
       const p2Done = await Promise.all(helpers.map((h, i) => h.call('audit2', [shards[i], queryJson])));
       p2Jsons = p2Done.map((r) => r.json);
     }
-    auditsProxy = builder.audit_finalize_parts(merged, p2Jsons, '/base', count);
+    auditsProxy = builder.audit_finalize_parts(merged, p2Jsons, workPlanJson, count);
     const workerAudits = auditsProxy.toJs();
     auditsProxy.destroy();
     auditsProxy = null;
     merged.destroy();
     merged = null;
 
-    // Phase 3: parallel texture packing, inline stripping, and port tables.
-    progress(0.18, 'Packing textures and tables');
+    progress(0.18, 'Packing textures, shaders, and tables');
     const parts = await Promise.all(helpers.map(async (h, i) => {
-      const res = await h.call('part', [i, count, workerAudits[i]]);
+      const res = await h.call('part', [i, count, workPlanJson, workerAudits[i]]);
       h.terminate();
       return res.outputs;
     }));
-    // Drop each transferred buffer once the filesystem has its own copy.
     while (parts.length) {
       for (const [path, bytes] of parts.pop()) {
-        py.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
-        py.FS.writeFile(path, bytes);
+        writeFsFile(py, path, bytes);
       }
     }
-    log(`Packed textures and tables in ${((performance.now() - start) / 1000).toFixed(1)} s`);
+    log(`Packed textures, shaders, and tables in ${((performance.now() - start) / 1000).toFixed(1)} s`);
     return count;
   } catch (error) {
     if (error instanceof BuildFailure) throw error;
     log(`Parallel build stopped (${error.message}). Retrying with one worker.`);
     clearOutput(py);
-    // Reset to 8% (right after the already-completed game-file check) for the serial retry.
     progress(0.08, 'Restarting build with one worker');
     return 0;
   } finally {
@@ -177,7 +175,7 @@ bindWorkerApi({
       const py = await python(sources);
       mountGame(py, files);
       py.FS.mkdirTree('/base');
-      for (const [name, bytes] of base) py.FS.writeFile('/base/' + name, bytes);
+      for (const [name, bytes] of base) writeFsFile(py, `/base/${name}`, bytes);
       const builder = py.globals.get('builder');
       try {
         const json = builder.audit_pass1_part('/game', auditFiles);
@@ -205,14 +203,14 @@ bindWorkerApi({
     }
   },
 
-  async part(index, count, auditJson) {
+  async part(index, count, workPlanJson, auditJson) {
     try {
       const py = await python();
       clearOutput(py);
       const builder = py.globals.get('builder');
       let pathsProxy = null;
       try {
-        pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, auditJson, log, progress);
+        pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, workPlanJson, auditJson, log, progress);
         const paths = pathsProxy.toJs();
         const outputs = paths.map((path) => [path, ownedBytes(py.FS.readFile(path))]);
         clearOutput(py);
@@ -231,38 +229,35 @@ bindWorkerApi({
     return { ok: true };
   },
 
-  // pyrun.js checkInstall: the pins, then the base's key from the player's managed DLLs. The key goes back to the
-  // page, which decrypts the rest of the base with it when it writes the VPK.
   async check(files, pinned) {
     verified = null;
+    verifiedBuild = null;
+    helperBaseEntries = [];
     const py = await python();
     mountGame(py, files);
-    const byLower = new Map(files.map(({ relPath, file }) => [relPath.toLowerCase(), file]));
-    const verdict = await checkInstall(py, {
+    const { verdict, baseEntries } = await checkInstall(py, {
       fetchBytes,
       pinned,
       gameDir: '/game',
-      readKeyFile: async (rel) => {
-        const file = byLower.get(rel.toLowerCase());
-        return file ? new Uint8Array(await file.arrayBuffer()) : null;
-      },
     });
     if (!verdict.ok) return verdict;
     verified = files;
-    const key = verdict.key.slice().buffer;
-    return { ...verdict, key, transfer: [key] };
+    verifiedBuild = verdict.build;
+    helperBaseEntries = baseEntries.filter(([rel]) => rel === 'builtin-cg.json' || rel.startsWith('cg/'));
+    return verdict;
   },
 
   async build() {
-    if (!verified) throw new Error('Select and check the game folder first.');
+    if (!verified || !verifiedBuild) throw new Error('Select and check the game folder first.');
     const py = await python();
     clearOutput(py);
     try {
       const res = await runBuild(py, {
         gameDir: '/game',
+        buildName: verifiedBuild,
         log,
         progress,
-        prepare: () => prepareParts(py, verified, log, progress),
+        prepare: (workPlanJson) => prepareParts(py, verified, workPlanJson, log, progress),
       });
       const outputs = [];
       const game = [];
@@ -276,7 +271,17 @@ bindWorkerApi({
           game.push([dst, path]);
         }
       }
-      return { summary: res.summary, outputs, game, transfer };
+      const pcBytes = ownedBytes(py.FS.readFile(res.aot_metadata.persistent_calls));
+      const ecBytes = ownedBytes(py.FS.readFile(res.aot_metadata.engine_classes));
+      transfer.push(pcBytes.buffer, ecBytes.buffer);
+      return {
+        summary: res.summary,
+        outputs,
+        game,
+        persistentCallsBytes: pcBytes.buffer,
+        engineClassesBytes: ecBytes.buffer,
+        transfer,
+      };
     } finally {
       clearOutput(py);
     }
