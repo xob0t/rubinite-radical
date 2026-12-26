@@ -1,4 +1,4 @@
-"""Tests for recovered/build.py's Vita heap default and LiveArea wiring."""
+"""Tests for recovered/build.py's Vita wrapper options, LiveArea, and trophy wiring."""
 
 import importlib.util
 import sys
@@ -16,16 +16,46 @@ _spec.loader.exec_module(build)
 
 
 class VitaHeap(unittest.TestCase):
-    def test_armv7_gets_the_default(self):
-        self.assertEqual(build.VITA_HEAP_MB, 192)
-        self.assertEqual(build.with_vita_heap(["--arch", "armv7", "vpk"]),
-                         ["--vita-heap-mb", str(build.VITA_HEAP_MB), "--arch", "armv7", "vpk"])
-        self.assertEqual(build.with_vita_heap(["--arch=armv7"])[:2], ["--vita-heap-mb", str(build.VITA_HEAP_MB)])
+    def _run_main(self, argv):
+        calls = []
+        import tempfile
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(build.locate, "WORK", Path(td)), \
+                mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")), \
+                mock.patch.object(build.locate, "port", return_value=None), \
+                mock.patch.object(build.locate, "sources", return_value={}), \
+                mock.patch.object(build, "export_fmod_events", return_value=None), \
+                mock.patch.object(build, "export_sprite_skins", return_value={"sprites": 0, "bytes": 0}), \
+                mock.patch.object(build, "export_video_stills",
+                                  return_value={"clips": 0, "stills": 0, "bytes": 0, "problems": []}), \
+                mock.patch.object(scene_cuts, "export", return_value={"files": []}), \
+                mock.patch.object(build.subprocess, "run",
+                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            with self.assertRaises(SystemExit) as e:
+                build.main(argv)
+        self.assertEqual(e.exception.code, 0)
+        self.assertEqual(len(calls), 1)
+        return calls[0]
 
-    def test_given_heap_and_other_arches_are_left(self):
-        for args in (["--arch", "armv7", "--vita-heap-mb", "300"], ["--arch=armv7", "--vita-heap-mb=200"],
-                     ["--arch", "x64"], ["vpk"], ["--", "--arch", "armv7"]):
-            self.assertEqual(build.with_vita_heap(list(args)), args)
+    def test_armv7_does_not_inject_vita_heap_mb_by_default(self):
+        self.assertFalse(hasattr(build, "VITA_HEAP_MB"))
+        self.assertFalse(hasattr(build, "with_vita_heap"))
+        for argv in (
+            ["--arch", "armv7", "--no-livearea", "--no-trophies", "vpk"],
+            ["--arch=armv7", "--no-livearea", "--no-trophies"],
+        ):
+            with self.subTest(argv=argv):
+                cmd = self._run_main(argv)
+                self.assertFalse(any(a == "--vita-heap-mb" or a.startswith("--vita-heap-mb=") for a in cmd))
+
+    def test_explicit_vita_heap_mb_is_passed_through(self):
+        self.assertIn("--vita-heap-mb", build._VALUE_OPTS)
+        self.assertEqual(build._stages_in(["--arch", "armv7", "--vita-heap-mb", "192", "vpk"]), ["vpk"])
+        cmd_split = self._run_main(["--arch", "armv7", "--no-livearea", "--no-trophies", "--vita-heap-mb", "192", "vpk"])
+        self.assertEqual(cmd_split.count("--vita-heap-mb"), 1)
+        self.assertEqual(cmd_split[cmd_split.index("--vita-heap-mb") + 1], "192")
+        cmd_eq = self._run_main(["--arch=armv7", "--no-livearea", "--no-trophies", "--vita-heap-mb=200", "vpk"])
+        self.assertIn("--vita-heap-mb=200", cmd_eq)
 
 
 class VitaLiveArea(unittest.TestCase):

@@ -9,7 +9,7 @@ Rubinite (`RUBI00001`, ARMv7 `dn2cpp`) runs on real PS Vita hardware and Vita3K 
 $env:RADICAL_ROOT = "<radical>"
 python -I tools/textures/build_pack.py
 
-# 2. Build ARMv7 VPK (wrapper adds --vita-heap-mb 192, LiveArea, TROPHY.TRP, FMOD/SpriteSkin/video tables & scene cuts)
+# 2. Build ARMv7 VPK (wrapper adds LiveArea, TROPHY.TRP, FMOD/SpriteSkin/video tables & scene cuts; inherits Radical's automatic Vita heap headroom)
 python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection `
     --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
 
@@ -56,9 +56,9 @@ Radical's built-in Cg covers Unity built-ins and PPv2 `Uber` (`VIGNETTE`). `reco
 
 ## Memory
 
-Radical's Vita game host uses a **dynamic TLSF C heap** (`hosts/vita/heap.cpp`) backed by 4 MiB kernel blocks that grows on demand, leaves a 48 MiB user-RAM reserve for Boehm GC / GXM / stacks, and returns empty blocks immediately:
+Radical's Vita game host uses a **dynamic TLSF C heap** (`hosts/vita/heap.cpp`) backed by 4 MiB kernel blocks that grows on demand, keeps a 48 MiB soft / 12 MiB hard kernel user-RAM reserve for Boehm GC / GXM / stacks, and returns empty blocks immediately:
 
-- `recovered/build.py` sets `VITA_HEAP_MB = 192` (`--vita-heap-mb 192`, matching Radical's Vita default): reserves nothing at startup and bounds only optional speculative caches (`radical_vita_heap_headroom()`), giving reload headroom on heavy boss arenas (`MasterLevel`, `EyesTreeLevel`) while still respecting the 48 MiB kernel user-RAM reserve.
+- `recovered/build.py` does not inject `--vita-heap-mb`; it inherits Radical's automatic reserve-driven Vita C-heap headroom (`RADICAL_VITA_HEAP_MB=0`, 48 MiB soft / 12 MiB hard kernel reserves), reserving nothing at startup and bounding optional speculative caches (`radical_vita_heap_headroom()`) directly from free kernel user RAM while keeping `--vita-heap-mb <N>` available as a passthrough override for testing.
 - `recovered/game-pack.json` sets `vita.env.RADICAL_VITA_GXM_PREWARM_LPDDR_MIB = "16"` (eliminating mid-fight shared-LPDDR allocation hitches) and `gc_time_slice_ms = 3`.
 - Real-console headroom across all arenas: ~94–125 MiB free kernel user memory, ~10–42 MiB free CDRAM, C heap peak ~52–80 MiB, Boehm GC peak ~40–56 MiB.
 
