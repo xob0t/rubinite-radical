@@ -4,6 +4,8 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,18 +32,12 @@ class SwitchBuild(unittest.TestCase):
         self.nro = self.root / "radical_switch.nro"
         self.nro.write_bytes(bytes(16) + b"NRO0fixture")
         self.schema = self.root / "6000.3.23f1.bin"
-        self.schema.write_bytes(b"test schema")
-        self.assets = [
-            "app.info", "boot.config", "globalgamemanagers", "globalgamemanagers.assets.resS",
-            "RuntimeInitializeOnLoads.json", "ScriptingAssemblies.json", "resources.assets", "resources.resource",
-            "level0", "level50", "sharedassets8.assets", "sharedassets8.assets.resS", "sharedassets8.resource",
-            "StreamingAssets/Master.bank", "StreamingAssets/Master.strings.bank", "StreamingAssets/Licenses/font.txt",
-            "StreamingAssets/UnityServicesProjectConfiguration.json", "Resources/unity_builtin_extra",
-            "Resources/unity default resources",
-        ]
+        self.schema.write_bytes(struct.pack("<4sII", b"RTTS", 1, len(build.UNITY)) + build.UNITY.encode())
+        self.assets = list(build.data_names())
         for name in self.assets + ["Managed/Assembly-CSharp.dll", "Plugins/x86_64/Steam.dll", "../Rubinite.exe",
                                    "steam_api64.dll", "StreamingAssets/Plugins/x.dll", "StreamingAssets/helper.exe",
-                                   "StreamingAssets/FmodData/events.json", "radical-textures.required"]:
+                                   "StreamingAssets/FmodData/events.json", "radical-textures.required",
+                                   "level99", "StreamingAssets/Extra.bank"]:
             path = self.data / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
@@ -79,7 +75,26 @@ class SwitchBuild(unittest.TestCase):
         ])
         self.assertTrue(run.call_args.kwargs["check"])
 
+    def test_empty_cecil_uses_port_fallback(self):
+        self.replace(build.locate, "port", return_value=None)
+        with patch.dict(os.environ, {"MONO_CECIL": ""}):
+            self.refusal(["prepare", *self.paths], "MONO_CECIL")
+
+    def test_reject_wrong_schema_and_missing_assets(self):
+        self.assertEqual(len(set(self.assets)), 183)
+        original = self.schema.read_bytes()
+        self.schema.write_bytes(original[:-1] + b"9")
+        self.refusal(self.stage, "type-tree schema")
+        self.schema.write_bytes(original)
+        for name in ("Resources/unity default resources", "globalgamemanagers.assets", "sharedassets49.assets.resS"):
+            path = self.data / name
+            path.unlink()
+            self.refusal(self.stage, path.name)
+            path.touch()
+        self.assertFalse(self.out.exists())
+
     def test_install_is_verified_and_read_only(self):
+        self.refusal([*self.prep, "--work", str(ROOT)], "under work/")
         self.refusal([*self.prep, "--work", str(self.game / "output")], "read-only")
         (self.data / "globalgamemanagers").write_bytes(b"changed")
         for args in (self.prep, self.stage):

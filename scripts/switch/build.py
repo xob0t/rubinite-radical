@@ -2,7 +2,7 @@
 
 import argparse
 import os
-import re
+import struct
 import shutil
 import subprocess
 import sys
@@ -29,7 +29,7 @@ def prepare(game, work, args):
     if not args.cecil:
         port = locate.port()
         if not port:
-            raise ValueError("provide --cecil <Mono.Cecil.dll> or set RUBINITE_PORT")
+            raise ValueError("provide --cecil <Mono.Cecil.dll> or set MONO_CECIL or RUBINITE_PORT")
         env["RUBINITE_PORT"] = str(port)
     subprocess.run([*cmd, "recover", "repair", "link", "il2cpp", "package"], env=env, check=True)
     package = work / "recovered-build" / f"{ARCH}-dn2cpp"
@@ -38,30 +38,48 @@ def prepare(game, work, args):
     print(f"Configure Radical with -DRADICAL_SWITCH_GAME={package} -DRADICAL_SWITCH_ID=rubinite")
 
 
-# The pinned install has only these asset families. Never recursively copy a Steam installation, plugins,
-# managed code, overlays from another port or unrelated files added to StreamingAssets.
-ASSETS = (
-    "app.info", "boot.config", "RuntimeInitializeOnLoads.json", "ScriptingAssemblies.json",
-    "globalgamemanagers", "Resources/unity default resources", "Resources/unity_builtin_extra",
-    "StreamingAssets/UnityServicesProjectConfiguration.json", "StreamingAssets/Licenses/*.txt",
-    "StreamingAssets/*.bank",
-)
-SERIALIZED = re.compile(r"level\d+|(?:globalgamemanagers|resources|sharedassets\d+)\.(?:assets(?:\.resS)?|resource)")
+def data_names():
+    # Only the original files in the pinned install. Keep local additions and
+    # desktop binaries out of the package and reject incomplete installs.
+    yield from (
+        "app.info", "boot.config", "RuntimeInitializeOnLoads.json", "ScriptingAssemblies.json",
+        "globalgamemanagers", "globalgamemanagers.assets", "globalgamemanagers.assets.resS",
+        "resources.assets", "resources.assets.resS", "resources.resource",
+        "Resources/unity default resources", "Resources/unity_builtin_extra",
+        "StreamingAssets/UnityServicesProjectConfiguration.json",
+    )
+    for i in range(51):
+        yield f"level{i}"
+        yield f"sharedassets{i}.assets"
+        if i not in (12, 13, 15, 17, 32, 45, 50):
+            yield f"sharedassets{i}.assets.resS"
+        if i in (8, 13, 20):
+            yield f"sharedassets{i}.resource"
+    for bank in (
+        "Beast", "Campfire", "Dimon", "EyesTree", "Ghost", "Guardian", "Master", "Master.strings",
+        "MasterMT", "Memory", "Nestling", "PlagueBird", "PlagueRoot", "PlagueSource", "PriestCore",
+        "Queen&King", "WitchCore",
+    ):
+        yield f"StreamingAssets/{bank}.bank"
+    for license_name in (
+        "Butler (CC BY-SA 4.0)", "Cubic-11 (SIL OFL 1.1)", "Fusion Pixel Font (SIL OFL 1.1)", "Silver (CC BY 4.0)",
+    ):
+        yield f"StreamingAssets/Licenses/{license_name}.txt"
 
 
 def copy_assets(game, data):
     source = game / "Rubinite_Data"
-    files = [path for pattern in ASSETS for path in source.glob(pattern)]
-    files.extend(path for path in source.iterdir() if SERIALIZED.fullmatch(path.name))
-    for path in files:
+    if not source.is_dir() or not source.resolve().is_relative_to(game):
+        raise ValueError(f"expected an asset directory inside the install: {source}")
+    files = list(data_names())
+    for name in files:
+        path = source / name
         if not path.resolve().is_relative_to(source) or not path.is_file():
-            raise ValueError(f"expected an asset inside {source}: {path}")
-        dest = data / path.relative_to(source)
+            raise ValueError(f"missing or invalid game asset: {path}")
+    for name in files:
+        dest = data / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, dest)
-    for name in ("globalgamemanagers", "resources.assets", "level0", "StreamingAssets/Master.bank"):
-        if not (data / name).is_file():
-            raise ValueError(f"missing game asset: {source / name}")
+        shutil.copyfile(source / name, dest)
 
 
 def export_replacements(game, data):
@@ -85,7 +103,9 @@ def export_replacements(game, data):
 
 def stage(game, work, args):
     dest = work / "sdmc/switch/rubinite"
-    if dest.exists():
+    if not dest.resolve().is_relative_to(work) or dest.resolve().is_relative_to(game):
+        raise ValueError("staging must stay inside the work directory and outside the game install")
+    if dest.exists() or dest.is_symlink():
         raise ValueError(f"{dest} already exists; choose a fresh --work directory")
     with args.nro.open("rb") as f:
         f.seek(16)
@@ -98,7 +118,12 @@ def stage(game, work, args):
         schemas.mkdir(parents=True)
         if args.schemas:
             name = f"{UNITY}.bin"
-            shutil.copyfile(args.schemas / name, schemas / name)
+            schema = args.schemas / name
+            header = struct.pack("<4sII", b"RTTS", 1, len(UNITY)) + UNITY.encode("ascii")
+            with schema.open("rb") as f:
+                if f.read(len(header)) != header:
+                    raise ValueError(f"expected a {UNITY} type-tree schema at {schema}")
+            shutil.copyfile(schema, schemas / name)
         else:
             generator = locate.radical(needs=("port_helpers",), exe=False) / "tools/typetrees/gen_schema.py"
             subprocess.run([sys.executable, "-I", str(generator), UNITY, "--out", str(schemas)], check=True)
@@ -116,7 +141,7 @@ def main(argv=None):
     sub = parser.add_subparsers(required=True)
     prep = sub.add_parser("prepare", help="generate C++ for the separate libnx build")
     prep.set_defaults(run=prepare)
-    prep.add_argument("--cecil", type=Path, default=os.environ.get("MONO_CECIL"), help="path to Mono.Cecil.dll")
+    prep.add_argument("--cecil", type=Path, default=os.environ.get("MONO_CECIL") or None, help="path to Mono.Cecil.dll")
     prep.add_argument("--dn2cpp", type=Path, help="patched dn2cpp checkout")
     prep.add_argument("--dotnet", type=Path, help="dotnet executable")
     sd = sub.add_parser("stage", help="assemble sdmc/switch/rubinite under a local work directory")
@@ -132,6 +157,8 @@ def main(argv=None):
     try:
         if work.is_relative_to(game):
             raise ValueError("choose a work directory outside the read-only game install")
+        if work.is_relative_to(locate.REPO) and not work.is_relative_to(locate.WORK):
+            raise ValueError("choose a directory under work/ or outside the checkout")
         build, _ = locate.load_port_build().verify_build_pins(game)
         print(f"Verified {build}", flush=True)
         args.run(game, work, args)

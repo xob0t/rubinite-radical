@@ -5,15 +5,16 @@ Keep the generated C++, NRO and staged files private. The two commands share a d
 directory of `work/switch` and both check the install against the [game pack](../recovered/game-pack.json).
 You can set `RUBINITE_GAME` or pass `--game` to select the install. The Windows default is the Steam library.
 
-## Prepare the managed code
+## Prepare the managed code on Windows
 
 Use a Radical checkout with the `switch-arm64` pipeline and libnx host. Put it beside this checkout
 or set `RADICAL_ROOT`. Install Radical's dn2cpp build prerequisites, including the patched dn2cpp
-source tree and .NET SDK. From the port root, run
+source tree, the Windows .NET 11 SDK and .NET Framework `csc`. The Switch runtime requires
+the Windows CoreLib for its native imports. From the port root, run
 
-```sh
+```powershell
 python -I -m pip install -r requirements-dev.txt
-python -I scripts/switch/build.py prepare --game "/path/to/Rubinite" --cecil "/path/to/Mono.Cecil.dll"
+python -I scripts/switch/build.py prepare --game "<folder containing Rubinite_Data>" --cecil "<path to Mono.Cecil.dll>"
 ```
 
 Use Mono.Cecil 0.10.0-beta6. You can omit `--cecil` if `MONO_CECIL` points to the DLL or the
@@ -39,15 +40,15 @@ cmake --build work/switch/native --target radical_switch_nro
 ```
 
 Omitting the graphics prefix selects the null device. The game ID sets the SD card directory.
-Use the resulting `radical_switch.nro` from this game build for staging.
+Copy `work/switch/native/radical_switch.nro` back to the same relative path on the Windows host for staging.
 
 ## Stage the SD card files locally
 
 Run on the machine with the PC install. Install ffmpeg on PATH to include tutorial video frames.
 Without it the port exports clip timing only and warns during staging.
 
-```sh
-python -I scripts/switch/build.py stage --game "/path/to/Rubinite" --nro work/switch/native/radical_switch.nro
+```powershell
+python -I scripts/switch/build.py stage --game "<folder containing Rubinite_Data>" --nro work/switch/native/radical_switch.nro
 ```
 
 The command generates the Unity schema with Radical's generator. To reuse a generated schema,
