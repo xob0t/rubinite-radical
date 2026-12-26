@@ -37,6 +37,8 @@ GitHub Pages fetches and SHA-256/manifest-verifies `rubinite-web-base.tar.gz` fr
 
 ## Building from source
 
+For the experimental Switch homebrew target, see [Preparing and staging Rubinite for Switch](docs/switch.md).
+
 If you only want to play on PS Vita, use the **[Browser VPK Builder](https://xob0t.github.io/rubinite-radical/)** above — you do not need to build anything from source.
 
 There are no game files in this repository. You bring your own copy of Rubinite, and the pipeline only reads it. You need a built checkout of [xob0t/radical](https://github.com/xob0t/radical) next to this repo (`../radical`) or pointed to by `RADICAL_ROOT`, plus Python dependencies from `requirements-dev.txt`.
