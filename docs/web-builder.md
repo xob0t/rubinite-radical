@@ -8,7 +8,7 @@ A static web page (`web/`, deployed at **[https://xob0t.github.io/rubinite-radic
 - **First-launch shader jobs (`cg-jobs.bin`):** Generated client-side from the player's `Rubinite_Data` + open-source `base/builtin-cg.json` + `base/cg/` by Radical's `tools/web-builder/cg_jobs.py` (990 jobs). On first launch, Radical compiles shaders once on the Vita via `libshacccg.suprx` and caches them under `ux0:data/radical-game/RUBI00001/`.
 - **Texture substitution pack (`tools/textures/texture_build.py`):** Built locally in Pyodide (pure-Python UnityPy + Pillow + `tools/textures/texture_codecs.py` + V8-JIT `web/dxt.js` for 4×4 `DXT1`/`DXT1A`/`DXT5`) across up to `min(4, floor(hardwareConcurrency / 2), floor(deviceMemory / 2))` parallel Web Workers (with automatic 1-worker fallback):
   1. Sharded 2-pass `audit_sprite_textures`.
-  2. LPT-scheduled parallel texture packing (`part-<i>`), `strip_inline` cuts, FMOD `events.json` (+ unplayed `.bank` pruning), `skins.tsv`, `videos.tsv`, and `cg-jobs.bin`.
+  2. LPT-scheduled parallel texture packing (`part-<i>`), `strip_inline` cuts, FMOD `events.json` (+ unplayed `.bank` pruning), `skins.tsv`, and `videos.tsv`.
   3. Zero-recompression merge & SHA-256 verification of `manifest.bin` + `textures.bin` + `radical-textures.required`, plus VideoClip tail trimming on `resources.resource`.
 - **LiveArea & Trophies:** `stage_web.py` downloads and SHA-256-verifies Steam store images (`recovered/livearea.json`) into `web/base/store/` and stages `trophies.json` + `trophy_icons.zip`. The browser composes LiveArea (`tools/rubinite_livearea.py`) and packs `TROPHY.TRP` (`tools/rubinite_trophies.py`, [trophies.md](trophies.md)).
 - **Data layout:** Stored uncompressed in 32-bit ZIP (`zip_stream.js`) under `app0:/data` (with `app0:/typetrees`, `cg/`, `cg-jobs.bin`, and `data/radical-first-use.txt`).
@@ -26,6 +26,12 @@ Zero game binaries, zero game assets, and zero encrypted files are served under 
 3. Downloads Radical's pinned open-source `aot-toolchain-v1` release (`llvm.wasm.gz`, `vita-elf-create.wasm`, `headers.tar.gz`, `sdk-2d.tar.gz`, `bcl-win-11.tar.gz`) and generates Unity `6000.3.23f1` type-tree schema.
 4. Runs `scripts/vita/stage_web.py --assemble-site`, `--stage-open-base`, and `--verify-base`.
 5. Uploads and deploys `site/` to GitHub Pages.
+
+### Timing and resource use
+
+The build log uses local clock time on every line. It reports the elapsed time from selecting the game folder to readiness and a separate duration for writing the VPK. Time spent in the save picker is excluded. The builder reuses verified Cg sources when saving and checks the other archive inputs before packing starts.
+
+The site compiles the open-source .NET translator to WebAssembly during publication. The player's assemblies are processed locally. On desktops reporting at least 8 GiB of memory and eight logical CPUs, the builder resolves AOT roots first and runs the translator alongside the data workers. Other devices run these stages consecutively. The managed worker transfers its output and exits before Clang starts. Large desktops use up to eight Clang workers, with one per two reported logical CPUs. Smaller devices retain the toolchain's memory cap. The coordinator builds shader jobs during the first sprite audit.
 
 **Local tests:**
 

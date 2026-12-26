@@ -201,8 +201,9 @@ export function parseDotnetBootResources(dotnetJsText) {
   const declared = new Set(['dotnet.js']);
   for (const sec of REQUIRED_FW_SECTIONS) {
     const entries = resources[sec];
-    if (!Array.isArray(entries) || entries.length === 0) {
-      throw new Error(`dotnet.js bootConfig resources.${sec} must be a non-empty list.`);
+    // AOT builds may list every assembly in coreAssembly.
+    if (!Array.isArray(entries) || (!entries.length && sec !== 'assembly')) {
+      throw new Error(`dotnet.js bootConfig resources.${sec} has invalid inventory.`);
     }
     for (const item of entries) {
       const name = item && typeof item === 'object' ? item.name : null;

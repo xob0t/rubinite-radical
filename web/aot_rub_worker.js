@@ -9,7 +9,7 @@ import { gunzipBytes, unpackTarGz } from './aot_tar.js';
 import { buildVitaEboot, detectCxxVersion, recommendWorkerCount } from './aot_compile.js';
 import { createBrowserCompilePool } from './aot_pool.js';
 import { loadRubAotWasm } from './rub_aot_wasm.mjs';
-import { validateDotnetBootInventory } from './vpk.js';
+import { validateDotnetBootInventory } from './vpk.js?v=6';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -38,7 +38,7 @@ async function fetchBaseVerified(filesByPath, rel) {
 }
 
 bindWorkerApi({
-  async buildEboot({
+  async buildManaged({
     baseManifest,
     managedDlls,
     engineClassesBytes = null,
@@ -76,21 +76,10 @@ bindWorkerApi({
     ]);
 
     step(0.10, 'Unpacking AOT toolchain archives...');
-    const [sourcesMap, bclMap, headersMap, sdkMap, llvmBytes] = await Promise.all([
+    const [sourcesMap, bclMap] = await Promise.all([
       unpackTarGz(sourcesGz, { maxTotalBytes: 32 * 1024 * 1024, maxArchiveBytes: 32 * 1024 * 1024 }),
       unpackTarGz(bclGz, { maxTotalBytes: 256 * 1024 * 1024, maxArchiveBytes: 256 * 1024 * 1024 }),
-      unpackTarGz(headersGz, { maxTotalBytes: 256 * 1024 * 1024, maxArchiveBytes: 256 * 1024 * 1024 }),
-      unpackTarGz(sdkGz, { maxTotalBytes: MAX_TAR_BYTES, maxArchiveBytes: MAX_TAR_BYTES }),
-      gunzipBytes(llvmGz, null, { maxBytes: MAX_LLVM_BYTES }),
     ]);
-
-    if (llvmBytes.byteLength !== llvmUncomp.size) {
-      throw new Error(`Decompressed llvm.wasm size mismatch (${llvmBytes.byteLength} != ${llvmUncomp.size})`);
-    }
-    const llvmSha = await sha256Hex(llvmBytes);
-    if (llvmSha !== llvmUncomp.sha256) {
-      throw new Error(`Decompressed llvm.wasm SHA-256 mismatch (${llvmSha.slice(0, 12)}... != ${llvmUncomp.sha256.slice(0, 12)}...)`);
-    }
 
     const replacementSources = [...sourcesMap.entries()];
     const bclDlls = [...bclMap.entries()].map(([k, v]) => [k.replace(/^bcl-win-11\//, ''), v]);
@@ -130,6 +119,31 @@ bindWorkerApi({
     const managedSec = ((performance.now() - tManaged) / 1000).toFixed(1);
     line(`Managed AOT done in ${managedSec} s (generated.h ${(generatedH.byteLength / 1048576).toFixed(1)} MiB, ${cppFiles.size} C++ TUs)`);
 
+    // Return owned buffers. The caller can now terminate the entire .NET
+    // worker, reclaiming its heap before the PCH and Clang instances coexist.
+    return {
+      generatedH, cppFiles, headersGz, sdkGz, llvmGz, vecWasm, llvmUncomp,
+      transfer: [generatedH, ...cppFiles.values(), headersGz, sdkGz, llvmGz, vecWasm].map(b => b.buffer),
+    };
+  },
+
+  async buildEboot({ generatedH, cppFiles, headersGz, sdkGz, llvmGz, vecWasm, llvmUncomp }) {
+    const line = (text) => self.postMessage({ event: 'line', text });
+    const step = (fraction, text) => self.postMessage({ event: 'step', fraction, text });
+    const [headersMap, sdkMap, llvmBytes] = await Promise.all([
+      unpackTarGz(headersGz, { maxTotalBytes: 256 * 1024 * 1024, maxArchiveBytes: 256 * 1024 * 1024 }),
+      unpackTarGz(sdkGz, { maxTotalBytes: MAX_TAR_BYTES, maxArchiveBytes: MAX_TAR_BYTES }),
+      gunzipBytes(llvmGz, null, { maxBytes: MAX_LLVM_BYTES }),
+    ]);
+
+    if (llvmBytes.byteLength !== llvmUncomp.size) {
+      throw new Error(`Decompressed llvm.wasm size mismatch (${llvmBytes.byteLength} != ${llvmUncomp.size})`);
+    }
+    const llvmSha = await sha256Hex(llvmBytes);
+    if (llvmSha !== llvmUncomp.sha256) {
+      throw new Error(`Decompressed llvm.wasm SHA-256 mismatch (${llvmSha.slice(0, 12)}... != ${llvmUncomp.sha256.slice(0, 12)}...)`);
+    }
+
     step(0.45, 'Compiling WebAssembly Clang/LLD modules...');
     const [llvmModule, vitaElfCreateModule] = await Promise.all([
       WebAssembly.compile(llvmBytes),
@@ -137,7 +151,11 @@ bindWorkerApi({
     ]);
 
     const cxxVersion = detectCxxVersion(headersMap);
-    const workerCount = recommendWorkerCount({ maxWorkers: 6 });
+    // With the managed heap gone, allow one Clang instance per pair of
+    // hardware threads on larger desktops. Keep the SDK default on low RAM.
+    const workerCount = navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 8
+      ? Math.min(8, Math.floor(navigator.hardwareConcurrency / 2))
+      : recommendWorkerCount({ maxWorkers: 6 });
     const workerUrl = new URL('./aot_worker.js', self.location.href).href;
     const compilePool = createBrowserCompilePool({
       workerUrl,
@@ -148,6 +166,7 @@ bindWorkerApi({
       cxxVersion,
     });
 
+    line(`Compiling for ARMv7 with ${workerCount} workers`);
     const res = await buildVitaEboot({
       llvmModule,
       vitaElfCreateModule,
@@ -158,7 +177,8 @@ bindWorkerApi({
       cxxVersion,
       compilePool,
       fselfOptions: { safe: true },
-      onProgress: ({ fraction, text }) => {
+      onProgress: ({ stage, done, total, fraction, text }) => {
+        if (stage !== 'compile' || !done || done % 32 === 0 || done === total) line(text);
         step(0.48 + 0.50 * Math.max(0, Math.min(1, fraction || 0)), text || 'Compiling PS Vita executable...');
       },
     });

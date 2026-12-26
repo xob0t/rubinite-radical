@@ -73,15 +73,22 @@ def strip(path, path_ids, data=None):
     missing = set(path_ids) - set(new_raw)
     if missing:
         raise StripError(f"{path.name}: no Texture2D {sorted(missing)[:5]}")
-    # The object table: each record (i64 path ID, u64 start, u32 size, i32 type) once in the metadata.
-    meta = data[HEADER:HEADER + meta_size]
-    rec = {}
-    for o in objs:
-        key = struct.pack("<qQIi", o.path_id, o.byte_start - data_offset, o.byte_size, o.type_id)
-        at = meta.find(key)
-        if at < 0 or meta.find(key, at + 1) >= 0:
-            raise StripError(f"{path.name}: object {o.path_id}'s record isn't in the metadata once")
-        rec[o.path_id] = HEADER + at
+    # Format 22 stores the object count followed by contiguous, 4-byte-aligned
+    # 24-byte records in UnityPy iteration order. Locate the whole table once.
+    # Searching the entire metadata twice per object was quadratic on large scenes.
+    record = struct.Struct("<qQIi")
+    table = bytearray(len(objs) * record.size)
+    for i, o in enumerate(objs):
+        record.pack_into(table, i * record.size, o.path_id, o.byte_start - data_offset,
+                         o.byte_size, o.type_id)
+    end = HEADER + meta_size
+    start = data.find(table, HEADER, end)
+    if start < 0 or data.find(table, start + 1, end) >= 0:
+        raise StripError(f"{path.name}: expected a unique serialized object table")
+    # The count precedes 0-3 alignment bytes before the first path ID.
+    if not any(data[start - pad - 4:start - pad] == struct.pack("<i", len(objs)) for pad in range(4)):
+        raise StripError(f"{path.name}: invalid serialized object count")
+    rec = {o.path_id: start + i * record.size for i, o in enumerate(objs)}
     order = sorted(objs, key=lambda o: o.byte_start)
     starts = [o.byte_start - data_offset for o in order]
     align = 16

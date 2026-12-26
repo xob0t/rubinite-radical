@@ -126,7 +126,7 @@ if (!isMainThread) {
         const builder = py.globals.get('builder');
         let pathsProxy = null;
         try {
-          pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, workPlanJson, auditJson, log, progress);
+          pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, workPlanJson, auditJson, log, progress, true);
           const paths = pathsProxy.toJs();
           const outputs = paths.map((path) => [path, ownedBytes(py.FS.readFile(path))]);
           parentPort.postMessage({ id, result: { outputs } }, outputs.map(([, bytes]) => bytes.buffer));
@@ -315,7 +315,10 @@ if (!isMainThread) {
 
       let tp = Date.now();
       progress(0.09, 'Auditing sprite textures (pass 1)');
-      const p1Done = await Promise.all(helpers.map((h, i) => h.call('audit1', [helperBaseEntries, shards[i]])));
+      const [p1Done] = await Promise.all([
+        Promise.all(helpers.map((h, i) => h.call('audit1', [helperBaseEntries, shards[i]]))),
+        Promise.resolve().then(() => builder.prepare_shader_jobs('/game', '/base', '/out', log)),
+      ]);
       const p1Jsons = p1Done.map((r) => r.json);
       merged = builder.audit_merge_pass1(allFiles, p1Jsons);
       const queryJson = builder.audit_pass2_query(merged);

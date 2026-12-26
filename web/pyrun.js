@@ -255,11 +255,39 @@ export function attachCoordinatorWorker(worker, { onLine = () => {}, onStep = ()
   };
 }
 
-export async function runBuild(py, { gameDir, buildName, log, progress, prepare = () => 0, onlyTextures = undefined }) {
+// UnityPy seeks between small metadata and object records. WORKERFS normally
+// performs a synchronous FileReader request per read, including tiny lookups.
+// Cache one window per recently read File, bounded independently in each worker.
+export function bufferWorkerReads(fs, pageSize = 512 * 1024, maxFiles = 16) {
+  const ops = fs.stream_ops;
+  const read = ops.read;
+  const windows = new Map();
+  ops.read = function (stream, buffer, offset, length, position) {
+    const file = stream.node.contents;
+    if (!length || position >= file.size) return 0;
+    if (length >= pageSize) return read.call(this, stream, buffer, offset, length, position);
+    const count = Math.min(length, file.size - position);
+    let page = windows.get(file);
+    if (!page || position < page.start || position + count > page.start + page.bytes.length) {
+      const bytes = new Uint8Array(Math.min(pageSize, file.size - position));
+      const n = read.call(this, stream, bytes, 0, bytes.length, position);
+      if (n !== bytes.length) throw new Error('Could not read the selected game file.');
+      page = { start: position, bytes };
+    }
+    windows.delete(file);
+    windows.set(file, page);
+    if (windows.size > maxFiles) windows.delete(windows.keys().next().value);
+    const start = position - page.start;
+    buffer.set(page.bytes.subarray(start, start + count), offset);
+    return count;
+  };
+}
+
+export async function runBuild(py, { gameDir, buildName, log, progress, prepare = () => 0, onlyTextures = undefined, metadata = undefined }) {
   const builder = py.globals.get('builder');
   let inputs, result;
   try {
-    inputs = builder.check_inputs(gameDir, '/base', buildName, log, progress);
+    inputs = builder.check_inputs(gameDir, '/base', buildName, log, progress, metadata);
     const workPlanJson = builder.worker_plan_json(inputs);
     const parts = onlyTextures ? 0 : await prepare(workPlanJson);
     const finishProgress = parts ? (f, text) => progress(0.88 + 0.12 * f, text) : progress;
