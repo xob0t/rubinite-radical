@@ -22,6 +22,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.Video;
@@ -36,17 +37,18 @@ namespace RubCompat
             public double length;
             public double frameRate = 60.0;
             public string archive;      // single indexed .rvid file (preferred)
+            public int archiveCount;    // cached frame count once worker opens the archive
             public bool archiveFailed;  // cached open/validation failure so we don't retry every frame
             public string[] stills;     // legacy loose .jpg paths
         }
 
         // Streams JPEG frames out of one indexed .rvid archive (magic "RVID", uint32 count, count * (offset, size)).
-        // Keeps one FileStream and one bounded reusable byte buffer while its VideoPlayer is playing so dense playback
-        // (~12 fps) avoids per-frame open/close syscalls and per-still JPEG allocations.
+        // Owned exclusively by the background RubVideoWorker thread during playback so FileStream open/seek/read/close
+        // never blocks the Unity main thread (e.g. during Vita ux0: SD write stalls).
         internal sealed class ArchiveReader : IDisposable
         {
-            const int MaxFrameCount = 100000;
-            const int MaxFrameBytes = 4 * 1024 * 1024;
+            internal const int MaxFrameCount = 100000;
+            internal const int MaxFrameBytes = 4 * 1024 * 1024;
 
             FileStream m_Stream;
             uint[] m_Offsets;
@@ -58,6 +60,16 @@ namespace RubCompat
 
             public static ArchiveReader Open(string path)
             {
+                string error;
+                ArchiveReader reader = Open(path, out error);
+                if (reader == null && error != null) Debug.LogWarning(error);
+                return reader;
+            }
+
+            // Opens and validates an RVID archive without calling Unity APIs, safe for background I/O threads.
+            public static ArchiveReader Open(string path, out string error)
+            {
+                error = null;
                 FileStream fs = null;
                 try
                 {
@@ -66,27 +78,27 @@ namespace RubCompat
                     if (fileLen < 8)
                     {
                         fs.Dispose();
-                        Debug.LogWarning("RubVideo: truncated RVID header in " + path);
+                        error = "RubVideo: truncated RVID header in " + path;
                         return null;
                     }
                     var hdr = new byte[8];
                     if (!ReadExact(fs, hdr, 8))
                     {
                         fs.Dispose();
-                        Debug.LogWarning("RubVideo: failed reading RVID header in " + path);
+                        error = "RubVideo: failed reading RVID header in " + path;
                         return null;
                     }
                     if (hdr[0] != (byte)'R' || hdr[1] != (byte)'V' || hdr[2] != (byte)'I' || hdr[3] != (byte)'D')
                     {
                         fs.Dispose();
-                        Debug.LogWarning("RubVideo: invalid RVID magic in " + path);
+                        error = "RubVideo: invalid RVID magic in " + path;
                         return null;
                     }
                     uint rawCount = ReadUInt32LE(hdr, 4);
                     if (rawCount == 0 || rawCount > MaxFrameCount)
                     {
                         fs.Dispose();
-                        Debug.LogWarning("RubVideo: invalid RVID frame count " + rawCount + " in " + path);
+                        error = "RubVideo: invalid RVID frame count " + rawCount + " in " + path;
                         return null;
                     }
                     int count = (int)rawCount;
@@ -94,19 +106,18 @@ namespace RubCompat
                     if (payloadStart > fileLen)
                     {
                         fs.Dispose();
-                        Debug.LogWarning("RubVideo: truncated RVID index in " + path);
+                        error = "RubVideo: truncated RVID index in " + path;
                         return null;
                     }
                     var table = new byte[count * 8];
                     if (!ReadExact(fs, table, table.Length))
                     {
                         fs.Dispose();
-                        Debug.LogWarning("RubVideo: failed reading RVID index in " + path);
+                        error = "RubVideo: failed reading RVID index in " + path;
                         return null;
                     }
                     var offsets = new uint[count];
                     var sizes = new int[count];
-                    int maxSize = 0;
                     for (int i = 0; i < count; i++)
                     {
                         uint off = ReadUInt32LE(table, i * 8);
@@ -114,44 +125,55 @@ namespace RubCompat
                         if (sz == 0 || sz > MaxFrameBytes || (long)off < payloadStart || (long)off + (long)sz > fileLen)
                         {
                             fs.Dispose();
-                            Debug.LogWarning("RubVideo: invalid RVID entry " + i + " (off=" + off + " size=" + sz +
-                                             " len=" + fileLen + ") in " + path);
+                            error = "RubVideo: invalid RVID entry " + i + " (off=" + off + " size=" + sz +
+                                    " len=" + fileLen + ") in " + path;
                             return null;
                         }
                         offsets[i] = off;
                         sizes[i] = (int)sz;
-                        if ((int)sz > maxSize) maxSize = (int)sz;
                     }
-                    return new ArchiveReader {
-                        m_Stream = fs, m_Offsets = offsets, m_Sizes = sizes, m_Buffer = new byte[maxSize] };
+                    return new ArchiveReader { m_Stream = fs, m_Offsets = offsets, m_Sizes = sizes };
                 }
                 catch (Exception e)
                 {
                     if (fs != null) fs.Dispose();
-                    Debug.LogWarning("RubVideo: " + e.Message);
+                    error = "RubVideo: " + e.Message;
                     return null;
                 }
             }
 
-            // Reads frame `index` into the archive's single bounded reusable buffer. Because RubCompat compiles with
-            // C# 5 (csc -langversion:5), ReadOnlySpan<byte> is unavailable; zeroing any tail left by a larger previous
-            // frame ensures ImageConversion.LoadImage(tex, byte[], true) stops at the frame's EOI and never reads stale
-            // bytes from earlier frames, with zero per-still heap allocations.
+            // Reads frame `index` into a caller-owned reusable buffer (for double-buffered worker handoff). Because
+            // RubCompat compiles with C# 5 (csc -langversion:5), ReadOnlySpan<byte> is unavailable; zeroing any tail
+            // left by a larger previous frame ensures ImageConversion.LoadImage(tex, byte[], true) stops at the frame's
+            // EOI and never reads stale bytes from earlier frames, with zero per-still steady-state allocations.
+            public bool ReadFrameInto(int index, ref byte[] buffer, ref int prevLength, out int size)
+            {
+                size = 0;
+                if (m_Stream == null || m_Offsets == null || index < 0 || index >= m_Offsets.Length) return false;
+                int sz = m_Sizes[index];
+                if (sz <= 0 || sz > MaxFrameBytes) return false;
+                if (buffer == null || buffer.Length < sz)
+                {
+                    buffer = new byte[sz];
+                    prevLength = 0;
+                }
+                m_Stream.Seek(m_Offsets[index], SeekOrigin.Begin);
+                if (!ReadExact(m_Stream, buffer, sz))
+                {
+                    if (prevLength > 0) Array.Clear(buffer, 0, Math.Min(prevLength, buffer.Length));
+                    prevLength = 0;
+                    return false;
+                }
+                if (prevLength > sz) Array.Clear(buffer, sz, prevLength - sz);
+                prevLength = sz;
+                size = sz;
+                return true;
+            }
+
             public byte[] ReadFrame(int index)
             {
-                if (m_Stream == null || m_Buffer == null || index < 0 || index >= m_Offsets.Length) return null;
-                int size = m_Sizes[index];
-                if (size <= 0 || size > m_Buffer.Length) return null;
-                m_Stream.Seek(m_Offsets[index], SeekOrigin.Begin);
-                if (!ReadExact(m_Stream, m_Buffer, size))
-                {
-                    if (m_PrevLength > 0) Array.Clear(m_Buffer, 0, m_PrevLength);
-                    m_PrevLength = 0;
-                    return null;
-                }
-                if (m_PrevLength > size) Array.Clear(m_Buffer, size, m_PrevLength - size);
-                m_PrevLength = size;
-                return m_Buffer;
+                int size;
+                return ReadFrameInto(index, ref m_Buffer, ref m_PrevLength, out size) ? m_Buffer : null;
             }
 
             static uint ReadUInt32LE(byte[] b, int o)
@@ -159,7 +181,7 @@ namespace RubCompat
                 return (uint)b[o] | ((uint)b[o + 1] << 8) | ((uint)b[o + 2] << 16) | ((uint)b[o + 3] << 24);
             }
 
-            static bool ReadExact(Stream s, byte[] buf, int count)
+            internal static bool ReadExact(Stream s, byte[] buf, int count)
             {
                 int got = 0;
                 while (got < count)
@@ -181,6 +203,51 @@ namespace RubCompat
             }
         }
 
+        // Single-owner ping-pong JPEG buffer passed between RubVideoWorker and the Unity main thread so
+        // ImageConversion.LoadImage never races with worker reads while avoiding per-frame allocations.
+        sealed class FrameBuf
+        {
+            public byte[] data;
+            public int prevLen;
+        }
+
+        sealed class IoRequest
+        {
+            public int stateId;
+            public long gen;
+            public string clipName;
+            public bool isArchive;
+            public string path;
+            public int index;
+        }
+
+        sealed class IoResult
+        {
+            public int stateId;
+            public long gen;
+            public string clipName;
+            public int index;
+            public int archiveCount;
+            public bool archiveFailed;
+            public FrameBuf buf;
+            public int size;
+            public string warning;
+        }
+
+        sealed class WorkerReader : IDisposable
+        {
+            public string path;
+            public ArchiveReader archive;
+            public FrameBuf workBuf;
+
+            public void Dispose()
+            {
+                if (archive != null) { archive.Dispose(); archive = null; }
+                path = null;
+                workBuf = null;
+            }
+        }
+
         internal sealed class Config
         {
             public int buildIndex;
@@ -198,6 +265,7 @@ namespace RubCompat
 
         internal sealed class State
         {
+            public int stateId;
             public VideoPlayer player;
             public Config config;
             public VideoClip clipObject;
@@ -209,8 +277,10 @@ namespace RubCompat
             public float speed = 1f;
             public VideoPlayer.EventHandler started, loopPointReached, prepareCompleted;
             public int shownStill = -1;
-            public ArchiveReader archive;
-            public string archiveClip;
+            public long requestGen;
+            public string requestedClip;
+            public int requestedStill = -1;
+            public long requestedGen = -1;
             public Texture2D texture;
             public Sprite sprite;
             public GameObject plane;
@@ -221,6 +291,19 @@ namespace RubCompat
         static readonly List<Config> s_Configs = new List<Config>();
         static readonly Dictionary<string, VideoClip> s_ClipObjects = new Dictionary<string, VideoClip>(StringComparer.Ordinal);
         static readonly Dictionary<string, RenderTexture> s_Targets = new Dictionary<string, RenderTexture>(StringComparer.Ordinal);
+        static readonly object s_ioLock = new object();
+        static readonly Dictionary<int, IoRequest> s_pendingByPlayer = new Dictionary<int, IoRequest>();
+        static readonly Queue<int> s_pendingOrder = new Queue<int>();
+        static readonly HashSet<int> s_queuedOrderIds = new HashSet<int>();
+        static readonly Dictionary<int, IoResult> s_readyByPlayer = new Dictionary<int, IoResult>();
+        static readonly Dictionary<int, FrameBuf> s_returnedBufByPlayer = new Dictionary<int, FrameBuf>();
+        static readonly Dictionary<int, long> s_latestGenByPlayer = new Dictionary<int, long>();
+        static readonly HashSet<int> s_closeIds = new HashSet<int>();
+        static Thread s_ioThread;
+        static bool s_ioShutdown;
+        static bool s_ioQuitting;
+        static int s_NextStateId;
+        internal static Action<string> OnBeforeIoForTests;
         static string s_Folder;
         static double s_Step = 2.0;
         static bool s_Installed;
@@ -297,7 +380,7 @@ namespace RubCompat
             State s;
             int id = player.GetInstanceID();
             if (s_States.TryGetValue(id, out s)) return s;
-            s = new State { player = player };
+            s = new State { stateId = ++s_NextStateId, player = player };
             s.config = Find(player);
             if (s.config != null)
             {
@@ -315,7 +398,12 @@ namespace RubCompat
         {
             var gone = new List<int>();
             foreach (var kv in s_States)
-                if (kv.Value.player == null) { HidePicture(kv.Value); gone.Add(kv.Key); }
+                if (kv.Value.player == null)
+                {
+                    HidePicture(kv.Value);
+                    InvalidatePlayer(kv.Value, true, true);
+                    gone.Add(kv.Key);
+                }
             foreach (int id in gone) s_States.Remove(id);
         }
 
@@ -423,44 +511,383 @@ namespace RubCompat
             ShowStill(s);
         }
 
-        // ---- the picture ------------------------------------------------------------------------------------------
+        // ---- background still/archive I/O worker ------------------------------------------------------------------
 
-        static void ShowStill(State s)
+        static void SubmitIoRequest(State s, string clipName, bool isArchive, string path, int index)
         {
-            ClipInfo clip;
-            if (s_Folder == null || s.config == null || s.clipName == null || !s_Clips.TryGetValue(s.clipName, out clip))
-                return;
-            int count = 0;
-            if (clip.archive != null)
+            var req = new IoRequest
             {
-                if (clip.archiveFailed) return;
-                if (s.archive == null || s.archiveClip != clip.name)
+                stateId = s.stateId,
+                gen = s.requestGen,
+                clipName = clipName,
+                isArchive = isArchive,
+                path = path,
+                index = index,
+            };
+            s.requestedClip = clipName;
+            s.requestedStill = index;
+            s.requestedGen = s.requestGen;
+            lock (s_ioLock)
+            {
+                if (s_ioQuitting) return;
+                s_latestGenByPlayer[s.stateId] = s.requestGen;
+                s_closeIds.Remove(s.stateId);
+                if (s_queuedOrderIds.Add(s.stateId))
+                    s_pendingOrder.Enqueue(s.stateId);
+                s_pendingByPlayer[s.stateId] = req;
+                if (s_ioThread == null)
                 {
-                    CloseArchive(s);
-                    s.archive = ArchiveReader.Open(System.IO.Path.Combine(s_Folder, clip.archive));
-                    s.archiveClip = clip.name;
-                    if (s.archive == null) { clip.archiveFailed = true; return; }
+                    s_ioShutdown = false;
+                    s_ioThread = new Thread(IoWorkerLoop);
+                    s_ioThread.IsBackground = true;
+                    s_ioThread.Name = "RubVideoWorker";
+                    s_ioThread.Start();
                 }
-                count = s.archive.Count;
+                Monitor.PulseAll(s_ioLock);
             }
-            else
+        }
+
+        static bool TryTakeResult(int stateId, out IoResult result)
+        {
+            lock (s_ioLock)
             {
-                CloseArchive(s);
-                count = clip.stills.Length;
+                if (s_readyByPlayer.TryGetValue(stateId, out result))
+                {
+                    s_readyByPlayer.Remove(stateId);
+                    return true;
+                }
             }
-            if (count <= 0) return;
-            // Still i is the frame at i * step seconds (video_rules.py), shown until the next one's time.
-            int index = s_Step > 0 ? (int)Math.Floor(s.time / s_Step) : 0;
-            index = Mathf.Clamp(index, 0, count - 1);
-            if (index == s.shownStill && s.texture != null) { KeepPlane(s); return; }
-            byte[] bytes;
+            result = null;
+            return false;
+        }
+
+        static void ReturnBuf(int stateId, FrameBuf buf)
+        {
+            if (buf == null) return;
+            lock (s_ioLock)
+            {
+                if (!s_ioShutdown && s_latestGenByPlayer.ContainsKey(stateId) && !s_closeIds.Contains(stateId))
+                    s_returnedBufByPlayer[stateId] = buf;
+            }
+        }
+
+        static void InvalidatePlayer(State s, bool closeReader, bool destroyed)
+        {
+            s.shownStill = -1;
+            s.requestedClip = null;
+            s.requestedStill = -1;
+            s.requestedGen = -1;
+            lock (s_ioLock)
+            {
+                s.requestGen++;
+                if (destroyed)
+                    s_latestGenByPlayer.Remove(s.stateId);
+                else
+                    s_latestGenByPlayer[s.stateId] = s.requestGen;
+                s_pendingByPlayer.Remove(s.stateId);
+                IoResult staleRes;
+                if (s_readyByPlayer.TryGetValue(s.stateId, out staleRes))
+                {
+                    s_readyByPlayer.Remove(s.stateId);
+                    if (!closeReader && !destroyed && staleRes.buf != null)
+                        s_returnedBufByPlayer[s.stateId] = staleRes.buf;
+                }
+                if (closeReader || destroyed)
+                {
+                    s_returnedBufByPlayer.Remove(s.stateId);
+                    if (s_ioThread != null)
+                    {
+                        s_closeIds.Add(s.stateId);
+                        Monitor.PulseAll(s_ioLock);
+                    }
+                }
+            }
+        }
+
+        internal static void ShutdownWorker(bool quitting)
+        {
+            Thread t;
+            lock (s_ioLock)
+            {
+                if (quitting) s_ioQuitting = true;
+                s_ioShutdown = true;
+                s_pendingByPlayer.Clear();
+                s_pendingOrder.Clear();
+                s_queuedOrderIds.Clear();
+                s_readyByPlayer.Clear();
+                s_returnedBufByPlayer.Clear();
+                s_closeIds.Clear();
+                t = s_ioThread;
+                Monitor.PulseAll(s_ioLock);
+            }
+            if (t != null && t != Thread.CurrentThread)
+                t.Join(500);
+            lock (s_ioLock)
+            {
+                if (s_ioThread == null) s_ioShutdown = false;
+            }
+        }
+
+        internal static void ResetForTests()
+        {
+            ShutdownWorker(false);
+            lock (s_ioLock)
+            {
+                s_latestGenByPlayer.Clear();
+                s_ioQuitting = false;
+                s_ioShutdown = false;
+            }
+            OnBeforeIoForTests = null;
+            s_States.Clear();
+            s_Clips.Clear();
+            s_Configs.Clear();
+            s_ClipObjects.Clear();
+            s_Targets.Clear();
+            s_NextStateId = 0;
+            s_Folder = null;
+            s_Step = 2.0;
+            s_Installed = false;
+        }
+
+        static void IoWorkerLoop()
+        {
+            var readers = new Dictionary<int, WorkerReader>();
+            var closeBatch = new List<int>();
             try
             {
-                bytes = clip.archive != null ? s.archive.ReadFrame(index)
-                                             : File.ReadAllBytes(System.IO.Path.Combine(s_Folder, clip.stills[index]));
+                while (true)
+                {
+                    IoRequest req = null;
+                    FrameBuf returnedBuf = null;
+                    closeBatch.Clear();
+                    lock (s_ioLock)
+                    {
+                        while (!s_ioShutdown && s_closeIds.Count == 0 && s_pendingOrder.Count == 0)
+                            Monitor.Wait(s_ioLock);
+                        if (s_ioShutdown) break;
+                        if (s_closeIds.Count > 0)
+                        {
+                            foreach (int cid in s_closeIds) closeBatch.Add(cid);
+                            s_closeIds.Clear();
+                        }
+                        while (s_pendingOrder.Count > 0)
+                        {
+                            int pid = s_pendingOrder.Dequeue();
+                            s_queuedOrderIds.Remove(pid);
+                            IoRequest cand;
+                            if (!s_pendingByPlayer.TryGetValue(pid, out cand)) continue;
+                            s_pendingByPlayer.Remove(pid);
+                            long latest;
+                            if (!s_latestGenByPlayer.TryGetValue(pid, out latest) || cand.gen < latest)
+                                continue;
+                            req = cand;
+                            if (s_returnedBufByPlayer.TryGetValue(pid, out returnedBuf))
+                                s_returnedBufByPlayer.Remove(pid);
+                            break;
+                        }
+                    }
+
+                    // Dispose closed players' readers outside the lock so FileStream.Dispose never stalls main thread.
+                    for (int i = 0; i < closeBatch.Count; i++)
+                    {
+                        int cid = closeBatch[i];
+                        WorkerReader wr;
+                        if (readers.TryGetValue(cid, out wr))
+                        {
+                            wr.Dispose();
+                            readers.Remove(cid);
+                        }
+                    }
+
+                    if (req == null) continue;
+
+                    Action<string> hook = OnBeforeIoForTests;
+                    if (hook != null) hook(req.path);
+
+                    WorkerReader reader;
+                    if (!readers.TryGetValue(req.stateId, out reader))
+                    {
+                        reader = new WorkerReader();
+                        readers[req.stateId] = reader;
+                    }
+                    if (returnedBuf != null) reader.workBuf = returnedBuf;
+
+                    IoResult res = ExecuteIoRequest(reader, req);
+
+                    lock (s_ioLock)
+                    {
+                        long latest;
+                        bool current = !s_ioShutdown
+                                       && !s_closeIds.Contains(req.stateId)
+                                       && !s_pendingByPlayer.ContainsKey(req.stateId)
+                                       && s_latestGenByPlayer.TryGetValue(req.stateId, out latest)
+                                       && req.gen == latest;
+                        if (!current)
+                        {
+                            if (res.buf != null) reader.workBuf = res.buf;
+                        }
+                        else
+                        {
+                            IoResult prev;
+                            if (s_readyByPlayer.TryGetValue(req.stateId, out prev) && prev.buf != null)
+                                reader.workBuf = prev.buf;
+                            s_readyByPlayer[req.stateId] = res;
+                        }
+                    }
+                }
             }
-            catch (Exception e) { Debug.LogWarning("RubVideo: " + e.Message); return; }
-            if (bytes == null || bytes.Length == 0) return;
+            finally
+            {
+                foreach (WorkerReader wr in readers.Values) wr.Dispose();
+                readers.Clear();
+                lock (s_ioLock)
+                {
+                    if (s_ioThread == Thread.CurrentThread)
+                    {
+                        s_ioThread = null;
+                        s_ioShutdown = false;
+                    }
+                    Monitor.PulseAll(s_ioLock);
+                }
+            }
+        }
+
+        static IoResult ExecuteIoRequest(WorkerReader reader, IoRequest req)
+        {
+            var res = new IoResult
+            {
+                stateId = req.stateId,
+                gen = req.gen,
+                clipName = req.clipName,
+                index = req.index,
+            };
+            FrameBuf buf = reader.workBuf;
+            reader.workBuf = null;
+            if (buf == null) buf = new FrameBuf();
+
+            if (req.isArchive)
+            {
+                if (reader.archive == null || !string.Equals(reader.path, req.path, StringComparison.Ordinal))
+                {
+                    if (reader.archive != null) { reader.archive.Dispose(); reader.archive = null; }
+                    reader.path = null;
+                    string err;
+                    ArchiveReader ar = ArchiveReader.Open(req.path, out err);
+                    if (ar == null)
+                    {
+                        reader.workBuf = buf;
+                        res.archiveFailed = true;
+                        res.warning = err;
+                        return res;
+                    }
+                    reader.archive = ar;
+                    reader.path = req.path;
+                }
+                int count = reader.archive.Count;
+                res.archiveCount = count;
+                if (count <= 0)
+                {
+                    reader.workBuf = buf;
+                    return res;
+                }
+                int clamped = req.index;
+                if (clamped < 0) clamped = 0;
+                if (clamped >= count) clamped = count - 1;
+                res.index = clamped;
+                int size;
+                try
+                {
+                    if (reader.archive.ReadFrameInto(clamped, ref buf.data, ref buf.prevLen, out size))
+                    {
+                        res.buf = buf;
+                        res.size = size;
+                        return res;
+                    }
+                }
+                catch (Exception e)
+                {
+                    res.warning = "RubVideo: " + e.Message;
+                }
+                reader.workBuf = buf;
+                return res;
+            }
+
+            // Legacy loose .jpg still read off the main thread.
+            if (reader.archive != null)
+            {
+                reader.archive.Dispose();
+                reader.archive = null;
+                reader.path = null;
+            }
+            FileStream fs = null;
+            try
+            {
+                fs = new FileStream(req.path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                long len = fs.Length;
+                if (len <= 0 || len > ArchiveReader.MaxFrameBytes)
+                {
+                    reader.workBuf = buf;
+                    return res;
+                }
+                int sz = (int)len;
+                if (buf.data == null || buf.data.Length < sz)
+                {
+                    buf.data = new byte[sz];
+                    buf.prevLen = 0;
+                }
+                if (!ArchiveReader.ReadExact(fs, buf.data, sz))
+                {
+                    if (buf.prevLen > 0) Array.Clear(buf.data, 0, Math.Min(buf.prevLen, buf.data.Length));
+                    buf.prevLen = 0;
+                    reader.workBuf = buf;
+                    return res;
+                }
+                if (buf.prevLen > sz) Array.Clear(buf.data, sz, buf.prevLen - sz);
+                buf.prevLen = sz;
+                res.buf = buf;
+                res.size = sz;
+                return res;
+            }
+            catch (Exception e)
+            {
+                res.warning = "RubVideo: " + e.Message;
+                reader.workBuf = buf;
+                return res;
+            }
+            finally
+            {
+                if (fs != null) fs.Dispose();
+            }
+        }
+
+        // ---- the picture ------------------------------------------------------------------------------------------
+
+        static void DrainResult(State s)
+        {
+            IoResult res;
+            if (!TryTakeResult(s.stateId, out res)) return;
+            try
+            {
+                if (res.warning != null) Debug.LogWarning(res.warning);
+                if (res.gen != s.requestGen || res.clipName != s.clipName) return;
+                ClipInfo clip;
+                if (s.clipName != null && s_Clips.TryGetValue(s.clipName, out clip))
+                {
+                    if (res.archiveFailed) { clip.archiveFailed = true; return; }
+                    if (res.archiveCount > 0) clip.archiveCount = res.archiveCount;
+                }
+                if (res.buf == null || res.size <= 0 || res.buf.data == null) return;
+                ApplyStill(s, res.buf.data, res.index);
+                s.requestedStill = res.index;
+            }
+            finally
+            {
+                if (res.buf != null) ReturnBuf(s.stateId, res.buf);
+            }
+        }
+
+        static void ApplyStill(State s, byte[] bytes, int index)
+        {
             // One texture a player: each still decodes into it in place (the old picture's GPU texture goes as the new
             // one is made), and markNonReadable drops the decoded CPU copy once it is uploaded.
             bool fresh = s.texture == null;
@@ -482,6 +909,38 @@ namespace RubCompat
                 case 0: case 1: ShowOnCamera(s); break;
                 case 2: Blit(s); break;
             }
+        }
+
+        static void ShowStill(State s)
+        {
+            if (s_Folder == null || s.config == null || s.clipName == null) return;
+            DrainResult(s);
+            ClipInfo clip;
+            if (!s_Clips.TryGetValue(s.clipName, out clip)) return;
+            int count;
+            if (clip.archive != null)
+            {
+                if (clip.archiveFailed) return;
+                count = clip.archiveCount;
+            }
+            else
+            {
+                count = clip.stills.Length;
+                if (count <= 0) return;
+            }
+            // Still i is the frame at i * step seconds (video_rules.py), shown until the next one's time.
+            int index = s_Step > 0 ? (int)Math.Floor(s.time / s_Step) : 0;
+            if (index < 0) index = 0;
+            if (count > 0 && index >= count) index = count - 1;
+            if (index == s.shownStill && s.texture != null) { KeepPlane(s); return; }
+            if (s.requestedClip == clip.name && s.requestedStill == index && s.requestedGen == s.requestGen)
+            {
+                KeepPlane(s);
+                return;
+            }
+            string path = System.IO.Path.Combine(s_Folder, clip.archive != null ? clip.archive : clip.stills[index]);
+            SubmitIoRequest(s, clip.name, clip.archive != null, path, index);
+            KeepPlane(s);
         }
 
         static void Blit(State s)
@@ -580,18 +1039,11 @@ namespace RubCompat
             return 0;
         }
 
-        static void CloseArchive(State s)
-        {
-            if (s.archive != null) { s.archive.Dispose(); s.archive = null; }
-            s.archiveClip = null;
-        }
-
         static void DropTexture(State s)
         {
-            CloseArchive(s);
+            InvalidatePlayer(s, true, false);
             if (s.sprite != null) { UnityEngine.Object.Destroy(s.sprite); s.sprite = null; }
             if (s.texture != null) { UnityEngine.Object.Destroy(s.texture); s.texture = null; }
-            s.shownStill = -1;
         }
 
         static void HidePicture(State s)
@@ -653,8 +1105,7 @@ namespace RubCompat
             if (name == s.clipName) return;
             s.clipName = name;
             s.time = 0;
-            s.shownStill = -1;
-            CloseArchive(s);
+            InvalidatePlayer(s, name == null, false);
             // Unity keeps playing, the new clip from its start (I2 Localize swaps a clip on a language change); a
             // stopped player is unprepared until it plays or prepares again.
             if (s.playing && name == null) VideoPlayer_Stop(self);
@@ -764,6 +1215,16 @@ namespace RubCompat
                 if (active) RubVideo.Step(s);
             }
             if (gone) RubVideo.ForgetDestroyed();
+        }
+
+        void OnDestroy()
+        {
+            RubVideo.ShutdownWorker(false);
+        }
+
+        void OnApplicationQuit()
+        {
+            RubVideo.ShutdownWorker(true);
         }
     }
 }

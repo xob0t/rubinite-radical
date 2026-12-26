@@ -919,6 +919,7 @@ BeastLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 BeastLevel	tex	resources.assets	472	L	28	160	WCH03_Idle_2_EffectMask
 BeastLevel	tex	resources.assets	557	L	28	148	WCH03_Idle_2
 BeastLevel	tex	resources.assets	662	L	28	144	Round
+BeastLevel	bank	Beast.bank	0	L	0	86	Beast.bank
 BloodSea	tex	sharedassets1.assets	165	LP	28	152	light_fade1
 BloodSea	tex	resources.assets	191	LP	28	708	_ColorRampTexGradientTex{"mode":0,"colorKeys":[{"color":{"r":0.0,"g":0.0,"b":0.0
 BloodSea	tex	sharedassets1.assets	75	LP	28	160	Wichiwi_Common_Idle
@@ -2064,6 +2065,7 @@ CultLevel	tex	resources.assets	265	L	28	144	AllBlack
 CultLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 CultLevel	tex	resources.assets	459	L	28	144	Thorns
 CultLevel	tex	resources.assets	662	L	28	144	Round
+CultLevel	bank	PriestCore.bank	0	L	0	23	PriestCore.bank
 DarkRubyLevel	tex	sharedassets1.assets	78	LP	28	152	Water_Tile
 DarkRubyLevel	tex	sharedassets1.assets	229	LP	28	160	Water_Tile_FoamBlur
 DarkRubyLevel	tex	sharedassets1.assets	231	LP	28	152	Water_Sheet
@@ -3083,6 +3085,7 @@ DarkRubyLevel	tex	resources.assets	281	L	28	152	TalismansIcon
 DarkRubyLevel	tex	resources.assets	228	L	28	152	FireNoise_Baked
 DarkRubyLevel	tex	resources.assets	265	L	28	144	AllBlack
 DarkRubyLevel	tex	resources.assets	662	L	28	144	Round
+DarkRubyLevel	bank	Campfire.bank	0	L	0	49	Campfire.bank
 EndingSea	tex	sharedassets1.assets	235	LP	28	152	amp_dark2
 EndingSea	tex	sharedassets48.assets	6	LP	28	160	Turnsound_1400x1400
 EndingSea	tex	sharedassets48.assets	10	LP	28	180	GameWorks_Identity_logo-Horizon-White
@@ -4142,6 +4145,9 @@ EyesTreeLevel	tex	resources.assets	365	L	28	156	SliceScreenTexture
 EyesTreeLevel	tex	resources.assets	307	L	28	148	frame0000
 EyesTreeLevel	tex	resources.assets	274	L	28	148	frame0002
 EyesTreeLevel	tex	resources.assets	662	L	28	144	Round
+EyesTreeLevel	tex	resources.assets	583	L	28	148	palette-cool
+EyesTreeLevel	tex	resources.assets	542	L	28	160	UI_DistanceWarningArc
+EyesTreeLevel	tex	resources.assets	259	L	28	148	Rock_Crack
 FirstRunEnding	tex	sharedassets1.assets	235	LP	28	152	amp_dark2
 FirstRunEnding	tex	resources.assets	334	LP	28	168	Ghost_Prince_Track_Bullet_Summon
 FirstRunEnding	tex	sharedassets41.assets	4	L	28	160	MoonlightFortress
@@ -9600,8 +9606,8 @@ MasterLevel	tex	sharedassets21.assets	66	LP	28	164	Master_Execution_White2
 MasterLevel	tex	sharedassets21.assets	64	LP	28	156	Master_NextStage
 MasterLevel	tex	resources.assets	484	LP	28	160	2048light_fade_circle
 MasterLevel	tex	resources.assets	334	LP	28	168	Ghost_Prince_Track_Bullet_Summon
-MasterLevel	tex	resources.assets	580	LP	28	144	Noise35t
-MasterLevel	tex	resources.assets	377	LP	28	148	Gradient8
+MasterLevel	tex	resources.assets	580	L	28	144	Noise35t
+MasterLevel	tex	resources.assets	377	L	28	148	Gradient8
 MasterLevel	tex	resources.assets	437	LP	28	144	Glow1
 MasterLevel	tex	resources.assets	392	LP	28	144	Trail25
 MasterLevel	tex	resources.assets	358	LP	28	148	Wave_White
@@ -9627,7 +9633,7 @@ MasterLevel	tex	sharedassets21.assets	97	LP	28	156	Master_Attack2
 MasterLevel	tex	sharedassets21.assets	81	LP	28	168	Master_Attack2_SlashShadow
 MasterLevel	tex	sharedassets21.assets	19	LP	28	164	Master_StrikeHitPillar
 MasterLevel	tex	sharedassets21.assets	51	LP	28	168	Master_Execution_MasterOnly
-MasterLevel	tex	sharedassets21.assets	68	LP	28	160	Master_StanceBreak
+MasterLevel	tex	sharedassets21.assets	68	L	28	160	Master_StanceBreak
 MasterLevel	tex	sharedassets21.assets	99	L	28	152	Master_Move
 MasterLevel	tex	sharedassets21.assets	26	LP	28	164	Master_NextStage_FX_Deep
 MasterLevel	tex	sharedassets21.assets	47	LP	28	164	Master_NextStage_FX_Hand
@@ -9783,8 +9789,8 @@ MasterLevel	tex	sharedassets1.assets	133	LP	28	176	Mira_QueenLevelCampCutscene_3
 MasterLevel	tex	sharedassets1.assets	135	LP	28	192	Mira_QueenLevelCampCutscene_4_ExhaustedIdle_Loop 1
 MasterLevel	tex	sharedassets1.assets	64	LP	28	164	FinalGoodbye_Mira_Walk_S
 MasterLevel	tex	sharedassets1.assets	150	LP	28	164	FinalGoodbye_Mira_Run_S
-MasterLevel	tex	sharedassets21.assets	89	LP	28	152	Smoke_10-1
-MasterLevel	tex	sharedassets21.assets	90	LP	28	152	Smoke_10-2
+MasterLevel	tex	sharedassets21.assets	89	L	28	152	Smoke_10-1
+MasterLevel	tex	sharedassets21.assets	90	L	28	152	Smoke_10-2
 MasterLevel	tex	resources.assets	656	LP	28	152	PlagueBird_Idle
 MasterLevel	tex	resources.assets	474	LP	28	156	PlagueBird_Attack1
 MasterLevel	tex	resources.assets	468	LP	28	152	waterOnly_sheet
@@ -11033,6 +11039,11 @@ MasterLevel	tex	resources.assets	680	L	28	148	frame0003
 MasterLevel	tex	resources.assets	227	L	28	148	frame0004
 MasterLevel	tex	resources.assets	527	L	28	164	retrieveFocusLine_Out_Alpha
 MasterLevel	tex	resources.assets	445	L	28	164	retrieveFocusLine_Red_Main
+MasterLevel	bank	MasterMT.bank	0	L	0	74	MasterMT.bank
+MasterLevel	bank	WitchCore.bank	0	L	0	114	WitchCore.bank
+MasterLevel	tex	sharedassets21.assets	23	L	28	152	Smoke_10_1-1
+MasterLevel	tex	sharedassets21.assets	84	L	28	152	Smoke_10_1-2
+MasterLevel	tex	sharedassets21.assets	50	L	28	152	BigCircle
 MasterMemoryAndExecution	tex	sharedassets1.assets	235	LP	28	152	amp_dark2
 MasterMemoryAndExecution	tex	sharedassets1.assets	94	LP	28	152	VineTrail
 MasterMemoryAndExecution	tex	resources.assets	412	LP	28	152	PerfectDash_Tex
@@ -12274,6 +12285,7 @@ NestlingLevel	tex	resources.assets	459	L	28	144	Thorns
 NestlingLevel	tex	resources.assets	557	L	28	148	WCH03_Idle_2
 NestlingLevel	tex	resources.assets	472	L	28	160	WCH03_Idle_2_EffectMask
 NestlingLevel	tex	resources.assets	512	L	28	160	Wichihat_Bullet_Hit_FX
+NestlingLevel	bank	Nestling.bank	0	L	0	95	Nestling.bank
 PlagueLevel	tex	resources.assets	451	LP	28	300948	2048light_fade_circle 2
 PlagueLevel	tex	resources.assets	419	LP	28	1000132	Particle_Collection
 PlagueLevel	tex	resources.assets	682	LP	28	160	Particle_RetrieveFocus_

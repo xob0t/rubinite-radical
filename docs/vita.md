@@ -9,7 +9,7 @@ Rubinite (`RUBI00001`, ARMv7 `dn2cpp`) runs on real PS Vita hardware and Vita3K 
 $env:RADICAL_ROOT = "<radical>"
 python -I tools/textures/build_pack.py
 
-# 2. Build ARMv7 VPK (wrapper adds --vita-heap-mb 128, LiveArea, TROPHY.TRP, FMOD/SpriteSkin/video tables & scene cuts)
+# 2. Build ARMv7 VPK (wrapper adds --vita-heap-mb 192, LiveArea, TROPHY.TRP, FMOD/SpriteSkin/video tables & scene cuts)
 python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection `
     --precompile-shaders --schemas <radical>/work/typetrees --radical-exe <radical>/build/radical.exe
 
@@ -26,7 +26,7 @@ Automated runs via `tools/determinism.py` / `vita_emu.sh` pin `RADICAL_SYSTEM_LA
 ## Data Staging & First-Use List
 
 - **Atomic staging (`scripts/vita/stage_data.py`):** Publishes slim `Rubinite_Data` (~530 MiB vs 3.96 GiB shipped) to `ux0:radical-data/rubinite/Data` (leaving out 45 `.resS` files covered by the texture pack, 2 video `.resource` files, trimmed video tail in `resources.resource`, stripped inline readable texels, and 2 unused FMOD banks `Queen&King.bank`/`Master.strings.bank`), plus `StreamingAssets/FmodData/events.json`, `radical-textures.required`, `radical-first-use.txt`, and `typetrees/6000.3.23f1.bin`. On the Vita host, publishes atomically under `flock` via `stage.request` with per-run `.hold` locks (`scripts/vita/publish_check.py`). On a console (`--console <host>`), uploads under that console's lock, verifies hashes via the console agent, and publishes atomically.
-- **First-use list (`recovered/first-use.txt`, `tools/first_use_list.py`):** Generated from PC + console first-use traces (20,176 lines: assets, textures, shader variants, and FMOD banks) so Radical preloads first-draw assets, shader variants, and FMOD bank headers during scene load instead of stalling visible frames.
+- **First-use list (`recovered/first-use.txt`, `tools/first_use_list.py`):** Generated from PC + console first-use traces (assets, textures, shader variants, and FMOD banks) so Radical preloads first-draw assets, shader variants, and FMOD bank headers during scene load instead of stalling visible frames.
 
 ### Scene cuts
 
@@ -58,7 +58,7 @@ Radical's built-in Cg covers Unity built-ins and PPv2 `Uber` (`VIGNETTE`). `reco
 
 Radical's Vita game host uses a **dynamic TLSF C heap** (`hosts/vita/heap.cpp`) backed by 4 MiB kernel blocks that grows on demand, leaves a 48 MiB user-RAM reserve for Boehm GC / GXM / stacks, and returns empty blocks immediately:
 
-- `recovered/build.py` sets `VITA_HEAP_MB = 128` (`--vita-heap-mb 128`): reserves nothing at startup and bounds only optional speculative caches (`radical_vita_heap_headroom()`).
+- `recovered/build.py` sets `VITA_HEAP_MB = 192` (`--vita-heap-mb 192`, matching Radical's Vita default): reserves nothing at startup and bounds only optional speculative caches (`radical_vita_heap_headroom()`), giving reload headroom on heavy boss arenas (`MasterLevel`, `EyesTreeLevel`) while still respecting the 48 MiB kernel user-RAM reserve.
 - `recovered/game-pack.json` sets `vita.env.RADICAL_VITA_GXM_PREWARM_LPDDR_MIB = "16"` (eliminating mid-fight shared-LPDDR allocation hitches) and `gc_time_slice_ms = 3`.
 - Real-console headroom across all arenas: ~94–125 MiB free kernel user memory, ~10–42 MiB free CDRAM, C heap peak ~52–80 MiB, Boehm GC peak ~40–56 MiB.
 

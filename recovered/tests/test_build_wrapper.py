@@ -17,6 +17,7 @@ _spec.loader.exec_module(build)
 
 class VitaHeap(unittest.TestCase):
     def test_armv7_gets_the_default(self):
+        self.assertEqual(build.VITA_HEAP_MB, 192)
         self.assertEqual(build.with_vita_heap(["--arch", "armv7", "vpk"]),
                          ["--vita-heap-mb", str(build.VITA_HEAP_MB), "--arch", "armv7", "vpk"])
         self.assertEqual(build.with_vita_heap(["--arch=armv7"])[:2], ["--vita-heap-mb", str(build.VITA_HEAP_MB)])
