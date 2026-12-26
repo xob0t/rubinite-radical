@@ -231,15 +231,16 @@ def export_trophies(radical_root, out_dir=TROPHIES_DIR, *, force=False, offline=
     return rubinite_trophies.build_trophies(out_dir=Path(out_dir), force=force, offline=offline)
 
 
-# Soft C-heap budget for speculative work (Radical's --vita-heap-mb; its default is 192).
+# Soft C-heap budget for speculative work (Radical's --vita-heap-mb; matches Radical's 192 MiB Vita default).
 # Radical's Vita game host uses a dynamic TLSF/kernel-block heap (hosts/vita/heap.cpp, Radical docs/vita-game.md)
 # that reserves nothing at startup, returns empty blocks to the kernel immediately, and lets ordinary allocations
 # grow dynamically while keeping a 48 MiB user-RAM reserve for Boehm GC, GXM, and thread stacks. This value only
-# bounds optional/speculative caches via radical_vita_heap_headroom() (audio read-ahead priming, serialized-file
-# cache, texture read-ahead); 128 MiB matches the heaviest measured gameplay scene (PlagueRootLevel: 84.6 MiB live)
-# with generous speculative headroom (~43 MiB live headroom) without letting caches crowd GC or GXM LPDDR.
-# See docs/vita.md#memory for the Vita memory budget.
-VITA_HEAP_MB = 128
+# bounds optional/speculative caches via radical_vita_heap_headroom() (first-use preload/variants, audio read-ahead
+# priming, serialized-file cache, texture read-ahead); 128 MiB starved first_use on MasterLevel/EyesTreeLevel reloads
+# (~116–119 MiB live C heap -> <12 MiB soft headroom -> held back listed objects and all 53 shader variants) even
+# with ~100 MiB of free kernel user RAM. 192 MiB leaves comfortable reload headroom while still respecting the 48 MiB
+# kernel user-RAM reserve. See docs/vita.md#memory for the Vita memory budget.
+VITA_HEAP_MB = 192
 
 
 def with_vita_heap(args):

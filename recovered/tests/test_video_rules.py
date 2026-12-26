@@ -10,8 +10,10 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "recovered" / "tests"))
 sys.path.insert(0, str(REPO / "tools" / "video"))
 sys.path.insert(0, str(REPO / "scripts" / "vita"))
+from _helpers import find_csc  # noqa: E402
 import video_rules  # noqa: E402
 
 TABLE = {
@@ -155,6 +157,593 @@ class VideosTsvTest(unittest.TestCase):
         for f in self.lines:
             self.assertGreaterEqual(len(f), need[f[0]], f)
             self.assertEqual(len(f), {"step": 2, "clip": 5, "player": 12}[f[0]], f)
+
+
+_RUBVIDEO_CS_HARNESS = r"""
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.Video;
+using RubCompat;
+
+namespace Radical
+{
+    public static class Runtime
+    {
+        public static string Target() { return "vita"; }
+    }
+}
+
+namespace UnityEngine
+{
+    public enum TextureFormat { RGB24 = 3 }
+    public enum FindObjectsInactive { Exclude = 0, Include = 1 }
+    public enum FindObjectsSortMode { None = 0 }
+
+    public struct Vector2 { public float x, y; public Vector2(float x, float y) { this.x = x; this.y = y; } }
+    public struct Vector3
+    {
+        public float x, y, z;
+        public static readonly Vector3 one = new Vector3(1, 1, 1);
+        public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+    }
+    public struct Quaternion { public static readonly Quaternion identity = new Quaternion(); }
+    public struct Rect { public float x, y, width, height; public Rect(float x, float y, float w, float h) { this.x = x; this.y = y; width = w; height = h; } }
+    public struct SortingLayer { public int id; public int value; public static SortingLayer[] layers = new SortingLayer[0]; }
+
+    public static class Mathf
+    {
+        public const float Deg2Rad = (float)(Math.PI / 180.0);
+        public static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+        public static float Tan(float f) { return (float)Math.Tan(f); }
+        public static bool Approximately(float a, float b) { return Math.Abs(a - b) < 1e-5f; }
+    }
+
+    public static class Time
+    {
+        public static float deltaTime = 0.02f;
+        public static float unscaledDeltaTime = 0.02f;
+    }
+
+    public static class Application
+    {
+        public static string streamingAssetsPath = "";
+    }
+
+    public static class Debug
+    {
+        public static int MainThreadId;
+        public static readonly List<string> Warnings = new List<string>();
+        public static readonly List<string> ThreadViolations = new List<string>();
+        public static void Log(object msg) { }
+        public static void LogWarning(object msg)
+        {
+            if (MainThreadId != 0 && Thread.CurrentThread.ManagedThreadId != MainThreadId)
+                ThreadViolations.Add("Debug.LogWarning off main thread: " + msg);
+            Warnings.Add(msg != null ? msg.ToString() : "");
+        }
+    }
+
+    public class Object
+    {
+        static int s_NextId = 100;
+        readonly int m_Id = ++s_NextId;
+        public string name = "";
+        public int GetInstanceID() { return m_Id; }
+        public static void DontDestroyOnLoad(Object o) { }
+        public static void Destroy(Object o) { }
+        public static T[] FindObjectsByType<T>(FindObjectsInactive i, FindObjectsSortMode s) where T : Object
+        {
+            return new T[0];
+        }
+    }
+
+    public class Texture : Object { public int width = 2; public int height = 2; }
+    public class Texture2D : Texture
+    {
+        public Texture2D(int w, int h, TextureFormat f, bool mip) { width = w; height = h; }
+    }
+    public class RenderTexture : Texture { }
+    public class Sprite : Object
+    {
+        public float pixelsPerUnit;
+        public static Sprite Create(Texture2D t, Rect r, Vector2 p, float ppu) { return new Sprite { pixelsPerUnit = ppu }; }
+    }
+
+    public static class ImageConversion
+    {
+        public static int MainThreadId;
+        public static readonly List<byte[]> Decoded = new List<byte[]>();
+        public static bool LoadImage(Texture2D tex, byte[] data, bool markNonReadable)
+        {
+            if (MainThreadId != 0 && Thread.CurrentThread.ManagedThreadId != MainThreadId)
+                Debug.ThreadViolations.Add("ImageConversion.LoadImage off main thread");
+            var copy = new byte[data.Length];
+            Buffer.BlockCopy(data, 0, copy, 0, data.Length);
+            Decoded.Add(copy);
+            tex.width = 360;
+            tex.height = 202;
+            return true;
+        }
+    }
+
+    public static class Graphics
+    {
+        public static int MainThreadId;
+        public static int BlitCount;
+        public static void Blit(Texture src, RenderTexture dst)
+        {
+            if (MainThreadId != 0 && Thread.CurrentThread.ManagedThreadId != MainThreadId)
+                Debug.ThreadViolations.Add("Graphics.Blit off main thread");
+            BlitCount++;
+        }
+    }
+
+    public static class Resources
+    {
+        public static RenderTexture[] RenderTextures = new RenderTexture[0];
+        public static VideoClip[] VideoClips = new VideoClip[0];
+        public static T[] FindObjectsOfTypeAll<T>() where T : Object
+        {
+            if (typeof(T) == typeof(RenderTexture)) return (T[])(object)RenderTextures;
+            if (typeof(T) == typeof(VideoClip)) return (T[])(object)VideoClips;
+            return new T[0];
+        }
+    }
+
+    public class Component : Object
+    {
+        public GameObject gameObject;
+        public Transform transform { get { return gameObject != null ? gameObject.transform : null; } }
+    }
+
+    public class Behaviour : Component { }
+    public class MonoBehaviour : Behaviour { }
+
+    public class Transform : Component
+    {
+        public Transform parent;
+        public Vector3 localPosition;
+        public Quaternion localRotation;
+        public Vector3 localScale;
+        public void SetParent(Transform p, bool world) { parent = p; }
+    }
+
+    public class GameObject : Object
+    {
+        public Transform transform;
+        public Scene scene;
+        public int layer;
+        public bool activeSelf = true;
+        public bool activeInHierarchy = true;
+        readonly List<Component> m_Comps = new List<Component>();
+        public GameObject(string n)
+        {
+            name = n;
+            transform = new Transform { name = n, gameObject = this };
+            scene = new Scene { buildIndex = -1, name = "WitchRoom" };
+        }
+        public T AddComponent<T>() where T : Component, new()
+        {
+            var c = new T { name = name, gameObject = this };
+            m_Comps.Add(c);
+            return c;
+        }
+        public T GetComponent<T>() where T : Component
+        {
+            for (int i = 0; i < m_Comps.Count; i++)
+                if (m_Comps[i] is T) return (T)m_Comps[i];
+            return null;
+        }
+        public void SetActive(bool v) { activeSelf = v; activeInHierarchy = v; }
+    }
+
+    public class SpriteRenderer : Component
+    {
+        public Sprite sprite;
+        public int sortingLayerID;
+        public int sortingOrder;
+    }
+
+    public class Camera : Component
+    {
+        public static Camera main;
+        public float farClipPlane = 100f;
+        public float nearClipPlane = 0.1f;
+        public bool orthographic = true;
+        public float orthographicSize = 5f;
+        public float fieldOfView = 60f;
+        public int cullingMask = 1;
+    }
+}
+
+namespace UnityEngine.SceneManagement
+{
+    public struct Scene { public int buildIndex; public string name; }
+    public enum LoadSceneMode { Single = 0, Additive = 1 }
+    public static class SceneManager
+    {
+        public static event Action<Scene, LoadSceneMode> sceneLoaded;
+        public static void FireLoaded(Scene s, LoadSceneMode m) { if (sceneLoaded != null) sceneLoaded(s, m); }
+    }
+}
+
+namespace UnityEngine.Video
+{
+    public class VideoClip : UnityEngine.Object { }
+    public class VideoPlayer : UnityEngine.Behaviour
+    {
+        public delegate void EventHandler(VideoPlayer source);
+    }
+}
+
+static class RubVideoTestDriver
+{
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception("ASSERT FAILED: " + msg);
+    }
+
+    static void WriteU32(Stream s, uint v)
+    {
+        s.WriteByte((byte)(v & 0xff));
+        s.WriteByte((byte)((v >> 8) & 0xff));
+        s.WriteByte((byte)((v >> 16) & 0xff));
+        s.WriteByte((byte)((v >> 24) & 0xff));
+    }
+
+    static void WriteRvid(string path, byte[][] frames)
+    {
+        using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write))
+        {
+            fs.Write(Encoding.ASCII.GetBytes("RVID"), 0, 4);
+            WriteU32(fs, (uint)frames.Length);
+            uint off = (uint)(8 + frames.Length * 8);
+            for (int i = 0; i < frames.Length; i++)
+            {
+                WriteU32(fs, off);
+                WriteU32(fs, (uint)frames[i].Length);
+                off += (uint)frames[i].Length;
+            }
+            for (int i = 0; i < frames.Length; i++)
+                fs.Write(frames[i], 0, frames[i].Length);
+        }
+    }
+
+    static bool StartsWith(byte[] buf, byte[] prefix)
+    {
+        if (buf == null || buf.Length < prefix.Length) return false;
+        for (int i = 0; i < prefix.Length; i++)
+            if (buf[i] != prefix[i]) return false;
+        return true;
+    }
+
+    static bool TailZero(byte[] buf, int from)
+    {
+        for (int i = from; i < buf.Length; i++)
+            if (buf[i] != 0) return false;
+        return true;
+    }
+
+    static void WaitForDecodedCount(RubVideo.State st, int wantCount)
+    {
+        int deadline = Environment.TickCount + 5000;
+        while (ImageConversion.Decoded.Count < wantCount && Environment.TickCount < deadline)
+        {
+            Time.unscaledDeltaTime = 0f;
+            RubVideo.Step(st);
+            if (ImageConversion.Decoded.Count < wantCount) Thread.Sleep(5);
+        }
+        Assert(ImageConversion.Decoded.Count >= wantCount,
+               "timed out waiting for decoded count " + wantCount + " (got " + ImageConversion.Decoded.Count + ")");
+    }
+
+    static int Main(string[] args)
+    {
+        string dir = args[0];
+        int mainId = Thread.CurrentThread.ManagedThreadId;
+        Debug.MainThreadId = mainId;
+        ImageConversion.MainThreadId = mainId;
+        Graphics.MainThreadId = mainId;
+
+        byte[] fA0 = Encoding.ASCII.GetBytes("FRAME_A0_LONGER_PAYLOAD_0123456789");
+        byte[] fA1 = Encoding.ASCII.GetBytes("FRAME_A1_SHORT");
+        byte[] fB0 = Encoding.ASCII.GetBytes("FRAME_B0");
+        byte[] fC0 = Encoding.ASCII.GetBytes("FRAME_C0_FINAL");
+        byte[] fLoose0 = Encoding.ASCII.GetBytes("LOOSE_JPG_0");
+
+        string rvidA = Path.Combine(dir, "ClipA.rvid");
+        string rvidB = Path.Combine(dir, "ClipB.rvid");
+        string rvidC = Path.Combine(dir, "ClipC.rvid");
+        string rvidSlowMulti = Path.Combine(dir, "SlowMulti.rvid");
+        string rvidSlowOne = Path.Combine(dir, "SlowOne.rvid");
+        string rvidBad = Path.Combine(dir, "BadClip.rvid");
+        string looseDir = Path.Combine(dir, "Loose");
+        Directory.CreateDirectory(looseDir);
+        string looseJpg = Path.Combine(looseDir, "001.jpg");
+
+        WriteRvid(rvidA, new byte[][] { fA0, fA1 });
+        WriteRvid(rvidB, new byte[][] { fB0 });
+        WriteRvid(rvidC, new byte[][] { fC0 });
+        WriteRvid(rvidSlowMulti, new byte[][] {
+            Encoding.ASCII.GetBytes("SLOW_M0"),
+            Encoding.ASCII.GetBytes("SLOW_M1"),
+            Encoding.ASCII.GetBytes("SLOW_M2"),
+            Encoding.ASCII.GetBytes("SLOW_M3"),
+            Encoding.ASCII.GetBytes("SLOW_M4"),
+            Encoding.ASCII.GetBytes("SLOW_M5"),
+        });
+        WriteRvid(rvidSlowOne, new byte[][] { Encoding.ASCII.GetBytes("SLOW_ONE_0") });
+        File.WriteAllBytes(rvidBad, Encoding.ASCII.GetBytes("NOPE0000"));
+        string rvidTrunc = Path.Combine(dir, "Trunc.rvid");
+        File.WriteAllBytes(rvidTrunc, Encoding.ASCII.GetBytes("RVID"));
+        File.WriteAllBytes(looseJpg, fLoose0);
+
+        // 1. Direct ArchiveReader validation & tail-zero check
+        string err;
+        Assert(RubVideo.ArchiveReader.Open(rvidTrunc, out err) == null && err != null && err.Contains("truncated RVID header"),
+               "truncated header should fail cleanly with error string");
+        Assert(RubVideo.ArchiveReader.Open(rvidBad, out err) == null && err != null && err.Contains("invalid RVID magic"),
+               "invalid magic should fail cleanly with error string");
+        using (var ar = RubVideo.ArchiveReader.Open(rvidA, out err))
+        {
+            Assert(ar != null && err == null && ar.Count == 2, "valid RVID open");
+            byte[] b0 = ar.ReadFrame(0);
+            Assert(StartsWith(b0, fA0), "frame 0 bytes");
+            byte[] b1 = ar.ReadFrame(1);
+            Assert(StartsWith(b1, fA1) && TailZero(b1, fA1.Length), "frame 1 bytes + tail zeroed");
+        }
+
+        // Write videos.tsv with all clips and one RenderTexture VideoPlayer
+        string tsv = string.Join("\n", new string[] {
+            "step\t0.083333",
+            "clip\tClipA\t2.0\tClipA.rvid\t60.0",
+            "clip\tClipB\t2.0\tClipB.rvid\t60.0",
+            "clip\tClipC\t2.0\tClipC.rvid\t60.0",
+            "clip\tSlowMulti\t0.5\tSlowMulti.rvid\t60.0",
+            "clip\tSlowOne\t0.5\tSlowOne.rvid\t60.0",
+            "clip\tNoStills\t2.0\t\t60.0",
+            "clip\tBadClip\t2.0\tBadClip.rvid\t60.0",
+            "clip\tMissingClip\t2.0\tMissing.rvid\t60.0",
+            "clip\tLooseClip\t2.0\tLoose/001.jpg\t60.0",
+            "player\t-1\tSkillBook/Video Player\tClipA\t2\tFoucsTutorial\t-\t1\t1\t2\t1.0\t1",
+        });
+        File.WriteAllText(Path.Combine(dir, "videos.tsv"), tsv);
+        Environment.SetEnvironmentVariable("RUBINITE_VIDEO", dir);
+        Resources.RenderTextures = new RenderTexture[] { new RenderTexture { name = "FoucsTutorial" } };
+
+        RubVideo.ResetForTests();
+        RubVideo.Install();
+
+        var go = new GameObject("SkillBook");
+        var child = new GameObject("Video Player");
+        child.transform.SetParent(go.transform, false);
+        var vp = child.AddComponent<VideoPlayer>();
+        var st = RubVideo.Get(vp);
+        Assert(st != null && st.config != null && st.clipName == "ClipA", "player config matched");
+
+        // 2. Async frame 0 -> frame 1 delivery + tail-zeroing on main thread
+        RubVideo.VideoPlayer_Play(vp);
+        RubVideo.Step(st); // fires startPending and enqueues frame 0 asynchronously
+        WaitForDecodedCount(st, 1);
+        Assert(StartsWith(ImageConversion.Decoded[0], fA0), "async frame A0 decoded");
+        Assert(Graphics.BlitCount == 1, "blit after frame A0");
+
+        Time.unscaledDeltaTime = 0.12f; // advances into still index 1
+        RubVideo.Step(st);
+        WaitForDecodedCount(st, 2);
+        Assert(StartsWith(ImageConversion.Decoded[1], fA1) && TailZero(ImageConversion.Decoded[1], fA1.Length),
+               "async frame A1 decoded with zeroed tail");
+
+        // 3. Rapid clip switching during simulated ux0: stall (ClipA -> ClipB -> ClipC)
+        var workerEnteredA = new ManualResetEvent(false);
+        var releaseWorker = new ManualResetEvent(false);
+        var visitedPaths = new List<string>();
+        RubVideo.OnBeforeIoForTests = delegate(string p)
+        {
+            lock (visitedPaths) { visitedPaths.Add(Path.GetFileName(p)); }
+            if (p.EndsWith("ClipA.rvid", StringComparison.Ordinal))
+            {
+                workerEnteredA.Set();
+                releaseWorker.WaitOne(5000);
+            }
+        };
+
+        // Re-trigger ClipA read (from time 0) so worker stalls inside ClipA
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipB" });
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipA" });
+        Time.unscaledDeltaTime = 0f;
+        RubVideo.Step(st); // submits ClipA
+        Assert(workerEnteredA.WaitOne(5000), "worker entered simulated ux0: stall on ClipA");
+
+        // While worker is blocked on ClipA, main thread switches ClipB -> ClipC immediately without blocking
+        int decodedBeforeSwitch = ImageConversion.Decoded.Count;
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipB" });
+        RubVideo.Step(st);
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipC" });
+        RubVideo.Step(st);
+        // Release stalled worker; ClipA result must be discarded, ClipB coalesced, ClipC delivered
+        releaseWorker.Set();
+        WaitForDecodedCount(st, decodedBeforeSwitch + 1);
+        RubVideo.OnBeforeIoForTests = null;
+        Assert(StartsWith(ImageConversion.Decoded[decodedBeforeSwitch], fC0),
+               "rapid clip switch delivered ClipC and discarded stale ClipA/ClipB");
+        lock (visitedPaths)
+        {
+            Assert(!visitedPaths.Contains("ClipB.rvid"), "ClipB should have been coalesced before worker dequeued it");
+        }
+
+        // 4. Invalid & missing archives: warning on main thread, cached failure (no retry storm)
+        int warnBefore = Debug.Warnings.Count;
+        int ioCallsBad = 0;
+        RubVideo.OnBeforeIoForTests = delegate(string p) { Interlocked.Increment(ref ioCallsBad); };
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "BadClip" });
+        int deadline = Environment.TickCount + 5000;
+        while (Debug.Warnings.Count <= warnBefore && Environment.TickCount < deadline)
+        {
+            Time.unscaledDeltaTime = 0f;
+            RubVideo.Step(st);
+            if (Debug.Warnings.Count <= warnBefore) Thread.Sleep(5);
+        }
+        Assert(Debug.Warnings.Count > warnBefore, "bad archive logged warning on main thread");
+        int callsAfterFail = ioCallsBad;
+        for (int i = 0; i < 10; i++)
+        {
+            Time.unscaledDeltaTime = 0.05f;
+            RubVideo.Step(st);
+        }
+        Thread.Sleep(30);
+        Assert(ioCallsBad == callsAfterFail, "failed archive must not retry every frame");
+        RubVideo.OnBeforeIoForTests = null;
+
+        // 5. Legacy loose .jpg still off main thread
+        int decodedBeforeLoose = ImageConversion.Decoded.Count;
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "LooseClip" });
+        RubVideo.Step(st);
+        WaitForDecodedCount(st, decodedBeforeLoose + 1);
+        Assert(StartsWith(ImageConversion.Decoded[decodedBeforeLoose], fLoose0), "loose jpg decoded asynchronously");
+
+        // 6. Sustained > s_Step I/O latency (115 ms per I/O at step=83.3 ms) must NOT starve multi-frame playback
+        int decodedBeforeSlowMulti = ImageConversion.Decoded.Count;
+        RubVideo.OnBeforeIoForTests = delegate(string p) { Thread.Sleep(115); };
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "SlowMulti" });
+        for (int i = 0; i < 36; i++)
+        {
+            Time.unscaledDeltaTime = 0.0167f;
+            RubVideo.Step(st);
+            Thread.Sleep(17);
+        }
+        RubVideo.OnBeforeIoForTests = null;
+        int slowMultiDecoded = ImageConversion.Decoded.Count - decodedBeforeSlowMulti;
+        Assert(slowMultiDecoded >= 2 && st.shownStill >= 0,
+               "sustained >s_Step I/O latency starved multi-frame clip (decoded=" + slowMultiDecoded +
+               ", shownStill=" + st.shownStill + ")");
+
+        // 7. Sustained > s_Step I/O latency on a 1-frame archive must deliver frame 0 and clamp requestedStill
+        int decodedBeforeSlowOne = ImageConversion.Decoded.Count;
+        int slowOneIoCount = 0;
+        RubVideo.OnBeforeIoForTests = delegate(string p)
+        {
+            Interlocked.Increment(ref slowOneIoCount);
+            Thread.Sleep(115);
+        };
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "SlowOne" });
+        for (int i = 0; i < 20; i++)
+        {
+            Time.unscaledDeltaTime = 0.0167f;
+            RubVideo.Step(st);
+            Thread.Sleep(17);
+        }
+        RubVideo.OnBeforeIoForTests = null;
+        int slowOneDecoded = ImageConversion.Decoded.Count - decodedBeforeSlowOne;
+        Assert(slowOneDecoded >= 1 && st.shownStill == 0 && st.requestedStill == 0,
+               "sustained >s_Step I/O latency starved 1-frame clip (decoded=" + slowOneDecoded +
+               ", shownStill=" + st.shownStill + ", requestedStill=" + st.requestedStill + ")");
+        int ioAfterClamp = slowOneIoCount;
+        for (int i = 0; i < 6; i++)
+        {
+            Time.unscaledDeltaTime = 0.05f;
+            RubVideo.Step(st);
+        }
+        Thread.Sleep(30);
+        Assert(slowOneIoCount == ioAfterClamp, "1-frame archive should not re-issue I/O once frame 0 is shown");
+
+        // 8. Blocked-worker ShutdownWorker(false) timeout (>500 ms) must not strand subsequent requests
+        var stuckWorkerEntered = new ManualResetEvent(false);
+        var releaseStuckWorker = new ManualResetEvent(false);
+        RubVideo.OnBeforeIoForTests = delegate(string p)
+        {
+            if (p.EndsWith("ClipB.rvid", StringComparison.Ordinal))
+            {
+                stuckWorkerEntered.Set();
+                releaseStuckWorker.WaitOne(5000);
+            }
+        };
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipB" });
+        Time.unscaledDeltaTime = 0f;
+        RubVideo.Step(st);
+        Assert(stuckWorkerEntered.WaitOne(5000), "old worker entered blocked I/O");
+        // ShutdownWorker(false) times out after 500 ms while old worker is still blocked on ClipB
+        RubVideo.ShutdownWorker(false);
+        // Fresh playback on ClipC must spawn a new worker and deliver immediately without waiting for old worker
+        int decodedAfterTimeout = ImageConversion.Decoded.Count;
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipC" });
+        RubVideo.Step(st);
+        WaitForDecodedCount(st, decodedAfterTimeout + 1);
+        Assert(StartsWith(ImageConversion.Decoded[decodedAfterTimeout], fC0) && st.shownStill == 0,
+               "fresh clip after ShutdownWorker timeout must deliver via replacement worker");
+        // Now release old worker; it must exit cleanly without publishing stale ClipB or breaking the new worker
+        releaseStuckWorker.Set();
+        Thread.Sleep(50);
+        RubVideo.OnBeforeIoForTests = null;
+        int decodedBeforeStillA = ImageConversion.Decoded.Count;
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipA" });
+        RubVideo.Step(st);
+        WaitForDecodedCount(st, decodedBeforeStillA + 1);
+        Assert(StartsWith(ImageConversion.Decoded[decodedBeforeStillA], fA0),
+               "replacement worker remains healthy after stale worker exits");
+
+        // 9. Switching from an .rvid clip to a still-less clip closes the previous .rvid FD without Stop()
+        int decodedBeforeNoStills = ImageConversion.Decoded.Count;
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "ClipC" });
+        RubVideo.Step(st);
+        WaitForDecodedCount(st, decodedBeforeNoStills + 1);
+        RubVideo.VideoPlayer_set_clip(vp, new VideoClip { name = "NoStills" });
+        int delDeadline = Environment.TickCount + 3000;
+        bool deletedC = false;
+        while (Environment.TickCount < delDeadline)
+        {
+            try { File.Delete(rvidC); deletedC = true; break; }
+            catch (IOException) { Thread.Sleep(10); }
+        }
+        Assert(deletedC, "switching to still-less clip should close previous .rvid handle on worker");
+
+        // 10. Stop + ShutdownWorker releases all FileStream handles (verified via File.Delete on Windows)
+        RubVideo.VideoPlayer_Stop(vp);
+        RubVideo.ShutdownWorker(false);
+        File.Delete(rvidA);
+        File.Delete(rvidB);
+        File.Delete(rvidSlowMulti);
+        File.Delete(rvidSlowOne);
+
+        Assert(Debug.ThreadViolations.Count == 0,
+               "Unity API thread violations: " + string.Join("; ", Debug.ThreadViolations.ToArray()));
+
+        Console.WriteLine("RUBVIDEO_ASYNC_UNIT_OK");
+        return 0;
+    }
+}
+"""
+
+
+class RubVideoAsyncWorkerTest(unittest.TestCase):
+    def test_async_worker_rapid_switch_and_disposal(self):
+        """Compiles recovered/compat/RubVideo.cs with C# 5 and verifies async I/O, coalescing, and handle disposal."""
+        csc = find_csc()
+        if csc is None:
+            self.skipTest("csc not found")
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            harness = p / "harness.cs"
+            exe = p / "rubvideo_test.exe"
+            data_dir = p / "video"
+            data_dir.mkdir()
+            harness.write_text(_RUBVIDEO_CS_HARNESS, encoding="utf-8")
+            rub_video = REPO / "recovered" / "compat" / "RubVideo.cs"
+            vita_env = REPO / "recovered" / "compat" / "VitaEnv.cs"
+            r = subprocess.run(
+                [str(csc), "-nologo", "/langversion:5", "/optimize+", "/warnaserror+",
+                 f"-out:{exe}", str(vita_env), str(rub_video), str(harness)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r2 = subprocess.run([str(exe), str(data_dir)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("RUBVIDEO_ASYNC_UNIT_OK", r2.stdout)
 
 
 if __name__ == "__main__":
