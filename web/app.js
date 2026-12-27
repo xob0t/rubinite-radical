@@ -3,8 +3,8 @@
 // in-browser via .NET 11 WASM + llvm.wasm + sdk-2d + vita-elf-create.wasm + relpack.js + fself.js,
 // and streams Rubinite.vpk directly to disk (Chrome / Edge File System Access API).
 import { ZipStreamWriter } from './zip_stream.js';
-import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=4';
-import { readBaseManifest, writeVpk } from './vpk.js?v=4';
+import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=6';
+import { readBaseManifest, writeVpk } from './vpk.js?v=6';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
 const DATA_DIR = 'Rubinite_Data';
@@ -29,6 +29,12 @@ function clock(ms) {
   const mm = String(Math.floor(t / 60) % 60).padStart(2, '0');
   const ss = String(t % 60).padStart(2, '0');
   return `${Math.floor(t / 3600)}:${mm}:${ss}`;
+}
+
+function logLine(message) {
+  const now = new Date();
+  const stamp = now.toTimeString().slice(0, 8);
+  for (const line of String(message).split(/\r?\n/)) ui.log.push(`[${stamp}] ${line}`);
 }
 
 function accepting() {
@@ -86,6 +92,15 @@ function render() {
 let workerClient = null;
 let aotClientActive = null;
 let buildSeq = 0;
+let dataProgress = 0;
+let compileProgress = 0;
+
+function buildProgress(data, compile, text) {
+  dataProgress = Math.max(dataProgress, data);
+  compileProgress = Math.max(compileProgress, compile);
+  ui.step = [dataProgress * 0.4 + compileProgress * 0.6, text];
+  render();
+}
 
 function stopPyWorker() {
   if (workerClient) {
@@ -106,7 +121,7 @@ function cancelBuild() {
   buildSeq += 1;
   stopAotWorker();
   stopPyWorker();
-  ui.log.push('Build cancelled by user.');
+  logLine('Build cancelled by user.');
   Object.assign(ui, {
     state: 'failed',
     step: [0, 'Cancelled'],
@@ -117,14 +132,13 @@ function cancelBuild() {
 
 function callPy(fn, ...args) {
   if (!workerClient) {
-    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=4', { type: 'module' }), {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=6', { type: 'module' }), {
       onLine(text) {
-        ui.log.push(text);
+        logLine(text);
         render();
       },
       onStep(fraction, text) {
-        ui.step = [fraction * 0.55, text];
-        render();
+        buildProgress(fraction, 0, text);
       },
       onDead() {
         workerClient = null;
@@ -134,7 +148,7 @@ function callPy(fn, ...args) {
   return workerClient.call(fn, args);
 }
 
-async function runAotCompile({ seq, baseManifest, filesMap, persistentCallsBytes, engineClassesBytes }) {
+async function translateManaged({ seq, baseManifest, filesMap, persistentCallsBytes, engineClassesBytes }) {
   const managedPrefix = `${DATA_DIR.toLowerCase()}/managed/`;
   const managedEntries = [];
   for (const [rel, file] of filesMap.entries()) {
@@ -164,14 +178,25 @@ async function runAotCompile({ seq, baseManifest, filesMap, persistentCallsBytes
   if (pcBuf) transfer.push(pcBuf);
   if (ecBuf) transfer.push(ecBuf);
 
-  const aotClient = attachCoordinatorWorker(new Worker('aot_rub_worker.js?v=4', { type: 'module' }), {
+  return callAotWorker('buildManaged', {
+    baseManifest, managedDlls, persistentCallsBytes: pcBuf, engineClassesBytes: ecBuf,
+  }, transfer);
+}
+
+function compileSources(sources) {
+  const { generatedH, cppFiles, headersGz, sdkGz, llvmGz, vecWasm } = sources;
+  const buffers = [generatedH, ...cppFiles.values(), headersGz, sdkGz, llvmGz, vecWasm];
+  return callAotWorker('buildEboot', sources, buffers.map(b => b.buffer));
+}
+
+async function callAotWorker(stage, inputs, transfer) {
+  const aotClient = attachCoordinatorWorker(new Worker('aot_rub_worker.js?v=6', { type: 'module' }), {
     onLine(text) {
-      ui.log.push(text);
+      logLine(text);
       render();
     },
     onStep(fraction, text) {
-      ui.step = [0.55 + 0.45 * Math.max(0, Math.min(1, fraction || 0)), text];
-      render();
+      buildProgress(0, Math.max(0, Math.min(1, fraction || 0)), text);
     },
     onDead() {
       if (aotClientActive === aotClient) aotClientActive = null;
@@ -179,12 +204,7 @@ async function runAotCompile({ seq, baseManifest, filesMap, persistentCallsBytes
   });
   aotClientActive = aotClient;
   try {
-    return await aotClient.call('buildEboot', [{
-      baseManifest,
-      managedDlls,
-      persistentCallsBytes: pcBuf,
-      engineClassesBytes: ecBuf,
-    }], transfer);
+    return await aotClient.call(stage, [inputs], transfer);
   } finally {
     if (aotClientActive === aotClient) aotClientActive = null;
     aotClient.terminate();
@@ -247,17 +267,18 @@ async function loadBase() {
 
 // --- build and save -------------------------------------------------------------------------------------------------
 
-async function start(rootName, entries) {
+async function start(rootName, entries, started = Date.now()) {
   if (!entries || !entries.length || !accepting()) return;
   const seq = ++buildSeq;
   stopAotWorker();
   stopPyWorker();
   Object.assign(ui, {
     state: 'scanning', note: ['', `Checking "${rootName}". The first build also loads Pyodide (~30 MB).`],
-    step: [0, ''], files: null, result: null, log: [],
+    step: [0, ''], files: null, result: null, log: [], started,
   });
   render();
 
+  logLine('Checking game files');
   let base;
   let picked;
   try {
@@ -266,11 +287,12 @@ async function start(rootName, entries) {
     picked = scan(entries);
   } catch (e) {
     if (seq !== buildSeq) return;
+    logLine(e.message);
     Object.assign(ui, { state: 'rejected', note: ['err', e.message] });
     render();
     return;
   }
-  ui.log.push(`Open-source Vita base ${base.titleId} for ${base.build} (Radical ${base.radicalSources.slice(0, 12)}..., sdk-${base.aotToolchain.sdk_variant})`);
+  logLine(`Open-source Vita base ${base.titleId} for ${base.build} (Radical ${base.radicalSources.slice(0, 12)}..., sdk-${base.aotToolchain.sdk_variant})`);
 
   let verdict;
   try {
@@ -281,6 +303,7 @@ async function start(rootName, entries) {
   if (seq !== buildSeq) return;
   if (!verdict.ok) {
     stopPyWorker();
+    logLine(verdict.error);
     Object.assign(ui, { state: 'rejected', note: ['err', verdict.error] });
     render();
     return;
@@ -288,34 +311,54 @@ async function start(rootName, entries) {
 
   ui.base = base;
   ui.files = new Map(picked.map((e) => [e.relPath, e.file]));
-  ui.log.push(`${verdict.build}: checked`);
+  logLine(`${verdict.build}: checked`);
   Object.assign(ui, {
     state: 'building',
     note: ['ok', `${verdict.build} verified. Keep this tab open while assets and eboot.bin are built locally.`],
-    step: [0.01, 'Starting'], started: Date.now(),
+    step: [0.01, 'Starting'],
   });
   const tick = setInterval(renderProgress, 500);
   render();
 
   try {
-    const dataRes = await callPy('build');
+    const archiveBase = new Map(verdict.cgEntries);
+    await Promise.all(base.vpkEntries.map(async ([, rel]) => {
+      if (!archiveBase.has(rel)) archiveBase.set(rel, await readBaseChecked(fetchBase, base.files[rel]));
+    }));
     if (seq !== buildSeq) return;
-    // Release Pyodide's WASM heap before compiling C++ TUs in parallel LLVM workers.
-    stopPyWorker();
-    ui.log.push(`Data built (${dataRes.summary.texture_pack.textures} textures, cg-jobs ${(dataRes.summary.cg_jobs_bytes / 1048576).toFixed(1)} MiB)`);
-
-    const aotRes = await runAotCompile({
-      seq,
-      baseManifest: base.raw,
-      filesMap: ui.files,
-      persistentCallsBytes: dataRes.persistentCallsBytes,
-      engineClassesBytes: dataRes.engineClassesBytes,
+    dataProgress = compileProgress = 0;
+    const translate = ({ persistentCallsBytes, engineClassesBytes }) => translateManaged({
+      seq, baseManifest: base.raw, filesMap: ui.files, persistentCallsBytes, engineClassesBytes,
     });
-    if (seq !== buildSeq || !aotRes) return;
+    const pack = async () => {
+      const data = await callPy('build');
+      if (seq === buildSeq) {
+        stopPyWorker();
+        logLine(`Data built (${data.summary.texture_pack.textures} textures, cg-jobs ${(data.summary.cg_jobs_bytes / 1048576).toFixed(1)} MiB)`);
+      }
+      return data;
+    };
+    // Keep the sequential path on smaller machines. The two pipelines have
+    // independent heaps and only share the two small root lists.
+    let dataRes, sources;
+    if (navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 8) {
+      const roots = await callPy('scanMetadata');
+      if (seq !== buildSeq) return;
+      [dataRes, sources] = await Promise.all([pack(), translate(roots)]);
+    } else {
+      dataRes = await pack();
+      if (seq !== buildSeq) return;
+      sources = await translate(dataRes);
+    }
+    if (seq !== buildSeq || !sources) return;
+    // Both Pyodide and .NET have exited before Clang allocates a PCH per worker.
+    const aotRes = await compileSources(sources);
+    if (seq !== buildSeq) return;
     const ebootBytes = new Uint8Array(aotRes.ebootBytes);
     const outputs = dataRes.outputs.map(([n, b]) => [n, new Uint8Array(b)]);
 
     ui.result = {
+      archiveBase,
       summary: dataRes.summary,
       ebootBytes,
       outputs,
@@ -327,15 +370,20 @@ async function start(rootName, entries) {
       + dataRes.game.reduce((n, [, rel]) => n + ui.files.get(rel).size, 0)
       + base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0);
 
+    logLine(`Build complete in ${clock(Date.now() - ui.started)}. Ready to save.`);
     Object.assign(ui, {
       state: 'ready', step: [1, 'Built'],
       note: ['ok', `${VPK_NAME} · About ${MB(size)} · Compiled 100% locally in your browser.`],
     });
   } catch (e) {
     if (seq !== buildSeq) return;
+    // A sibling may still be awaiting file.arrayBuffer() without an active worker.
+    ++buildSeq;
     stopAotWorker();
     stopPyWorker();
+    logLine(`Build failed: ${e.message}`);
     Object.assign(ui, { state: 'failed', note: ['err', `${e.message} Select the folder again to retry.`] });
+    render();
   } finally {
     clearInterval(tick);
     if (seq === buildSeq) render();
@@ -347,8 +395,6 @@ async function fetchBase(path) {
   if (!res.ok) throw new Error(`Could not download base/${path} (HTTP ${res.status}).`);
   return new Uint8Array(await res.arrayBuffer());
 }
-
-const readBase = (rel) => readBaseChecked(fetchBase, ui.base.files[rel]);
 
 async function save() {
   if (!ui.result || ui.state === 'saving') return;
@@ -367,24 +413,26 @@ async function save() {
   Object.assign(ui, { state: 'saving', step: [0, ''], note: ['', `Writing ${VPK_NAME}…`], started: Date.now() });
   const tick = setInterval(renderProgress, 500);
   render();
+  logLine(`Writing ${VPK_NAME}`);
   let writable = null;
   try {
     writable = await handle.createWritable();
     const size = await writeVpk(new ZipStreamWriter(writable), {
       base: ui.base,
-      readBase,
+      readBase: rel => ui.result.archiveBase.get(rel),
       ebootBytes: ui.result.ebootBytes,
       outputs: ui.result.outputs,
       gameFiles: ui.result.game.map(([n, rel]) => [n, ui.files.get(rel)]),
       onStep: (fraction, text) => { ui.step = [fraction, text]; },
     });
     writable = null;
-    ui.log.push(`Wrote ${handle.name}: ${MB(size)}`);
+    logLine(`Wrote ${handle.name} (${MB(size)}) in ${clock(Date.now() - ui.started)}`);
     Object.assign(ui, {
       state: 'saved', step: [1, 'Done'],
       note: ['ok', `${handle.name} saved (${MB(size)}). Copy it to ux0:VPK/ and install it with VitaShell. Install libshacccg.suprx before playing. The first launch prepares shaders.`],
     });
   } catch (e) {
+    logLine(`Save failed: ${e.message}`);
     if (writable) {
       try { await writable.abort(); } catch { /* ignore */ }
     }
@@ -399,9 +447,10 @@ async function save() {
 
 el.drop.addEventListener('click', () => { if (accepting()) el['dir-input'].click(); });
 el['dir-input'].addEventListener('change', async () => {
+  const started = Date.now();
   const picked = fromFileList(el['dir-input'].files);
   el['dir-input'].value = '';
-  if (picked) await start(picked.rootName, picked.entries);
+  if (picked) await start(picked.rootName, picked.entries, started);
 });
 el.save.addEventListener('click', () => { save(); });
 if (el.cancel) el.cancel.addEventListener('click', () => { cancelBuild(); });
@@ -436,10 +485,11 @@ document.addEventListener('drop', async (e) => {
     render();
     return;
   }
+  const started = Date.now();
   const out = [];
   try {
     await walk(entry, '', out);
-    await start(entry.name, out);
+    await start(entry.name, out, started);
   } catch (err) {
     Object.assign(ui, { state: 'rejected', note: ['err', err.message] });
     render();

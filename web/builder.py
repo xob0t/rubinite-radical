@@ -445,14 +445,23 @@ def _build_table(how, game, data_dir, base, out):
     raise Refused(f"unknown table kind {how!r}")
 
 
-def prepare_part(game_dir, base_dir, out_dir, index, count, work_plan_json, audit_json, log, progress):
+def prepare_shader_jobs(game_dir, base_dir, out_dir, log):
+    """The coordinator can build shader jobs independently of either sprite audit."""
+    start = time.time()
+    game = Path(game_dir)
+    _build_table("cg_jobs", game, game / DATA_DIR, Path(base_dir), Path(out_dir))
+    log(f"Shader jobs ready ({time.time() - start:.1f} s)")
+
+
+def prepare_part(game_dir, base_dir, out_dir, index, count, work_plan_json, audit_json, log, progress,
+                 coordinator_shaders=False):
     """Packs textures, strips inline texels, and builds assigned port tables for one disjoint worker slice."""
     import texture_build
 
     work_plan = json.loads(work_plan_json)
     group = split_work(work_plan, count)[index]
     names = set(group["files"])
-    tables = list(group["tables"])
+    tables = [t for t in group["tables"] if not (coordinator_shaders and t == "cg_jobs")]
     if not names and not tables:
         progress(1.0, "Batch complete")
         return []
@@ -630,11 +639,39 @@ def make_trophies(base_dir, out_dir, log=print):
     return [[vpk_name, "out", str(dst)]]
 
 
-def check_inputs(game_dir, base_dir, build_name, log, progress):
-    """Scans the verified game install once to build the client-side work plan and AOT metadata."""
+def scan_metadata(game_dir, log, progress):
+    """Resolve AOT roots before packing, so the compiler can run alongside the data workers."""
     import engine_classes
     import persistent_calls
 
+    data_dir = Path(game_dir) / DATA_DIR
+    progress(0.06, "Scanning UnityEvent targets and engine classes for AOT")
+    t_meta = time.time()
+    pc_targets, _pc_unresolved = persistent_calls.scan(data_dir)
+    ec_classes = engine_classes.scan(data_dir)
+    if isinstance(ec_classes, tuple):
+        ec_classes = ec_classes[0]
+    log(f"AOT metadata: {len(pc_targets)} persistent-call targets, {len(ec_classes)} engine classes "
+        f"({time.time() - t_meta:.1f} s)")
+
+    return pc_targets, ec_classes
+
+
+def write_metadata(metadata, out_dir):
+    import engine_classes
+    import persistent_calls
+
+    aot_dir = Path(out_dir) / "_aot"
+    aot_dir.mkdir(parents=True, exist_ok=True)
+    pc_path = aot_dir / "persistent-calls.tsv"
+    ec_path = aot_dir / "engine-classes.txt"
+    persistent_calls.write_tsv(metadata[0], pc_path)
+    engine_classes.write_list(metadata[1], ec_path)
+    return {"persistent_calls": str(pc_path), "engine_classes": str(ec_path)}
+
+
+def check_inputs(game_dir, base_dir, build_name, log, progress, metadata=None):
+    """Scans the verified game install once to build the client-side work plan and AOT metadata."""
     t_start = time.time()
     game = Path(game_dir)
     data_dir = game / DATA_DIR
@@ -677,14 +714,8 @@ def check_inputs(game_dir, base_dir, build_name, log, progress):
     log(f"Inventory: {len(work_plan['textures'])} textures, {len(work_plan['stripped_files'])} inline-strip files, "
         f"{len(work_plan['video_streams'])} video-only streams ({time.time() - t_start:.1f} s)")
 
-    progress(0.06, "Scanning UnityEvent targets and engine classes for AOT")
-    t_meta = time.time()
-    pc_targets, _pc_unresolved = persistent_calls.scan(data_dir)
-    ec_classes = engine_classes.scan(data_dir)
-    if isinstance(ec_classes, tuple):
-        ec_classes = ec_classes[0]
-    log(f"AOT metadata: {len(pc_targets)} persistent-call targets, {len(ec_classes)} engine classes "
-        f"({time.time() - t_meta:.1f} s)")
+    if metadata is None:
+        metadata = scan_metadata(game_dir, log, progress)
 
     # Compact JSON for helper workers (excludes large raw streams list they don't need).
     worker_plan_json = json.dumps({
@@ -699,8 +730,8 @@ def check_inputs(game_dir, base_dir, build_name, log, progress):
         "base": base,
         "work_plan": work_plan,
         "worker_plan_json": worker_plan_json,
-        "pc_targets": pc_targets,
-        "ec_classes": ec_classes,
+        "pc_targets": metadata[0],
+        "ec_classes": metadata[1],
     }
 
 
@@ -710,8 +741,6 @@ def worker_plan_json(inputs):
 
 def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
     """Finalizes data preparation using worker outputs when `parts > 0`, or serial execution otherwise."""
-    import engine_classes
-    import persistent_calls
     import subst
 
     t_start = inputs["t_start"]
@@ -836,14 +865,6 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
         "bytes": os.path.getsize(trophy_entries[0][2]),
     }
 
-    # 9. Emit AOT metadata files for the browser .NET 11 WASM AOT worker.
-    aot_dir = out / "_aot"
-    aot_dir.mkdir(parents=True, exist_ok=True)
-    pc_path = aot_dir / "persistent-calls.tsv"
-    ec_path = aot_dir / "engine-classes.txt"
-    persistent_calls.write_tsv(inputs["pc_targets"], pc_path)
-    engine_classes.write_list(inputs["ec_classes"], ec_path)
-
     names = [v[0] for v in vpk]
     dup = [n for n, c in collections.Counter(n.lower() for n in names).items() if c > 1]
     if dup:
@@ -854,10 +875,7 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
     return {
         "entries": vpk,
         "summary": summary,
-        "aot_metadata": {
-            "persistent_calls": str(pc_path),
-            "engine_classes": str(ec_path),
-        },
+        "aot_metadata": write_metadata((inputs["pc_targets"], inputs["ec_classes"]), out),
     }
 
 

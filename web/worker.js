@@ -2,13 +2,14 @@
 import { encode } from './dxt.js';
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { BuildFailure, PACKAGES, attachHelperWorker, checkInstall, installPython, runBuild } from './pyrun.js?v=4';
+import { BuildFailure, PACKAGES, attachHelperWorker, bufferWorkerReads, checkInstall, installPython, runBuild } from './pyrun.js?v=6';
 
 const HINT = 'Stage the site with python -I scripts/vita/stage_web.py.';
 const fetchBytes = (url) => downloadBytes(url, HINT);
 let pyPromise = null;
 let mounted = false;
 let verified = null;
+let metadata = null;
 let verifiedBuild = null;
 let helperBaseEntries = [];
 
@@ -16,6 +17,7 @@ const scripts = new Map();
 function python(sources) {
   pyPromise ??= (async () => {
     const py = await loadPyodide();
+    bufferWorkerReads(py.FS.filesystems.WORKERFS);
     py.registerJsModule('rubinite_dxt', { encode });
     await py.loadPackage(PACKAGES, { messageCallback() {} });
     await installPython(py, async (url) => {
@@ -114,18 +116,22 @@ async function prepareParts(py, files, workPlanJson, log, progress) {
     }
 
     progress(0.09, 'Auditing sprite textures (pass 1)');
-    const p1Done = await Promise.all(
-      helpers.map((h, i) => h.call('audit1', [files, helperBaseEntries, scripts, shards[i]])),
-    );
+    const [p1Done] = await Promise.all([
+      Promise.all(helpers.map((h, i) => h.call('audit1', [files, helperBaseEntries, scripts, shards[i]]))),
+      Promise.resolve().then(() => builder.prepare_shader_jobs('/game', '/base', '/out', log)),
+    ]);
+    log(`Sprite audit pass 1 complete (${((performance.now() - start) / 1000).toFixed(1)} s including startup)`);
     const p1Jsons = p1Done.map((r) => r.json);
     merged = builder.audit_merge_pass1(allFiles, p1Jsons);
     const queryJson = builder.audit_pass2_query(merged);
 
     let p2Jsons = [];
     if (queryJson) {
+      const passStart = performance.now();
       progress(0.14, 'Auditing sprite textures (pass 2)');
       const p2Done = await Promise.all(helpers.map((h, i) => h.call('audit2', [shards[i], queryJson])));
       p2Jsons = p2Done.map((r) => r.json);
+      log(`Sprite audit pass 2 complete (${((performance.now() - passStart) / 1000).toFixed(1)} s)`);
     }
     auditsProxy = builder.audit_finalize_parts(merged, p2Jsons, workPlanJson, count);
     const workerAudits = auditsProxy.toJs();
@@ -210,7 +216,7 @@ bindWorkerApi({
       const builder = py.globals.get('builder');
       let pathsProxy = null;
       try {
-        pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, workPlanJson, auditJson, log, progress);
+        pathsProxy = builder.prepare_part('/game', '/base', '/out', index, count, workPlanJson, auditJson, log, progress, true);
         const paths = pathsProxy.toJs();
         const outputs = paths.map((path) => [path, ownedBytes(py.FS.readFile(path))]);
         clearOutput(py);
@@ -230,6 +236,8 @@ bindWorkerApi({
   },
 
   async check(files, pinned) {
+    metadata?.destroy();
+    metadata = null;
     verified = null;
     verifiedBuild = null;
     helperBaseEntries = [];
@@ -244,7 +252,29 @@ bindWorkerApi({
     verified = files;
     verifiedBuild = verdict.build;
     helperBaseEntries = baseEntries.filter(([rel]) => rel === 'builtin-cg.json' || rel.startsWith('cg/'));
-    return verdict;
+    // installBase already authenticated the shader sources. Retain a copy
+    // for writing the archive without a second trip to the server.
+    return { ...verdict, cgEntries: helperBaseEntries.filter(([rel]) => rel.startsWith('cg/')) };
+  },
+
+  async scanMetadata() {
+    if (!verified) throw new Error('Select and check the game folder first.');
+    const py = await python();
+    const builder = py.globals.get('builder');
+    try {
+      metadata?.destroy();
+      metadata = builder.scan_metadata('/game', log, progress);
+      const paths = builder.write_metadata(metadata, '/out');
+      try {
+        const pc = ownedBytes(py.FS.readFile(paths.get('persistent_calls')));
+        const ec = ownedBytes(py.FS.readFile(paths.get('engine_classes')));
+        return { persistentCallsBytes: pc.buffer, engineClassesBytes: ec.buffer, transfer: [pc.buffer, ec.buffer] };
+      } finally {
+        paths.destroy();
+      }
+    } finally {
+      builder.destroy();
+    }
   },
 
   async build() {
@@ -255,6 +285,7 @@ bindWorkerApi({
       const res = await runBuild(py, {
         gameDir: '/game',
         buildName: verifiedBuild,
+        metadata: metadata ?? undefined,
         log,
         progress,
         prepare: (workPlanJson) => prepareParts(py, verified, workPlanJson, log, progress),
@@ -283,6 +314,8 @@ bindWorkerApi({
         transfer,
       };
     } finally {
+      metadata?.destroy();
+      metadata = null;
       clearOutput(py);
     }
   },

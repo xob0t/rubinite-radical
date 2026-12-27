@@ -688,6 +688,22 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
         (base / "base-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         return base
 
+    def test_aot_framework_inventory(self):
+        files = self._synthetic_fw_files()
+        text = files["dotnet.js"].decode()
+        config = json.loads(self.stage_web.DOTNET_BOOT_JSON_RE.search(text).group(1))
+        resources = config["resources"]
+        resources["coreAssembly"].extend(resources["assembly"])
+        resources["assembly"] = []
+
+        def boot():
+            return "/*json-start*/" + json.dumps(config) + "/*json-end*/"
+
+        self.assertEqual(self.stage_web.parse_dotnet_boot_resources(boot()), set(files))
+        resources["coreAssembly"] = resources["coreAssembly"][:1]
+        with self.assertRaisesRegex(ValueError, "missing core"):
+            self.stage_web.parse_dotnet_boot_resources(boot())
+
     def test_validate_open_base_and_rejects_forbidden_or_tampered(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -932,6 +948,13 @@ for (const dropFw of [
 }}
 const dotnetJsText = {json.dumps(self._synthetic_fw_files()["dotnet.js"].decode("utf-8"))};
 vpk.validateDotnetBootInventory(dotnetJsText, out.files);
+const boot = JSON.parse(dotnetJsText.split('/*json-start*/')[1].split('/*json-end*/')[0]);
+boot.resources.coreAssembly.push(...boot.resources.assembly);
+boot.resources.assembly = [];
+const bootText = () => '/*json-start*/' + JSON.stringify(boot) + '/*json-end*/';
+vpk.validateDotnetBootInventory(bootText(), out.files);
+boot.resources.coreAssembly.length = 1;
+assert.throws(() => vpk.validateDotnetBootInventory(bootText(), out.files), /missing required core/i);
 const missingDepFiles = Object.fromEntries(
   Object.entries(out.files).filter(([k]) => k !== 'aot/rub-aot-wasm/_framework/System.Runtime.test.wasm')
 );
@@ -943,6 +966,40 @@ assert.throws(() => vpk.parseCgProgramsManifest('radical-cg-programs 1\\nprogram
 assert.throws(() => vpk.parseCgProgramsManifest('radical-cg-programs 1\\nprogram\\tTest/Sprite\\t0\\tA A\\tsprite.vert.cg\\tsprite.frag.cg\\n'), /keyword/i);
 assert.throws(() => vpk.parseCgProgramsManifest('radical-cg-programs 1\\nprogram\\tTest/Sprite\\t0\\tA B\\tsprite.vert.cg\\tsprite.frag.cg\\nprogram\\tTest/Sprite\\t0\\tB A\\tsprite.vert.cg\\tsprite.frag.cg\\n'), /duplicate/i);
 
+// Verify that short reads share a window without mixing different File objects.
+let reads = 0;
+const fs = {{ stream_ops: {{ read(stream, dest, offset, length, pos) {{
+  reads++;
+  const data = stream.node.contents.data.subarray(pos, pos + length);
+  dest.set(data, offset);
+  return data.length;
+}} }} }};
+pyrun.bufferWorkerReads(fs, 8, 2);
+const stream = base => ({{ node: {{ contents: {{ size: 12, data: Uint8Array.from({{length: 12}}, (_, i) => i + base) }} }} }});
+const first = stream(0), second = stream(30), third = stream(60);
+const dest = new Uint8Array(20);
+const read = (s, pos, size) => {{
+  dest.fill(255);
+  const n = fs.stream_ops.read(s, dest, 2, size, pos);
+  assert.equal(n, Math.min(size, Math.max(0, 12 - pos)));
+  assert.deepEqual(dest.slice(2, 2 + n), s.node.contents.data.slice(pos, pos + n));
+  assert.equal(dest[1], 255);
+  assert.equal(dest[n + 2], 255);
+}};
+read(first, 0, 2);
+read(first, 3, 4);
+read(first, 12, 3);
+read(first, 1, 0);
+assert.equal(reads, 1);
+read(second, 0, 4);
+read(third, 0, 4);
+read(first, 0, 4);
+assert.equal(reads, 4);
+read(first, 7, 3);
+read(first, 11, 4);
+read(first, 1, 11);
+read(first, 0, 1);
+
 // Verify runBuild forwards undefined (not null) for onlyTextures.
 let gotOnly = 'unset';
 const fakePy = {{
@@ -950,7 +1007,7 @@ const fakePy = {{
     get(name) {{
       assert.equal(name, 'builder');
       return {{
-        check_inputs() {{ return {{ destroy() {{}} }}; }},
+        check_inputs(_game, _base, _name, _log, _progress, roots) {{ assert.equal(roots, 42); return {{ destroy() {{}} }}; }},
         worker_plan_json() {{ return '{{}}'; }},
         finish_build(_inputs, _out, _log, _prog, _parts, onlyTex) {{
           gotOnly = onlyTex;
@@ -961,7 +1018,7 @@ const fakePy = {{
     }},
   }},
 }};
-await pyrun.runBuild(fakePy, {{ gameDir: '/game', buildName: 'b', log() {{}}, progress() {{}} }});
+await pyrun.runBuild(fakePy, {{ metadata: 42, gameDir: '/game', buildName: 'b', log() {{}}, progress() {{}} }});
 assert.equal(gotOnly, undefined);
 
 console.log('JS_GRAPH_OK');
@@ -969,6 +1026,48 @@ console.log('JS_GRAPH_OK');
             r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
             self.assertEqual(r.stdout.strip(), "JS_GRAPH_OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_packing_failure_cancels_pending_dll_read(self):
+        # Exercise the page with a delayed file read and a failing data worker.
+        # Only the worker/DOM boundary is mocked.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.stage_web.assemble_site(root / "site", radical_root=self.radical)
+            app = root / "site/web/app.js"
+            with app.open("a", encoding="utf-8") as f:
+                f.write("""
+export { start, ui };
+loadBase = async () => ({ raw: {}, radicalSources: 'test', aotToolchain: {}, vpkEntries: [] });
+callPy = async fn => {
+  if (fn === 'build') throw Error('packing failed');
+  return { ok: true, cgEntries: [] };
+};
+""")
+            script = r"""
+import assert from 'node:assert/strict';
+const ids = 'heading hint status drop drop-label drag-hint save save-label progress log-box log dir-input meter step counter';
+globalThis.document = {
+  querySelectorAll: () => ids.split(' ').map(id => ({ id, classList: { toggle() {} }, addEventListener() {} })),
+  addEventListener() {},
+};
+globalThis.window = { showSaveFilePicker() {} };
+globalThis.fetch = async () => ({ ok: false });
+Object.defineProperty(globalThis, 'navigator', { value: { deviceMemory: 8, hardwareConcurrency: 16 } });
+let workers = 0;
+globalThis.Worker = class { constructor() { workers++; throw Error('unexpected worker'); } };
+const { start, ui } = await import(process.argv[1]);
+let finish;
+const file = { arrayBuffer: () => new Promise(resolve => { finish = resolve; }) };
+await start('test', ['Rubinite.exe', 'Rubinite_Data/globalgamemanagers', 'Rubinite_Data/Managed/a.dll']
+  .map(relPath => ({ relPath, file })));
+assert.equal(ui.state, 'failed');
+assert.match(ui.log.at(-1), /^\[\d{2}:\d{2}:\d{2}\] Build failed: packing failed/);
+finish(new ArrayBuffer(1));
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(workers, 0);
+"""
+            subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, app.as_uri()], check=True)
 
     def test_stage_open_base_end_to_end(self):
         from PIL import Image

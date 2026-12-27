@@ -260,8 +260,10 @@ def parse_dotnet_boot_resources(dotnet_js_text: str) -> set[str]:
     declared = {"dotnet.js"}
     for sec in REQUIRED_FW_SECTIONS:
         entries = resources.get(sec)
-        if not isinstance(entries, list) or not entries:
-            raise ValueError(f"dotnet.js bootConfig resources.{sec} must be a non-empty list")
+        # AOT publishes may put every assembly in coreAssembly. Check all
+        # required names across both lists below even when assembly is empty.
+        if not isinstance(entries, list) or (not entries and sec != "assembly"):
+            raise ValueError(f"dotnet.js bootConfig resources.{sec} has invalid inventory")
         for item in entries:
             name = item.get("name") if isinstance(item, dict) else None
             if not isinstance(name, str) or not FW_BASENAME_RE.fullmatch(name):
