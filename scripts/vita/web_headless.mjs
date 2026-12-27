@@ -296,7 +296,7 @@ if (!isMainThread) {
   }
 
   let usedWorkers = 1;
-  async function prepareParts(workPlanJson) {
+  async function prepareParts(checkInputs) {
     if (requestedWorkers <= 1) return 0;
     const count = requestedWorkers;
     const helpers = [];
@@ -314,10 +314,14 @@ if (!isMainThread) {
       for (let i = 0; i < count; i++) helpers.push(spawnHelper(i));
 
       let tp = Date.now();
-      progress(0.09, 'Auditing sprite textures (pass 1)');
-      const [p1Done] = await Promise.all([
+      const [p1Done, inputs] = await Promise.all([
         Promise.all(helpers.map((h, i) => h.call('audit1', [helperBaseEntries, shards[i]]))),
-        Promise.resolve().then(() => builder.prepare_shader_jobs('/game', '/base', '/out', log)),
+        Promise.resolve().then(() => {
+          const plan = checkInputs();
+          progress(0.09, 'Auditing sprite textures (pass 1)');
+          builder.prepare_shader_jobs('/game', '/base', '/out', log);
+          return plan;
+        }),
       ]);
       const p1Jsons = p1Done.map((r) => r.json);
       merged = builder.audit_merge_pass1(allFiles, p1Jsons);
@@ -330,6 +334,7 @@ if (!isMainThread) {
         const p2Done = await Promise.all(helpers.map((h, i) => h.call('audit2', [shards[i], queryJson])));
         p2Jsons = p2Done.map((r) => r.json);
       }
+      const workPlanJson = builder.worker_plan_json(inputs);
       auditsProxy = builder.audit_finalize_parts(merged, p2Jsons, workPlanJson, count);
       const workerAudits = auditsProxy.toJs();
       auditsProxy.destroy();
@@ -339,11 +344,14 @@ if (!isMainThread) {
       tp = mark('audit_pass2', tp);
 
       progress(0.18, 'Packing textures, shaders, and tables');
-      const parts = await Promise.all(helpers.map(async (h, i) => {
-        const res = await h.call('part', [i, count, workPlanJson, workerAudits[i]]);
-        await h.terminate();
-        return res.outputs;
-      }));
+      const [parts] = await Promise.all([
+        Promise.all(helpers.map(async (h, i) => {
+          const res = await h.call('part', [i, count, workPlanJson, workerAudits[i]]);
+          await h.terminate();
+          return res.outputs;
+        })),
+        Promise.resolve().then(() => builder.prepare_art(inputs, '/out', log)),
+      ]);
       while (parts.length) {
         for (const [path, bytes] of parts.pop()) {
           writeFsFile(py, path, bytes);
@@ -353,7 +361,7 @@ if (!isMainThread) {
       usedWorkers = count;
       return count;
     } catch (error) {
-      if (error instanceof BuildFailure) throw error;
+      if (error instanceof BuildFailure || error?.type === 'Refused') throw error;
       log(`Parallel build stopped (${error.message}). Retrying with one worker.`);
       clearOutput(py);
       progress(0.08, 'Restarting build with one worker');
