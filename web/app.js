@@ -194,7 +194,7 @@ function compileSources(sources) {
 }
 
 async function withAotWorker(run) {
-  const aotClient = attachCoordinatorWorker(new Worker('aot_rub_worker.js?v=7', { type: 'module' }), {
+  const aotClient = attachCoordinatorWorker(new Worker('aot_rub_worker.js?v=8', { type: 'module' }), {
     onLine(text) {
       logLine(text);
       render();

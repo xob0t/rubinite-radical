@@ -8,7 +8,7 @@ import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { gunzipBytes, unpackTarGz } from './aot_tar.js';
 import { buildVitaEboot, detectCxxVersion, recommendWorkerCount } from './aot_compile.js';
 import { createBrowserCompilePool } from './aot_pool.js';
-import { loadRubAotWasm } from './rub_aot_wasm.mjs';
+import { loadRubAotWasm } from './rub_aot_wasm.mjs?v=8';
 import { validateDotnetBootInventory } from './vpk.js?v=7';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
@@ -180,6 +180,9 @@ bindWorkerApi({
       cppFiles,
       cxxVersion,
       compilePool,
+      // Instantiate shared templates once while writing the PCH. The pool
+      // uses the same flags for every translation unit that consumes it.
+      extraCcFlags: ['-fpch-instantiate-templates'],
       fselfOptions: { safe: true },
       onProgress: ({ stage, done, total, fraction, text }) => {
         if (stage !== 'compile' || !done || done % 32 === 0 || done === total) line(text);
@@ -187,9 +190,12 @@ bindWorkerApi({
       },
     });
 
-    const tuCount = res.stats.tuCount;
+    const { tuCount, pchMs, compileWallMs, linkMs } = res.stats;
+    const seconds = ms => (ms / 1000).toFixed(1);
+    line(`ARM timings: header ${seconds(pchMs)} s, compilation ${seconds(compileWallMs)} s, link ${seconds(linkMs)} s`);
     const ebootBytes = res.ebootBytes instanceof Uint8Array ? res.ebootBytes : new Uint8Array(res.ebootBytes);
-    const outBuf = ebootBytes.slice().buffer;
+    const outBuf = ebootBytes.byteOffset === 0 && ebootBytes.byteLength === ebootBytes.buffer.byteLength
+      ? ebootBytes.buffer : ebootBytes.slice().buffer;
     line(`Compiled eboot.bin: ${(outBuf.byteLength / 1048576).toFixed(2)} MiB (${tuCount} TUs, ${workerCount} workers)`);
     step(1.0, 'eboot.bin compiled');
     return {

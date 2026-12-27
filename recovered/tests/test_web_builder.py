@@ -1035,6 +1035,53 @@ console.log('JS_GRAPH_OK');
             self.assertEqual(r.stdout.strip(), "JS_GRAPH_OK")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_managed_output_transfers_owned_buffers_and_releases_files(self):
+        loader = (REPO / "tools/web-aot/rub_aot_wasm.mjs").as_uri()
+        with tempfile.TemporaryDirectory() as td:
+            # A small .NET loader fixture with the same owned-array readFile contract as MEMFS.
+            root = Path(td)
+            (root / "dotnet.js").write_text("export const dotnet = globalThis.dotnet;", encoding="utf-8")
+            (root / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+            script = r"""
+import assert from 'node:assert/strict';
+const {loadRubAotWasm} = await import(process.argv[1]);
+const names = new Set(['generated.h', 'a.cpp', 'b.cpp']);
+const reads = new Map();
+let previous = null;
+const FS = {
+  mkdirTree() {}, rmdir() {},
+  readdir(path) { return path.endsWith('/out') ? [...names] : []; },
+  readFile(path) {
+    assert.ok(!names.has(previous));
+    previous = path.split('/').pop();
+    const bytes = Uint8Array.of(reads.size, 17);
+    reads.set(previous, bytes);
+    return bytes;
+  },
+  unlink(path) { assert.ok(names.delete(path.split('/').pop())); },
+};
+globalThis.dotnet = {
+  withModuleConfig() { return this; },
+  async create() {
+    return {Module: {FS}, getAssemblyExports: async () => ({
+      RubAotExports: { RunFullRubManagedPipeline: () => 0 },
+    })};
+  },
+};
+const app = await loadRubAotWasm(process.argv[2]);
+const out = app.runPipeline({ managedDlls: [], bclDlls: [], replacementSources: [] });
+assert.equal(names.size, 0);
+assert.equal(out.generatedH, reads.get('generated.h'));
+for (const [name, bytes] of out.cppFiles) assert.equal(bytes, reads.get(name));
+const transfer = [...reads.values()].map(bytes => bytes.buffer);
+const moved = structuredClone(out, {transfer});
+assert.equal(moved.cppFiles.size, 2);
+assert.deepEqual([...moved.cppFiles.get('b.cpp')], [2, 17]);
+assert.ok(transfer.every(b => b.byteLength === 0));
+"""
+            subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, loader, root.as_uri()], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_packing_failure_cancels_pending_dll_read(self):
         # Exercise the page with a delayed file read and a failing data worker.
         # Only the worker/DOM boundary is mocked.
