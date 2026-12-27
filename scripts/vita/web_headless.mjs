@@ -4,6 +4,7 @@
 // zero-encryption open-source base: pass --eboot <eboot.bin> to assemble a full VPK, or --no-vpk to benchmark
 // data preparation only. A refused install prints the player's message and exits 2.
 //
+//   Requires ffmpeg on PATH for tutorial stills (Node lacks WebCodecs).
 //   npm install --prefix work/web-node pyodide@314.0.8          (once)
 //   node scripts/vita/web_headless.mjs --site work/web-site --game "<Rubinite>" --out work/web-headless/Rubinite.vpk
 //        [--eboot <eboot.bin>] [--pyodide work/web-node/node_modules/pyodide] [--workers N] [--no-js-dxt]
@@ -11,9 +12,10 @@
 //
 // Like the page, it reads the LiveArea art's sources only from the site (base/store/, staged by stage_web.py) and asks
 // Steam for nothing. Prints one JSON line at the end: the build's summary, the time of each phase and the VPK's size.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
-import { open, readFile, mkdir, rename, rm } from 'node:fs/promises';
+import { open, readFile, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -193,6 +195,22 @@ if (!isMainThread) {
   const { loadPyodide } = await import(pathToFileURL(join(pyodideDir, 'pyodide.mjs')).href);
   const { BuildFailure, PACKAGES, checkInstall, installPython, readBaseChecked, runBuild } = await import(
     pathToFileURL(join(web, 'pyrun.js')).href);
+  const { prepareVideos, packRvid } = await import(pathToFileURL(join(web, 'video.js')).href);
+  async function decodeClip(bytes, { fps, outputWidth }) {
+    const work = resolve('work');
+    await mkdir(work, { recursive: true });
+    const dir = await mkdtemp(join(work, 'frames-'));
+    try {
+      execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', 'pipe:0', '-vf',
+        `fps=${fps}:start_time=0:round=up,scale=${outputWidth}:-2:flags=area`,
+        '-q:v', '6', join(dir, '%05d.jpg')], { input: bytes, windowsHide: true });
+      const images = [];
+      for (const name of (await readdir(dir)).sort()) images.push(await readFile(join(dir, name)));
+      return packRvid(images);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
   const { readBaseManifest, writeVpk } = await import(pathToFileURL(join(web, 'vpk.js')).href);
   const { ZipStreamWriter } = await import(pathToFileURL(join(web, 'zip_stream.js')).href);
 
@@ -384,7 +402,11 @@ if (!isMainThread) {
       buildName: verdict.build,
       log,
       progress,
-      prepare: prepareParts,
+      prepare: async checkInputs => {
+        const count = await prepareParts(checkInputs);
+        await prepareVideos(py, checkInputs(), log, decodeClip);
+        return count;
+      },
       onlyTextures: only,
     });
   } finally {
