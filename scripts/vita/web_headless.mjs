@@ -361,7 +361,7 @@ if (!isMainThread) {
       usedWorkers = count;
       return count;
     } catch (error) {
-      if (error instanceof BuildFailure) throw error;
+      if (error instanceof BuildFailure || error?.type === 'Refused') throw error;
       log(`Parallel build stopped (${error.message}). Retrying with one worker.`);
       clearOutput(py);
       progress(0.08, 'Restarting build with one worker');

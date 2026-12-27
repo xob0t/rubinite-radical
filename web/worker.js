@@ -162,7 +162,7 @@ async function prepareParts(py, files, checkInputs, log, progress) {
     log(`Packed textures, shaders, and tables in ${((performance.now() - start) / 1000).toFixed(1)} s`);
     return count;
   } catch (error) {
-    if (error instanceof BuildFailure) throw error;
+    if (error instanceof BuildFailure || error?.type === 'Refused') throw error;
     log(`Parallel build stopped (${error.message}). Retrying with one worker.`);
     clearOutput(py);
     progress(0.08, 'Restarting build with one worker');
