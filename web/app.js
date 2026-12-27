@@ -3,8 +3,8 @@
 // in-browser via .NET 11 WASM + llvm.wasm + sdk-2d + vita-elf-create.wasm + relpack.js + fself.js,
 // and streams Rubinite.vpk directly to disk (Chrome / Edge File System Access API).
 import { ZipStreamWriter } from './zip_stream.js';
-import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=6';
-import { readBaseManifest, writeVpk } from './vpk.js?v=6';
+import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=7';
+import { readBaseManifest, writeVpk } from './vpk.js?v=7';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
 const DATA_DIR = 'Rubinite_Data';
@@ -132,7 +132,7 @@ function cancelBuild() {
 
 function callPy(fn, ...args) {
   if (!workerClient) {
-    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=6', { type: 'module' }), {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=7', { type: 'module' }), {
       onLine(text) {
         logLine(text);
         render();
@@ -148,7 +148,7 @@ function callPy(fn, ...args) {
   return workerClient.call(fn, args);
 }
 
-async function translateManaged({ seq, baseManifest, filesMap, persistentCallsBytes, engineClassesBytes }) {
+async function readManagedDlls(seq, filesMap) {
   const managedPrefix = `${DATA_DIR.toLowerCase()}/managed/`;
   const managedEntries = [];
   for (const [rel, file] of filesMap.entries()) {
@@ -164,33 +164,37 @@ async function translateManaged({ seq, baseManifest, filesMap, persistentCallsBy
   }
 
   const managedDlls = [];
-  const transfer = [];
-  for (const [name, file] of managedEntries) {
+  // Bound the number of file requests and preserve sorted assembly order.
+  for (let i = 0; i < managedEntries.length; i += 8) {
     if (seq !== buildSeq) return null;
-    const buf = await file.arrayBuffer();
-    if (seq !== buildSeq) return null;
-    managedDlls.push([name, buf]);
-    transfer.push(buf);
+    const batch = managedEntries.slice(i, i + 8);
+    managedDlls.push(...await Promise.all(batch.map(async ([name, file]) => [name, await file.arrayBuffer()])));
   }
-  if (seq !== buildSeq) return null;
-  const pcBuf = persistentCallsBytes ? persistentCallsBytes.slice(0) : null;
-  const ecBuf = engineClassesBytes ? engineClassesBytes.slice(0) : null;
-  if (pcBuf) transfer.push(pcBuf);
-  if (ecBuf) transfer.push(ecBuf);
+  return managedDlls;
+}
 
-  return callAotWorker('buildManaged', {
-    baseManifest, managedDlls, persistentCallsBytes: pcBuf, engineClassesBytes: ecBuf,
-  }, transfer);
+function translateManaged({ seq, baseManifest, filesMap, roots }) {
+  return withAotWorker(async client => {
+    const [metadata, managedDlls] = await Promise.all([
+      roots, readManagedDlls(seq, filesMap), client.call('prepareManaged', [baseManifest]),
+    ]);
+    if (seq !== buildSeq || !managedDlls) return null;
+    const { persistentCallsBytes, engineClassesBytes } = metadata;
+    const transfer = managedDlls.map(([, buf]) => buf);
+    if (persistentCallsBytes) transfer.push(persistentCallsBytes);
+    if (engineClassesBytes) transfer.push(engineClassesBytes);
+    return client.call('buildManaged', [{ managedDlls, persistentCallsBytes, engineClassesBytes }], transfer);
+  });
 }
 
 function compileSources(sources) {
   const { generatedH, cppFiles, headersGz, sdkGz, llvmGz, vecWasm } = sources;
   const buffers = [generatedH, ...cppFiles.values(), headersGz, sdkGz, llvmGz, vecWasm];
-  return callAotWorker('buildEboot', sources, buffers.map(b => b.buffer));
+  return withAotWorker(client => client.call('buildEboot', [sources], buffers.map(b => b.buffer)));
 }
 
-async function callAotWorker(stage, inputs, transfer) {
-  const aotClient = attachCoordinatorWorker(new Worker('aot_rub_worker.js?v=6', { type: 'module' }), {
+async function withAotWorker(run) {
+  const aotClient = attachCoordinatorWorker(new Worker('aot_rub_worker.js?v=7', { type: 'module' }), {
     onLine(text) {
       logLine(text);
       render();
@@ -204,7 +208,7 @@ async function callAotWorker(stage, inputs, transfer) {
   });
   aotClientActive = aotClient;
   try {
-    return await aotClient.call(stage, [inputs], transfer);
+    return await run(aotClient);
   } finally {
     if (aotClientActive === aotClient) aotClientActive = null;
     aotClient.terminate();
@@ -327,8 +331,8 @@ async function start(rootName, entries, started = Date.now()) {
     }));
     if (seq !== buildSeq) return;
     dataProgress = compileProgress = 0;
-    const translate = ({ persistentCallsBytes, engineClassesBytes }) => translateManaged({
-      seq, baseManifest: base.raw, filesMap: ui.files, persistentCallsBytes, engineClassesBytes,
+    const translate = roots => translateManaged({
+      seq, baseManifest: base.raw, filesMap: ui.files, roots,
     });
     const pack = async () => {
       const data = await callPy('build');
@@ -342,9 +346,11 @@ async function start(rootName, entries, started = Date.now()) {
     // independent heaps and only share the two small root lists.
     let dataRes, sources;
     if (navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 8) {
-      const roots = await callPy('scanMetadata');
-      if (seq !== buildSeq) return;
-      [dataRes, sources] = await Promise.all([pack(), translate(roots)]);
+      const roots = callPy('scanMetadata');
+      [dataRes, sources] = await Promise.all([
+        roots.then(() => seq === buildSeq ? pack() : null),
+        translate(roots),
+      ]);
     } else {
       dataRes = await pack();
       if (seq !== buildSeq) return;

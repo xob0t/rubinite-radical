@@ -2,7 +2,7 @@
 import { encode } from './dxt.js';
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { BuildFailure, PACKAGES, attachHelperWorker, bufferWorkerReads, checkInstall, installPython, runBuild } from './pyrun.js?v=6';
+import { BuildFailure, PACKAGES, attachHelperWorker, bufferWorkerReads, checkInstall, installPython, runBuild } from './pyrun.js?v=7';
 
 const HINT = 'Stage the site with python -I scripts/vita/stage_web.py.';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -87,7 +87,7 @@ function spawnHelper(index, onLine, onStep) {
   return attachHelperWorker(new Worker(import.meta.url, { type: 'module' }), index, onLine, onStep);
 }
 
-async function prepareParts(py, files, workPlanJson, log, progress) {
+async function prepareParts(py, files, checkInputs, log, progress) {
   const count = workerCount();
   if (count === 1) return 0;
 
@@ -95,7 +95,7 @@ async function prepareParts(py, files, workPlanJson, log, progress) {
   const fractions = Array(count).fill(0);
   log(`Rebuilding textures, shaders, and tables with ${count} workers`);
   const start = performance.now();
-  progress(0.08, 'Starting build workers');
+  progress(0.01, 'Starting build workers');
 
   const builder = py.globals.get('builder');
   let planProxy = null;
@@ -115,10 +115,14 @@ async function prepareParts(py, files, workPlanJson, log, progress) {
       }));
     }
 
-    progress(0.09, 'Auditing sprite textures (pass 1)');
-    const [p1Done] = await Promise.all([
+    const [p1Done, inputs] = await Promise.all([
       Promise.all(helpers.map((h, i) => h.call('audit1', [files, helperBaseEntries, scripts, shards[i]]))),
-      Promise.resolve().then(() => builder.prepare_shader_jobs('/game', '/base', '/out', log)),
+      Promise.resolve().then(() => {
+        const plan = checkInputs();
+        progress(0.09, 'Auditing sprite textures (pass 1)');
+        builder.prepare_shader_jobs('/game', '/base', '/out', log);
+        return plan;
+      }),
     ]);
     log(`Sprite audit pass 1 complete (${((performance.now() - start) / 1000).toFixed(1)} s including startup)`);
     const p1Jsons = p1Done.map((r) => r.json);
@@ -133,6 +137,7 @@ async function prepareParts(py, files, workPlanJson, log, progress) {
       p2Jsons = p2Done.map((r) => r.json);
       log(`Sprite audit pass 2 complete (${((performance.now() - passStart) / 1000).toFixed(1)} s)`);
     }
+    const workPlanJson = builder.worker_plan_json(inputs);
     auditsProxy = builder.audit_finalize_parts(merged, p2Jsons, workPlanJson, count);
     const workerAudits = auditsProxy.toJs();
     auditsProxy.destroy();
@@ -141,11 +146,14 @@ async function prepareParts(py, files, workPlanJson, log, progress) {
     merged = null;
 
     progress(0.18, 'Packing textures, shaders, and tables');
-    const parts = await Promise.all(helpers.map(async (h, i) => {
-      const res = await h.call('part', [i, count, workPlanJson, workerAudits[i]]);
-      h.terminate();
-      return res.outputs;
-    }));
+    const [parts] = await Promise.all([
+      Promise.all(helpers.map(async (h, i) => {
+        const res = await h.call('part', [i, count, workPlanJson, workerAudits[i]]);
+        h.terminate();
+        return res.outputs;
+      })),
+      Promise.resolve().then(() => builder.prepare_art(inputs, '/out', log)),
+    ]);
     while (parts.length) {
       for (const [path, bytes] of parts.pop()) {
         writeFsFile(py, path, bytes);
@@ -288,7 +296,7 @@ bindWorkerApi({
         metadata: metadata ?? undefined,
         log,
         progress,
-        prepare: (workPlanJson) => prepareParts(py, verified, workPlanJson, log, progress),
+        prepare: checkInputs => prepareParts(py, verified, checkInputs, log, progress),
       });
       const outputs = [];
       const game = [];

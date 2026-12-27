@@ -739,6 +739,13 @@ def worker_plan_json(inputs):
     return inputs["worker_plan_json"]
 
 
+def prepare_art(inputs, out_dir, log):
+    """Use the coordinator while helpers pack textures. Preserve archive order in finish_build."""
+    base = inputs["base"]
+    out = Path(out_dir)
+    inputs["art"] = make_livearea(base, out, log), make_trophies(base, out, log)
+
+
 def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
     """Finalizes data preparation using worker outputs when `parts > 0`, or serial execution otherwise."""
     import subst
@@ -852,13 +859,16 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
 
     # 8. LiveArea art and native PS Vita trophies.
     progress(0.92, "LiveArea art")
-    vpk += make_livearea(base, out, log)
+    # Serial fallback clears the output tree, including any speculative art.
+    if not parts or "art" not in inputs:
+        prepare_art(inputs, out, log)
+    livearea_entries, trophy_entries = inputs["art"]
+    vpk += livearea_entries
     summary["livearea_sources"] = sorted(
         f"{STORE_DIR}/{name}"
         for name in json.loads((base / "livearea.json").read_text(encoding="utf-8"))["sources"]
     )
     progress(0.96, "PS Vita trophies")
-    trophy_entries = make_trophies(base, out, log)
     vpk += trophy_entries
     summary["trophies"] = {
         "path": trophy_entries[0][0],

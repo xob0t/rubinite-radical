@@ -287,9 +287,18 @@ export async function runBuild(py, { gameDir, buildName, log, progress, prepare 
   const builder = py.globals.get('builder');
   let inputs, result;
   try {
-    inputs = builder.check_inputs(gameDir, '/base', buildName, log, progress, metadata);
-    const workPlanJson = builder.worker_plan_json(inputs);
-    const parts = onlyTextures ? 0 : await prepare(workPlanJson);
+    // The first sprite audit only needs the file list. Let helpers start it
+    // before the coordinator scans the inventory, then share the same plan.
+    const checkInputs = () => {
+      try {
+        inputs ??= builder.check_inputs(gameDir, '/base', buildName, log, progress, metadata);
+        return inputs;
+      } catch (error) {
+        throw new BuildFailure(error.message);
+      }
+    };
+    const parts = onlyTextures ? 0 : await prepare(checkInputs);
+    if (!inputs) checkInputs();
     const finishProgress = parts ? (f, text) => progress(0.88 + 0.12 * f, text) : progress;
     result = builder.finish_build(inputs, '/out', log, finishProgress, parts, onlyTextures);
     return result.toJs({ dict_converter: Object.fromEntries });

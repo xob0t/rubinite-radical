@@ -9,7 +9,7 @@ import { gunzipBytes, unpackTarGz } from './aot_tar.js';
 import { buildVitaEboot, detectCxxVersion, recommendWorkerCount } from './aot_compile.js';
 import { createBrowserCompilePool } from './aot_pool.js';
 import { loadRubAotWasm } from './rub_aot_wasm.mjs';
-import { validateDotnetBootInventory } from './vpk.js?v=6';
+import { validateDotnetBootInventory } from './vpk.js?v=7';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -37,16 +37,32 @@ async function fetchBaseVerified(filesByPath, rel) {
   return bytes;
 }
 
-bindWorkerApi({
-  async buildManaged({
-    baseManifest,
-    managedDlls,
-    engineClassesBytes = null,
-    persistentCallsBytes = null,
-  }) {
-    const line = (text) => self.postMessage({ event: 'line', text });
-    const step = (fraction, text) => self.postMessage({ event: 'step', fraction, text });
+const line = (text) => self.postMessage({ event: 'line', text });
+const step = (fraction, text) => self.postMessage({ event: 'step', fraction, text });
 
+async function loadTranslator(filesByPath, fwPrefix, frameworkJsNames) {
+  const dotnetJsBytes = await fetchBaseVerified(filesByPath, `${fwPrefix}dotnet.js`);
+  validateDotnetBootInventory(new TextDecoder('utf-8').decode(dotnetJsBytes), filesByPath);
+  const fwBaseUrl = new URL(`base/${fwPrefix}`, self.location.href).href;
+  return loadRubAotWasm(fwBaseUrl, {
+    frameworkJsNames,
+    verifyResource: (name) => (name === 'dotnet.js'
+      ? Promise.resolve(dotnetJsBytes)
+      : fetchBaseVerified(filesByPath, `${fwPrefix}${name}`)),
+    onStdout: (txt) => {
+      if (txt.startsWith('[') || txt.startsWith('pass ') || txt.startsWith('replaced ')) line(`  ${txt}`);
+    },
+    onStderr: (txt) => {
+      if (txt.includes('ERROR') || txt.includes('fatal')) line(`  [aot] ${txt}`);
+    },
+  });
+}
+
+// This worker belongs to a single build. Initialize it while the page reads
+// the managed DLLs and the data worker discovers the two sets of AOT roots.
+let toolchain;
+bindWorkerApi({
+  async prepareManaged(baseManifest) {
     if (!baseManifest || baseManifest.format !== 3 || baseManifest.aot_mode !== 'browser') {
       throw new Error('Rubinite browser AOT requires a format-3 open-source base manifest.');
     }
@@ -66,13 +82,14 @@ bindWorkerApi({
     step(0.02, 'Downloading open-source AOT toolchain...');
     line('Downloading verified open-source AOT toolchain (llvm.wasm, sdk-2d, headers, BCL, RubAotWasm)...');
 
-    const [sourcesGz, bclGz, headersGz, sdkGz, llvmGz, vecWasm] = await Promise.all([
+    const [sourcesGz, bclGz, headersGz, sdkGz, llvmGz, vecWasm, rubAot] = await Promise.all([
       fetchBaseVerified(filesByPath, 'aot/sources.tar.gz'),
       fetchBaseVerified(filesByPath, 'aot/bcl-win-11.tar.gz'),
       fetchBaseVerified(filesByPath, 'aot/headers.tar.gz'),
       fetchBaseVerified(filesByPath, 'aot/sdk.tar.gz'),
       fetchBaseVerified(filesByPath, 'aot/llvm.wasm.gz'),
       fetchBaseVerified(filesByPath, 'aot/vita-elf-create.wasm'),
+      loadTranslator(filesByPath, fwPrefix, frameworkJsNames),
     ]);
 
     step(0.10, 'Unpacking AOT toolchain archives...');
@@ -87,23 +104,12 @@ bindWorkerApi({
       throw new Error('aot/sources.tar.gz contains no replacement .cs sources.');
     }
 
-    step(0.15, 'Loading .NET 11 WASM managed AOT compiler...');
-    const dotnetJsBytes = await fetchBaseVerified(filesByPath, `${fwPrefix}dotnet.js`);
-    validateDotnetBootInventory(new TextDecoder('utf-8').decode(dotnetJsBytes), filesByPath);
-    const fwBaseUrl = new URL(`base/${fwPrefix}`, self.location.href).href;
-    const rubAot = await loadRubAotWasm(fwBaseUrl, {
-      frameworkJsNames,
-      verifyResource: (name) => (name === 'dotnet.js'
-        ? Promise.resolve(dotnetJsBytes)
-        : fetchBaseVerified(filesByPath, `${fwPrefix}${name}`)),
-      onStdout: (txt) => {
-        if (txt.startsWith('[') || txt.startsWith('pass ') || txt.startsWith('replaced ')) line(`  ${txt}`);
-      },
-      onStderr: (txt) => {
-        if (txt.includes('ERROR') || txt.includes('fatal')) line(`  [aot] ${txt}`);
-      },
-    });
+    toolchain = { rubAot, bclDlls, replacementSources, headersGz, sdkGz, llvmGz, vecWasm, llvmUncomp };
+  },
 
+  async buildManaged({ managedDlls, engineClassesBytes, persistentCallsBytes }) {
+    const { rubAot, bclDlls, replacementSources, headersGz, sdkGz, llvmGz, vecWasm, llvmUncomp } = toolchain;
+    toolchain = null;
     step(0.20, 'Repairing assemblies, building replacements, and transpiling IL to C++...');
     line(`Running Rubinite managed AOT pipeline on ${managedDlls.length} player DLLs...`);
     const dllEntries = managedDlls.map(([name, buf]) => [name, new Uint8Array(buf)]);
@@ -128,8 +134,6 @@ bindWorkerApi({
   },
 
   async buildEboot({ generatedH, cppFiles, headersGz, sdkGz, llvmGz, vecWasm, llvmUncomp }) {
-    const line = (text) => self.postMessage({ event: 'line', text });
-    const step = (fraction, text) => self.postMessage({ event: 'step', fraction, text });
     const [headersMap, sdkMap, llvmBytes] = await Promise.all([
       unpackTarGz(headersGz, { maxTotalBytes: 256 * 1024 * 1024, maxArchiveBytes: 256 * 1024 * 1024 }),
       unpackTarGz(sdkGz, { maxTotalBytes: MAX_TAR_BYTES, maxArchiveBytes: MAX_TAR_BYTES }),

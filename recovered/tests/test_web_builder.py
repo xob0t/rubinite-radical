@@ -760,10 +760,6 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             la_path.write_bytes(orig_la)
             sneaky.unlink()
 
-            # Verify app.js checks buildSeq immediately after awaiting file.arrayBuffer().
-            app_js = (REPO / "web" / "app.js").read_text(encoding="utf-8")
-            self.assertIn("const buf = await file.arrayBuffer();\n    if (seq !== buildSeq) return null;", app_js)
-
             # 4. Undeclared shader under cg/ is rejected.
             m = json.loads(orig)
             extra_cg = base / "cg" / "unused.frag.cg"
@@ -1001,13 +997,13 @@ read(first, 1, 11);
 read(first, 0, 1);
 
 // Verify runBuild forwards undefined (not null) for onlyTextures.
-let gotOnly = 'unset';
+let gotOnly = 'unset', inventoryCalls = 0;
 const fakePy = {{
   globals: {{
     get(name) {{
       assert.equal(name, 'builder');
       return {{
-        check_inputs(_game, _base, _name, _log, _progress, roots) {{ assert.equal(roots, 42); return {{ destroy() {{}} }}; }},
+        check_inputs(_game, _base, _name, _log, _progress, roots) {{ assert.equal(roots, 42); inventoryCalls++; return {{ destroy() {{}} }}; }},
         worker_plan_json() {{ return '{{}}'; }},
         finish_build(_inputs, _out, _log, _prog, _parts, onlyTex) {{
           gotOnly = onlyTex;
@@ -1020,6 +1016,17 @@ const fakePy = {{
 }};
 await pyrun.runBuild(fakePy, {{ metadata: 42, gameDir: '/game', buildName: 'b', log() {{}}, progress() {{}} }});
 assert.equal(gotOnly, undefined);
+assert.equal(inventoryCalls, 1);
+// A failed helper can fall back to the serial path without repeating inventory.
+await pyrun.runBuild(fakePy, {{
+  metadata: 42, gameDir: '/game', buildName: 'b', log() {{}}, progress() {{}},
+  prepare(checkInputs) {{
+    assert.equal(inventoryCalls, 1);
+    assert.equal(checkInputs(), checkInputs());
+    return 0;
+  }},
+}});
+assert.equal(inventoryCalls, 2);
 
 console.log('JS_GRAPH_OK');
 """
@@ -1037,10 +1044,14 @@ console.log('JS_GRAPH_OK');
             app = root / "site/web/app.js"
             with app.open("a", encoding="utf-8") as f:
                 f.write("""
-export { start, ui };
+export { start, ui, readManagedDlls, buildSeq };
 loadBase = async () => ({ raw: {}, radicalSources: 'test', aotToolchain: {}, vpkEntries: [] });
 callPy = async fn => {
-  if (fn === 'build') throw Error('packing failed');
+  if (fn === 'build') {
+    if (globalThis.sequential) assert.equal(globalThis.calls.length, 0);
+    throw Error('packing failed');
+  }
+  if (fn === 'scanMetadata') assert.ok(!globalThis.sequential);
   return { ok: true, cgEntries: [] };
 };
 """)
@@ -1054,18 +1065,59 @@ globalThis.document = {
 globalThis.window = { showSaveFilePicker() {} };
 globalThis.fetch = async () => ({ ok: false });
 Object.defineProperty(globalThis, 'navigator', { value: { deviceMemory: 8, hardwareConcurrency: 16 } });
-let workers = 0;
-globalThis.Worker = class { constructor() { workers++; throw Error('unexpected worker'); } };
-const { start, ui } = await import(process.argv[1]);
-let finish;
-const file = { arrayBuffer: () => new Promise(resolve => { finish = resolve; }) };
-await start('test', ['Rubinite.exe', 'Rubinite_Data/globalgamemanagers', 'Rubinite_Data/Managed/a.dll']
+globalThis.calls = [];
+let stopped = 0;
+globalThis.Worker = class {
+  addEventListener(name, fn) { this[name] = fn; }
+  postMessage({ id, fn }) {
+    calls.push(fn);
+    queueMicrotask(() => this.message({ data: { id } }));
+  }
+  terminate() { stopped++; }
+};
+const page = await import(process.argv[1]);
+const { start, ui, readManagedDlls } = page;
+let finish, reads = 0;
+const delayed = new Promise(resolve => { finish = resolve; });
+const file = { arrayBuffer() { reads++; return delayed; } };
+const dllPaths = Array.from({length: 10}, (_, i) => 'Rubinite_Data/Managed/' + i + '.dll');
+await start('test', ['Rubinite.exe', 'Rubinite_Data/globalgamemanagers', ...dllPaths]
   .map(relPath => ({ relPath, file })));
 assert.equal(ui.state, 'failed');
 assert.match(ui.log.at(-1), /^\[\d{2}:\d{2}:\d{2}\] Build failed: packing failed/);
 finish(new ArrayBuffer(1));
 await new Promise(resolve => setImmediate(resolve));
-assert.equal(workers, 0);
+assert.equal(reads, 8); // No second batch after failure.
+assert.deepEqual(calls, ['prepareManaged']);
+assert.equal(stopped, 1);
+
+// Smaller or unknown machines must finish packing before starting .NET.
+globalThis.sequential = true;
+calls.length = 0;
+for (const [memory, cores] of [[2, 2], [4, 16], [8, 4], [undefined, 16]]) {
+  navigator.deviceMemory = memory;
+  navigator.hardwareConcurrency = cores;
+  await start('test', ['Rubinite.exe', 'Rubinite_Data/globalgamemanagers', 'Rubinite_Data/Managed/a.dll']
+    .map(relPath => ({ relPath, file })));
+  assert.equal(ui.state, 'failed');
+  assert.match(ui.log.at(-1), /packing failed/);
+  assert.deepEqual(calls, []);
+}
+
+// Concurrent reads complete out of order. The compiler must get sorted names.
+let active = 0, peak = 0;
+const names = Array.from({length: 19}, (_, i) => String(i).padStart(2, '0') + '.dll');
+const files = new Map([...names].reverse().map(name => ['Rubinite_Data/Managed/' + name, {
+  async arrayBuffer() {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, 20 - parseInt(name)));
+    active--;
+    return name;
+  },
+}]));
+const dlls = await readManagedDlls(page.buildSeq, files);
+assert.ok(peak > 1 && peak <= 8);
+assert.deepEqual(dlls, names.map(n => [n, n]));
 """
             subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, app.as_uri()], check=True)
 
