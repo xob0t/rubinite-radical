@@ -179,6 +179,7 @@ WEB_FILES = (
     "style.css",
     "pyrun.js",
     "dxt.js",
+    "video.js",
     "vpk.js",
     "favicon.svg",
     "aot-toolchain.json",

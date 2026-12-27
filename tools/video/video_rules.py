@@ -258,12 +258,12 @@ def tsv(table):
     return "\n".join(lines) + "\n"
 
 
-def export(game, out, step=DEFAULT_STEP, width=DEFAULT_WIDTH, quality=DEFAULT_QUALITY, ffmpeg=None):
+def export(game, out, step=DEFAULT_STEP, width=DEFAULT_WIDTH, quality=DEFAULT_QUALITY, ffmpeg=None, *, frame_jobs=None):
     """Writes out/videos.tsv, out/videos.json and the packed .rvid archives; returns the table (with a "summary").
     Without ffmpeg (or for a clip ffmpeg fails on) the table is still written, with no stills for those clips.
-    ffmpeg=None finds it on PATH; ffmpeg=False makes the table without stills (the browser builder, web/builder.py,
-    has no video decoder yet)."""
-    if ffmpeg is None:
+    ffmpeg=None finds it on PATH; ffmpeg=False makes the table without stills. With frame_jobs, defer decoding
+    to the browser and record the exact source ranges for the archives named in the table."""
+    if ffmpeg is None and frame_jobs is None:
         ffmpeg = shutil.which("ffmpeg")
     data_dir = Path(game) / "Rubinite_Data"
     out = Path(out)
@@ -272,14 +272,20 @@ def export(game, out, step=DEFAULT_STEP, width=DEFAULT_WIDTH, quality=DEFAULT_QU
     used = {p["clipKey"] for p in players if "clipKey" in p}
     table = {"version": 2, "step": step, "clips": {}, "players": []}
     problems = []
-    if not ffmpeg:
+    if not ffmpeg and frame_jobs is None:
         problems.append("ffmpeg not found: no stills")
     for key, clip in sorted(clips.items(), key=lambda kv: kv[1]["name"]):
         if clip["name"] in SKIP_CLIP_NAMES:
             continue
         length = clip["frameCount"] / clip["frameRate"] if clip["frameRate"] > 0 else 0.0
         stills, still_count = [], 0
-        if ffmpeg:
+        if frame_jobs is not None:
+            archive = safe(clip["name"]) + ".rvid"
+            stills = [archive]
+            rate = fps_expr(step)
+            frame_jobs.append({**clip, "archive": archive, "outputWidth": width,
+                               "fps": int(rate) if rate.isdigit() else 1.0 / step})
+        elif ffmpeg:
             try:
                 length, stills, still_count = extract_frames(data_dir, clip, out, step, width, quality, ffmpeg)
             except Exception as e:  # noqa: BLE001 - a clip without stills still keeps its timing

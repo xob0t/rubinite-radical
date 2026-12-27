@@ -1357,12 +1357,83 @@ class TestParallelBuild(unittest.TestCase):
         if not node:
             self.skipTest("node not installed")
         for rel in ("web/app.js", "web/worker.js", "web/aot_rub_worker.js", "web/pyrun.js",
-                    "web/dxt.js", "web/vpk.js", "tools/web-aot/rub_aot_wasm.mjs"):
+                    "web/dxt.js", "web/video.js", "web/vpk.js", "tools/web-aot/rub_aot_wasm.mjs"):
             r = subprocess.run([node, "--check", str(REPO / rel)], capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 0, f"{rel}: {r.stderr}")
 
     def test_stage_web_includes_dxt_js(self):
         self.assertIn("dxt.js", self.stage_web.WEB_FILES)
+
+    def test_tutorial_manifest_requires_every_archive_and_skips_demo(self):
+        from unittest.mock import patch
+
+        sys.path.insert(0, str(REPO / "tools" / "video"))
+        import video_rules
+
+        clip = dict(name="How to aim", frameRate=60, frameCount=11, width=1920, height=1080,
+                    source="shared.resource", offset=42, size=150)
+        clips = {1: clip, 2: dict(clip, name=next(iter(video_rules.SKIP_CLIP_NAMES)))}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(video_rules, "collect", return_value=(clips, [])):
+            out = Path(tmp)
+            inputs = {"game": out, "data_dir": out / "Rubinite_Data"}
+            job, = self.builder.prepare_videos(inputs, out)
+            self.assertEqual((job["offset"], job["size"], job["fps"], job["outputWidth"]), (42, 150, 12, 360))
+            self.assertEqual(Path(job["path"]), inputs["data_dir"] / "shared.resource")
+            table = (out / "data" / self.builder.VIDEOS_REL).read_text()
+            self.assertIn("\tHow_to_aim.rvid\t", table)
+            with self.assertRaisesRegex(self.builder.Refused, "How_to_aim.rvid"):
+                self.builder.video_entries(inputs, out)
+            Path(job["dst"]).write_bytes(b"archive")
+            self.assertEqual([e[0] for e in self.builder.video_entries(inputs, out)],
+                             ["data/StreamingAssets/RubVideo/" + n for n in ("videos.tsv", "How_to_aim.rvid")])
+
+    def test_webm_sampling_and_rvid_index(self):
+        self.assertIn("video.js", self.stage_web.WEB_FILES)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        script = r"""
+import assert from 'node:assert/strict';
+import { decodeClip, vp8Frames, packRvid } from './web/video.js';
+const block = i => [0xa3, 0x85, 0x81, 0, i, i ? 0 : 128, i];
+const blocks = Array.from({length: 11}, (_, i) => block(i)).flat();
+const webm = Uint8Array.of(0x18, 0x53, 0x80, 0x67, 0x80 + blocks.length + 5,
+                           0x1f, 0x43, 0xb6, 0x75, 0x80 + blocks.length, ...blocks);
+assert.throws(() => [...vp8Frames(webm.slice(0, -1))], /Truncated/);
+assert.throws(() => packRvid([]), /No tutorial/);
+assert.throws(() => packRvid([Uint8Array.of(0)]), /JPEG/);
+let closed = 0;
+globalThis.EncodedVideoChunk = class { constructor(chunk) { return chunk; } };
+globalThis.VideoDecoder = class {
+  constructor({output}) { this.output = output; }
+  configure(config) { assert.equal(config.codec, 'vp8'); }
+  decode({data, type}) {
+    assert.equal(type, data[0] ? 'delta' : 'key');
+    this.output({id:data[0], close() { closed++; }});
+  }
+  flush() {}
+  close() {}
+};
+globalThis.OffscreenCanvas = class {
+  getContext() { return { drawImage: f => { this.id = f.id; } }; }
+  async convertToBlob() { return new Blob([Uint8Array.of(255,216,this.id,255,217)]); }
+};
+const job = {width:1920, height:1080, frameRate:60, frameCount:11, fps:12, outputWidth:360};
+const bytes = await decodeClip(webm, job);
+assert.equal(closed, 11);
+const view = new DataView(bytes.buffer);
+assert.equal(new TextDecoder().decode(bytes.slice(0, 4)), 'RVID');
+assert.equal(view.getUint32(4, true), 3);
+for (let i = 0; i < 3; i++) {
+  const offset = view.getUint32(8 + 8*i, true);
+  assert.equal(offset, 32 + i * 5);
+  assert.equal(view.getUint32(12 + 8*i, true), 5);
+  assert.equal(bytes[offset+2], i * 5);
+}
+await assert.rejects(decodeClip(webm, {...job, frameCount:12}), /Incomplete/);
+"""
+        result = subprocess.run([node, "--input-type=module", "-e", script], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_texture_memory_error_reaches_worker_retry(self):
         from types import SimpleNamespace
@@ -1513,10 +1584,10 @@ class TestParallelBuild(unittest.TestCase):
         all_files = [f for g in groups for f in g["files"]]
         all_tables = [t for g in groups for t in g["tables"]]
         self.assertEqual(sorted(all_files), ["big.assets", "mid.assets", "small.assets"])
-        self.assertEqual(sorted(all_tables), ["cg_jobs", "events", "skins", "videos"])
+        self.assertEqual(sorted(all_tables), ["cg_jobs", "events", "skins"])
         one = self.builder.split_work(work_plan, 1)
         self.assertEqual(sorted(one[0]["files"]), ["big.assets", "mid.assets", "small.assets"])
-        self.assertEqual(sorted(one[0]["tables"]), ["cg_jobs", "events", "skins", "videos"])
+        self.assertEqual(sorted(one[0]["tables"]), ["cg_jobs", "events", "skins"])
 
     def test_merge_matches_serial_and_rejects_missing_duplicate_or_damaged_parts(self):
         work_plan = {

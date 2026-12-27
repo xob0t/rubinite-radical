@@ -9,7 +9,7 @@ Zero-encryption, zero-`plan.json` client-side data preparation:
 - Strips substituted inline texel ranges (`tools/textures/strip_inline.py`), trims VideoClip tails (`resources.resource`),
   omits fully substituted `.resS` / video-only `.resource` / unplayed FMOD `.bank` files.
 - Generates `StreamingAssets/FmodData/events.json`, `StreamingAssets/RubSpriteSkin/skins.tsv`,
-  `StreamingAssets/RubVideo/videos.tsv`, `cg-jobs.bin`, LiveArea art, and `TROPHY.TRP`.
+  `StreamingAssets/RubVideo/videos.tsv` and its indexed JPEG archives, `cg-jobs.bin`, LiveArea art, and `TROPHY.TRP`.
 - Extracts `persistent-calls.tsv` and `engine-classes.txt` for the in-browser .NET 11 WASM AOT compiler.
 """
 
@@ -31,7 +31,7 @@ SPRITE_SKINS_REL = "StreamingAssets/RubSpriteSkin/skins.tsv"
 VIDEOS_REL = "StreamingAssets/RubVideo/videos.tsv"
 FIRST_USE_REL = "radical-first-use.txt"
 # Byte-equivalent scheduling hints for LPT worker partitioning (scheduling only; never affects outputs).
-TABLE_WEIGHTS = {"videos": 120 << 20, "cg_jobs": 90 << 20, "skins": 60 << 20, "events": 30 << 20}
+TABLE_WEIGHTS = {"cg_jobs": 90 << 20, "skins": 60 << 20, "events": 30 << 20}
 
 
 class Refused(Exception):
@@ -418,17 +418,6 @@ def _build_table(how, game, data_dir, base, out):
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(made)
         return dst
-    if how == "videos":
-        import video_rules
-
-        tmp_dir = tmp_root / "video"
-        video_rules.export(game, tmp_dir, ffmpeg=False)
-        made = (tmp_dir / "videos.tsv").read_bytes()
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        dst = out / "data" / VIDEOS_REL
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(made)
-        return dst
     if how == "cg_jobs":
         import cg_jobs
 
@@ -443,6 +432,33 @@ def _build_table(how, game, data_dir, base, out):
         dst.write_bytes(blob)
         return dst
     raise Refused(f"unknown table kind {how!r}")
+
+
+def prepare_videos(inputs, out_dir):
+    """Plan the coordinator's video work before the original streams are dropped from the VPK."""
+    import video_rules
+
+    folder = Path(out_dir) / "data" / Path(VIDEOS_REL).parent
+    jobs = []
+    video_rules.export(inputs["game"], folder, frame_jobs=jobs)
+    if not jobs or len({job["archive"].lower() for job in jobs}) != len(jobs):
+        raise Refused("missing or duplicate tutorial video clips")
+    inputs["videos"] = [job["archive"] for job in jobs]
+    for job in jobs:
+        job["path"] = str(inputs["data_dir"] / job["source"])
+        job["dst"] = str(folder / job["archive"])
+    return jobs
+
+
+def video_entries(inputs, out):
+    folder = out / "data" / Path(VIDEOS_REL).parent
+    entries = []
+    for name in ["videos.tsv", *inputs["videos"]]:
+        path = folder / name
+        if not path.is_file() or not path.stat().st_size:
+            raise Refused(f"missing tutorial video output: {name}")
+        entries.append([path.relative_to(out).as_posix(), "out", str(path)])
+    return entries
 
 
 def prepare_shader_jobs(game_dir, base_dir, out_dir, log):
@@ -505,7 +521,6 @@ def prepare_part(game_dir, base_dir, out_dir, index, count, work_plan_json, audi
         labels = {
             "events": "FMOD events table",
             "skins": "Sprite skins",
-            "videos": "Video table",
             "cg_jobs": "Shader compile jobs",
         }
         for i, how in enumerate(tables):
@@ -827,7 +842,6 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
     table_specs = (
         ("events", f"data/{FMOD_EVENTS_REL}", out_data / FMOD_EVENTS_REL, 0.78, "FMOD events table"),
         ("skins", f"data/{SPRITE_SKINS_REL}", out_data / SPRITE_SKINS_REL, 0.82, "Sprite skins"),
-        ("videos", f"data/{VIDEOS_REL}", out_data / VIDEOS_REL, 0.86, "Video table"),
         ("cg_jobs", "cg-jobs.bin", out / "cg-jobs.bin", 0.90, "Shader compile jobs"),
     )
     for how, vpk_name, expected_path, frac, label in table_specs:
@@ -839,6 +853,16 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
             progress(frac, label)
             dst = _build_table(how, game, data_dir, base, out)
         vpk.append([vpk_name, "out", str(dst)])
+    if "videos" not in inputs:
+        # Direct desktop Python builds use the native exporter. A partial texture benchmark writes no VPK.
+        import video_rules
+
+        table = video_rules.export(game, (out_data / VIDEOS_REL).parent, ffmpeg=False if only_textures else None)
+        if not only_textures and (table["summary"]["problems"] or not table["clips"]
+                                  or any(not c["stills"] for c in table["clips"].values())):
+            raise Refused("tutorial video extraction failed: " + ", ".join(table["summary"]["problems"]))
+        inputs["videos"] = [name for c in table["clips"].values() for name in c["stills"]]
+    vpk.extend(video_entries(inputs, out))
     summary["cg_jobs_bytes"] = (out / "cg-jobs.bin").stat().st_size
 
     # 6. First-use preload list (staged from open-source recovered/first-use.txt).

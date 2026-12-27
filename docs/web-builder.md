@@ -8,7 +8,7 @@ A static web page (`web/`, deployed at **[https://xob0t.github.io/rubinite-radic
 - **First-launch shader jobs (`cg-jobs.bin`):** Generated client-side from the player's `Rubinite_Data` + open-source `base/builtin-cg.json` + `base/cg/` by Radical's `tools/web-builder/cg_jobs.py` (990 jobs). On first launch, Radical compiles shaders once on the Vita via `libshacccg.suprx` and caches them under `ux0:data/radical-game/RUBI00001/`.
 - **Texture substitution pack (`tools/textures/texture_build.py`):** Built locally in Pyodide (pure-Python UnityPy + Pillow + `tools/textures/texture_codecs.py` + V8-JIT `web/dxt.js` for 4×4 `DXT1`/`DXT1A`/`DXT5`) across up to `min(4, floor(hardwareConcurrency / 2), floor(deviceMemory / 2))` parallel Web Workers (with automatic 1-worker fallback):
   1. Sharded 2-pass `audit_sprite_textures`.
-  2. LPT-scheduled parallel texture packing (`part-<i>`), `strip_inline` cuts, FMOD `events.json` (+ unplayed `.bank` pruning), `skins.tsv`, and `videos.tsv`.
+  2. LPT-scheduled parallel texture packing (`part-<i>`), `strip_inline` cuts, FMOD `events.json` (+ unplayed `.bank` pruning), `skins.tsv`, and tutorial video extraction.
   3. Zero-recompression merge & SHA-256 verification of `manifest.bin` + `textures.bin` + `radical-textures.required`, plus VideoClip tail trimming on `resources.resource`.
 - **LiveArea & Trophies:** `stage_web.py` downloads and SHA-256-verifies Steam store images (`recovered/livearea.json`) into `web/base/store/` and stages `trophies.json` + `trophy_icons.zip`. The browser composes LiveArea (`tools/rubinite_livearea.py`) and packs `TROPHY.TRP` (`tools/rubinite_trophies.py`, [trophies.md](trophies.md)).
 - **Data layout:** Stored uncompressed in 32-bit ZIP (`zip_stream.js`) under `app0:/data` (with `app0:/typetrees`, `cg/`, `cg-jobs.bin`, and `data/radical-first-use.txt`).
@@ -38,10 +38,12 @@ The site compiles the open-source .NET translator to WebAssembly during publicat
 ```powershell
 $env:RADICAL_ROOT = "<radical>"
 python -I -B -m unittest discover -v -s recovered/tests -p test_web_builder.py
-foreach ($f in @('app.js','worker.js','aot_rub_worker.js','pyrun.js','dxt.js','vpk.js')) { node --check "web/$f" }
+foreach ($f in @('app.js','worker.js','aot_rub_worker.js','pyrun.js','dxt.js','video.js','vpk.js')) { node --check "web/$f" }
 node --check tools/web-aot/rub_aot_wasm.mjs
 ```
 
-## Known Limitation
+## Tutorial and skill-book videos
 
-- **Tutorial video stills (`13` `.rvid` archives, `7.3 MiB`):** Omitted in the browser build because Pyodide lacks `ffmpeg`; tutorial video windows keep their timing (`videos.tsv`) without stills.
+The coordinator reads each VP8 WebM range from the original Steam files before discarding the video streams from the VPK. WebCodecs decodes one clip at a time. OffscreenCanvas produces 360-pixel-wide JPEGs at 12 fps for the same indexed `.rvid` format as the native exporter. The pinned build has 13 clips and 1,232 frames. A failed decode stops the build so a blank tutorial cannot pass as a completed package.
+
+Parallel builds do this while helpers pack textures. Serial builds finish the videos first. The Node headless tool uses local FFmpeg for decoding because Node lacks WebCodecs.

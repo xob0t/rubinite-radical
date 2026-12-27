@@ -132,7 +132,7 @@ function cancelBuild() {
 
 function callPy(fn, ...args) {
   if (!workerClient) {
-    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=7', { type: 'module' }), {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=9', { type: 'module' }), {
       onLine(text) {
         logLine(text);
         render();

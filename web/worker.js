@@ -1,4 +1,5 @@
 // Rubinite browser builder: Pyodide data-prep coordinator & helper worker (zero-encryption format-3).
+import { prepareVideos } from './video.js';
 import { encode } from './dxt.js';
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
@@ -101,6 +102,7 @@ async function prepareParts(py, files, checkInputs, log, progress) {
   let planProxy = null;
   let merged = null;
   let auditsProxy = null;
+  let videoTask;
   try {
     planProxy = builder.plan_audit_shards('/game', count);
     const { all_files: allFiles, shards } = planProxy.toJs({ dict_converter: Object.fromEntries });
@@ -146,13 +148,17 @@ async function prepareParts(py, files, checkInputs, log, progress) {
     merged = null;
 
     progress(0.18, 'Packing textures, shaders, and tables');
+    videoTask = Promise.resolve().then(() => {
+      builder.prepare_art(inputs, '/out', log);
+      return prepareVideos(py, inputs, log);
+    });
     const [parts] = await Promise.all([
       Promise.all(helpers.map(async (h, i) => {
         const res = await h.call('part', [i, count, workPlanJson, workerAudits[i]]);
         h.terminate();
         return res.outputs;
       })),
-      Promise.resolve().then(() => builder.prepare_art(inputs, '/out', log)),
+      videoTask,
     ]);
     while (parts.length) {
       for (const [path, bytes] of parts.pop()) {
@@ -162,7 +168,13 @@ async function prepareParts(py, files, checkInputs, log, progress) {
     log(`Packed textures, shaders, and tables in ${((performance.now() - start) / 1000).toFixed(1)} s`);
     return count;
   } catch (error) {
-    if (error instanceof BuildFailure || error?.type === 'Refused') throw error;
+    // Release helper heaps before retrying. Let the coordinator finish any pending writes
+    // before clearing /out, even when the coordinator itself ran out of memory.
+    for (const h of helpers.splice(0)) h.terminate();
+    const [coordinator] = await Promise.allSettled([videoTask]);
+    for (const cause of [error, coordinator.reason]) {
+      if (cause instanceof BuildFailure || cause?.type === 'Refused') throw cause;
+    }
     log(`Parallel build stopped (${error.message}). Retrying with one worker.`);
     clearOutput(py);
     progress(0.08, 'Restarting build with one worker');
@@ -296,7 +308,15 @@ bindWorkerApi({
         metadata: metadata ?? undefined,
         log,
         progress,
-        prepare: checkInputs => prepareParts(py, verified, checkInputs, log, progress),
+        prepare: async checkInputs => {
+          const count = await prepareParts(py, verified, checkInputs, log, progress);
+          if (!count) {
+            const inputs = checkInputs();
+            progress(0.08, 'Building tutorial videos');
+            await prepareVideos(py, inputs, log);
+          }
+          return count;
+        },
       });
       const outputs = [];
       const game = [];
