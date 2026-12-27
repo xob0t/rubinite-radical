@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: ef4d25198b9bfb19eced6c3f7b09968c96cf5983
+          ref: d149b7dff9545c026ebb72fc88f02559af8bdb39
           path: radical
 
       - name: Checkout pinned dn2cpp + apply Radical patch
@@ -113,13 +113,13 @@ jobs:
             -p:Dn2CppRoot="${{ github.workspace }}/dn2cpp" \
             -o "${{ github.workspace }}/rub-aot-wasm-out"
 
-      - name: Download pinned open-source AOT toolchain (xob0t/radical aot-toolchain-v1, sdk-2d)
+      - name: Download pinned open-source AOT toolchain (xob0t/radical aot-toolchain-v2, sdk-2d)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p "${{ github.workspace }}/aot-tc"
-          gh release download aot-toolchain-v1 --repo xob0t/radical \
+          gh release download aot-toolchain-v2 --repo xob0t/radical \
             --pattern "llvm.wasm.gz" \
             --pattern "vita-elf-create.wasm" \
             --pattern "headers.tar.gz" \

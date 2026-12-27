@@ -1,7 +1,7 @@
 {
   "format": 1,
   "repo": "xob0t/radical",
-  "tag": "aot-toolchain-v1",
+  "tag": "aot-toolchain-v2",
   "sdk_variant": "2d",
   "artifacts": {
     "llvm.wasm.gz": {
@@ -23,8 +23,8 @@
     },
     "sdk.tar.gz": {
       "asset": "sdk-2d.tar.gz",
-      "size": 14890013,
-      "sha256": "8608d2d7d81122c77f7e50533fd1eb5d70fd549bfd0f079401d319353112656c"
+      "size": 15063233,
+      "sha256": "90eeeda701f480ee9eff9b58003a1a61619f01ac586176f7f1f4f3ce748ef678"
     },
     "bcl-win-11.tar.gz": {
       "asset": "bcl-win-11.tar.gz",
