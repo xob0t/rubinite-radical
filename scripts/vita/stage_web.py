@@ -1037,7 +1037,7 @@ def main(argv=None):
     ap.add_argument("--stage-open-base", metavar="BASE_DIR", help="build format-3 open-source web/base/ into BASE_DIR")
     ap.add_argument("--verify-base", metavar="BASE_DIR", help="validate a staged format-3 web/base/ directory")
     ap.add_argument("--radical", help="Radical checkout")
-    ap.add_argument("--aot-toolchain-dir", help="directory containing pinned aot-toolchain-v1 assets (with sdk-2d.tar.gz)")
+    ap.add_argument("--aot-toolchain-dir", help="directory containing pinned aot-toolchain assets (with sdk-2d.tar.gz)")
     ap.add_argument("--rub-aot-wasm-dir", help="published RubAotWasm directory containing wwwroot/_framework")
     ap.add_argument("--schemas", help="directory containing 6000.3.23f1.bin")
     ap.add_argument("--store-images", help="local directory holding pinned Steam store images")
