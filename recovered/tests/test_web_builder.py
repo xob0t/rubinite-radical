@@ -1027,6 +1027,48 @@ console.log('JS_GRAPH_OK');
             self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
             self.assertEqual(r.stdout.strip(), "JS_GRAPH_OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_packing_failure_cancels_pending_dll_read(self):
+        # Exercise the page with a delayed file read and a failing data worker.
+        # Only the worker/DOM boundary is mocked.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.stage_web.assemble_site(root / "site", radical_root=self.radical)
+            app = root / "site/web/app.js"
+            with app.open("a", encoding="utf-8") as f:
+                f.write("""
+export { start, ui };
+loadBase = async () => ({ raw: {}, radicalSources: 'test', aotToolchain: {}, vpkEntries: [] });
+callPy = async fn => {
+  if (fn === 'build') throw Error('packing failed');
+  return { ok: true, cgEntries: [] };
+};
+""")
+            script = r"""
+import assert from 'node:assert/strict';
+const ids = 'heading hint status drop drop-label drag-hint save save-label progress log-box log dir-input meter step counter';
+globalThis.document = {
+  querySelectorAll: () => ids.split(' ').map(id => ({ id, classList: { toggle() {} }, addEventListener() {} })),
+  addEventListener() {},
+};
+globalThis.window = { showSaveFilePicker() {} };
+globalThis.fetch = async () => ({ ok: false });
+Object.defineProperty(globalThis, 'navigator', { value: { deviceMemory: 8, hardwareConcurrency: 16 } });
+let workers = 0;
+globalThis.Worker = class { constructor() { workers++; throw Error('unexpected worker'); } };
+const { start, ui } = await import(process.argv[1]);
+let finish;
+const file = { arrayBuffer: () => new Promise(resolve => { finish = resolve; }) };
+await start('test', ['Rubinite.exe', 'Rubinite_Data/globalgamemanagers', 'Rubinite_Data/Managed/a.dll']
+  .map(relPath => ({ relPath, file })));
+assert.equal(ui.state, 'failed');
+assert.match(ui.log.at(-1), /^\[\d{2}:\d{2}:\d{2}\] Build failed: packing failed/);
+finish(new ArrayBuffer(1));
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(workers, 0);
+"""
+            subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, app.as_uri()], check=True)
+
     def test_stage_open_base_end_to_end(self):
         from PIL import Image
 

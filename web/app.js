@@ -148,7 +148,7 @@ function callPy(fn, ...args) {
   return workerClient.call(fn, args);
 }
 
-async function runAotCompile({ seq, baseManifest, filesMap, persistentCallsBytes, engineClassesBytes }) {
+async function translateManaged({ seq, baseManifest, filesMap, persistentCallsBytes, engineClassesBytes }) {
   const managedPrefix = `${DATA_DIR.toLowerCase()}/managed/`;
   const managedEntries = [];
   for (const [rel, file] of filesMap.entries()) {
@@ -178,10 +178,12 @@ async function runAotCompile({ seq, baseManifest, filesMap, persistentCallsBytes
   if (pcBuf) transfer.push(pcBuf);
   if (ecBuf) transfer.push(ecBuf);
 
-  const sources = await callAotWorker('buildManaged', {
+  return callAotWorker('buildManaged', {
     baseManifest, managedDlls, persistentCallsBytes: pcBuf, engineClassesBytes: ecBuf,
   }, transfer);
-  if (seq !== buildSeq) return null;
+}
+
+function compileSources(sources) {
   const { generatedH, cppFiles, headersGz, sdkGz, llvmGz, vecWasm } = sources;
   const buffers = [generatedH, ...cppFiles.values(), headersGz, sdkGz, llvmGz, vecWasm];
   return callAotWorker('buildEboot', sources, buffers.map(b => b.buffer));
@@ -265,14 +267,14 @@ async function loadBase() {
 
 // --- build and save -------------------------------------------------------------------------------------------------
 
-async function start(rootName, entries) {
+async function start(rootName, entries, started = Date.now()) {
   if (!entries || !entries.length || !accepting()) return;
   const seq = ++buildSeq;
   stopAotWorker();
   stopPyWorker();
   Object.assign(ui, {
     state: 'scanning', note: ['', `Checking "${rootName}". The first build also loads Pyodide (~30 MB).`],
-    step: [0, ''], files: null, result: null, log: [], started: Date.now(),
+    step: [0, ''], files: null, result: null, log: [], started,
   });
   render();
 
@@ -325,7 +327,7 @@ async function start(rootName, entries) {
     }));
     if (seq !== buildSeq) return;
     dataProgress = compileProgress = 0;
-    const compile = ({ persistentCallsBytes, engineClassesBytes }) => runAotCompile({
+    const translate = ({ persistentCallsBytes, engineClassesBytes }) => translateManaged({
       seq, baseManifest: base.raw, filesMap: ui.files, persistentCallsBytes, engineClassesBytes,
     });
     const pack = async () => {
@@ -338,17 +340,20 @@ async function start(rootName, entries) {
     };
     // Keep the sequential path on smaller machines. The two pipelines have
     // independent heaps and only share the two small root lists.
-    let dataRes, aotRes;
+    let dataRes, sources;
     if (navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 8) {
       const roots = await callPy('scanMetadata');
       if (seq !== buildSeq) return;
-      [dataRes, aotRes] = await Promise.all([pack(), compile(roots)]);
+      [dataRes, sources] = await Promise.all([pack(), translate(roots)]);
     } else {
       dataRes = await pack();
       if (seq !== buildSeq) return;
-      aotRes = await compile(dataRes);
+      sources = await translate(dataRes);
     }
-    if (seq !== buildSeq || !aotRes) return;
+    if (seq !== buildSeq || !sources) return;
+    // Both Pyodide and .NET have exited before Clang allocates a PCH per worker.
+    const aotRes = await compileSources(sources);
+    if (seq !== buildSeq) return;
     const ebootBytes = new Uint8Array(aotRes.ebootBytes);
     const outputs = dataRes.outputs.map(([n, b]) => [n, new Uint8Array(b)]);
 
@@ -372,10 +377,13 @@ async function start(rootName, entries) {
     });
   } catch (e) {
     if (seq !== buildSeq) return;
+    // A sibling may still be awaiting file.arrayBuffer() without an active worker.
+    ++buildSeq;
     stopAotWorker();
     stopPyWorker();
     logLine(`Build failed: ${e.message}`);
     Object.assign(ui, { state: 'failed', note: ['err', `${e.message} Select the folder again to retry.`] });
+    render();
   } finally {
     clearInterval(tick);
     if (seq === buildSeq) render();
@@ -439,9 +447,10 @@ async function save() {
 
 el.drop.addEventListener('click', () => { if (accepting()) el['dir-input'].click(); });
 el['dir-input'].addEventListener('change', async () => {
+  const started = Date.now();
   const picked = fromFileList(el['dir-input'].files);
   el['dir-input'].value = '';
-  if (picked) await start(picked.rootName, picked.entries);
+  if (picked) await start(picked.rootName, picked.entries, started);
 });
 el.save.addEventListener('click', () => { save(); });
 if (el.cancel) el.cancel.addEventListener('click', () => { cancelBuild(); });
@@ -476,10 +485,11 @@ document.addEventListener('drop', async (e) => {
     render();
     return;
   }
+  const started = Date.now();
   const out = [];
   try {
     await walk(entry, '', out);
-    await start(entry.name, out);
+    await start(entry.name, out, started);
   } catch (err) {
     Object.assign(ui, { state: 'rejected', note: ['err', err.message] });
     render();
