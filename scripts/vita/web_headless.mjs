@@ -1,6 +1,6 @@
 // Runs the browser builder's data-prep build under Node, headless: the staged site's own Python (web/builder.py
 // in Pyodide, the same Pyodide release the page loads), its own JS (web/pyrun.js, web/dxt.js, web/vpk.js) and
-// Radical's zip_stream.js, on the install folder read-only (NODEFS instead of the page's WORKERFS). Format-3
+// Radical's browser_build.js, on the install folder read-only (NODEFS instead of the page's WORKERFS). Format-3
 // zero-encryption open-source base: pass --eboot <eboot.bin> to assemble a full VPK, or --no-vpk to benchmark
 // data preparation only. A refused install prints the player's message and exits 2.
 //
@@ -13,7 +13,7 @@
 // Like the page, it reads the LiveArea art's sources only from the site (base/store/, staged by stage_web.py) and asks
 // Steam for nothing. Prints one JSON line at the end: the build's summary, the time of each phase and the VPK's size.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { open, readFile, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
@@ -57,6 +57,31 @@ function writeFsFile(py, fullPath, bytes) {
   const slash = fullPath.lastIndexOf('/');
   if (slash > 0) py.FS.mkdirTree(fullPath.slice(0, slash));
   py.FS.writeFile(fullPath, bytes);
+}
+
+export async function writeHeadlessVpk(web, dest, options) {
+  const { parseCgProgramsManifest } = await import(pathToFileURL(join(web, 'vpk.js')).href);
+  const { writeGamePackage } = await import(pathToFileURL(join(web, 'browser_build.js')).href);
+  const part = `${dest}.${randomUUID()}.part`;
+  const target = {
+    async createWritable() {
+      await mkdir(dirname(dest), { recursive: true });
+      const fh = await open(part, 'wx');
+      return {
+        write: bytes => fh.writeFile(bytes),
+        close: () => fh.close(),
+        abort: () => fh.close(),
+      };
+    },
+  };
+  try {
+    const size = await writeGamePackage(target, { ...options, parseCg: parseCgProgramsManifest });
+    await rename(part, dest);
+    return size;
+  } catch (err) {
+    await rm(part, { force: true });
+    throw err;
+  }
 }
 
 if (!isMainThread) {
@@ -152,7 +177,7 @@ if (!isMainThread) {
       }
     }
   });
-} else {
+} else if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const defaultWorkers = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
   const { values: a } = parseArgs({
     options: {
@@ -211,8 +236,7 @@ if (!isMainThread) {
       await rm(dir, { recursive: true, force: true });
     }
   }
-  const { readBaseManifest, writeVpk } = await import(pathToFileURL(join(web, 'vpk.js')).href);
-  const { ZipStreamWriter } = await import(pathToFileURL(join(web, 'zip_stream.js')).href);
+  const { readBaseManifest } = await import(pathToFileURL(join(web, 'vpk.js')).href);
 
   let t = Date.now();
   const py = await loadPyodide({ indexURL: pyodideDir + '/' });
@@ -436,26 +460,9 @@ if (!isMainThread) {
     }
     const ebootBytes = new Uint8Array(await readFile(resolve(a.eboot)));
     const dest = resolve(a.out);
-    const part = `${dest}.part`;
-    await mkdir(dirname(dest), { recursive: true });
-    const fh = await open(part, 'w');
-    let closed = false;
-    const writable = {
-      write: async (bytes) => { await fh.write(bytes); },
-      close: async () => { closed = true; await fh.close(); },
-      abort: async () => { if (!closed) { closed = true; await fh.close(); } },
-    };
     const fetchBase = async (path) => new Uint8Array(await readFile(join(web, 'base', path)));
     const readBase = (rel) => readBaseChecked(fetchBase, base.files[rel]);
-    try {
-      vpkSize = await writeVpk(new ZipStreamWriter(writable), { base, readBase, ebootBytes, outputs, gameFiles });
-    } catch (err) {
-      await writable.abort();
-      await rm(part, { force: true });
-      throw err;
-    }
-    if (!closed) { closed = true; await fh.close(); }
-    await rename(part, dest);
+    vpkSize = await writeHeadlessVpk(web, dest, { base, readBase, ebootBytes, outputs, gameFiles });
     vpkSha = await sha256File(dest);
     t = mark('write_vpk', t);
   }

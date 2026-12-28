@@ -3,7 +3,7 @@
 // in-browser via .NET 11 WASM + llvm.wasm + sdk-2d + vita-elf-create.wasm + relpack.js + fself.js,
 // and streams Rubinite.vpk directly to disk (Chrome / Edge File System Access API).
 import { compileSources, inWorker, writeGamePackage } from './browser_build.js';
-import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=7';
+import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=10';
 import { readBaseManifest, parseCgProgramsManifest } from './vpk.js?v=10';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
@@ -132,7 +132,7 @@ function cancelBuild() {
 
 function callPy(fn, ...args) {
   if (!workerClient) {
-    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=9', { type: 'module' }), {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=10', { type: 'module' }), {
       onLine(text) {
         logLine(text);
         render();
@@ -187,7 +187,7 @@ function translateManaged({ seq, baseManifest, filesMap, roots }) {
   });
 }
 
-const aotScript = 'aot_rub_worker.js?v=9';
+const aotScript = 'aot_rub_worker.js?v=10';
 const aotEvents = {
   onStart(client) { aotClientActive = client; },
   onLine(text) {

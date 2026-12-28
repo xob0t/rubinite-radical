@@ -1,6 +1,6 @@
 import { bindMonoWorker } from './mono_worker.js';
-import { loadRubAotWasm } from './rub_aot_wasm.mjs?v=8';
-import { validateDotnetBootInventory } from './vpk.js?v=7';
+import { loadRubAotWasm } from './rub_aot_wasm.mjs?v=10';
+import { validateDotnetBootInventory } from './vpk.js?v=10';
 
 bindMonoWorker({
   load: loadRubAotWasm,

@@ -920,6 +920,15 @@ const manifest = {json.dumps(manifest)};
 const out = vpk.readBaseManifest(manifest);
 assert.equal(out.titleId, 'RUBI00001');
 assert.equal(out.raw.format, 3);
+const {{ writeHeadlessVpk }} = await import({json.dumps((REPO / 'scripts/vita/web_headless.mjs').as_uri())});
+const {{ readFile }} = await import('node:fs/promises');
+const packagePath = {json.dumps(str(root / 'test.vpk'))};
+const size = await writeHeadlessVpk({json.dumps(str(web_dir))}, packagePath, {{
+  base: out,
+  readBase: rel => readFile({json.dumps(base.as_posix() + '/')} + rel),
+  ebootBytes: Uint8Array.of(1, 2), outputs: [], gameFiles: [['data/file', new Blob(['sample'])]],
+}});
+assert.equal(size, (await readFile(packagePath)).length);
 
 // Reject arbitrary store/ entry (e.g. store/Assembly-CSharp.dll).
 const badStore = structuredClone(manifest);
@@ -1033,6 +1042,9 @@ console.log('JS_GRAPH_OK');
             r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
             self.assertEqual(r.stdout.strip(), "JS_GRAPH_OK")
+            with zipfile.ZipFile(root / "test.vpk") as package:
+                self.assertIsNone(package.testzip())
+                self.assertEqual(package.read("data/file"), b"sample")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_managed_output_transfers_owned_buffers_and_releases_files(self):
