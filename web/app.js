@@ -2,9 +2,9 @@
 // Builds textures, tables, cg-jobs.bin, LiveArea, and TROPHY.TRP in Pyodide, then compiles eboot.bin
 // in-browser via .NET 11 WASM + llvm.wasm + sdk-2d + vita-elf-create.wasm + relpack.js + fself.js,
 // and streams Rubinite.vpk directly to disk (Chrome / Edge File System Access API).
-import { ZipStreamWriter } from './zip_stream.js';
+import { compileSources, inWorker, writeGamePackage } from './browser_build.js';
 import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=7';
-import { readBaseManifest, writeVpk } from './vpk.js?v=7';
+import { readBaseManifest, parseCgProgramsManifest } from './vpk.js?v=10';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
 const DATA_DIR = 'Rubinite_Data';
@@ -174,7 +174,7 @@ async function readManagedDlls(seq, filesMap) {
 }
 
 function translateManaged({ seq, baseManifest, filesMap, roots }) {
-  return withAotWorker(async client => {
+  return inWorker(aotScript, aotEvents, async client => {
     const [metadata, managedDlls] = await Promise.all([
       roots, readManagedDlls(seq, filesMap), client.call('prepareManaged', [baseManifest]),
     ]);
@@ -187,33 +187,18 @@ function translateManaged({ seq, baseManifest, filesMap, roots }) {
   });
 }
 
-function compileSources(sources) {
-  const { generatedH, cppFiles, headersGz, sdkGz, llvmGz, vecWasm } = sources;
-  const buffers = [generatedH, ...cppFiles.values(), headersGz, sdkGz, llvmGz, vecWasm];
-  return withAotWorker(client => client.call('buildEboot', [sources], buffers.map(b => b.buffer)));
-}
-
-async function withAotWorker(run) {
-  const aotClient = attachCoordinatorWorker(new Worker('aot_rub_worker.js?v=8', { type: 'module' }), {
-    onLine(text) {
-      logLine(text);
-      render();
-    },
-    onStep(fraction, text) {
-      buildProgress(0, Math.max(0, Math.min(1, fraction || 0)), text);
-    },
-    onDead() {
-      if (aotClientActive === aotClient) aotClientActive = null;
-    },
-  });
-  aotClientActive = aotClient;
-  try {
-    return await run(aotClient);
-  } finally {
-    if (aotClientActive === aotClient) aotClientActive = null;
-    aotClient.terminate();
-  }
-}
+const aotScript = 'aot_rub_worker.js?v=9';
+const aotEvents = {
+  onStart(client) { aotClientActive = client; },
+  onLine(text) {
+    logLine(text);
+    render();
+  },
+  onStep(fraction, text) {
+    buildProgress(0, Math.max(0, Math.min(1, fraction || 0)), text);
+  },
+  onDead() { aotClientActive = null; },
+};
 
 // --- folder selection -----------------------------------------------------------------------------------------------
 
@@ -358,7 +343,7 @@ async function start(rootName, entries, started = Date.now()) {
     }
     if (seq !== buildSeq || !sources) return;
     // Both Pyodide and .NET have exited before Clang allocates a PCH per worker.
-    const aotRes = await compileSources(sources);
+    const aotRes = await compileSources(aotScript, aotEvents, sources);
     if (seq !== buildSeq) return;
     const ebootBytes = new Uint8Array(aotRes.ebootBytes);
     const outputs = dataRes.outputs.map(([n, b]) => [n, new Uint8Array(b)]);
@@ -420,18 +405,16 @@ async function save() {
   const tick = setInterval(renderProgress, 500);
   render();
   logLine(`Writing ${VPK_NAME}`);
-  let writable = null;
   try {
-    writable = await handle.createWritable();
-    const size = await writeVpk(new ZipStreamWriter(writable), {
+    const size = await writeGamePackage(handle, {
       base: ui.base,
+      parseCg: parseCgProgramsManifest,
       readBase: rel => ui.result.archiveBase.get(rel),
       ebootBytes: ui.result.ebootBytes,
       outputs: ui.result.outputs,
       gameFiles: ui.result.game.map(([n, rel]) => [n, ui.files.get(rel)]),
       onStep: (fraction, text) => { ui.step = [fraction, text]; },
     });
-    writable = null;
     logLine(`Wrote ${handle.name} (${MB(size)}) in ${clock(Date.now() - ui.started)}`);
     Object.assign(ui, {
       state: 'saved', step: [1, 'Done'],
@@ -439,9 +422,6 @@ async function save() {
     });
   } catch (e) {
     logLine(`Save failed: ${e.message}`);
-    if (writable) {
-      try { await writable.abort(); } catch { /* ignore */ }
-    }
     Object.assign(ui, { state: 'ready', note: ['err', `Could not write the VPK: ${e.message}. Save again to retry.`] });
   } finally {
     clearInterval(tick);

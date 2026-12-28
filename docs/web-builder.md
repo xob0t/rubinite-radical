@@ -47,3 +47,14 @@ node --check tools/web-aot/rub_aot_wasm.mjs
 The coordinator reads each VP8 WebM range from the original Steam files before discarding the video streams from the VPK. WebCodecs decodes one clip at a time. OffscreenCanvas produces 360-pixel-wide JPEGs at 12 fps for the same indexed `.rvid` format as the native exporter. The pinned build has 13 clips and 1,232 frames. A failed decode stops the build so a blank tutorial cannot pass as a completed package.
 
 Parallel builds do this while helpers pack textures. Serial builds finish the videos first. The Node headless tool uses local FFmpeg for decoding because Node lacks WebCodecs.
+
+## Full browser check
+
+After staging and verifying the site, run the shared check from the port checkout with a local copy of the game. This exercises folder selection, translation, data conversion, ARM compilation and saving to a temporary file. It checks the VPK and prints its SHA-256 digest without launching the game.
+
+```sh
+python -m pip install playwright
+python -I ../radical/tools/web-builder/check_web.py --site work/web-site --game "<game folder>" --channel msedge
+```
+
+Use the directory passed to `--assemble-site` for `--site`. Substitute `--channel chrome` to use Chrome.
