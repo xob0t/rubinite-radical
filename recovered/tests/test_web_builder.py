@@ -117,7 +117,7 @@ class EtcpakStandIn(unittest.TestCase):
                 self.assertEqual(texture_codecs.compress_bc3(arr.tobytes(), w, h),
                                  etcpak.compress_bc3(arr.tobytes(), w, h))
             script = f"""
-import {{ encodeBlocks }} from {json.dumps((REPO / "web" / "dxt.js").as_uri())};
+import {{ encodeBlocks }} from {json.dumps((_stage_web().locate.radical(needs=("web_site",), exe=False) / "tools/web-builder/dxt.js").as_uri())};
 import {{ readFileSync }} from 'node:fs';
 const input = readFileSync(0);
 for (const fmt of ['DXT1', 'DXT1A', 'DXT5']) {{
@@ -151,7 +151,7 @@ for (const fmt of ['DXT1', 'DXT1A', 'DXT5']) {{
             def encode(src_mv, w, h, fmt, dst_mv):
                 assert src_mv.c_contiguous and src_mv.format == "B" and src_mv.ndim == 1
                 script = f"""
-import {{ encodeBlocks }} from {json.dumps((REPO / "web" / "dxt.js").as_uri())};
+import {{ encodeBlocks }} from {json.dumps((_stage_web().locate.radical(needs=("web_site",), exe=False) / "tools/web-builder/dxt.js").as_uri())};
 import {{ readFileSync }} from 'node:fs';
 const input = readFileSync(0);
 const dst = new Uint8Array({dst_mv.nbytes});
@@ -920,6 +920,15 @@ const manifest = {json.dumps(manifest)};
 const out = vpk.readBaseManifest(manifest);
 assert.equal(out.titleId, 'RUBI00001');
 assert.equal(out.raw.format, 3);
+const {{ writeHeadlessVpk }} = await import({json.dumps((REPO / 'scripts/vita/web_headless.mjs').as_uri())});
+const {{ readFile }} = await import('node:fs/promises');
+const packagePath = {json.dumps(str(root / 'test.vpk'))};
+const size = await writeHeadlessVpk({json.dumps(str(web_dir))}, packagePath, {{
+  base: out,
+  readBase: rel => readFile({json.dumps(base.as_posix() + '/')} + rel),
+  ebootBytes: Uint8Array.of(1, 2), outputs: [], gameFiles: [['data/file', new Blob(['sample'])]],
+}});
+assert.equal(size, (await readFile(packagePath)).length);
 
 // Reject arbitrary store/ entry (e.g. store/Assembly-CSharp.dll).
 const badStore = structuredClone(manifest);
@@ -1033,11 +1042,15 @@ console.log('JS_GRAPH_OK');
             r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
             self.assertEqual(r.stdout.strip(), "JS_GRAPH_OK")
+            with zipfile.ZipFile(root / "test.vpk") as package:
+                self.assertIsNone(package.testzip())
+                self.assertEqual(package.read("data/file"), b"sample")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_managed_output_transfers_owned_buffers_and_releases_files(self):
-        loader = (REPO / "tools/web-aot/rub_aot_wasm.mjs").as_uri()
         with tempfile.TemporaryDirectory() as td:
+            site = self.stage_web.assemble_site(Path(td) / "site", radical_root=self.radical)
+            loader = (site / "web/rub_aot_wasm.mjs").as_uri()
             # A small .NET loader fixture with the same owned-array readFile contract as MEMFS.
             root = Path(td)
             (root / "dotnet.js").write_text("export const dotnet = globalThis.dotnet;", encoding="utf-8")
@@ -1069,7 +1082,7 @@ globalThis.dotnet = {
   },
 };
 const app = await loadRubAotWasm(process.argv[2]);
-const out = app.runPipeline({ managedDlls: [], bclDlls: [], replacementSources: [] });
+const out = app.runPipeline({ managedDlls: [], bclDlls: [], compatSources: [] });
 assert.equal(names.size, 0);
 assert.equal(out.generatedH, reads.get('generated.h'));
 for (const [name, bytes] of out.cppFiles) assert.equal(bytes, reads.get(name));
@@ -1357,12 +1370,16 @@ class TestParallelBuild(unittest.TestCase):
         if not node:
             self.skipTest("node not installed")
         for rel in ("web/app.js", "web/worker.js", "web/aot_rub_worker.js", "web/pyrun.js",
-                    "web/dxt.js", "web/video.js", "web/vpk.js", "tools/web-aot/rub_aot_wasm.mjs"):
+                    "web/video.js", "web/vpk.js", "tools/web-aot/rub_aot_wasm.mjs"):
             r = subprocess.run([node, "--check", str(REPO / rel)], capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 0, f"{rel}: {r.stderr}")
 
     def test_stage_web_includes_dxt_js(self):
-        self.assertIn("dxt.js", self.stage_web.WEB_FILES)
+        radical = self.stage_web.locate.radical(needs=("web_site",), exe=False)
+        with tempfile.TemporaryDirectory() as td:
+            site = self.stage_web.assemble_site(Path(td) / "site", radical)
+            for name in ("dxt.js", "py_runtime.js"):
+                self.assertEqual((site / "web" / name).read_bytes(), (radical / "tools/web-builder" / name).read_bytes())
 
     def test_tutorial_manifest_requires_every_archive_and_skips_demo(self):
         from unittest.mock import patch
@@ -1656,6 +1673,7 @@ await assert.rejects(decodeClip(webm, {...job, frameCount:12}), /Incomplete/);
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             shutil.copy2(REPO / "web" / "pyrun.js", tmp / "pyrun.js")
+            shutil.copy2(radical / "tools/web-builder/py_runtime.js", tmp)
             pyrun_url = (tmp / "pyrun.js").as_uri()
             script = f"""
 import assert from 'node:assert/strict';

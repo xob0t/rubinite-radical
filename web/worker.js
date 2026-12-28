@@ -3,7 +3,7 @@ import { prepareVideos } from './video.js';
 import { encode } from './dxt.js';
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { BuildFailure, PACKAGES, attachHelperWorker, bufferWorkerReads, checkInstall, installPython, runBuild } from './pyrun.js?v=7';
+import { BuildFailure, PACKAGES, attachHelperWorker, bufferWorkerReads, checkInstall, installPython, runBuild } from './pyrun.js?v=10';
 
 const HINT = 'Stage the site with python -I scripts/vita/stage_web.py.';
 const fetchBytes = (url) => downloadBytes(url, HINT);

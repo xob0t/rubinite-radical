@@ -1,4 +1,4 @@
-// Rubinite browser builder: format-3 open-source base manifest validator and streaming VPK writer.
+// Rubinite browser builder: format-3 open-source base manifest validator.
 // Shared by web/app.js and tests. Nothing here touches the DOM.
 'use strict';
 
@@ -29,7 +29,6 @@ const ALLOWED_STORE_PATHS = new Set([
 ]);
 const CG_KEYWORD_RE = /^[A-Za-z0-9_]{1,128}$/;
 const CG_MAX_MANIFEST_BYTES = 1 << 20;
-const CG_MAX_SOURCE_BYTES = 256 << 10;
 const CG_MAX_PROGRAMS = 4096;
 const CG_BLEND_FACTORS = new Set([
   'Zero', 'One', 'DstColor', 'SrcColor', 'OneMinusDstColor', 'SrcAlpha', 'OneMinusSrcColor',
@@ -307,60 +306,4 @@ export function readBaseManifest(manifest) {
     aotToolchain: tc,
     raw: manifest,
   };
-}
-
-// Streams the self-contained VPK: browser-compiled eboot.bin, plain base files, generated outputs, and game files.
-export async function writeVpk(zip, { base, readBase, ebootBytes, outputs, gameFiles, onStep = () => {} }) {
-  const eboot = ebootBytes instanceof Uint8Array ? ebootBytes : new Uint8Array(ebootBytes);
-  if (!eboot.byteLength) throw new Error('Missing compiled eboot.bin bytes.');
-  const total = eboot.byteLength
-    + base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0)
-    + outputs.reduce((n, [, b]) => n + b.byteLength, 0)
-    + gameFiles.reduce((n, [, f]) => n + f.size, 0);
-  let done = 0;
-  const step = (text) => onStep(Math.min(0.99, done / Math.max(1, total)), text);
-
-  step('Adding eboot.bin');
-  await zip.addBytes('eboot.bin', eboot);
-  done += eboot.byteLength;
-
-  let cgManifestBytes = null;
-  const stagedCg = new Set();
-  for (const [dst, rel] of base.vpkEntries) {
-    step(`Adding ${dst}`);
-    const bytes = await readBase(rel);
-    if (rel === 'cg/cg-programs.txt') {
-      cgManifestBytes = bytes;
-    } else if (FLAT_CG_RE.test(rel)) {
-      if (bytes.byteLength === 0 || bytes.byteLength > CG_MAX_SOURCE_BYTES || bytes.includes(0)
-        || !new TextDecoder('utf-8').decode(bytes).trim()) {
-        throw new Error(`Invalid Cg shader source ${rel} (empty, NUL byte, or > 256 KiB).`);
-      }
-      stagedCg.add(rel);
-    }
-    await zip.addBytes(dst, bytes);
-    done += bytes.byteLength;
-  }
-  if (cgManifestBytes) {
-    const declared = parseCgProgramsManifest(new TextDecoder('utf-8').decode(cgManifestBytes));
-    if (declared.size !== stagedCg.size || [...declared].some((p) => !stagedCg.has(p))) {
-      throw new Error('base/cg/ files do not match cg/cg-programs.txt.');
-    }
-  }
-
-  for (const [dst, bytes] of outputs) {
-    step(`Adding ${dst}`);
-    await zip.addBytes(dst, bytes);
-    done += bytes.byteLength;
-  }
-  for (const [dst, file] of gameFiles) {
-    let seen = 0;
-    await zip.addBlob(dst, file, (_phase, n) => {
-      seen += n / 2;
-      onStep(Math.min(0.99, (done + seen) / Math.max(1, total)), `Adding ${dst}`);
-    });
-    done += file.size;
-  }
-  step('Finishing the VPK');
-  return zip.finish();
 }
