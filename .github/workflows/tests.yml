@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: 39d565b73c4926214609054ab33e5aea2dd03644
+          ref: a4eca4599863c613b231b6ec53e56b37e87016e7
           path: radical
 
       - uses: actions/setup-python@v5
