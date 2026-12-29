@@ -90,13 +90,13 @@ Mother Russia Bleeds on Radical (https://github.com/xob0t/mrb-radical, MIT, (c) 
     `web/builder.py`).
 ==============================================================================
 etcpak (https://github.com/wolfpld/etcpak, BSD-3-Clause, (c) 2013-2026 Bartosz Taudul)
-  Radical tools/web-builder/dxt.js and tools/textures/texture_codecs.py reimplement its scalar BC1/BC3 encoders
+  Radical tools/web-builder/dxt.js and tools/texture-subst/texture_fallback.py reimplement its scalar BC1/BC3 encoders
   (ProcessDxtc.cpp ProcessRGB, ProcessAlpha; DivTable as a formula) to give the same bytes
   where etcpak has no build (Pyodide). The full BSD-3-Clause copyright notice, conditions and
   disclaimer are included in Radical tools/web-builder/dxt.js.
 ==============================================================================
 Radical (https://github.com/xob0t/radical, MIT, (c) 2026 xob0t)
-  tools/textures/texture_codecs.py's Unity crunch decoder is adapted from runtime/render/crunch.cpp.
+  tools/texture-subst/texture_fallback.py's Unity Crunch decoder is adapted from runtime/render/crunch.cpp.
   Radical tools/web-builder/dxt.js's BC1A algorithm follows Radical's tools/texture-subst/subst.py (`bc1a_encode`).
 ==============================================================================
 Shipped with the browser builder's site, not in this repo (scripts/vita/stage_web.py bundles them with their

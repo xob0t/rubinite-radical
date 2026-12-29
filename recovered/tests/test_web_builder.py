@@ -21,6 +21,10 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "textures"))
 sys.path.insert(0, str(REPO / "web"))
+sys.path.insert(0, str(REPO / "scripts"))
+import locate  # noqa: E402
+
+locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
 import texture_codecs  # noqa: E402
 
 try:
@@ -77,10 +81,6 @@ class EtcpakStandIn(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
-        sys.path.insert(0, str(REPO / "scripts"))
-        import locate
-
-        locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
         import subst
 
         # Cover solid, 5:6:5-solid, gradient, random, all-clear, opaque, binary-alpha at 127/128,
@@ -132,19 +132,26 @@ for (const fmt of ['DXT1', 'DXT1A', 'DXT5']) {{
             self.assertEqual(hashlib.sha256(r.stdout).hexdigest(), hashlib.sha256(expected).hexdigest(),
                              f"mismatch for {w}x{h}")
 
-    def test_strided_non_contiguous_inputs_match_reference(self):
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node not installed")
-        from unittest.mock import patch
-
-        rng = np.random.default_rng(4242)
-        base = rng.integers(0, 256, (16, 24, 4), dtype=np.uint8)
-        cases = [
+    @staticmethod
+    def strided_inputs():
+        base = np.random.default_rng(4242).integers(0, 256, (16, 24, 4), dtype=np.uint8)
+        return [
             ("reversed", base[::-1], 24, 16),
             ("transposed", base.transpose(1, 0, 2), 16, 24),
             ("reversed-memoryview", memoryview(base[::-1]), 24, 16),
         ]
+
+    def test_strided_non_contiguous_inputs_match_reference(self):
+        for label, inp, w, h in self.strided_inputs():
+            for compress in (texture_codecs.compress_bc1, texture_codecs.compress_bc3):
+                with self.subTest(view=label, codec=compress.__name__):
+                    self.assertEqual(compress(inp, w, h), compress(inp.tobytes(), w, h))
+
+    def test_browser_dxt_matches_strided_inputs(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        from unittest.mock import patch
 
         class _NodeDxt:
             @staticmethod
@@ -162,17 +169,13 @@ process.stdout.write(dst);
                                    capture_output=True, check=True)
                 dst_mv[:] = r.stdout
 
-        for label, inp, w, h in cases:
-            contig_bytes = np.ascontiguousarray(np.asarray(inp)).tobytes()
-            ref_bc1 = texture_codecs.compress_bc1(contig_bytes, w, h)
-            ref_bc3 = texture_codecs.compress_bc3(contig_bytes, w, h)
-            # Pure-NumPy path on non-contiguous input.
-            self.assertEqual(texture_codecs.compress_bc1(inp, w, h), ref_bc1, f"numpy bc1 {label}")
-            self.assertEqual(texture_codecs.compress_bc3(inp, w, h), ref_bc3, f"numpy bc3 {label}")
-            # JS DXT path on non-contiguous input.
-            with patch.object(texture_codecs, "rubinite_dxt", _NodeDxt):
-                self.assertEqual(texture_codecs.compress_bc1(inp, w, h), ref_bc1, f"js bc1 {label}")
-                self.assertEqual(texture_codecs.compress_bc3(inp, w, h), ref_bc3, f"js bc3 {label}")
+        for label, inp, w, h in self.strided_inputs():
+            for compress in (texture_codecs.compress_bc1, texture_codecs.compress_bc3):
+                expected = compress(inp.tobytes(), w, h)
+                with self.subTest(view=label, codec=compress.__name__):
+                    with patch.object(texture_codecs, "rubinite_dxt", wraps=_NodeDxt) as dxt:
+                        self.assertEqual(compress(inp, w, h), expected)
+                        dxt.encode.assert_called_once()
 
 
 class CrunchStandIn(unittest.TestCase):
@@ -1353,10 +1356,6 @@ class TestParallelBuild(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.stage_web = _stage_web()
-        sys.path.insert(0, str(REPO / "scripts"))
-        import locate
-
-        locate.radical_tools("texture-subst", exe=False, needs=("texture_subst",))
         import builder
         import strip_inline
         import subst
@@ -1376,12 +1375,23 @@ class TestParallelBuild(unittest.TestCase):
             r = subprocess.run([node, "--check", str(REPO / rel)], capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 0, f"{rel}: {r.stderr}")
 
-    def test_stage_web_includes_dxt_js(self):
+    def test_stage_web_includes_dxt_js_and_python_codecs(self):
         radical = self.stage_web.locate.radical(needs=("web_site",), exe=False)
         with tempfile.TemporaryDirectory() as td:
             site = self.stage_web.assemble_site(Path(td) / "site", radical)
             for name in ("dxt.js", "py_runtime.js"):
                 self.assertEqual((site / "web" / name).read_bytes(), (radical / "tools/web-builder" / name).read_bytes())
+            # Use only the staged Pyodide layout, without the port or engine on sys.path.
+            code = (
+                f"import sys; sys.path.insert(0, {str(site / 'web' / 'py')!r}); "
+                "import builder; builder.setup(stand_ins=True); "
+                "import etcpak, texture2ddecoder, texture_fallback; "
+                "assert texture2ddecoder.unpack_unity_crunch is texture_fallback.unpack_unity_crunch; "
+                "assert len(etcpak.compress_bc1(bytes(64), 4, 4)) == 8; "
+                "assert len(etcpak.compress_bc3(bytes(64), 4, 4)) == 16"
+            )
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_tutorial_manifest_requires_every_archive_and_skips_demo(self):
         from unittest.mock import patch
