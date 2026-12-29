@@ -43,7 +43,7 @@ def manifest(files):
 
 
 def mk_tmp(dest, files, big=0):
-    """A verified temporary copy beside dest, as stage_data.send leaves it. `big`: an extra file of that many zero
+    """A verified temporary copy beside dest, as Radical's Host.send leaves it. `big`: an extra file of that many zero
     bytes (written sparse), to make a check take time."""
     m = manifest(files)
     if big:
