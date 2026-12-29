@@ -149,8 +149,8 @@ class SceneCuts(unittest.TestCase):
                 mock.patch.object(stage, "fmod_events"), mock.patch.object(stage, "port_files", return_value=[]), \
                 mock.patch.object(stage, "slim", side_effect=lambda files, *args: (files, sizes)), \
                 mock.patch.object(stage, "unplayed_banks", side_effect=lambda files, ev: (files, 0)), \
-                mock.patch.object(stage, "inside_lock", return_value=True), mock.patch.object(stage, "send") as send, \
-                mock.patch.object(stage, "console_stage") as console, mock.patch.object(stage, "write_local") as local:
+                mock.patch.object(stage.staging, "inside_lock", return_value=True), mock.patch.object(stage.staging.Host, "stage") as send, \
+                mock.patch.object(stage.staging, "console_stage") as console, mock.patch.object(stage, "write_local") as local:
             for args in (["--dry-run"], ["--console", "h", "--probe", "--dry-run"],
                          ["--local", "out", "--full", "--scene-cuts", str(self.game / "missing")]):
                 with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "scene-cuts.json"):
@@ -168,7 +168,7 @@ class SceneCuts(unittest.TestCase):
         copy.parent.mkdir(parents=True)
         copy.write_bytes(b"cut")
         files = [(self.level, "level23")]
-        entry = dict(stage.manifest(files)["files"][0], objects=3, cut=2,
+        entry = dict(stage.staging.manifest(files)["files"][0], objects=3, cut=2,
                      cut_size=3, cut_sha256=stage.file_sha256(copy))
         manifest = self.cuts / "scene-cuts.json"
         tool = mock.Mock()
@@ -184,7 +184,7 @@ class SceneCuts(unittest.TestCase):
             manifest.write_text(json.dumps({"files": [entry]}), encoding="utf-8")
             out, _ = stage.scene_cuts(files, self.cuts, self.game)
             self.assertEqual(out, [(copy.resolve(), "level23")])
-            self.assertNotEqual(stage.manifest(out)["digest"], stage.manifest(files)["digest"])
+            self.assertNotEqual(stage.staging.manifest(out)["digest"], stage.staging.manifest(files)["digest"])
             tool.stale_inputs.return_value = ["rules"]
             with self.assertRaisesRegex(SystemExit, "rules"):
                 stage.scene_cuts(files, self.cuts, self.game)
@@ -197,6 +197,10 @@ class SceneCuts(unittest.TestCase):
                 stage.scene_cuts(files, self.cuts, self.game)
 
 
+def host():
+    return stage.staging.Host(stage.vita_host(), stage.port_dest(), stage.lock_path())
+
+
 class Publish(unittest.TestCase):
     def entries(self):
         d = f"{stage.PORT_DEST}/Data"
@@ -205,7 +209,7 @@ class Publish(unittest.TestCase):
                 {"key": "schemas", "dest": f"{stage.PORT_DEST}/typetrees", "digest": "f" * 64, "tmp": ""}]
 
     def test_one_command_under_flock_on_the_port_lock(self):
-        cmd = stage.publish_command(self.entries())
+        cmd = host().publish_command(self.entries())
         # The lock lives as long as the publishing process: flock runs it.
         self.assertIn(f"exec flock -w 1800 {stage.lock_path()} python3 -c", cmd)
         self.assertTrue(stage.lock_path().endswith("/locks/stage-rubinite.lock"))
@@ -215,21 +219,21 @@ class Publish(unittest.TestCase):
         bad = self.entries()
         bad[0]["tmp"] = "/etc"
         with self.assertRaises(SystemExit):
-            stage.publish_command(bad)
+            host().publish_command(bad)
         bad = self.entries()
         bad[1]["dest"] = "/srv/vita-test/data/Vita3K/ux0/radical-data/t2d/Data"
         with self.assertRaises(SystemExit):
-            stage.publish_command(bad)
+            host().publish_command(bad)
 
     def test_the_program_parses_and_never_moves_a_damaged_version_away(self):
         import ast
-        ast.parse(stage.PUBLISH)
+        ast.parse(stage.staging.PUBLISH)
         # A damaged version folder isn't renamed: the fresh copy goes in under a new name, the request switches, and
         # only then is the old one removed, after an exclusive non-blocking flock on its .hold.
-        self.assertIn('name += ".r" + secrets.token_hex(6)', stage.PUBLISH)
-        self.assertLess(stage.PUBLISH.index("os.rename(tmp_req, req)"), stage.PUBLISH.index("remove_free(os.path.join"))
-        self.assertIn("fcntl.LOCK_EX | fcntl.LOCK_NB", stage.PUBLISH)
-        self.assertIn("signal.SIGHUP, signal.SIG_IGN", stage.PUBLISH)
+        self.assertIn('name += ".r" + secrets.token_hex(6)', stage.staging.PUBLISH)
+        self.assertLess(stage.staging.PUBLISH.index("os.rename(tmp_req, req)"), stage.staging.PUBLISH.index("remove_free(os.path.join"))
+        self.assertIn("fcntl.LOCK_EX | fcntl.LOCK_NB", stage.staging.PUBLISH)
+        self.assertIn("signal.SIGHUP, signal.SIG_IGN", stage.staging.PUBLISH)
 
 
 class Verify(unittest.TestCase):
@@ -239,17 +243,17 @@ class Verify(unittest.TestCase):
     def verify(self, folder):
         import subprocess
         import sys
-        return subprocess.run([sys.executable, "-I", "-c", stage.VERIFY, str(folder)], capture_output=True).returncode
+        return subprocess.run([sys.executable, "-I", "-c", stage.staging.VERIFY, str(folder)], capture_output=True).returncode
 
     def test_a_checked_folder_checks_again(self):
         import json
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d / "a.txt").write_bytes(b"alpha\n")
-            m = stage.manifest([(d / "a.txt", "a.txt")])
-            (d / stage.MANIFEST).write_text(json.dumps(m), encoding="utf-8")
+            m = stage.staging.manifest([(d / "a.txt", "a.txt")])
+            (d / stage.staging.MANIFEST).write_text(json.dumps(m), encoding="utf-8")
             self.assertEqual(self.verify(d), 0)
-            self.assertTrue((d / stage.RECORD).is_file())
+            self.assertTrue((d / stage.staging.RECORD).is_file())
             self.assertEqual(self.verify(d), 0)
             (d / "a.txt").write_bytes(b"CORRUPT\n")
             self.assertEqual(self.verify(d), 1)
@@ -265,16 +269,16 @@ class Verify(unittest.TestCase):
                {"digest": "d" * 64, "files": [{"name": "a.txt", "size": 6}]},
                {"digest": "d" * 64, "files": ["a.txt"]}, {"digest": 1, "files": good["files"]}]
         scope = {}
-        exec(stage.VERIFY_FN, scope)
+        exec(stage.staging.VERIFY_FN, scope)
         for m in bad:
             with tempfile.TemporaryDirectory() as d:
                 d = Path(d)
                 (d / "a.txt").write_bytes(b"alpha\n")
-                (d / stage.MANIFEST).write_text(json.dumps(m), encoding="utf-8")
+                (d / stage.staging.MANIFEST).write_text(json.dumps(m), encoding="utf-8")
                 self.assertEqual(scope["verify"](str(d)), "a malformed manifest", m)
-                r = subprocess.run([sys.executable, "-I", "-c", stage.VERIFY, str(d)], capture_output=True, text=True)
+                r = subprocess.run([sys.executable, "-I", "-c", stage.staging.VERIFY, str(d)], capture_output=True, text=True)
                 self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (1, "a malformed manifest", ""), m)
-                self.assertFalse((d / stage.RECORD).exists())
+                self.assertFalse((d / stage.staging.RECORD).exists())
 
 
 class Cleanup(unittest.TestCase):
@@ -282,13 +286,13 @@ class Cleanup(unittest.TestCase):
         tmp = f"{stage.PORT_DEST}/Data.v-0123456789abcdef.tmp-aabbccddeeff"
         failed = mock.Mock(returncode=255, stdout=b"", stderr=b"Connection reset")
         entries = [{"key": "data", "dest": f"{stage.PORT_DEST}/Data", "digest": "0123456789abcdef" + "0" * 48,
-                    "tmp": tmp}]
-        with mock.patch.object(stage.subprocess, "run", return_value=failed), \
-                mock.patch.object(stage, "ssh", return_value="") as ssh:
+                    "tmp": tmp}, {"key": "schemas", "dest": f"{stage.PORT_DEST}/typetrees", "digest": "f" * 64, "tmp": ""}]
+        with mock.patch.object(stage.staging.subprocess, "run", return_value=failed), \
+                mock.patch.object(stage.staging, "ssh", return_value="") as ssh:
             with self.assertRaises(SystemExit):
-                stage.publish(entries)
+                host().publish(entries)
         ssh.assert_called_once()
-        cmd = ssh.call_args.args[0]
+        cmd = ssh.call_args.args[1]
         self.assertIn(f"exec flock -w 1800 {stage.lock_path()} rm -rf -- {tmp}", cmd)
 
 
@@ -344,7 +348,7 @@ class Console(unittest.TestCase):
             names = tree.get(folder.rstrip("/"))
             return None if names is None else [(n, False, s) for n, s in names.items()]
         c.listing.side_effect = listing
-        c.get_or_none.side_effect = lambda p: (record.encode() if p.endswith(stage.RECORD) and record else
+        c.get_or_none.side_effect = lambda p: (record.encode() if p.endswith(stage.staging.RECORD) and record else
                                                marker if p.endswith(stage.subst.REQUIRED_NAME) else None)
         return c
 
@@ -355,7 +359,7 @@ class Console(unittest.TestCase):
             f = Path(d) / name.replace("/", "_")
             f.write_bytes(data)
             files.append((f, name))
-        m = stage.manifest(files)
+        m = stage.staging.manifest(files)
         sha = {n: hashlib.sha256(f.read_bytes()).hexdigest() for f, n in files}
         return files, m, sha
 
@@ -365,27 +369,28 @@ class Console(unittest.TestCase):
             dest = "ux0:radical-data/rubinite/Data"
             # Nothing staged yet: it lists, says what is needed, and asks the agent for nothing.
             c = self.fake_console({})
-            with mock.patch.object(stage, "console_device", return_value=mock.Mock(OWNER_FILE=".owner",
+            with mock.patch.object(stage.staging, "console_device", return_value=mock.Mock(OWNER_FILE=".owner",
                                                                                     plain_name=lambda n: True)):
-                stage.console_send(c, files, dest, dry_run=True)
+                stage.staging.console_send(c, files, dest, dry_run=True, owner=stage.CONSOLE_OWNER)
                 # Already staged by size: reported as such, still without the agent.
                 c = self.fake_console({dest: {"level0": 10, stage.subst.REQUIRED_NAME: 1}}, record=m["digest"])
-                stage.console_send(c, files, dest, dry_run=True)
+                stage.staging.console_send(c, files, dest, dry_run=True, owner=stage.CONSOLE_OWNER)
 
     def test_staging_again_checks_the_live_tree(self):
         with tempfile.TemporaryDirectory() as d:
             files, m, sha = self.staged(d)
             dest = "ux0:radical-data/rubinite/Data"
             device = mock.Mock(OWNER_FILE=".owner", plain_name=lambda n: True)
-            with mock.patch.object(stage, "console_device", return_value=device):
+            pack = (stage.TEXTURES_DIR, stage.subst.REQUIRED_NAME)
+            with mock.patch.object(stage.staging, "console_device", return_value=device):
                 tree = {dest: {"level0": 10, stage.subst.REQUIRED_NAME: 1}}
                 c = self.fake_console(tree, record=m["digest"], hashes={})
-                self.assertEqual(stage.console_staged(c, dest, m, dry_run=False), (True, ""))
+                self.assertEqual(stage.staging.console_staged(c, dest, m, False, pack), (True, ""))
                 # A file of another size, or a marker whose bytes changed, isn't staged.
                 c = self.fake_console({dest: {"level0": 9, stage.subst.REQUIRED_NAME: 1}}, record=m["digest"], hashes={})
-                self.assertFalse(stage.console_staged(c, dest, m, dry_run=False)[0])
+                self.assertFalse(stage.staging.console_staged(c, dest, m, False, pack)[0])
                 c = self.fake_console(tree, record=m["digest"], marker=b"x", hashes={})
-                ok, why = stage.console_staged(c, dest, m, dry_run=False)
+                ok, why = stage.staging.console_staged(c, dest, m, False, pack)
                 self.assertFalse(ok)
                 self.assertIn(stage.subst.REQUIRED_NAME, why)
 
@@ -394,15 +399,15 @@ class Console(unittest.TestCase):
                                            {"name": "s/b", "size": 2, "sha256": "2" * 64}]}
         meta = b"{}"
         import hashlib
-        own = {stage.MANIFEST: (len(meta), hashlib.sha256(meta).hexdigest()), stage.RECORD: (65, "x"),
-               stage.console_device().OWNER_FILE: (10, "y")}
+        own = {stage.staging.MANIFEST: (len(meta), hashlib.sha256(meta).hexdigest()), stage.staging.RECORD: (65, "x"),
+               stage.staging.console_device().OWNER_FILE: (10, "y")}
         good = dict(own, **{"a": (1, "1" * 64), "s/b": (2, "2" * 64)})
-        self.assertEqual(stage.console_check(m, good, meta), [])
+        self.assertEqual(stage.staging.console_check(m, good, meta), [])
         # A changed file, an extra one, a missing one and a different manifest all count.
-        self.assertEqual(stage.console_check(m, dict(good, a=(1, "0" * 64)), meta), ["a"])
-        self.assertEqual(stage.console_check(m, dict(good, c=(1, "3" * 64)), meta), ["c"])
-        self.assertEqual(stage.console_check(m, {k: v for k, v in good.items() if k != "s/b"}, meta), ["s/b"])
-        self.assertEqual(stage.console_check(m, good, b"[]"), [stage.MANIFEST])
+        self.assertEqual(stage.staging.console_check(m, dict(good, a=(1, "0" * 64)), meta), ["a"])
+        self.assertEqual(stage.staging.console_check(m, dict(good, c=(1, "3" * 64)), meta), ["c"])
+        self.assertEqual(stage.staging.console_check(m, {k: v for k, v in good.items() if k != "s/b"}, meta), ["s/b"])
+        self.assertEqual(stage.staging.console_check(m, good, b"[]"), [stage.staging.MANIFEST])
 
     def test_the_run_inside_the_lock_gets_absolute_paths(self):
         a = mock.Mock(console="h", keep=2, schemas="sch", game=None, full=False, texture_pack=Path("pk"),
@@ -423,11 +428,11 @@ class Console(unittest.TestCase):
 
     def test_inside_lock_reads_either_receipt(self):
         with mock.patch.dict(stage.os.environ, {"RADICAL_LOCKS": "vita-device"}, clear=True):
-            self.assertTrue(stage.inside_lock())
+            self.assertTrue(stage.staging.inside_lock())
         with mock.patch.dict(stage.os.environ, {"RUB_LOCKS": "vita3k-4,vita-device"}, clear=True):
-            self.assertTrue(stage.inside_lock())
+            self.assertTrue(stage.staging.inside_lock())
         with mock.patch.dict(stage.os.environ, {"RADICAL_LOCKS": "vita3k-4"}, clear=True):
-            self.assertFalse(stage.inside_lock())
+            self.assertFalse(stage.staging.inside_lock())
 
     def test_option_misuse_stops_before_anything_is_read(self):
         for argv in (["--only", "data"], ["--probe"], ["--console", "h", "--probe"],

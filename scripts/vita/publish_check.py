@@ -24,7 +24,7 @@ def main():
     stage = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(stage)
     driver = (HERE / "publish_check_host.py").read_text(encoding="utf-8")
-    program = f"PUBLISH = {stage.PUBLISH!r}\nVERIFY = {stage.VERIFY!r}\n" + driver
+    program = f"PUBLISH = {stage.staging.PUBLISH!r}\nVERIFY = {stage.staging.VERIFY!r}\n" + driver
     return subprocess.run(["ssh", stage.HOST, "python3 -"], input=program.encode("utf-8")).returncode
 
 
