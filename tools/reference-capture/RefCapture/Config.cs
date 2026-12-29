@@ -19,7 +19,7 @@
 //                                      per-frame log in <out>/pulses.log
 //   perf <frames>                      diagnostics: at every shot, the process's memory and the last <frames> frames'
 //                                      wall times (refcap.log `perf` lines)
-//   bosstrace <n>                      diagnostics: every n frames, Ruby and the level boss (refcap.log `bosstrace`
+//   bosstrace <n> [late]               diagnostics: every n frames, Ruby and the level boss (refcap.log `bosstrace`
 //                                      lines, the fields of RubTrace's RUB_TRACE)
 //   exact <0|1>                        diagnostics: every FixedUpdate and frame, RubTrace's full-precision RUB_DET line
 //                                      (times, Random probe, Ruby and the boss) to <out>/det.log (ExactTrace.cs)
@@ -79,6 +79,7 @@ namespace RefCapture
         public int Perf;
         // Diagnostics: every this many frames a `bosstrace` line (0: off).
         public int BossTrace;
+        public bool BossTraceLate;
         // Diagnostics: RUB_DET lines every FixedUpdate and frame, to det.log.
         public bool Exact;
         // Diagnostics: UnityEngine.Random.InitState(SeedValue) at the first load of SeedScene (null: off).
@@ -122,7 +123,10 @@ namespace RefCapture
                     case "hide": c.Hide.Add(Rest(line)); break;
                     case "probe": c.Probe.Add(Rest(line)); break;
                     case "perf": c.Perf = Int(t, 1, n); break;
-                    case "bosstrace": c.BossTrace = Int(t, 1, n); break;
+                    case "bosstrace":
+                        c.BossTrace = Int(t, 1, n);
+                        c.BossTraceLate = t.Length == 3 && t[2] == "late";
+                        break;
                     case "exact": c.Exact = Int(t, 1, n) != 0; break;
                     case "overlaplog": c.OverlapFrom = Int(t, 1, n); c.OverlapTo = Int(t, 2, n); break;
                     case "fixeddt": Need(t, 2, n); c.FixedDtAtStart = float.Parse(t[1], CultureInfo.InvariantCulture); break;
