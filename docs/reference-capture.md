@@ -1,4 +1,34 @@
-# Reference Captures from Shipped Rubinite
+# Reference captures from Unity
+
+## Compare a gate fight with Unity
+
+Use a Windows checkout with the pinned game data, the matching Unity Editor (6000.3.23f1 for the Steam build),
+Windows Mono build support and a .NET SDK. Give the tool the full gate output directory with the original
+input snapshots and candidate logs still available. For example, with the paths in PowerShell variables,
+
+```powershell
+python -I tools/reference-capture/unity_gate.py $gate plague-win cult-win guardian2-win witch-first-run-win dark-ruby-win --editor $editor
+```
+
+This runs each fight twice in a private copy of the editor's Windows Mono player. The player DLL, game
+assembly and settings must match a build in the game pack. The tool stages local data without the Steam
+native library, registers RefCapture before the first scene and runs on a hidden desktop with audio off.
+Each run gets a fresh settings identity and save sandbox. Keep the output under `work/` private.
+
+The tool verifies the input and test-call files against the gate snapshots. It replays the warp and the same
+test assists. After the fight starts, inputs stay relative to its load even if Radical already reached an ending.
+The regular pace is 50 fps. Use `--pace 0` for faster diagnostics. Both modes keep 50 Hz game time, but native
+unscaled timers still follow wall time.
+
+Each fight's `comparison.json` under the printed directory gives the first observed boss death as a frame
+offset from scene load. A null death means the boss survived through the observation window. Both hosts
+sample in LateUpdate. Unity samples every frame, while Radical samples at the route interval and on player
+state changes. For each pair the tool reports the number of shared samples through the earlier death,
+the first boss HP difference and the first player position difference above 0.1 units. A null difference
+means none was observed on the shared frames. Compare the Unity repeats before interpreting a difference.
+The report is diagnostic. It does not change the PC regression gate.
+
+## Historical screenshot workflow
 
 `tools/reference-capture/` runs the shipped Steam Mono `Rubinite.exe` headlessly on a hidden Windows desktop (`CreateDesktop` via `hidden_launch.py`), replays a Radical input route, and saves matching screenshots/traces for side-by-side comparison (`compare.py`). The Steam install folder is read-only.
 

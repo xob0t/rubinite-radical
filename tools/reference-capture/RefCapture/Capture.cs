@@ -455,7 +455,7 @@ namespace RefCapture
             if (god || nearBoss) KeepAlive();
             if (toExit) ToExit();
             if (f != lastFrame && f % 250 == 0) LogExit();
-            if (f != lastFrame && Capture.Plan.BossTrace > 0 && f % Capture.Plan.BossTrace == 0) BossTrace();
+            if (!Capture.Plan.BossTraceLate && f != lastFrame && Capture.Plan.BossTrace > 0 && f % Capture.Plan.BossTrace == 0) BossTrace();
             lastFrame = f;
             if (!quitting && f >= Capture.Plan.MaxFrames) Quit("max_frames " + Capture.Plan.MaxFrames);
             foreach (Anchored q in Capture.Plan.Quits)
@@ -471,6 +471,9 @@ namespace RefCapture
         // After the Animators (Normal and AnimatePhysics update modes alike) have written this frame's values.
         void LateUpdate()
         {
+            // The gate samples RubTrace in LateUpdate. Keep historical captures on Update by default.
+            if (Capture.Plan.BossTraceLate && Capture.Plan.BossTrace > 0 &&
+                Capture.CurrentFrame() % Capture.Plan.BossTrace == 0) BossTrace();
             if (Capture.Plan.Exact) ExactTrace.Line("late");
             if (!PulseWatch.On) return;
             PulseWatch.Phase = "late";

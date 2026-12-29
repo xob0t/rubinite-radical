@@ -41,22 +41,24 @@ def parse_fields(s):
 
 def real_game(path, level, radical_load):
     rows, load = {}, None
-    for line in open(path, encoding='utf-8', errors='replace'):
-        m = re.search(r"\[(\d+)\] scene loaded '([^']+)' #1", line)
-        if m and m.group(2) == level and load is None:
-            load = int(m.group(1))
-        m = re.search(r'\[(\d+)\] bosstrace (.*)', line)
-        if m and load is not None:
-            rows[int(m.group(1)) - (load - radical_load)] = parse_fields(m.group(2))
+    with open(path, encoding='utf-8', errors='replace') as stream:
+        for line in stream:
+            m = re.search(r"\[(\d+)\] scene loaded '([^']+)' #1", line)
+            if m and m.group(2) == level and load is None:
+                load = int(m.group(1))
+            m = re.search(r'\[(\d+)\] bosstrace (.*)', line)
+            if m and load is not None:
+                rows[int(m.group(1)) - (load - radical_load)] = parse_fields(m.group(2))
     return rows, load
 
 
 def radical(path):
     rows = {}
-    for line in open(path, encoding='utf-8', errors='replace'):
-        m = re.search(r'RUB_TRACE f=(\d+) (.*)', line)
-        if m:
-            rows[int(m.group(1))] = parse_fields(m.group(2))
+    with open(path, encoding='utf-8', errors='replace') as stream:
+        for line in stream:
+            m = re.search(r'RUB_TRACE f=(\d+) (.*)', line)
+            if m:
+                rows[int(m.group(1))] = parse_fields(m.group(2))
     return rows
 
 
