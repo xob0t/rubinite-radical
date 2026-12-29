@@ -19,6 +19,11 @@ build = locate.load_port_build()
 
 
 class BuildCommand(unittest.TestCase):
+    def test_old_pipeline_reports_how_to_update(self):
+        with mock.patch.dict(sys.modules, build=object()):
+            with self.assertRaisesRegex(SystemExit, "Update Radical or set RADICAL_ROOT"):
+                build.main(["--api-version"])
+
     def _run_main(self, argv, port=None, rc=0):
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(locate, "WORK", Path(td)), \

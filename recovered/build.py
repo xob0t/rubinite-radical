@@ -279,9 +279,11 @@ def main(argv=None):
     shader_mode = _shader_mode_selected(args)
     forwarded = _strip_flags(args, "--no-livearea", "--no-trophies", "--no-shaders")
     locate.radical_tools("recovered", exe=False)
-    from build import forwarded_stages
+    import build as pipeline
 
-    plan = forwarded_stages(forwarded)
+    if not hasattr(pipeline, "forwarded_stages"):
+        sys.exit("Update Radical or set RADICAL_ROOT to a checkout with build.forwarded_stages")
+    plan = pipeline.forwarded_stages(forwarded)
     do_livearea = "vpk" in plan.stages and not (_has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"))
     do_trophies = "vpk" in plan.stages and not (_has_opt(args, "no-trophies") or _has_opt(args, "vita-trophy"))
     apis = ["pipeline", "port_helpers"]
