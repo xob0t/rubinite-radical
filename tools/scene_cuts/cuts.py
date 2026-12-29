@@ -15,7 +15,7 @@ docs/vita.md, "Scene cuts").
 
 recovered/build.py runs this after a build. Its users:
 - PC runs and the engine gate: RADICAL_DATA_OVERLAY=work/scene-cuts/files makes Radical open those files in place of
-  the game's (Radical's tools/gate/games.json stages it).
+  the game's. This port's gate.json lists the overlay as optional.
 - scripts/vita/stage_data.py stages them in place of the game's level files after checking every proof input
   (proof_inputs) against the manifest.
 

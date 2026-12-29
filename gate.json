@@ -1,0 +1,63 @@
+{
+  "game_install": {"pack": "recovered/game-pack.json"},
+  "runtime": {
+    "kind": "dn2cpp",
+    "build": ["{python}", "-I", "recovered/build.py", "--arch", "x64", "--backend", "dn2cpp"],
+    "game_assembly": "work/recovered-build/x64-dn2cpp",
+    "staged": [
+      {"env": "RUBINITE_FMOD_EVENTS", "path": "work/fmod/events.json"},
+      {"env": "RUBINITE_SPRITESKIN", "path": "work/spriteskin", "optional": true},
+      {"env": "RUBINITE_VIDEO", "path": "work/video", "optional": true},
+      {"env": "RADICAL_DATA_OVERLAY", "path": "work/scene-cuts/files", "optional": true}
+    ],
+    "keep": ["work/recovered/x64-release-dn2cpp/linked", "work/recovered/x64-release-dn2cpp/link-provenance.json",
+             "work/recovered/x64-release-dn2cpp/persistent-calls.tsv"],
+    "colab_linked": "work/recovered/x64-release-dn2cpp/linked"
+  },
+  "vita": {"build": ["{python}", "-I", "recovered/build.py", "--arch", "armv7", "--backend", "dn2cpp",
+                     "--dn2cpp-trim-reflection", "recover", "repair", "link", "il2cpp"]},
+  "env": {
+    "RADICAL_FIXED_DT": "50",
+    "RADICAL_SYSTEM_LANGUAGE": "English",
+    "RUBINITE_TRACE_EXACT": "1"
+  },
+  "gpu_cost": {"env": {"RADICAL_GPU_COST_TARGET_SCALE":
+                                "LightMaskCamera=240x136,ShadowInWaterMaskCamera=120x68,ShadowInPlatformMaskCamera=120x68,PoisonGroundMaskCamera=120x68,CharacterMaskCamera=480x272"}},
+  "traces": ["RUB_DET ", "RUB_TRACE "],
+  "death": "RUB_TRACE",
+  "colab": true,
+  "routes": {
+    "beast-3200": {"tier": "fast", "input": "tools/reference-capture/routes/beast-win.txt",
+                   "calls": "tools/reference-capture/routes/beast-win-calls.txt", "frames": 3200, "shots": [1000, 3199]},
+    "eyes-tree-1500": {"tier": "smoke fast", "input": "tools/reference-capture/routes/eyes-tree-win.txt",
+                       "calls": "tools/reference-capture/routes/eyes-tree-win-calls.txt", "frames": 1500, "shots": [1000, 1499]},
+    "beast-win": {"tier": "full", "input": "tools/reference-capture/routes/beast-win.txt",
+                  "calls": "tools/reference-capture/routes/beast-win-calls.txt", "frames": 16025, "death": 2766, "shots": [1500, 2900]},
+    "witch-win": {"tier": "full", "input": "tools/reference-capture/routes/witch-win.txt",
+                  "calls": "tools/reference-capture/routes/witch-win-calls.txt", "frames": 10000, "death": 6507, "shots": [1500, 6400]},
+    "plague-root-win": {"tier": "full", "input": "tools/reference-capture/routes/plague-root-win.txt",
+                        "calls": "tools/reference-capture/routes/plague-root-win-calls.txt", "frames": 8000, "death": 5610, "shots": [1500, 5700]},
+    "queen-win": {"tier": "full", "input": "tools/reference-capture/routes/queen-win.txt",
+                  "calls": "tools/reference-capture/routes/queen-win-calls.txt", "frames": 10200, "death": 6192, "shots": [1500, 6100]},
+    "nestling-win": {"tier": "full", "input": "tools/reference-capture/routes/nestling-win.txt",
+                     "calls": "tools/reference-capture/routes/nestling-win-calls.txt", "frames": 9200, "death": 6540, "shots": [1500, 6600]},
+    "eyes-tree-win": {"tier": "full", "input": "tools/reference-capture/routes/eyes-tree-win.txt",
+                      "calls": "tools/reference-capture/routes/eyes-tree-win-calls.txt", "frames": 5600, "death": 3207, "shots": [1500, 3000]},
+    "master-win": {"tier": "full", "input": "tools/reference-capture/routes/master-win.txt",
+                   "calls": "tools/reference-capture/routes/master-win-calls.txt", "frames": 8600, "death": 6513, "shots": [1500, 6600]},
+    "ghost-win": {"tier": "full", "input": "tools/reference-capture/routes/ghost-win.txt",
+                  "calls": "tools/reference-capture/routes/ghost-win-calls.txt", "frames": 13100, "death": 7527, "shots": [1500, 7600]},
+    "guardian-win": {"tier": "full", "input": "tools/reference-capture/routes/guardian-win.txt",
+                     "calls": "tools/reference-capture/routes/guardian-win-calls.txt", "frames": 13100, "death": 7569, "shots": [1500, 7600]},
+    "plague-win": {"tier": "full", "input": "tools/reference-capture/routes/plague-win.txt",
+                  "calls": "tools/reference-capture/routes/plague-win-calls.txt", "frames": 7000, "death": 5061, "shots": [3000, 5100]},
+    "cult-win": {"tier": "full", "input": "tools/reference-capture/routes/cult-win.txt",
+                "calls": "tools/reference-capture/routes/cult-win-calls.txt", "frames": 8000, "death": 6204, "shots": [3500, 6000]},
+    "guardian2-win": {"tier": "full", "input": "tools/reference-capture/routes/guardian2-win.txt",
+                     "calls": "tools/reference-capture/routes/guardian2-win-calls.txt", "frames": 8500, "death": 6573, "shots": [4000, 6400]},
+    "witch-first-run-win": {"tier": "full", "input": "tools/reference-capture/routes/witch-first-run-win.txt",
+                           "calls": "tools/reference-capture/routes/witch-first-run-win-calls.txt", "frames": 10300, "death": 6819, "shots": [4500, 7400]},
+    "dark-ruby-win": {"tier": "full", "input": "tools/reference-capture/routes/dark-ruby-win.txt",
+                     "calls": "tools/reference-capture/routes/dark-ruby-win-calls.txt", "frames": 7600, "death": 5253, "shots": [4500, 5200]}
+  }
+}
