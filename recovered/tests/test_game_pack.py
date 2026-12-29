@@ -9,11 +9,10 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "recovered"))
 sys.path.insert(0, str(REPO / "scripts"))
-import build  # noqa: E402
 import locate  # noqa: E402
 
+build = locate.load_port_build()
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 TITLE_ID = re.compile(r"^[A-Z]{4}[0-9]{5}$")
 
@@ -209,17 +208,6 @@ class GamePackTest(unittest.TestCase):
             build._game_dir_from_args(["--game"])
         with self.assertRaises(ValueError):
             build._game_dir_from_args(["--game="])
-
-    def test_wrapper_checks_the_apis_a_build_uses(self):
-        self.assertEqual(build.needs(["tools"]), ("pipeline", "port_helpers"))
-        self.assertEqual(build.needs(["--arch", "armv7"]), ("pipeline", "port_helpers", "vita_target", "web_builder"))
-        self.assertEqual(build.needs(["--arch=armv7"]), ("pipeline", "port_helpers", "vita_target", "web_builder"))
-        self.assertEqual(build.needs(["--arch", "armv7", "vpk"]), ("pipeline", "port_helpers", "vita_target", "web_builder"))
-        self.assertEqual(build.needs(["--arch", "armv7", "link"]), ("pipeline", "port_helpers", "vita_target"))
-        self.assertEqual(build.needs(["--arch", "armv7", "--no-livearea", "vpk"]), ("pipeline", "port_helpers", "vita_target", "web_builder"))
-        self.assertEqual(build.needs(["--arch", "armv7", "--no-trophies", "vpk"]), ("pipeline", "port_helpers", "vita_target", "web_builder"))
-        self.assertEqual(build.needs(["--arch", "armv7", "--no-livearea", "--no-trophies", "vpk"]), ("pipeline", "port_helpers", "vita_target"))
-        self.assertEqual(build.needs(["--", "--arch", "armv7"]), ("pipeline", "port_helpers"))
 
     def test_verify_build_pins_on_steam_install(self):
         install = locate.default_game()

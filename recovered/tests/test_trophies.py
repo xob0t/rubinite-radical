@@ -7,7 +7,7 @@ Covers:
   - `TROPHY.TRP` packing, unpacking, dump, verification, and `meta` <-> web-builder round-trip.
   - `Platform.cs` IL rewrites on `AchievementManager` & `TitleMenu` (verifying trophies fire even when
     `SteamManager.Initialized == false`, and save-load / TitleMenu catch-up sync hooks are wired).
-  - `recovered/build.py` wrapper (`want_trophies`, `--no-trophies`, `--vita-trophy`, `--export-trophies`).
+  - `recovered/build.py` wrapper (`--no-trophies`, `--vita-trophy`, `--export-trophies`).
 """
 
 import importlib.util
@@ -301,19 +301,6 @@ class PackVerifyAndFetchTest(unittest.TestCase):
 
 
 class BuildWrapperTrophiesTest(unittest.TestCase):
-    def test_want_trophies_conditions(self):
-        self.assertTrue(build_wrapper.want_trophies(["--arch", "armv7"]))
-        self.assertTrue(build_wrapper.want_trophies(["--arch=armv7", "vpk"]))
-        self.assertTrue(build_wrapper.want_trophies(["--arch", "armv7", "package", "vpk"]))
-        self.assertFalse(build_wrapper.want_trophies(["--arch", "armv7", "link"]))
-        self.assertFalse(build_wrapper.want_trophies(["--arch", "armv7", "package"]))
-        self.assertFalse(build_wrapper.want_trophies(["--arch", "armv7", "--no-trophies"]))
-        self.assertFalse(build_wrapper.want_trophies(["--arch", "armv7", "--no-trophies", "vpk"]))
-        self.assertFalse(build_wrapper.want_trophies(["--arch", "armv7", "--vita-trophy", "RUBI00001_00=x.trp", "vpk"]))
-        self.assertFalse(build_wrapper.want_trophies(["--arch", "armv7", "--vita-trophy=RUBI00001_00=x.trp", "vpk"]))
-        self.assertFalse(build_wrapper.want_trophies(["--arch", "x64"]))
-        self.assertFalse(build_wrapper.want_trophies(["--", "--arch", "armv7"]))
-
     def test_main_generates_and_forwards_trophy_flag(self):
         calls = []
         fake_trp = build_wrapper.TROPHIES_DIR / "TROPHY.TRP"
