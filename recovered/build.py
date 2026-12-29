@@ -38,17 +38,6 @@ RESERVED = ("pack", "work")
 LIVEAREA_DIR = locate.WORK / "livearea"
 TROPHIES_DIR = locate.WORK / "trophies"
 TROPHIES_COMM_ID = "RUBI00001_00"
-KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
-_VALUE_OPTS = frozenset({
-    "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
-    "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
-    "--recovered", "--vita-host", "--vita-jobs", "--vita-heap-mb", "--vita-opt",
-    "--vita-gc-time-slice-ms", "--vita-livearea", "--vita-trophy", "--vita-shader-cache",
-    "--vita-data-stage-sha256", "--vita-texture-subst-sha256", "--vita-texture-pack-sha256",
-    "--dn2cpp-float-semantics", "--dn2cpp-opt",
-    "--precompile-backend", "--psp2cgc", "--precompile-jobs",
-    "--schemas", "--radical-exe",
-})
 
 
 def _head(args):
@@ -76,77 +65,18 @@ def _has_opt(args, name):
     return any(a == flag or a.startswith(prefix) for a in _head(args))
 
 
-def _strip_flag(args, name):
-    flag = f"--{name}"
-    out = []
-    for i, a in enumerate(args):
-        if a == "--":
-            out.extend(args[i:])
-            break
-        if a == flag:
-            continue
-        out.append(a)
-    return out
-
-
-def _stages_in(args):
+def _strip_flags(args, *flags):
     head = _head(args)
-    return [
-        a for i, a in enumerate(head)
-        if a in KNOWN_STAGES and (i == 0 or head[i - 1] not in _VALUE_OPTS)
-    ]
+    return [a for a in head if a not in flags] + args[len(head):]
 
 
-def _is_info_only(args):
-    head = _head(args)
-    return any(a in ("-h", "--help", "--api-version") for a in head)
-
-
-def _should_run_post_exports(args):
-    """Run FMOD/SpriteSkin/video/scene-cut exports only after a full build or package/vpk stage."""
-    if _is_info_only(args):
-        return False
-    stages = _stages_in(args)
-    return (not stages) or ("package" in stages) or ("vpk" in stages)
-
-
-def want_livearea(args):
-    """Whether this invocation should auto-generate and inject PS Vita LiveArea art."""
-    if not _is_armv7(args) or _is_info_only(args):
-        return False
-    if _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
-        return False
-    stages = _stages_in(args)
-    return (not stages) or ("vpk" in stages)
-
-
-def want_trophies(args):
-    """Whether this invocation should auto-generate and inject PS Vita TROPHY.TRP."""
-    if not _is_armv7(args) or _is_info_only(args):
-        return False
-    if _has_opt(args, "no-trophies") or _has_opt(args, "vita-trophy"):
-        return False
-    stages = _stages_in(args)
-    return (not stages) or ("vpk" in stages)
-
-
-def resolve_vita_shader_mode(args):
-    """Validates Vita shader flags and returns whether to inject default `--precompile-shaders` for local dev."""
-    has_precomp = _has_opt(args, "precompile-shaders")
-    has_first = _has_opt(args, "first-launch-shaders")
-    has_cache = _has_opt(args, "vita-shader-cache")
-    has_none = _has_opt(args, "no-shaders")
-    if sum(bool(x) for x in (has_precomp, has_first, has_cache, has_none)) > 1:
-        raise ValueError(
-            "Choose at most one of --precompile-shaders, --first-launch-shaders, "
-            "--vita-shader-cache, or --no-shaders."
-        )
-    if not _is_armv7(args) or _is_info_only(args):
-        return False
-    if has_precomp or has_first or has_cache or has_none:
-        return False
-    stages = _stages_in(args)
-    return (not stages) or ("package" in stages)
+def _shader_mode_selected(args):
+    modes = ("precompile-shaders", "first-launch-shaders", "vita-shader-cache", "no-shaders")
+    selected = sum(_has_opt(args, mode) for mode in modes)
+    if selected > 1:
+        sys.exit("Choose at most one of --precompile-shaders, --first-launch-shaders, "
+                 "--vita-shader-cache, or --no-shaders.")
+    return selected == 1
 
 
 def reserved(args):
@@ -161,18 +91,6 @@ def reserved(args):
         if any(r.startswith(name) for r in RESERVED):
             out.append(a)
     return out
-
-
-def needs(args):
-    """The Radical APIs a build with these arguments uses: pipeline; port_helpers, since the pack names no
-    toolchain.engine and so gets Radical's built-in repair engine; vita_target for the PS Vita (--arch armv7);
-    web_builder when generating LiveArea art or trophies for a VPK."""
-    apis = ["pipeline", "port_helpers"]
-    if _is_armv7(args):
-        apis.append("vita_target")
-    if want_livearea(args) or want_trophies(args):
-        apis.append("web_builder")
-    return tuple(apis)
 
 
 def load_manifest():
@@ -264,9 +182,9 @@ def export_trophies(radical_root, out_dir=TROPHIES_DIR, *, force=False, offline=
     return rubinite_trophies.build_trophies(out_dir=Path(out_dir), force=force, offline=offline)
 
 
-def command(radical_root, args):
+def command(radical_root, args, stages):
     defaults = []
-    if not _is_info_only(args):
+    if stages:
         if _arch(args) == "x64" and not _has_opt(args, "backend"):
             defaults.extend(["--backend", "dn2cpp"])
         cecil = os.environ.get("MONO_CECIL")
@@ -316,7 +234,7 @@ def main(argv=None):
     if bad:
         sys.exit(f"{', '.join(bad)}: --pack and --work are set by this wrapper (recovered/, work/)")
 
-    if "--check-pins" in args:
+    if "--check-pins" in _head(args):
         idx = args.index("--check-pins")
         rest = args[:idx] + args[idx + 1:]
         try:
@@ -327,9 +245,8 @@ def main(argv=None):
         print(f"verified {name}: {len(hashes)} pinned files match in {game_dir}")
         return
 
-    want_fmod = "--export-fmod" in args
-    if want_fmod:
-        args = [a for a in args if a != "--export-fmod"]
+    if "--export-fmod" in _head(args):
+        args = _strip_flags(args, "--export-fmod")
         try:
             game_dir = _game_dir_from_args(args)
         except ValueError as e:
@@ -342,7 +259,7 @@ def main(argv=None):
             return
 
     if "--export-livearea" in _head(args):
-        args = _strip_flag(args, "export-livearea")
+        args = _strip_flags(args, "--export-livearea")
         radical_root = locate.radical(needs=("web_builder", "port_helpers"), exe=False)
         out_dir = export_livearea(radical_root)
         print(f"exported LiveArea art: {out_dir}")
@@ -350,7 +267,7 @@ def main(argv=None):
             return
 
     if "--export-trophies" in _head(args):
-        args = _strip_flag(args, "export-trophies")
+        args = _strip_flags(args, "--export-trophies")
         radical_root = locate.radical(needs=("web_builder", "port_helpers"), exe=False)
         trp_path = export_trophies(radical_root)
         print(f"exported PS Vita trophies: {trp_path}")
@@ -359,18 +276,25 @@ def main(argv=None):
         if _is_armv7(args) and not _has_opt(args, "no-trophies") and not _has_opt(args, "vita-trophy"):
             args = ["--vita-trophy", f"{TROPHIES_COMM_ID}={trp_path}"] + args
 
-    try:
-        auto_precompile = resolve_vita_shader_mode(args)
-    except ValueError as e:
-        sys.exit(str(e))
-    do_livearea = want_livearea(args)
-    do_trophies = want_trophies(args)
-    api_needs = needs(args)
-    args = _strip_flag(args, "no-livearea")
-    args = _strip_flag(args, "no-trophies")
-    args = _strip_flag(args, "no-shaders")
-    radical_root = locate.radical(needs=api_needs, exe=False)
-    if auto_precompile:
+    shader_mode = _shader_mode_selected(args)
+    forwarded = _strip_flags(args, "--no-livearea", "--no-trophies", "--no-shaders")
+    locate.radical_tools("recovered", exe=False)
+    import build as pipeline
+
+    if not hasattr(pipeline, "forwarded_stages"):
+        sys.exit("Update Radical or set RADICAL_ROOT to a checkout with build.forwarded_stages")
+    plan = pipeline.forwarded_stages(forwarded)
+    do_livearea = "vpk" in plan.stages and not (_has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"))
+    do_trophies = "vpk" in plan.stages and not (_has_opt(args, "no-trophies") or _has_opt(args, "vita-trophy"))
+    apis = ["pipeline", "port_helpers"]
+    if _is_armv7(args):
+        apis.append("vita_target")
+    if do_livearea or do_trophies:
+        apis.append("web_builder")
+    radical_root = locate.radical(needs=tuple(apis), exe=False)
+
+    args = forwarded
+    if _is_armv7(args) and "package" in plan.stages and not shader_mode:
         args = ["--precompile-shaders"] + args
     if do_livearea:
         la_dir = export_livearea(radical_root)
@@ -385,8 +309,8 @@ def main(argv=None):
     record = locate.WORK / "recovered" / "sources.json"
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(locate.sources(), indent=2) + "\n", encoding="utf-8")
-    rc = subprocess.run(command(radical_root, args), env=env).returncode
-    if rc == 0 and _should_run_post_exports(args):
+    rc = subprocess.run(command(radical_root, args, plan.stages), env=env).returncode
+    if rc == 0 and ("package" in plan.stages or "vpk" in plan.stages):
         out_json = export_fmod_events(_game_dir_from_args(args))
         if out_json is not None:
             print(f"staged FMOD events table: {out_json} (pass RUBINITE_FMOD_EVENTS={out_json} or copy to StreamingAssets/FmodData/events.json)")
