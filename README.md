@@ -65,6 +65,7 @@ python -I scripts/vita/stage_data.py --schemas <radical>/work/typetrees  # stage
 
 ## What's in this repo
 
+- [`gate.json`](gate.json) defines Rubinite's boss routes and runtime settings for Radical's regression gate. Pass `--games rubinite` to Radical's `tools/gate/gate.py` to use the manifest from the selected port commit.
 - `recovered/`: Mono game pack (`game-pack.json`), Steam build pins, Cecil IL passes (`passes/`), managed runtime compat & FMOD/SpriteSkin/SpriteShape/PostProcessing replacements (`compat/`, `postprocessing/`), Vita Cg shaders (`cg/`), first-use preload list (`first-use.txt`), build wrapper (`build.py`), and unit tests (`tests/`).
 - `tools/`: PS Vita texture substitution pack builder (`textures/`), FMOD bank exporter & tests (`fmod/`), verified scene cuts (`scene_cuts/`), SpriteSkin/video exporters (`spriteskin/`, `video/`), LiveArea & `TROPHY.TRP` packagers (`rubinite_livearea.py`, `rubinite_trophies.py`), static/preflight/whole-game sweepers (`audit_game.py`, `preflight_sweep.py`, `bench_phases.py`, `vita_whole_game_sweep.py`), unified test runner (`run_tests.py`), and reference capture routes (`reference-capture/`).
 - `scripts/vita/`: Vita3K / console data stager (`stage_data.py`), runner (`run.py`), and browser builder stager/bundler (`stage_web.py`).
