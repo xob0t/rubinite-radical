@@ -36,6 +36,7 @@ class UnityGate(unittest.TestCase):
     def test_ending_cannot_withhold_fight_inputs(self):
         plan, level, load, _ = gate.prepare(self.root, self.route, self.root, 50)
         self.assertEqual((level, load), ("PlagueLevel", 41))
+        self.assertIn("bosstrace 1 late", plan)
         self.assertIn("load TitleMenu#1 10 PlagueLevel", plan)
         self.assertIn("hook PlagueLevel#1 10 god 2", plan)
         self.assertIn("key PlagueLevel#1 42 down X", plan)
@@ -80,15 +81,15 @@ class UnityGate(unittest.TestCase):
         (self.root / "player.log").write_text("Initialize engine version: 6000.3.23f1\n")
         log = self.root / "refcap.log"
         lines = ("patched 7 of 7 methods at boot\npatched 4 of 4 input methods\n-> NOSOUND\n"
-                 "Steam API not started\nunscaled lock: ok\n[200] scene loaded 'PlagueLevel' #1\n"
+                 "Steam API not started\nunscaled lock: ok, 0 failed\n[200] scene loaded 'PlagueLevel' #1\n"
                  "[201] bosstrace player=(0,0) boss=Test (0,0) hp=1 dead=False\n"
                  "[259] quit: quit at PlagueLevel#1+59\n[259] done\n")
-        for bad in (lines, lines.replace("dead=False", "dead=True") + "hook bosshp: no level boss\n",
+        for bad in (lines, lines.replace("dead=False", "dead=True") + "[201] hook bosshp: no level boss\n",
                     lines.replace("quit at PlagueLevel#1+59", "max_frames 259")):
             log.write_text(bad)
             with self.assertRaises(ValueError):
                 gate.unity_rows(self.root, "PlagueLevel", 41)
-        log.write_text(lines.replace("dead=False", "dead=True"))
+        log.write_text(lines.replace("dead=False", "dead=True") + "[202] hook bosshp: no level boss\n")
         self.assertTrue(gate.unity_rows(self.root, "PlagueLevel", 41)[42]["dead"])
 
 

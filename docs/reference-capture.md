@@ -28,6 +28,25 @@ the first boss HP difference and the first player position difference above 0.1 
 means none was observed on the shared frames. Compare the Unity repeats before interpreting a difference.
 The report is diagnostic. It does not change the PC regression gate.
 
+### First paired observations
+
+The first comparison used Radical `fdd4959829`, the gate inputs from port `de66954510` and Unity
+6000.3.23f1 with `--pace 0`. These are observed death offsets in frames from the fight scene load.
+The routes use test assists including player health restoration. They measure scripted outcomes.
+
+| Route | Radical | Unity A | Unity B |
+| --- | ---: | ---: | ---: |
+| Plague | 4612 | 4094 | 4642 |
+| Cult | 4906 | 5452 | 4888 |
+| Guardian 2 | 5644 | 5644 | 6039 |
+| Witch first run | 5875 | 6275 | 5941 |
+| Dark Ruby | 4324 | 4302 | Survived |
+
+One Witch run logged a cutscene shutdown exception after the kill and transition to the ending.
+Both Dark Ruby runs received the full input window. The different outcomes in Unity itself make
+a single death frame unreliable as an engine target. Use the run logs to investigate the first
+difference and control random seeds and clock pacing before attributing a discrepancy to Radical.
+
 ## Historical screenshot workflow
 
 `tools/reference-capture/` runs the shipped Steam Mono `Rubinite.exe` headlessly on a hidden Windows desktop (`CreateDesktop` via `hidden_launch.py`), replays a Radical input route, and saves matching screenshots/traces for side-by-side comparison (`compare.py`). The Steam install folder is read-only.

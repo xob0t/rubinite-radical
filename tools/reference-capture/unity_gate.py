@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import capture
@@ -35,7 +36,8 @@ def stage(game, editor, root, dll):
     for module in (dll, dll.with_name("0Harmony.dll")):
         shutil.copyfile(module, data / "Managed" / module.name)
     boot = data / "boot.config"
-    boot.write_text(boot.read_text().replace("nolog=", "job-worker-count=2"))
+    options = [s for s in boot.read_text().splitlines() if not s.startswith(("nolog=", "job-worker-count="))]
+    boot.write_text("\n".join(options + ["job-worker-count=2", ""]))
     assemblies = data / "ScriptingAssemblies.json"
     config = json.loads(assemblies.read_text())
     config["names"].append("RefCapture.dll")
@@ -59,6 +61,30 @@ def isolate(data, original):
     new = b"Radical Tests\0\0\0\x08\0\0\0" + product.encode()
     (data / "globalgamemanagers").write_bytes(original.replace(old, new))
     (data / "app.info").write_text("Radical Tests\n" + product + "\n")
+    return product
+
+
+@contextmanager
+def sandbox(data, original):
+    product = isolate(data, original)
+    prefs = rf"Software\Radical Tests\{product}"
+    base = (capture.real_data_dir().parents[1] / "Radical Tests").resolve()
+    folder = base / product
+    # Refuse collisions and remove only this run's disposable test identity.
+    folder.mkdir(parents=True)
+    try:
+        with capture.winreg.OpenKey(capture.winreg.HKEY_CURRENT_USER, prefs):
+            raise FileExistsError(prefs)
+    except FileNotFoundError:
+        try:
+            yield
+        finally:
+            capture._delete_tree(prefs)
+            if folder.resolve() == folder:
+                shutil.rmtree(folder, ignore_errors=False)
+    except FileExistsError:
+        folder.rmdir()
+        raise
 
 
 def replay(root, run, plan, timeout):
@@ -72,18 +98,23 @@ def replay(root, run, plan, timeout):
             "-screen-width", "1920", "-screen-height", "1080", "-logFile", str(player_log),
             "-job-worker-count", "2", "-disable-crash-handler"]
     start = time.monotonic()
+    booted = muted = False
     with capture.hidden_launch.HiddenProcess(argv, root, env=env, idle=True) as proc:
-        while (code := proc.wait(0.5)) is None:
+        while (code := proc.wait(5 if muted and booted else 0.5)) is None:
             elapsed = time.monotonic() - start
             if elapsed > timeout:
                 raise TimeoutError(run)
-            if elapsed > 20 and not capture.has_boot_confirmation(log, player_log):
+            if booted and muted:
+                continue
+            failure = capture.boot_failure_reason(log, player_log)
+            if failure:
+                raise RuntimeError(failure)
+            booted = capture.has_boot_confirmation(log, player_log)
+            muted = capture.has_mute_confirmation(log, player_log)
+            if elapsed > capture.BOOT_WATCHDOG_S and not booted:
                 raise RuntimeError(f"missing RefCapture boot confirmation in {run}")
-            if elapsed > 30:
-                if not capture.has_mute_confirmation(log, player_log):
-                    raise RuntimeError(f"missing mute confirmation in {run}")
-                code = proc.wait(max(0, timeout - elapsed))
-                break
+            if elapsed > capture.MUTE_WATCHDOG_S and not muted:
+                raise RuntimeError(f"missing mute confirmation in {run}")
     if code != 0:
         raise RuntimeError(f"Unity exited with {code} or timed out in {run}")
 
@@ -126,14 +157,18 @@ def unity_rows(run, level, load):
     text = log.read_text(encoding="utf-8", errors="replace")
     required = [f"quit: quit at {level}#1+", "patched 7 of 7 methods at boot", "patched 4 of 4 input methods", "-> NOSOUND",
                 "Steam API not started", "unscaled lock:", "] done"]
-    if (not all(s in text for s in required) or " failed:" in text or "hook bosshp: no " in text
+    if (not all(s in text for s in required) or " failed:" in text or ", 0 failed" not in text
             or "Initialize engine version:" not in (run / "player.log").read_text(encoding="utf-8", errors="replace")):
         raise ValueError(f"missing or failed Unity capture in {run}")
-    rows, _ = traces.real_game(log, level, load)
+    rows, start = traces.real_game(log, level, load)
     if not rows or not any("hp" in row for row in rows.values()):
         raise ValueError(f"no Unity fight in {run}")
     end = int(re.search(r"quit: quit at .*?#1\+(\d+)", text)[1])
-    if traces.death(rows) is None and max(rows) < load + end - 1:
+    death = traces.death(rows)
+    for frame in re.findall(r"\[(\d+)\] hook bosshp: no ", text):
+        if death is None or int(frame) - start + load <= death:
+            raise ValueError(f"missing live boss for HP hook in {run}")
+    if death is None and max(rows) < load + end - 1:
         raise ValueError(f"Unity boss trace ended early in {run}")
     return rows
 
@@ -148,7 +183,8 @@ def compare(reference, other, load):
     if not common:
         raise ValueError("no overlapping boss and player samples")
     return {"samples": len(common),
-            "first_hp": next((f - load for f in common if reference[f]["hp"] != other[f]["hp"]), None),
+            "first_hp": next((f - load for f in common if reference[f]["hp"] != other[f]["hp"]
+                              or reference[f].get("worms") != other[f].get("worms")), None),
             "first_position_over_0.1": next((f - load for f in common
                                               if math.dist(reference[f]["player"], other[f]["player"]) > 0.1), None)}
 
@@ -187,8 +223,8 @@ def main():
                 run = out / name / repeat
                 run.mkdir(parents=True)
                 plan, level, load, log = prepare(args.gate / "rubinite" / name / "candidate", routes[name], run, args.pace)
-                isolate(root / "Oracle_Data", original)
-                replay(root, run, plan, 120 + routes[name]["frames"] / 15)
+                with sandbox(root / "Oracle_Data", original):
+                    replay(root, run, plan, 120 + routes[name]["frames"] / 15)
                 pair.append(unity_rows(run, level, load))
             result = report(traces.radical(log), *pair, load)
             (out / name / "comparison.json").write_text(json.dumps(result, indent=2) + "\n")
