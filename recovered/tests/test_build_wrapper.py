@@ -1,6 +1,7 @@
-"""Tests for recovered/build.py's Vita wrapper options, LiveArea, and trophy wiring."""
+"""Tests for recovered/build.py's pipeline defaults, Vita options, LiveArea, and trophy wiring."""
 
 import importlib.util
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -15,27 +16,62 @@ build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build)
 
 
-class VitaHeap(unittest.TestCase):
-    def _run_main(self, argv):
-        calls = []
+class BuildCommand(unittest.TestCase):
+    def _run_main(self, argv, port=None):
         import tempfile
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(build.locate, "WORK", Path(td)), \
                 mock.patch.object(build.locate, "radical", return_value=Path("C:/rad")), \
-                mock.patch.object(build.locate, "port", return_value=None), \
+                mock.patch.object(build.locate, "port", return_value=port), \
                 mock.patch.object(build.locate, "sources", return_value={}), \
                 mock.patch.object(build, "export_fmod_events", return_value=None), \
                 mock.patch.object(build, "export_sprite_skins", return_value={"sprites": 0, "bytes": 0}), \
                 mock.patch.object(build, "export_video_stills",
                                   return_value={"clips": 0, "stills": 0, "bytes": 0, "problems": []}), \
                 mock.patch.object(scene_cuts, "export", return_value={"files": []}), \
-                mock.patch.object(build.subprocess, "run",
-                                  side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+                mock.patch.object(build.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
             with self.assertRaises(SystemExit) as e:
                 build.main(argv)
         self.assertEqual(e.exception.code, 0)
-        self.assertEqual(len(calls), 1)
-        return calls[0]
+        run.assert_called_once()
+        self.pipeline_env = run.call_args.kwargs["env"]
+        return run.call_args.args[0]
+
+    def test_pc_defaults_and_cecil_precedence(self):
+        root = build.locate.radical(needs=("pipeline",), exe=False)
+        spec = importlib.util.spec_from_file_location("radical_build", root / "tools/recovered/build.py")
+        pipeline = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pipeline)
+        port = _REPO / "work/rubinite-vita"
+        fallback = port / "tools/external/mono.cecil-0.10.0-beta6/Mono.Cecil.dll"
+        for argv, env_cecil, checkout, backend, cecil in (
+            ([], "my tools/Mono.Cecil.dll", None, "dn2cpp", "my tools/Mono.Cecil.dll"),
+            (["--arch=x64"], "", port, "dn2cpp", fallback),
+            (["--arch", "x64", "--", "repair"], "env.dll", port, "dn2cpp", "env.dll"),
+            (["--backend", "il2cpp", "--cecil", "cli.dll"], "env.dll", port, "il2cpp", "cli.dll"),
+            (["--backend=il2cpp", "--cecil=cli.dll"], "env.dll", None, "il2cpp", "cli.dll"),
+        ):
+            with self.subTest(argv=argv), mock.patch.dict(os.environ, {"MONO_CECIL": env_cecil}):
+                os.environ.pop("RUBINITE_PORT", None)
+                cmd = self._run_main(argv, port=checkout)
+                args = pipeline.parser().parse_args(cmd[3:])
+                paths = pipeline.Paths(args, pipeline.packs.load(args.pack, self.pipeline_env))
+                self.assertEqual(paths.backend, backend)
+                self.assertEqual(paths.cecil, Path(cecil).resolve())
+                for flag in ("--backend", "--cecil"):
+                    self.assertLessEqual(sum(a.split("=")[0] == flag for a in cmd), 1)
+
+    def test_other_targets_and_info_keep_pipeline_defaults(self):
+        with mock.patch.dict(os.environ, {"MONO_CECIL": "env.dll"}):
+            for arch in ("x86", "linux-x64", "armv7", "switch-arm64"):
+                with self.subTest(arch=arch):
+                    cmd = self._run_main(["--arch", arch, "repair"])
+                    self.assertFalse(build._has_opt(cmd, "backend"))
+            for flag in ("--help", "-h", "--api-version"):
+                with self.subTest(flag=flag):
+                    cmd = self._run_main([flag])
+                    self.assertFalse(build._has_opt(cmd, "backend"))
+                    self.assertFalse(build._has_opt(cmd, "cecil"))
 
     def test_armv7_does_not_inject_vita_heap_mb_by_default(self):
         self.assertFalse(hasattr(build, "VITA_HEAP_MB"))

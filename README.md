@@ -45,12 +45,22 @@ If you only want to play on PS Vita, use the **[Browser VPK Builder](https://xob
 
 There are no game files in this repository. You bring your own copy of Rubinite, and the pipeline only reads it. You need a built checkout of [xob0t/radical](https://github.com/xob0t/radical) next to this repo (`../radical`) or pointed to by `RADICAL_ROOT`, plus Python dependencies from `requirements-dev.txt`.
 
+Set `MONO_CECIL` to the path of `Mono.Cecil.dll` (0.10.0-beta6). You can override it for one build with `--cecil "<path to Mono.Cecil.dll>"`. If neither is set, the wrapper uses the DLL from the `rubinite-vita` checkout specified by `RUBINITE_PORT` or found alongside this repo.
+
+The default Windows x64 build uses `dn2cpp` and writes `work/recovered-build/x64-dn2cpp/GameAssembly.dll`. An explicit `--backend` takes precedence.
+
 ```sh
-python -I -m pip install -r requirements-dev.txt                                      # install Python tooling dependencies
-python -I tools/textures/build_pack.py                                                # build the PS Vita texture substitution pack
-python -I recovered/build.py                                                          # build PC GameAssembly.dll (add --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection for local dev PS Vita VPK with precompiled shaders; pass --first-launch-shaders for cg-jobs.bin)
-python -I scripts/vita/stage_data.py --schemas <radical>/work/typetrees               # stage slim data and schema to Vita3K or --console <host>
-python -I tools/run_tests.py                                                          # run all unit test suites (pass --ci for pure-Python offline suites)
+python -I -m pip install -r requirements-dev.txt
+python -I recovered/build.py
+python -I tools/run_tests.py  # pass --ci for offline suites
+```
+
+For a local PS Vita build, run these commands after installing the Python dependencies. The VPK includes precompiled shaders by default. Pass `--first-launch-shaders` to include `cg-jobs.bin` instead.
+
+```sh
+python -I tools/textures/build_pack.py
+python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflection
+python -I scripts/vita/stage_data.py --schemas <radical>/work/typetrees  # stage to Vita3K or add --console <host>
 ```
 
 ## What's in this repo

@@ -8,6 +8,7 @@ Adapted from xob0t/t2d-radical (MIT, (c) 2026 xob0t) recovered/build.py.
     python -I recovered/build.py [--no-livearea] [--no-trophies] [--no-shaders] [options or stages forwarded to Radical's tools/recovered/build.py]
 
 --pack and --work are owned by this wrapper (recovered/, work/) and refused if passed directly.
+Windows x64 defaults to dn2cpp. Cecil comes from --cecil, MONO_CECIL, or the pack's rubinite-vita path.
 For PS Vita builds (--arch armv7):
 - When the `package` stage runs (including default all-stage builds), this wrapper defaults to
   `--precompile-shaders` (app0:shader-cache.bin) for fast local development unless `--first-launch-shaders`,
@@ -54,11 +55,19 @@ def _head(args):
     return args[:args.index("--")] if "--" in args else args
 
 
-def _is_armv7(args):
+def _arch(args):
     head = _head(args)
-    return "--arch=armv7" in head or any(
-        a == "--arch" and i + 1 < len(head) and head[i + 1] == "armv7" for i, a in enumerate(head)
-    )
+    arch = "x64"
+    for i, arg in enumerate(head):
+        if arg == "--arch" and i + 1 < len(head):
+            arch = head[i + 1]
+        elif arg.startswith("--arch="):
+            arch = arg.split("=", 1)[1]
+    return arch
+
+
+def _is_armv7(args):
+    return _arch(args) == "armv7"
 
 
 def _has_opt(args, name):
@@ -256,6 +265,13 @@ def export_trophies(radical_root, out_dir=TROPHIES_DIR, *, force=False, offline=
 
 
 def command(radical_root, args):
+    defaults = []
+    if not _is_info_only(args):
+        if _arch(args) == "x64" and not _has_opt(args, "backend"):
+            defaults.extend(["--backend", "dn2cpp"])
+        cecil = os.environ.get("MONO_CECIL")
+        if cecil and not _has_opt(args, "cecil"):
+            defaults.extend(["--cecil", cecil])
     return [
         sys.executable,
         "-I",
@@ -264,6 +280,7 @@ def command(radical_root, args):
         str(HERE),
         "--work",
         str(locate.WORK),
+        *defaults,
         *args,
     ]
 
