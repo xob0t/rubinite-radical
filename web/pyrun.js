@@ -101,7 +101,8 @@ export async function runBuild(py, { gameDir, buildName, log, progress, prepare 
         inputs ??= builder.check_inputs(gameDir, '/base', buildName, log, progress, metadata);
         return inputs;
       } catch (error) {
-        throw new BuildFailure(error.message);
+        if (error?.type === 'Refused') throw new BuildFailure(error.message);
+        throw error;
       }
     };
     const parts = onlyTextures ? 0 : await prepare(checkInputs);

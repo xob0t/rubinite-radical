@@ -97,7 +97,9 @@ def _read_serialized_externals(path: Path) -> list[str]:
         fh.seek(0)
         buf = fh.read(min(read_len, 64 << 20))
     sf = SerializedFile(EndianBinaryReader(buf))
-    return [getattr(ext, "path", "") or "" for ext in getattr(sf, "externals", ())]
+    exts = [getattr(ext, "path", "") or "" for ext in getattr(sf, "externals", ())]
+    del sf, buf
+    return exts
 
 
 def _validate_install_data_inventory(game: Path) -> str | None:
@@ -126,6 +128,7 @@ def _validate_install_data_inventory(game: Path) -> str | None:
         *(f"level{idx}" for idx in range(scene_count)),
     ]
     seen: set[str] = set()
+    parsed = 0
     while queue:
         sub = queue.pop()
         low = sub.lower()
@@ -139,6 +142,9 @@ def _validate_install_data_inventory(game: Path) -> str | None:
             exts = _read_serialized_externals(target)
         except Exception as exc:  # noqa: BLE001
             return f"{DATA_DIR}/{sub} could not be parsed ({exc})"
+        parsed += 1
+        if parsed % 16 == 0:
+            gc.collect()
         for ep in exts:
             ep = ep.replace("\\", "/")
             if not ep or ep.lower().startswith("library/"):
@@ -150,6 +156,7 @@ def _validate_install_data_inventory(game: Path) -> str | None:
             elif "/" not in ep:
                 if ep.lower() not in seen:
                     queue.append(ep)
+    gc.collect()
     return None
 
 
@@ -279,6 +286,9 @@ def build_texture_pack(data_dir, work_plan, out_dir, log, progress, frac=(0.0, 1
         for t in selected
     ]
     size_by_key = {(t["file"], t["path_id"]): t["data_size"] for t in selected}
+    lo, hi = frac
+    if sprite_audit is None:
+        progress(lo, "Auditing sprite textures")
     jobs = texture_build.plan_jobs(inv_textures, data_dir, None, approved, chunk_bytes=1 << 32, sprite_audit=sprite_audit)
     writer = subst.Writer(work_plan["build"], lz4=True)
     total = sum(t["data_size"] for t in selected) or 1
@@ -286,7 +296,6 @@ def build_texture_pack(data_dir, work_plan, out_dir, log, progress, frac=(0.0, 1
     t0 = time.time()
     seen = set()
     by_format = collections.Counter()
-    lo, hi = frac
     for i, job in enumerate(jobs):
         for key, info, fmt, w, h, mips, texels, decision in texture_build.iter_file(job):
             if info is None:
@@ -447,6 +456,7 @@ def prepare_videos(inputs, out_dir):
     for job in jobs:
         job["path"] = str(inputs["data_dir"] / job["source"])
         job["dst"] = str(folder / job["archive"])
+    gc.collect()
     return jobs
 
 
@@ -466,6 +476,7 @@ def prepare_shader_jobs(game_dir, base_dir, out_dir, log):
     start = time.time()
     game = Path(game_dir)
     _build_table("cg_jobs", game, game / DATA_DIR, Path(base_dir), Path(out_dir))
+    gc.collect()
     log(f"Shader jobs ready ({time.time() - start:.1f} s)")
 
 
@@ -668,6 +679,7 @@ def scan_metadata(game_dir, log, progress):
         ec_classes = ec_classes[0]
     log(f"AOT metadata: {len(pc_targets)} persistent-call targets, {len(ec_classes)} engine classes "
         f"({time.time() - t_meta:.1f} s)")
+    gc.collect()
 
     return pc_targets, ec_classes
 
@@ -738,6 +750,7 @@ def check_inputs(game_dir, base_dir, build_name, log, progress, metadata=None):
         "textures": work_plan["textures"],
         "stripped_files": work_plan["stripped_files"],
     }, separators=(",", ":"))
+    gc.collect()
     return {
         "t_start": t_start,
         "game": game,
@@ -759,6 +772,7 @@ def prepare_art(inputs, out_dir, log):
     base = inputs["base"]
     out = Path(out_dir)
     inputs["art"] = make_livearea(base, out, log), make_trophies(base, out, log)
+    gc.collect()
 
 
 def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
@@ -780,9 +794,13 @@ def finish_build(inputs, out_dir, log, progress, parts=0, only_textures=None):
     if parts:
         manifest, manifest_sha, stats = merge_parts(work_plan, out, parts, progress)
     else:
+        import texture_build
+
         manifest, manifest_sha, stats = build_texture_pack(
             data_dir, work_plan, pack_dir, log, progress, (0.08, 0.72), only_files=only_textures,
         )
+        texture_build.clear_caches()
+    gc.collect()
     summary["texture_pack"] = stats | {"manifest_sha256": manifest_sha}
     log(f"Texture pack: {stats['textures']} textures, {stats['stored'] / 2**20:.1f} MiB stored, "
         f"manifest {manifest_sha[:12]}... ({stats['seconds']:.0f} s)")

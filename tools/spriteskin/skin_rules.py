@@ -16,6 +16,7 @@ under work/ and is staged with the game data (stage_data.py); nothing here is co
 """
 
 import argparse
+import gc
 import json
 import os
 import re
@@ -105,11 +106,44 @@ def skin_of(sprite, texture_size):
             "triangles": tris, "bindposes": poses, "weights": weights, "boneIndices": bones}
 
 
-def collect(data_dir):
+def _close_unitypy_env(env):
+    """Closes any underlying file readers held by a loaded UnityPy environment."""
+    seen = set()
+    stack = []
+    for attr in ("files", "cabs"):
+        mapping = getattr(env, attr, None)
+        if isinstance(mapping, dict):
+            stack.extend(mapping.values())
+    while stack:
+        item = stack.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        sub = getattr(item, "files", None)
+        if isinstance(sub, dict):
+            stack.extend(sub.values())
+        reader = getattr(item, "reader", item)
+        dispose = getattr(reader, "dispose", None)
+        if callable(dispose):
+            try:
+                dispose()
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            stream = getattr(reader, "stream", None)
+            close = getattr(stream, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+def _collect_file(data_dir, name, skins):
     import UnityPy
-    skins = {}
-    for name in asset_files(data_dir):
-        env = UnityPy.load(str(Path(data_dir) / name))
+
+    env = UnityPy.load(str(Path(data_dir) / name))
+    try:
         f = next(iter(env.files.values()))
         for o in f.objects.values():
             if o.type.name != "Sprite":
@@ -124,6 +158,17 @@ def collect(data_dir):
             skin = skin_of(d, (t["m_Width"], t["m_Height"]))
             if skin is not None:
                 skins[(skin["name"], skin["vertices"])] = skin
+    finally:
+        _close_unitypy_env(env)
+
+
+def collect(data_dir):
+    skins = {}
+    for i, name in enumerate(asset_files(data_dir)):
+        _collect_file(data_dir, name, skins)
+        if (i + 1) % 8 == 0:
+            gc.collect()
+    gc.collect()
     return list(skins.values())
 
 

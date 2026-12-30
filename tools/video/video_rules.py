@@ -20,6 +20,8 @@ data (stage_data.py).
 """
 
 import argparse
+import collections
+import gc
 import json
 import os
 import re
@@ -107,20 +109,58 @@ def go_path(objs, go_pid):
     return "/".join(reversed(parts))
 
 
-def collect(data_dir):
-    files = Files(data_dir)
-    clips, players = {}, []
-    for name in serialized_files(data_dir):
-        f, objs = files.open(name)
+def _close_env(env):
+    files = getattr(env, "files", None)
+    if not isinstance(files, dict):
+        return
+    for item in files.values():
+        reader = getattr(item, "reader", item)
+        dispose = getattr(reader, "dispose", None)
+        if callable(dispose):
+            try:
+                dispose()
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            stream = getattr(reader, "stream", None)
+            close = getattr(stream, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+def _target_pptr(data_dir, name, sf, pptr):
+    """Resolves a PPtr to `(target_file_name, path_id)` without opening the target file."""
+    fid, pid = pptr["m_FileID"], pptr["m_PathID"]
+    if not pid:
+        return None, 0
+    target = name if fid == 0 else os.path.basename(sf.externals[fid - 1].path)
+    if not (data_dir / target).is_file():
+        return None, 0
+    return target, pid
+
+
+def _clip_record(d):
+    res = d["m_ExternalResources"]
+    return {
+        "name": d["m_Name"], "frameRate": float(d["m_FrameRate"]), "frameCount": int(d["m_FrameCount"]),
+        "width": int(d["Width"]), "height": int(d["Height"]),
+        "source": os.path.basename(res["m_Source"]), "offset": int(res["m_Offset"]), "size": int(res["m_Size"]),
+    }
+
+
+def _scan_serialized_file(data_dir, name, clips, players, pending_clips, need_rt, pending_rt, need_cam, pending_cam):
+    import UnityPy
+
+    env = UnityPy.load(str(data_dir / name))
+    try:
+        f = next(iter(env.files.values()))
+        objs = f.objects
         for o in objs.values():
             if o.type.name == "VideoClip":
-                d = o.read_typetree()
-                res = d["m_ExternalResources"]
-                clips[(name, o.path_id)] = {
-                    "name": d["m_Name"], "frameRate": float(d["m_FrameRate"]), "frameCount": int(d["m_FrameCount"]),
-                    "width": int(d["Width"]), "height": int(d["Height"]),
-                    "source": os.path.basename(res["m_Source"]), "offset": int(res["m_Offset"]), "size": int(res["m_Size"]),
-                }
+                clips[(name, o.path_id)] = _clip_record(o.read_typetree())
         for o in objs.values():
             if o.type.name != "VideoPlayer":
                 continue
@@ -138,17 +178,97 @@ def collect(data_dir):
                 "playbackSpeed": float(d["m_PlaybackSpeed"]),
                 "skipOnDrop": bool(d.get("m_SkipOnDrop", True)),
             }
-            cfile, clip = files.resolve(name, d["m_VideoClip"])
-            if clip is not None:
-                entry["clipKey"] = (cfile, clip.path_id)
-            _, rt = files.resolve(name, d["m_TargetTexture"])
-            if rt is not None:
-                entry["targetTexture"] = rt.read_typetree()["m_Name"]
-            cam_file, cam = files.resolve(name, d["m_TargetCamera"])
-            if cam is not None:
-                _, cam_objs = files.open(cam_file)
-                entry["targetCamera"] = go_path(cam_objs, cam.read_typetree()["m_GameObject"]["m_PathID"])
+            cfile, cpid = _target_pptr(data_dir, name, f, d["m_VideoClip"])
+            if cfile is not None:
+                pending_clips.append((entry, cfile, cpid))
+            rt_file, rt_pid = _target_pptr(data_dir, name, f, d["m_TargetTexture"])
+            if rt_file == name:
+                rt = objs.get(rt_pid)
+                if rt is not None:
+                    entry["targetTexture"] = rt.read_typetree()["m_Name"]
+            elif rt_file is not None:
+                need_rt[rt_file].add(rt_pid)
+                pending_rt.append((entry, rt_file, rt_pid))
+            cam_file, cam_pid = _target_pptr(data_dir, name, f, d["m_TargetCamera"])
+            if cam_file == name:
+                cam = objs.get(cam_pid)
+                if cam is not None:
+                    entry["targetCamera"] = go_path(objs, cam.read_typetree()["m_GameObject"]["m_PathID"])
+            elif cam_file is not None:
+                need_cam[cam_file].add(cam_pid)
+                pending_cam.append((entry, cam_file, cam_pid))
             players.append(entry)
+    finally:
+        _close_env(env)
+
+
+def _scan_external_file(data_dir, target, need_rt, need_cam, need_clip, clips, rt_names, cam_paths, extra_clips):
+    import UnityPy
+
+    env = UnityPy.load(str(data_dir / target))
+    try:
+        f = next(iter(env.files.values()))
+        objs = f.objects
+        for pid in need_rt.get(target, ()):
+            rt = objs.get(pid)
+            if rt is not None:
+                rt_names[(target, pid)] = rt.read_typetree()["m_Name"]
+        for pid in need_cam.get(target, ()):
+            cam = objs.get(pid)
+            if cam is not None:
+                cam_paths[(target, pid)] = go_path(objs, cam.read_typetree()["m_GameObject"]["m_PathID"])
+        for pid in need_clip.get(target, ()):
+            o = objs.get(pid)
+            if o is not None and o.type.name == "VideoClip":
+                clips[(target, pid)] = _clip_record(o.read_typetree())
+                extra_clips.add((target, pid))
+    finally:
+        _close_env(env)
+
+
+def collect(data_dir):
+    """Streams one serialized file at a time (releasing each UnityPy environment before opening the next) so
+    browser Pyodide heaps never hold all serialized files simultaneously."""
+    data_dir = Path(data_dir)
+    clips, players = {}, []
+    pending_clips = []
+    need_rt = collections.defaultdict(set)
+    need_cam = collections.defaultdict(set)
+    pending_rt = []
+    pending_cam = []
+
+    names = serialized_files(data_dir)
+    for i, name in enumerate(names):
+        _scan_serialized_file(data_dir, name, clips, players, pending_clips, need_rt, pending_rt, need_cam, pending_cam)
+        if (i + 1) % 8 == 0:
+            gc.collect()
+
+    # Check clip references against scanned VideoClips; only open unvisited external files if needed.
+    need_clip = collections.defaultdict(set)
+    for entry, cfile, cpid in pending_clips:
+        if (cfile, cpid) in clips:
+            entry["clipKey"] = (cfile, cpid)
+        else:
+            need_clip[cfile].add(cpid)
+
+    ext_files = sorted(set(need_rt) | set(need_cam) | set(need_clip))
+    rt_names = {}
+    cam_paths = {}
+    extra_clips = set()
+    for target in ext_files:
+        _scan_external_file(data_dir, target, need_rt, need_cam, need_clip, clips, rt_names, cam_paths, extra_clips)
+
+    for entry, cfile, cpid in pending_clips:
+        if "clipKey" not in entry and (cfile, cpid) in extra_clips:
+            entry["clipKey"] = (cfile, cpid)
+    for entry, rt_file, rt_pid in pending_rt:
+        if (rt_file, rt_pid) in rt_names:
+            entry["targetTexture"] = rt_names[(rt_file, rt_pid)]
+    for entry, cam_file, cam_pid in pending_cam:
+        if (cam_file, cam_pid) in cam_paths:
+            entry["targetCamera"] = cam_paths[(cam_file, cam_pid)]
+
+    gc.collect()
     return clips, players
 
 

@@ -55,6 +55,151 @@ class Rules(unittest.TestCase):
         self.assertEqual(rules.decide("NotJamOldStyle11 SDF Atlas", 2048, 2048, rules.TF_ALPHA8, 1, 1)[1:3], (1024, 1024))
         self.assertEqual(rules.decide("Butler_Black SDF Atlas", 2048, 2048, rules.TF_ALPHA8, 1, 1)[1:3], (1024, 1024))
 
+    def test_direct_single_channel_matches_rgba_chain(self):
+        """1-channel Alpha8/R8 resize + mip chain matches the RGBA path byte-for-byte without 4x RGBA expansion."""
+        import texture_build
+
+        rng = np.random.default_rng(12345)
+        plane = rng.integers(0, 256, (128, 128), dtype=np.uint8)
+        raw = plane.tobytes()
+
+        for tf, subst_fmt in ((rules.TF_ALPHA8, subst.A8), (rules.TF_R8, subst.R8)):
+            rgba = np.zeros((128, 128, 4), dtype=np.uint8)
+            if tf == rules.TF_ALPHA8:
+                rgba[..., 3] = plane
+            else:
+                rgba[..., 0] = plane
+                rgba[..., 3] = 255
+            for dst_w, dst_h, mips, point in (
+                (128, 128, 1, False),
+                (64, 64, 1, False),
+                (64, 64, 4, False),
+                (64, 64, 1, True),
+            ):
+                with self.subTest(tf=tf, dst=(dst_w, dst_h), mips=mips, point=point):
+                    ref_level = rules.resample(rgba, dst_w, dst_h, point=point)
+                    expected = subst.mip_chain(ref_level, subst_fmt, mips)
+                    got = texture_build._encode_single_channel_chain(raw, 128, 128, dst_w, dst_h, mips, point)
+                    self.assertEqual(got, expected)
+
+    def test_decode_rgba_zero_copy_rgba32(self):
+        import texture_build
+
+        rng = np.random.default_rng(99)
+        arr = rng.integers(0, 256, (16, 24, 4), dtype=np.uint8)
+        tex = SimpleNamespace(
+            m_Width=24, m_Height=16, m_TextureFormat=4, m_PlatformBlob=None,
+            object_reader=SimpleNamespace(version=(6000, 3, 23, 1), platform=5),
+        )
+        got = texture_build.decode_rgba(tex, arr.tobytes())
+        self.assertTrue(np.array_equal(got, arr))
+
+    def test_single_channel_fast_path_respects_sprite_masking_and_wrap_repeat(self):
+        from unittest import mock
+        import texture_build
+
+        raw = np.full((8, 8), 200, dtype=np.uint8).tobytes()
+
+        def _make_tex(pid, name, wrap_u):
+            tex = SimpleNamespace(
+                m_Name=name, m_Width=8, m_Height=8, m_TextureFormat=rules.TF_ALPHA8,
+                m_MipCount=1, m_CompleteImageSize=len(raw), m_StreamData=None,
+                image_data=raw, m_IsReadable=False, m_PlatformBlob=None,
+                m_TextureSettings=SimpleNamespace(m_FilterMode=rules.POINT, m_WrapU=wrap_u, m_WrapV=wrap_u),
+                object_reader=SimpleNamespace(version=(6000, 3, 23, 1), platform=5),
+            )
+            return SimpleNamespace(
+                assets_file=SimpleNamespace(name="level0"),
+                path_id=pid,
+                type=SimpleNamespace(name="Texture2D"),
+                read=lambda t=tex: t,
+            )
+
+        objs = [
+            _make_tex(1, "masked_alpha8", 1),
+            _make_tex(2, "repeat_alpha8", rules.WRAP_REPEAT),
+        ]
+        file_audit = {"sprite_ids": {1}, "mask_boxes": {1: [(2, 2, 6, 6)]}}
+        env = SimpleNamespace(objects=objs, files={})
+
+        with mock.patch("UnityPy.load", return_value=env):
+            got = list(texture_build.iter_file(("/fake", "level0", None, None, {}, file_audit)))
+        with mock.patch("UnityPy.load", return_value=env), \
+                mock.patch.object(texture_build, "_can_direct_single_channel", return_value=False):
+            ref = list(texture_build.iter_file(("/fake", "level0", None, None, {}, file_audit)))
+
+        # Masked Alpha8 must match the RGBA reference byte-for-byte and record masked dead pixels.
+        self.assertEqual(got[0][6], ref[0][6])
+        self.assertEqual(got[0][7]["dead_pixels_masked"], ref[0][7]["dead_pixels_masked"])
+        self.assertGreater(got[0][7]["dead_pixels_masked"], 0)
+        # Repeat-wrapped non-sprite Alpha8 must preserve wrap_repeat=True parity.
+        self.assertEqual(got[1][6], ref[1][6])
+        self.assertTrue(got[1][7]["wrap_repeat"])
+        self.assertEqual(got[1][7]["wrap_repeat"], ref[1][7]["wrap_repeat"])
+
+    def test_iter_file_releases_decoded_rgba_before_next_decode_and_disposes_env(self):
+        import gc
+        from unittest import mock
+        import weakref
+        import texture_build
+
+        class TrackedArray(np.ndarray):
+            pass
+
+        rgba_raw = np.full((8, 8, 4), 120, dtype=np.uint8).tobytes()
+        a8_raw = np.full((8, 8), 200, dtype=np.uint8).tobytes()
+        disposed = []
+
+        def _make_tex(pid, name, fmt, raw):
+            tex = SimpleNamespace(
+                m_Name=name, m_Width=8, m_Height=8, m_TextureFormat=fmt,
+                m_MipCount=1, m_CompleteImageSize=len(raw), m_StreamData=None,
+                image_data=raw, m_IsReadable=False, m_PlatformBlob=None,
+                m_TextureSettings=SimpleNamespace(m_FilterMode=1, m_WrapU=1, m_WrapV=1),
+                object_reader=SimpleNamespace(version=(6000, 3, 23, 1), platform=5),
+            )
+            return SimpleNamespace(
+                assets_file=SimpleNamespace(name="level0"),
+                path_id=pid,
+                type=SimpleNamespace(name="Texture2D"),
+                read=lambda t=tex: t,
+            )
+
+        objs = [
+            _make_tex(1, "rgba_first", 4, rgba_raw),
+            _make_tex(2, "a8_middle", rules.TF_ALPHA8, a8_raw),
+            _make_tex(3, "rgba_second", 4, rgba_raw),
+        ]
+        sf = SimpleNamespace(reader=SimpleNamespace(dispose=lambda: disposed.append(True)))
+        env = SimpleNamespace(objects=objs, files={"level0": sf})
+
+        prev_refs = []
+        alive_at_next_decode = []
+        real_decode = texture_build.decode_rgba
+
+        def tracking_decode(tex, raw):
+            if prev_refs:
+                gc.collect()
+                alive_at_next_decode.append(prev_refs[-1]() is not None)
+            arr = real_decode(tex, raw).copy().view(TrackedArray)
+            prev_refs.append(weakref.ref(arr))
+            return arr
+
+        with mock.patch("UnityPy.load", return_value=env), \
+                mock.patch.object(texture_build, "decode_rgba", side_effect=tracking_decode):
+            gen = texture_build.iter_file(("/fake", "level0", None, None, {}, {"sprite_ids": set(), "mask_boxes": {}}))
+            first = next(gen)
+            gc.collect()
+            self.assertIsNone(prev_refs[0](), "decoded RGBA array must be released before yield returns")
+            second = next(gen)
+            third = next(gen)
+            with self.assertRaises(StopIteration):
+                next(gen)
+
+        self.assertEqual([first[0][1], second[0][1], third[0][1]], [1, 2, 3])
+        self.assertEqual(alive_at_next_decode, [False])
+        self.assertEqual(len(disposed), 1)
+
     def test_big_colour_textures_are_capped_and_dxt_at_powers_of_two(self):
         opaque = np.full((64, 64, 4), 255, np.uint8)
         rich_opaque = _many_colors(2000, alpha=255)
