@@ -44,8 +44,19 @@ def own_envs(rest):
     return names
 
 
+def find_bash(radical=None):
+    if radical is not None:
+        helper = Path(radical) / "tools" / "find_bash.py"
+        if helper.is_file():
+            spec = importlib.util.spec_from_file_location("radical_find_bash", helper)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod.find_bash() or "bash"
+    return "bash"
+
+
 def command(radical, vpk, out, rest, request=None, lock=None):
-    cmd = ["bash", str(Path(radical) / "tools" / "recovered" / "vita_emu.sh"), "--vpk", str(vpk), "--out", str(out)]
+    cmd = [find_bash(radical), str(Path(radical) / "tools" / "recovered" / "vita_emu.sh"), "--vpk", str(vpk), "--out", str(out)]
     if request:
         cmd += ["--stage-request", request, "--stage-lock", lock]
     return cmd + list(rest)

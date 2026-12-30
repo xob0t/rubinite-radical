@@ -26,7 +26,7 @@ Of 179 shipped DLLs, only the active closure is compiled; heavy third-party midd
 | `Unity.2D.SpriteShape.Runtime` | Replaced by pure-C# generator (`recovered/compat/spriteshape/SpriteShape.cs`) feeding Radical's `SpriteShapeRenderer`. |
 | `Unity.2D.Animation.Runtime` + `Burst`/`Collections`/`Mathematics` | Dropped; 12 Queen `WhiteLine` sprites use pure-C# CPU skinning (`recovered/compat/spriteskin/SpriteSkin.cs`) with 2D affine pose handoff from `VitaChainBones`. |
 | `Coffee.UIParticle` | Replaced by `recovered/compat/uiparticle/UIParticle.cs` using `ParticleSystemRenderer.BakeMesh`. |
-| `VideoPlayer` (8 tutorial clips) | Redirected (`VideoRedirect.cs`) to still-frame stand-in (`RubVideo.cs` + `tools/video/video_rules.py`). |
+| `VideoPlayer` (13 tutorial/skill-book clips) | Redirected (`VideoRedirect.cs`) to packed `.rvid` slideshow stand-in (`RubVideo.cs` + `tools/video/video_rules.py`, 12 fps). |
 | `InControl` (16 native P/Invokes) | Native backends stripped (`Platform.cs`); `VitaInput.cs` + `Pad.cs` attach `RubVitaInputDevice` over `UnityEngine.Input`. |
 | `Steamworks.NET`, `Mixpanel`, `DiscordWebhook`, `BugReporter`, `ProtonQuitCrashFix` (`kernel32.dll`) | Stubbed in `Platform.cs`; `AchievementManager` routes to `RubTrophies` -> `Radical.Trophy.Unlock` on Vita. |
 | Unused packages (`UniTask.Linq`, `Unity.2D.PixelPerfect`, `RenderPipelines.Core`, etc.) | Excluded from `game-pack.json`. |

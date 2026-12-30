@@ -8,8 +8,9 @@
 // - The timing comes from each clip's length (its frame count over its frame rate) and the player's time update
 //   mode (game time, or unscaled), so scripts that poll isPlaying, wait for loopPointReached or count on the length
 //   (such as VideoPlayerAudioSync's started callback and the Intro/tutorial players) fire when the real game's would.
-// - The picture is the clip's stills, one every couple of seconds, which tools/video/video_rules.py extracts at port
-//   build time (videos.tsv and <clip>/NNN.jpg, staged with the data, never committed): drawn on the camera's far or
+// - The picture is the clip's frames, packed at 12 fps into indexed `.rvid` archives by
+//   tools/video/video_rules.py at port build time (`videos.tsv` and `<clip>.rvid`, staged with the data, never committed;
+//   loose `<clip>/NNN.jpg` stills remain supported for legacy reader compatibility): drawn on the camera's far or
 //   near plane (on the first sorting layer at the lowest order, or the last at the highest, so it is behind or in front
 //   of everything that camera draws), or blitted into the target RenderTexture, as the VideoPlayer's render mode says.
 //   Each player keeps one texture, GPU only (markNonReadable), which every still change decodes into in place.

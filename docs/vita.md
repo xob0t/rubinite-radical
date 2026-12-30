@@ -15,7 +15,7 @@ python -I recovered/build.py --arch armv7 --backend dn2cpp --dn2cpp-trim-reflect
 # 3. Stage slim data + schemas to Vita host (or pass --console <host> for direct console FTP staging)
 python -I scripts/vita/stage_data.py --schemas <radical>/work/typetrees
 
-# 4. Run on Vita3K (or inject LiveArea standalone after Colab builds via tools/rubinite_livearea.py --pack-vpk <vpk>)
+# 4. Run on Vita3K (or inject LiveArea standalone via tools/rubinite_livearea.py --pack-vpk <vpk>)
 python -I scripts/vita/run.py --frames 1000 --seconds 420 `
     --env RADICAL_RENDER_SHOT=700,850,999 --env RADICAL_FIXED_DT=1 --clear-saves
 ```
@@ -44,6 +44,7 @@ Automated runs via `tools/determinism.py` / `vita_emu.sh` pin `RADICAL_SYSTEM_LA
   - `T_Water_Splash_*` capped at **512 px** (`NEAREST`), painted arena backdrops & `MemoryScreenshot_*` capped at **1024 px** (`NEAREST`), `*light_fade*` glow textures capped at **256×256** with full mips.
   - Remaining resized Point textures use `NEAREST` (cap `2048`, promoted to `4096` when longer side `>= 2560`, never `4096×4096`); bilinear textures cap at `1024` (Lanczos); Alpha8 font atlases cap at `2048` (`NotJamOldStyle11`, `Butler_Black`, `SILVER` >= `1024`); `1024×32` Amplify LUTs and `< 4 px` textures stay exact `RGBA8`; DXT textures resample to POT (`DXT1` / `DXT1A` / `DXT5`).
 - **Readable textures (`tools/textures/readable_audit.py`, `readable_allowlist.json`, `strip_inline.py`):** 152 of 156 readable textures (`236.6 MiB`) are approved and stripped inline from 13 serialized files (only the 4 dynamic TMP font atlases, `9.0 MiB`, stay readable).
+- **Atlas compaction (`--atlas-compact`, default on for full local builds when Radical provides `tools/atlas-compact/atlas_compact.py`):** packs eligible sprite atlases into compacted sheets recorded in `staging.json` (`compacted/`); browser builds stay uncompacted.
 
 ## Shaders
 
@@ -76,7 +77,7 @@ All Vita passes are reflection-free, C# 5, idempotent, off by default on PC, and
 - **Timeline (`TimelineCameras.cs`, `TimelineFmod.cs`):** Quantizes clip intervals to Unity `DiscreteTime` `1e-12 s` ticks for exact clip boundary parity.
 - **FMOD Vita audio limits (`FmodRuntime.cs`, `FmodInstance.cs`):** `MaxVoices = 24` (PC 32), `MaxStreams = 6` (PC 12), `VitaMaxEnvStreams = 2`, `VitaMaxVoicesPerSfxInstance = 4`, short-window open-rate budget (soft 6 / hard 10 per 100 ms), burst coalescing (`BurstCoalesceEnabled`), +10 dB Vita makeup gain (`RUBINITE_FMOD_GAIN`), and priority protection for Music / `PlayerFeedback` / UI buses.
 - **Vita cuts (PC unchanged by default):**
-  - `VitaPerf`: fixed-step auto mode, idle `UniTask` skip, main-thread lock elision, real-time perfect-dodge clock.
+  - `VitaPerf`: fixed-step auto mode, idle `UniTask` skip, real-time perfect-dodge clock.
   - `VitaQuality`: forces `GraphicQuality = Low (2)` (`240×136` bilinear masks), hides PC-only Graphics/KB rows, forces VSync, caps fixed `1920×1080` RTs to `960×544` (or mask scale; `SliceScreenLightMaskTexture` handled at half-mask), downgrades `RGBA16F`/`D32S8` -> `RGBA8`/`D24S8`, releases `CharacterMask` on `GameWinEffect.Reset`/`DisableMask`.
   - `VitaSwitchCuts`: restores the 6 `#if UNITY_SWITCH` cuts (`LightMask` 1/2 rate, `FocusBar` throttle, cosmetic animator idle sleep & half-rate, PlagueRoot mask throttle & caustic disable), plus cropped/batched `Fire_BakedNoise` flames (`VitaSwitchFireBatch`), ring collider tolerance, and GameOver single render.
   - `VitaScriptCuts`: 12 script/animator cuts (`NoKeyboardReads`, `RouteSpriteCulling`, `FocusItem` wall throttle, `ToJ.Mask` cache, `CanvasScaler` freeze, burn/icon cuts, `NestlingLava`/`SmallEye`/HUD animator sleep using `keepAnimatorStateOnDisable` with `HudShakeWake` reset and `KeepBossUiAnimatorState` preserving WriteDefaults across Ghost Phase 2, and `FrameClock.Count` per-frame cache).
