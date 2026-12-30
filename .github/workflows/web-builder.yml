@@ -42,8 +42,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: 7bcd0d2e191eb75e2c94bc916cdfdd87c198610d
+          ref: ab1c8bae6b793abacf5b283810d8880bc58a91c5
           path: radical
+
+      # RubAotWasm compiles against aot-toolchain-v2 (headers.tar.gz + sdk-2d.tar.gz, built from
+      # dn2cpp@8c1bb5ac / radical@7bcd0d2e). Keep the AOT translator checkout pinned to that SDK ABI
+      # until aot-toolchain is rebuilt for newer dn2cpp, while staging web-builder tools from `radical`.
+      - name: Checkout radical-aot (pinned to aot-toolchain-v2 ABI)
+        uses: actions/checkout@v4
+        with:
+          repository: xob0t/radical
+          ref: 7bcd0d2e191eb75e2c94bc916cdfdd87c198610d
+          path: radical-aot
 
       - name: Checkout pinned dn2cpp + apply Radical patch
         uses: actions/checkout@v4
@@ -54,7 +64,7 @@ jobs:
 
       - name: Apply Radical dn2cpp patch
         working-directory: dn2cpp
-        run: git apply ../radical/tools/dn2cpp-radical/dn2cpp-radical.patch
+        run: git apply ../radical-aot/tools/dn2cpp-radical/dn2cpp-radical.patch
 
       - uses: actions/setup-python@v5
         with:
@@ -110,7 +120,7 @@ jobs:
         run: |
           dotnet publish rubinite-radical/tools/web-aot/RubAotWasm.csproj \
             -c Release \
-            -p:RadicalRoot="${{ github.workspace }}/radical" \
+            -p:RadicalRoot="${{ github.workspace }}/radical-aot" \
             -p:Dn2CppRoot="${{ github.workspace }}/dn2cpp" \
             -o "${{ github.workspace }}/rub-aot-wasm-out"
 
@@ -172,4 +182,4 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@7bcd0d2e191eb75e2c94bc916cdfdd87c198610d
+    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@ab1c8bae6b793abacf5b283810d8880bc58a91c5

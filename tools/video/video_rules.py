@@ -142,11 +142,93 @@ def _target_pptr(data_dir, name, sf, pptr):
     return target, pid
 
 
+def _clip_record(d):
+    res = d["m_ExternalResources"]
+    return {
+        "name": d["m_Name"], "frameRate": float(d["m_FrameRate"]), "frameCount": int(d["m_FrameCount"]),
+        "width": int(d["Width"]), "height": int(d["Height"]),
+        "source": os.path.basename(res["m_Source"]), "offset": int(res["m_Offset"]), "size": int(res["m_Size"]),
+    }
+
+
+def _scan_serialized_file(data_dir, name, clips, players, pending_clips, need_rt, pending_rt, need_cam, pending_cam):
+    import UnityPy
+
+    env = UnityPy.load(str(data_dir / name))
+    try:
+        f = next(iter(env.files.values()))
+        objs = f.objects
+        for o in objs.values():
+            if o.type.name == "VideoClip":
+                clips[(name, o.path_id)] = _clip_record(o.read_typetree())
+        for o in objs.values():
+            if o.type.name != "VideoPlayer":
+                continue
+            build_index = int(name[5:]) if name.startswith("level") else -1
+            if build_index in SKIP_BUILD_INDICES:
+                continue
+            d = o.read_typetree()
+            entry = {
+                "buildIndex": build_index,
+                "path": go_path(objs, d["m_GameObject"]["m_PathID"]),
+                "renderMode": int(d["m_RenderMode"]),
+                "playOnAwake": bool(d["m_PlayOnAwake"]),
+                "looping": bool(d["m_Looping"]),
+                "timeUpdateMode": int(d["m_TimeUpdateMode"]),
+                "playbackSpeed": float(d["m_PlaybackSpeed"]),
+                "skipOnDrop": bool(d.get("m_SkipOnDrop", True)),
+            }
+            cfile, cpid = _target_pptr(data_dir, name, f, d["m_VideoClip"])
+            if cfile is not None:
+                pending_clips.append((entry, cfile, cpid))
+            rt_file, rt_pid = _target_pptr(data_dir, name, f, d["m_TargetTexture"])
+            if rt_file == name:
+                rt = objs.get(rt_pid)
+                if rt is not None:
+                    entry["targetTexture"] = rt.read_typetree()["m_Name"]
+            elif rt_file is not None:
+                need_rt[rt_file].add(rt_pid)
+                pending_rt.append((entry, rt_file, rt_pid))
+            cam_file, cam_pid = _target_pptr(data_dir, name, f, d["m_TargetCamera"])
+            if cam_file == name:
+                cam = objs.get(cam_pid)
+                if cam is not None:
+                    entry["targetCamera"] = go_path(objs, cam.read_typetree()["m_GameObject"]["m_PathID"])
+            elif cam_file is not None:
+                need_cam[cam_file].add(cam_pid)
+                pending_cam.append((entry, cam_file, cam_pid))
+            players.append(entry)
+    finally:
+        _close_env(env)
+
+
+def _scan_external_file(data_dir, target, need_rt, need_cam, need_clip, clips, rt_names, cam_paths, extra_clips):
+    import UnityPy
+
+    env = UnityPy.load(str(data_dir / target))
+    try:
+        f = next(iter(env.files.values()))
+        objs = f.objects
+        for pid in need_rt.get(target, ()):
+            rt = objs.get(pid)
+            if rt is not None:
+                rt_names[(target, pid)] = rt.read_typetree()["m_Name"]
+        for pid in need_cam.get(target, ()):
+            cam = objs.get(pid)
+            if cam is not None:
+                cam_paths[(target, pid)] = go_path(objs, cam.read_typetree()["m_GameObject"]["m_PathID"])
+        for pid in need_clip.get(target, ()):
+            o = objs.get(pid)
+            if o is not None and o.type.name == "VideoClip":
+                clips[(target, pid)] = _clip_record(o.read_typetree())
+                extra_clips.add((target, pid))
+    finally:
+        _close_env(env)
+
+
 def collect(data_dir):
     """Streams one serialized file at a time (releasing each UnityPy environment before opening the next) so
     browser Pyodide heaps never hold all serialized files simultaneously."""
-    import UnityPy  # the port's tools already need it (tools/textures)
-
     data_dir = Path(data_dir)
     clips, players = {}, []
     pending_clips = []
@@ -157,59 +239,7 @@ def collect(data_dir):
 
     names = serialized_files(data_dir)
     for i, name in enumerate(names):
-        env = UnityPy.load(str(data_dir / name))
-        try:
-            f = next(iter(env.files.values()))
-            objs = f.objects
-            for o in objs.values():
-                if o.type.name == "VideoClip":
-                    d = o.read_typetree()
-                    res = d["m_ExternalResources"]
-                    clips[(name, o.path_id)] = {
-                        "name": d["m_Name"], "frameRate": float(d["m_FrameRate"]), "frameCount": int(d["m_FrameCount"]),
-                        "width": int(d["Width"]), "height": int(d["Height"]),
-                        "source": os.path.basename(res["m_Source"]), "offset": int(res["m_Offset"]), "size": int(res["m_Size"]),
-                    }
-            for o in objs.values():
-                if o.type.name != "VideoPlayer":
-                    continue
-                build_index = int(name[5:]) if name.startswith("level") else -1
-                if build_index in SKIP_BUILD_INDICES:
-                    continue
-                d = o.read_typetree()
-                entry = {
-                    "buildIndex": build_index,
-                    "path": go_path(objs, d["m_GameObject"]["m_PathID"]),
-                    "renderMode": int(d["m_RenderMode"]),
-                    "playOnAwake": bool(d["m_PlayOnAwake"]),
-                    "looping": bool(d["m_Looping"]),
-                    "timeUpdateMode": int(d["m_TimeUpdateMode"]),
-                    "playbackSpeed": float(d["m_PlaybackSpeed"]),
-                    "skipOnDrop": bool(d.get("m_SkipOnDrop", True)),
-                }
-                cfile, cpid = _target_pptr(data_dir, name, f, d["m_VideoClip"])
-                if cfile is not None:
-                    pending_clips.append((entry, cfile, cpid))
-                rt_file, rt_pid = _target_pptr(data_dir, name, f, d["m_TargetTexture"])
-                if rt_file == name:
-                    rt = objs.get(rt_pid)
-                    if rt is not None:
-                        entry["targetTexture"] = rt.read_typetree()["m_Name"]
-                elif rt_file is not None:
-                    need_rt[rt_file].add(rt_pid)
-                    pending_rt.append((entry, rt_file, rt_pid))
-                cam_file, cam_pid = _target_pptr(data_dir, name, f, d["m_TargetCamera"])
-                if cam_file == name:
-                    cam = objs.get(cam_pid)
-                    if cam is not None:
-                        entry["targetCamera"] = go_path(objs, cam.read_typetree()["m_GameObject"]["m_PathID"])
-                elif cam_file is not None:
-                    need_cam[cam_file].add(cam_pid)
-                    pending_cam.append((entry, cam_file, cam_pid))
-                players.append(entry)
-        finally:
-            _close_env(env)
-            del env
+        _scan_serialized_file(data_dir, name, clips, players, pending_clips, need_rt, pending_rt, need_cam, pending_cam)
         if (i + 1) % 8 == 0:
             gc.collect()
 
@@ -226,24 +256,7 @@ def collect(data_dir):
     cam_paths = {}
     extra_clips = set()
     for target in ext_files:
-        env = UnityPy.load(str(data_dir / target))
-        try:
-            f = next(iter(env.files.values()))
-            objs = f.objects
-            for pid in need_rt.get(target, ()):
-                rt = objs.get(pid)
-                if rt is not None:
-                    rt_names[(target, pid)] = rt.read_typetree()["m_Name"]
-            for pid in need_cam.get(target, ()):
-                cam = objs.get(pid)
-                if cam is not None:
-                    cam_paths[(target, pid)] = go_path(objs, cam.read_typetree()["m_GameObject"]["m_PathID"])
-            for pid in need_clip.get(target, ()):
-                if pid in objs:
-                    extra_clips.add((target, pid))
-        finally:
-            _close_env(env)
-            del env
+        _scan_external_file(data_dir, target, need_rt, need_cam, need_clip, clips, rt_names, cam_paths, extra_clips)
 
     for entry, cfile, cpid in pending_clips:
         if "clipKey" not in entry and (cfile, cpid) in extra_clips:

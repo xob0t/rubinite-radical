@@ -242,6 +242,77 @@ class VideosTsvTest(unittest.TestCase):
             self.assertEqual(players[0]["targetTexture"], "TutorialRT")
             self.assertEqual(players[0]["targetCamera"], "MainCam")
 
+    def test_collect_populates_metadata_for_external_only_videoclip(self):
+        """Pass 2 populates full VideoClip metadata for external files outside serialized_files() so export() succeeds."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game_dir = Path(tmp)
+            data_dir = game_dir / "Rubinite_Data"
+            data_dir.mkdir()
+            (data_dir / "level0").write_bytes(b"fake")
+            (data_dir / "extra.assets").write_bytes(b"fake")
+            out_dir = game_dir / "out"
+
+            def _obj(pid, type_name, tt):
+                return SimpleNamespace(path_id=pid, type=SimpleNamespace(name=type_name), read_typetree=lambda: tt)
+
+            files_data = {
+                "level0": (
+                    {
+                        1: _obj(1, "GameObject", {"m_Name": "ExtPlayer", "m_Component": [{"component": {"m_PathID": 2}}]}),
+                        2: _obj(2, "Transform", {"m_Father": {"m_PathID": 0}, "m_GameObject": {"m_PathID": 1}}),
+                        3: _obj(3, "VideoPlayer", {
+                            "m_GameObject": {"m_PathID": 1},
+                            "m_RenderMode": 2,
+                            "m_PlayOnAwake": True,
+                            "m_Looping": False,
+                            "m_TimeUpdateMode": 2,
+                            "m_PlaybackSpeed": 1.0,
+                            "m_SkipOnDrop": True,
+                            "m_VideoClip": {"m_FileID": 1, "m_PathID": 99},
+                            "m_TargetTexture": {"m_FileID": 0, "m_PathID": 0},
+                            "m_TargetCamera": {"m_FileID": 0, "m_PathID": 0},
+                        }),
+                    },
+                    ["extra.assets"],
+                ),
+                "extra.assets": (
+                    {
+                        99: _obj(99, "VideoClip", {
+                            "m_Name": "ExternalClip",
+                            "m_FrameRate": 30.0,
+                            "m_FrameCount": 60,
+                            "Width": 640,
+                            "Height": 360,
+                            "m_ExternalResources": {"m_Source": "extra.resource", "m_Offset": 0, "m_Size": 256},
+                        }),
+                    },
+                    [],
+                ),
+            }
+
+            def fake_load(path_str):
+                fname = Path(path_str).name
+                objs, exts = files_data[fname]
+                sf = SimpleNamespace(
+                    objects=objs,
+                    externals=[SimpleNamespace(path=e) for e in exts],
+                    reader=SimpleNamespace(dispose=lambda: None),
+                )
+                return SimpleNamespace(files={fname: sf})
+
+            with mock.patch("UnityPy.load", side_effect=fake_load):
+                clips, players = video_rules.collect(data_dir)
+                self.assertIn(("extra.assets", 99), clips)
+                self.assertEqual(clips[("extra.assets", 99)]["name"], "ExternalClip")
+                self.assertEqual(players[0]["clipKey"], ("extra.assets", 99))
+                table = video_rules.export(game_dir, out_dir, ffmpeg=None)
+
+            self.assertIn("ExternalClip", table["clips"])
+            self.assertEqual(table["players"][0]["clip"], "ExternalClip")
+
 
 _RUBVIDEO_CS_HARNESS = r"""
 using System;

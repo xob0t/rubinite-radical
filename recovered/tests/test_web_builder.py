@@ -1040,6 +1040,65 @@ await pyrun.runBuild(fakePy, {{
 }});
 assert.equal(inventoryCalls, 2);
 
+// checkInputs() preserves Refused as terminal BuildFailure, while MemoryError stays recoverable for serial fallback.
+let oomAttempts = 0;
+const fallbackPy = {{
+  globals: {{
+    get() {{
+      return {{
+        check_inputs() {{
+          oomAttempts++;
+          if (oomAttempts === 1) {{
+            const err = new Error('MemoryError: Unable to allocate output buffer.');
+            err.type = 'MemoryError';
+            throw err;
+          }}
+          return {{ destroy() {{}} }};
+        }},
+        finish_build() {{ return {{ toJs() {{ return {{ entries: [], summary: {{}} }}; }}, destroy() {{}} }}; }},
+        destroy() {{}},
+      }};
+    }},
+  }},
+}};
+await pyrun.runBuild(fallbackPy, {{
+  metadata: 42, gameDir: '/game', buildName: 'b', log() {{}}, progress() {{}},
+  prepare(checkInputs) {{
+    try {{
+      checkInputs();
+      assert.fail('expected MemoryError');
+    }} catch (err) {{
+      assert.equal(err instanceof pyrun.BuildFailure, false);
+      assert.equal(err.type, 'MemoryError');
+      return 0;
+    }}
+  }},
+}});
+assert.equal(oomAttempts, 2);
+
+const refusedPy = {{
+  globals: {{
+    get() {{
+      return {{
+        check_inputs() {{
+          const err = new Error('Incomplete Rubinite install');
+          err.type = 'Refused';
+          throw err;
+        }},
+        finish_build() {{ assert.fail('must not continue after Refused'); }},
+        destroy() {{}},
+      }};
+    }},
+  }},
+}};
+await assert.rejects(
+  () => pyrun.runBuild(refusedPy, {{
+    metadata: 42, gameDir: '/game', buildName: 'b', log() {{}}, progress() {{}},
+    prepare(checkInputs) {{ checkInputs(); return 1; }},
+  }}),
+  (err) => err instanceof pyrun.BuildFailure && /Incomplete Rubinite install/.test(err.message),
+);
+
 console.log('JS_GRAPH_OK');
 """
             r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
