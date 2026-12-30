@@ -3,7 +3,7 @@ import { prepareVideos } from './video.js';
 import { encode } from './dxt.js';
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
-import { BuildFailure, PACKAGES, attachHelperWorker, bufferWorkerReads, checkInstall, installPython, runBuild } from './pyrun.js?v=10';
+import { BuildFailure, PACKAGES, attachHelperWorker, bufferWorkerReads, checkInstall, installPython, runBuild } from './pyrun.js?v=11';
 
 const HINT = 'Stage the site with python -I scripts/vita/stage_web.py.';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -177,6 +177,7 @@ async function prepareParts(py, files, checkInputs, log, progress) {
     }
     log(`Parallel build stopped (${error.message}). Retrying with one worker.`);
     clearOutput(py);
+    py.runPython('import gc; gc.collect()');
     progress(0.08, 'Restarting build with one worker');
     return 0;
   } finally {

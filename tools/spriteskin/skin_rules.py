@@ -16,6 +16,7 @@ under work/ and is staged with the game data (stage_data.py); nothing here is co
 """
 
 import argparse
+import gc
 import json
 import os
 import re
@@ -108,22 +109,28 @@ def skin_of(sprite, texture_size):
 def collect(data_dir):
     import UnityPy
     skins = {}
-    for name in asset_files(data_dir):
+    for i, name in enumerate(asset_files(data_dir)):
         env = UnityPy.load(str(Path(data_dir) / name))
-        f = next(iter(env.files.values()))
-        for o in f.objects.values():
-            if o.type.name != "Sprite":
-                continue
-            d = o.read_typetree()
-            if not d.get("m_Bones"):
-                continue
-            tex = d["m_RD"]["texture"]
-            if tex["m_FileID"] != 0 or tex["m_PathID"] not in f.objects:
-                raise ValueError(f"{name}: sprite {d['m_Name']}'s texture is in another file")
-            t = f.objects[tex["m_PathID"]].read_typetree()
-            skin = skin_of(d, (t["m_Width"], t["m_Height"]))
-            if skin is not None:
-                skins[(skin["name"], skin["vertices"])] = skin
+        try:
+            f = next(iter(env.files.values()))
+            for o in f.objects.values():
+                if o.type.name != "Sprite":
+                    continue
+                d = o.read_typetree()
+                if not d.get("m_Bones"):
+                    continue
+                tex = d["m_RD"]["texture"]
+                if tex["m_FileID"] != 0 or tex["m_PathID"] not in f.objects:
+                    raise ValueError(f"{name}: sprite {d['m_Name']}'s texture is in another file")
+                t = f.objects[tex["m_PathID"]].read_typetree()
+                skin = skin_of(d, (t["m_Width"], t["m_Height"]))
+                if skin is not None:
+                    skins[(skin["name"], skin["vertices"])] = skin
+        finally:
+            del env
+        if (i + 1) % 8 == 0:
+            gc.collect()
+    gc.collect()
     return list(skins.values())
 
 

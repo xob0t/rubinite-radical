@@ -158,6 +158,90 @@ class VideosTsvTest(unittest.TestCase):
             self.assertGreaterEqual(len(f), need[f[0]], f)
             self.assertEqual(len(f), {"step": 2, "clip": 5, "player": 12}[f[0]], f)
 
+    def test_collect_streams_files_and_resolves_cross_file_pptrs(self):
+        """collect() disposes each UnityPy env before loading the next and resolves cross-file VideoClip/RT/Camera."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            for name in ("level0", "level1", "sharedassets0.assets", "resources.assets"):
+                (data_dir / name).write_bytes(b"fake")
+
+            open_now = set()
+            peak_open = 0
+
+            def _obj(pid, type_name, tt):
+                return SimpleNamespace(path_id=pid, type=SimpleNamespace(name=type_name), read_typetree=lambda: tt)
+
+            files_data = {
+                "level0": (
+                    {
+                        1: _obj(1, "GameObject", {"m_Name": "PlayerGO", "m_Component": [{"component": {"m_PathID": 2}}]}),
+                        2: _obj(2, "Transform", {"m_Father": {"m_PathID": 0}, "m_GameObject": {"m_PathID": 1}}),
+                        3: _obj(3, "VideoPlayer", {
+                            "m_GameObject": {"m_PathID": 1},
+                            "m_RenderMode": 2,
+                            "m_PlayOnAwake": True,
+                            "m_Looping": True,
+                            "m_TimeUpdateMode": 2,
+                            "m_PlaybackSpeed": 1.0,
+                            "m_SkipOnDrop": True,
+                            "m_VideoClip": {"m_FileID": 1, "m_PathID": 10},
+                            "m_TargetTexture": {"m_FileID": 2, "m_PathID": 20},
+                            "m_TargetCamera": {"m_FileID": 1, "m_PathID": 30},
+                        }),
+                    },
+                    ["sharedassets0.assets", "resources.assets"],
+                ),
+                "level1": ({}, []),
+                "sharedassets0.assets": (
+                    {
+                        10: _obj(10, "VideoClip", {
+                            "m_Name": "Clip0",
+                            "m_FrameRate": 60.0,
+                            "m_FrameCount": 120,
+                            "Width": 1280,
+                            "Height": 720,
+                            "m_ExternalResources": {"m_Source": "sharedassets0.resource", "m_Offset": 16, "m_Size": 512},
+                        }),
+                        30: _obj(30, "Camera", {"m_GameObject": {"m_PathID": 31}}),
+                        31: _obj(31, "GameObject", {"m_Name": "MainCam", "m_Component": [{"component": {"m_PathID": 32}}]}),
+                        32: _obj(32, "Transform", {"m_Father": {"m_PathID": 0}, "m_GameObject": {"m_PathID": 31}}),
+                    },
+                    [],
+                ),
+                "resources.assets": (
+                    {20: _obj(20, "RenderTexture", {"m_Name": "TutorialRT"})},
+                    [],
+                ),
+            }
+
+            def fake_load(path_str):
+                nonlocal peak_open
+                fname = Path(path_str).name
+                open_now.add(fname)
+                peak_open = max(peak_open, len(open_now))
+                objs, exts = files_data[fname]
+                sf = SimpleNamespace(
+                    objects=objs,
+                    externals=[SimpleNamespace(path=e) for e in exts],
+                    reader=SimpleNamespace(dispose=lambda n=fname: open_now.discard(n)),
+                )
+                return SimpleNamespace(files={fname: sf})
+
+            with mock.patch("UnityPy.load", side_effect=fake_load):
+                clips, players = video_rules.collect(data_dir)
+
+            self.assertEqual(peak_open, 1)
+            self.assertEqual(open_now, set())
+            self.assertEqual(list(clips.keys()), [("sharedassets0.assets", 10)])
+            self.assertEqual(len(players), 1)
+            self.assertEqual(players[0]["path"], "PlayerGO")
+            self.assertEqual(players[0]["clipKey"], ("sharedassets0.assets", 10))
+            self.assertEqual(players[0]["targetTexture"], "TutorialRT")
+            self.assertEqual(players[0]["targetCamera"], "MainCam")
+
 
 _RUBVIDEO_CS_HARNESS = r"""
 using System;

@@ -97,6 +97,51 @@ def texture_bytes(data_dir, tex):
     return bytes(tex.image_data or b"")
 
 
+_TF_RGBA32 = 4
+
+
+def _is_swizzled_platform(reader):
+    from UnityPy.enums import BuildTarget
+
+    plat = getattr(reader, "platform", BuildTarget.UnknownPlatform)
+    return plat in (BuildTarget.Switch, BuildTarget.PS4, BuildTarget.XboxOne)
+
+
+def _can_direct_single_channel(tex, raw):
+    raw_fmt = getattr(tex, "m_TextureFormat", None)
+    if raw_fmt is None:
+        return False
+    fmt = int(raw_fmt)
+    if fmt not in (rules.TF_ALPHA8, rules.TF_R8):
+        return False
+    reader = getattr(tex, "object_reader", None)
+    if _is_swizzled_platform(reader):
+        return False
+    return len(raw) >= tex.m_Width * tex.m_Height
+
+
+def _encode_single_channel_chain(raw, src_w, src_h, dst_w, dst_h, mips, point):
+    """Resizes and mips an uncompressed bottom-first 1-channel Alpha8/R8 texture directly as uint8 L without
+    expanding to 4-channel RGBA (saves ~1 GiB on 8192x8192 font atlases in Pyodide)."""
+    import numpy as np
+    from PIL import Image
+
+    plane = np.frombuffer(raw, dtype=np.uint8, count=src_w * src_h).reshape(src_h, src_w)
+    if (dst_w, dst_h) != (src_w, src_h):
+        mode = Image.Resampling.NEAREST if point else Image.Resampling.LANCZOS
+        plane = np.asarray(Image.fromarray(plane, "L").resize((dst_w, dst_h), mode), dtype=np.uint8)
+    out = [np.ascontiguousarray(plane).tobytes()]
+    level = plane
+    for _ in range(1, mips):
+        h, w = level.shape
+        nh, nw = max(1, h // 2), max(1, w // 2)
+        a = level.astype(np.float32)
+        a = a[: nh * (h // nh), : nw * (w // nw)].reshape(nh, h // nh, nw, w // nw).mean(axis=(1, 3))
+        level = np.clip(a + 0.5, 0, 255).astype(np.uint8)
+        out.append(level.tobytes())
+    return b"".join(out)
+
+
 def decode_rgba(tex, raw):
     """The texture's mip 0 as (h, w, 4) uint8, rows bottom first (Unity's order), decoded as UnityPy decodes it."""
     import numpy as np
@@ -104,16 +149,27 @@ def decode_rgba(tex, raw):
     from UnityPy.export.Texture2DConverter import parse_image_data
 
     reader = tex.object_reader
+    if int(tex.m_TextureFormat) == _TF_RGBA32 and not _is_swizzled_platform(reader):
+        need = tex.m_Width * tex.m_Height * 4
+        if len(raw) >= need:
+            return np.frombuffer(raw, dtype=np.uint8, count=need).reshape(tex.m_Height, tex.m_Width, 4)
     image = parse_image_data(raw, tex.m_Width, tex.m_Height, tex.m_TextureFormat,
                              getattr(reader, "version", (0, 0, 0, 0)),
                              getattr(reader, "platform", BuildTarget.UnknownPlatform),
-                             getattr(tex, "m_PlatformBlob", None), True)  # rows top first, as tex.image
-    a = np.asarray(image.convert("RGBA"), dtype=np.uint8)
-    return np.ascontiguousarray(a[::-1])
+                             getattr(tex, "m_PlatformBlob", None), False)  # already bottom-first
+    if image.mode != "RGBA":
+        image = image.convert("RGBA")
+    return np.asarray(image, dtype=np.uint8)
 
 
 _SPRITE_TEX_IDS_CACHE = {}
 _SPRITE_AUDIT_CACHE = {}
+
+
+def clear_caches():
+    """Releases module-level sprite audit caches (used by single-worker browser builds after texture packing)."""
+    _SPRITE_AUDIT_CACHE.clear()
+    _SPRITE_TEX_IDS_CACHE.clear()
 
 # Pure scene-graph / physics / tilemap / audio / manager classes that do not sample a Texture2D directly
 # (PreloadData is Unity's automatic scene preload table; ResourceManager is handled explicitly via m_Container only;
@@ -850,7 +906,12 @@ def audit_sprite_textures(data_dir, jobs=1):
         with ProcessPoolExecutor(max_workers=jobs) as pool:
             p1_results = list(pool.map(_audit_pass1_file, p1_jobs))
     else:
-        p1_results = [_audit_pass1_file(j) for j in p1_jobs]
+        p1_results = []
+        for i, j in enumerate(p1_jobs):
+            p1_results.append(_audit_pass1_file(j))
+            if (i + 1) % 8 == 0:
+                gc.collect()
+        gc.collect()
 
     state = audit_pass1_merge(files, p1_results)
 
@@ -865,7 +926,11 @@ def audit_sprite_textures(data_dir, jobs=1):
             with ProcessPoolExecutor(max_workers=jobs) as pool:
                 p2_hits = list(pool.map(_audit_pass2_scan_file, p2_jobs))
         else:
-            p2_hits = [_audit_pass2_scan_file(j) for j in p2_jobs]
+            for i, j in enumerate(p2_jobs):
+                p2_hits.append(_audit_pass2_scan_file(j))
+                if (i + 1) % 8 == 0:
+                    gc.collect()
+            gc.collect()
 
     return audit_pass2_finalize(state, p2_hits)
 
@@ -932,6 +997,7 @@ def iter_file(job):
     sprite_tex_ids = file_audit.get("sprite_ids") if file_audit is not None else None
     mask_boxes_by_pid = file_audit.get("mask_boxes", {}) if file_audit is not None else {}
     try:
+        processed = 0
         for obj in env.objects:
             if obj.assets_file.name != name or obj.type.name != "Texture2D":
                 continue
@@ -943,9 +1009,16 @@ def iter_file(job):
             if not substitutable(tex, (name, obj.path_id), approved):
                 continue
             t0 = time.time()
+            dead_pixels = 0
+            p8_cache = {}
+            rgba = None
+            cache = {}
+            level = None
             try:
                 raw = texture_bytes(data_dir, tex)
-                rgba = decode_rgba(tex, raw)
+                direct_1ch = _can_direct_single_channel(tex, raw)
+                if not direct_1ch:
+                    rgba = decode_rgba(tex, raw)
             except MemoryError:
                 raise  # Let the browser retry with a single Python heap.
             except Exception as e:  # noqa: BLE001
@@ -959,47 +1032,52 @@ def iter_file(job):
             wrap_v = getattr(ts, "m_WrapV", wrap_u)
             raw_repeat = (wrap_u == rules.WRAP_REPEAT) or (wrap_v == rules.WRAP_REPEAT)
             wrap_repeat = False
-            if raw_repeat and filter_mode == rules.POINT:
-                if sprite_tex_ids is None:
-                    sprite_tex_ids = _sprite_texture_ids_cached(env, data_dir, name)
-                wrap_repeat = obj.path_id not in sprite_tex_ids
-
-            # Mask dead pixels strictly outside referencing Sprites' reachable rects/UVs on Sprite-exclusive
-            # non-readable Point textures before counting unique colors and encoding.
-            dead_pixels = 0
-            if filter_mode == rules.POINT and not tex.m_IsReadable:
-                boxes = mask_boxes_by_pid.get(obj.path_id)
-                if boxes:
-                    rgba, dead_pixels = rules.mask_outside_rects(rgba, boxes, margin=1)
-
-            cache = {}
-
-            def at(w, h, point=False, rgba=rgba, cache=cache):
-                key = (w, h, point)
-                if key not in cache:
-                    cache[key] = rules.resample(rgba, w, h, point=point)
-                return cache[key]
-
-            p8_cache = {}
-            fmt, w, h, mips, why = rules.decide(tex.m_Name, tex.m_Width, tex.m_Height, int(tex.m_TextureFormat),
-                                                tex.m_MipCount, filter_mode, at, rgba, wrap_repeat=wrap_repeat,
-                                                p8_cache=p8_cache)
-            if fmt == "P8_ABGR" and why == "p8-quant" and "bytes" in p8_cache and (w, h) == (tex.m_Width, tex.m_Height):
-                texels = p8_cache["bytes"]
+            if direct_1ch:
+                fmt, w, h, mips, why = rules.decide(
+                    tex.m_Name, tex.m_Width, tex.m_Height, int(tex.m_TextureFormat), tex.m_MipCount, filter_mode,
+                )
+                texels = _encode_single_channel_chain(
+                    raw, tex.m_Width, tex.m_Height, w, h, mips, point=(filter_mode == rules.POINT),
+                )
             else:
-                level = at(w, h, point=(filter_mode == rules.POINT))
-                if fmt == "P8_ABGR" and why == "p8-quant":
-                    texels = subst.encode_paletted(level, bits=8, quantize=True)
-                elif rubinite_dxt is not None and mips == 1 and fmt in ("DXT1", "DXT1A", "DXT5") and not (w % 4 or h % 4):
-                    # Borrow the contiguous bottom-first RGBA array directly in JS. Multi-level
-                    # and padded textures still use the shared reference encoder.
-                    import numpy as np
+                if raw_repeat and filter_mode == rules.POINT:
+                    if sprite_tex_ids is None:
+                        sprite_tex_ids = _sprite_texture_ids_cached(env, data_dir, name)
+                    wrap_repeat = obj.path_id not in sprite_tex_ids
 
-                    level_c = np.ascontiguousarray(level, dtype=np.uint8)
-                    texels = bytearray(subst.level_bytes(FORMATS[fmt], w, h))
-                    rubinite_dxt.encode(memoryview(level_c), w, h, fmt, memoryview(texels))
+                # Mask dead pixels strictly outside referencing Sprites' reachable rects/UVs on Sprite-exclusive
+                # non-readable Point textures before counting unique colors and encoding.
+                if filter_mode == rules.POINT and not tex.m_IsReadable:
+                    boxes = mask_boxes_by_pid.get(obj.path_id)
+                    if boxes:
+                        rgba, dead_pixels = rules.mask_outside_rects(rgba, boxes, margin=1)
+
+                def at(w, h, point=False, rgba=rgba, cache=cache):
+                    key = (w, h, point)
+                    if key not in cache:
+                        cache[key] = rules.resample(rgba, w, h, point=point)
+                    return cache[key]
+
+                fmt, w, h, mips, why = rules.decide(tex.m_Name, tex.m_Width, tex.m_Height, int(tex.m_TextureFormat),
+                                                    tex.m_MipCount, filter_mode, at, rgba, wrap_repeat=wrap_repeat,
+                                                    p8_cache=p8_cache)
+                if fmt == "P8_ABGR" and why == "p8-quant" and "bytes" in p8_cache and (w, h) == (tex.m_Width, tex.m_Height):
+                    texels = p8_cache["bytes"]
                 else:
-                    texels = subst.mip_chain(level, FORMATS[fmt], mips)
+                    level = at(w, h, point=(filter_mode == rules.POINT))
+                    if fmt == "P8_ABGR" and why == "p8-quant":
+                        texels = subst.encode_paletted(level, bits=8, quantize=True)
+                    elif rubinite_dxt is not None and mips == 1 and fmt in ("DXT1", "DXT1A", "DXT5") and not (w % 4 or h % 4):
+                        # Borrow the contiguous bottom-first RGBA array directly in JS. Multi-level
+                        # and padded textures still use the shared reference encoder.
+                        import numpy as np
+
+                        level_c = np.ascontiguousarray(level, dtype=np.uint8)
+                        texels = bytearray(subst.level_bytes(FORMATS[fmt], w, h))
+                        rubinite_dxt.encode(memoryview(level_c), w, h, fmt, memoryview(texels))
+                        del level_c
+                    else:
+                        texels = subst.mip_chain(level, FORMATS[fmt], mips)
             decision = {"name": tex.m_Name, "logical": [tex.m_Width, tex.m_Height], "source_format": int(tex.m_TextureFormat),
                         "readable": bool(tex.m_IsReadable), "filter": filter_mode, "wrap": [wrap_u, wrap_v],
                         "wrap_repeat": wrap_repeat, "source_bytes": info.data_size, "stored": [w, h], "format": fmt,
@@ -1010,8 +1088,12 @@ def iter_file(job):
                 decision["psnr_p8"] = p8_cache["psnr_p8"]
             if "psnr_dxt" in p8_cache:
                 decision["psnr_dxt"] = p8_cache["psnr_dxt"]
+            big_tex = tex.m_Width * tex.m_Height >= 2_000_000
             yield ((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision)
-            del rgba, cache, raw, p8_cache
+            del rgba, cache, raw, p8_cache, level, texels
+            processed += 1
+            if big_tex or processed % 32 == 0:
+                gc.collect()
     finally:
         del env
 

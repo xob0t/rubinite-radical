@@ -55,6 +55,45 @@ class Rules(unittest.TestCase):
         self.assertEqual(rules.decide("NotJamOldStyle11 SDF Atlas", 2048, 2048, rules.TF_ALPHA8, 1, 1)[1:3], (1024, 1024))
         self.assertEqual(rules.decide("Butler_Black SDF Atlas", 2048, 2048, rules.TF_ALPHA8, 1, 1)[1:3], (1024, 1024))
 
+    def test_direct_single_channel_matches_rgba_chain(self):
+        """1-channel Alpha8/R8 resize + mip chain matches the RGBA path byte-for-byte without 4x RGBA expansion."""
+        import texture_build
+
+        rng = np.random.default_rng(12345)
+        plane = rng.integers(0, 256, (128, 128), dtype=np.uint8)
+        raw = plane.tobytes()
+
+        for tf, subst_fmt in ((rules.TF_ALPHA8, subst.A8), (rules.TF_R8, subst.R8)):
+            rgba = np.zeros((128, 128, 4), dtype=np.uint8)
+            if tf == rules.TF_ALPHA8:
+                rgba[..., 3] = plane
+            else:
+                rgba[..., 0] = plane
+                rgba[..., 3] = 255
+            for dst_w, dst_h, mips, point in (
+                (128, 128, 1, False),
+                (64, 64, 1, False),
+                (64, 64, 4, False),
+                (64, 64, 1, True),
+            ):
+                with self.subTest(tf=tf, dst=(dst_w, dst_h), mips=mips, point=point):
+                    ref_level = rules.resample(rgba, dst_w, dst_h, point=point)
+                    expected = subst.mip_chain(ref_level, subst_fmt, mips)
+                    got = texture_build._encode_single_channel_chain(raw, 128, 128, dst_w, dst_h, mips, point)
+                    self.assertEqual(got, expected)
+
+    def test_decode_rgba_zero_copy_rgba32(self):
+        import texture_build
+
+        rng = np.random.default_rng(99)
+        arr = rng.integers(0, 256, (16, 24, 4), dtype=np.uint8)
+        tex = SimpleNamespace(
+            m_Width=24, m_Height=16, m_TextureFormat=4, m_PlatformBlob=None,
+            object_reader=SimpleNamespace(version=(6000, 3, 23, 1), platform=5),
+        )
+        got = texture_build.decode_rgba(tex, arr.tobytes())
+        self.assertTrue(np.array_equal(got, arr))
+
     def test_big_colour_textures_are_capped_and_dxt_at_powers_of_two(self):
         opaque = np.full((64, 64, 4), 255, np.uint8)
         rich_opaque = _many_colors(2000, alpha=255)
