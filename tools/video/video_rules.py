@@ -64,35 +64,6 @@ def safe(name):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "clip"
 
 
-class Files:
-    """Reads the game's serialized files one at a time and resolves a PPtr across them."""
-
-    def __init__(self, data_dir):
-        import UnityPy  # the port's tools already need it (tools/textures)
-        self.UnityPy = UnityPy
-        self.data_dir = Path(data_dir)
-        self.cache = {}
-
-    def open(self, name):
-        if name not in self.cache:
-            env = self.UnityPy.load(str(self.data_dir / name))
-            f = next(iter(env.files.values()))
-            self.cache[name] = (f, {o.path_id: o for o in f.objects.values()})
-        return self.cache[name]
-
-    def resolve(self, name, pptr):
-        """(file name, object) a PPtr in `name` points at, or (None, None)."""
-        fid, pid = pptr["m_FileID"], pptr["m_PathID"]
-        if not pid:
-            return None, None
-        f, _ = self.open(name)
-        target = name if fid == 0 else os.path.basename(f.externals[fid - 1].path)
-        if not (self.data_dir / target).is_file():
-            return None, None
-        _, objs = self.open(target)
-        return target, objs.get(pid)
-
-
 def go_path(objs, go_pid):
     parts = []
     while go_pid:

@@ -7,7 +7,7 @@ Facts about one PC (which consoles and Vita host it uses, their locks, who else 
 ## Where code goes
 
 - This repo holds everything specific to Rubinite:
-  - the Mono game pack (`recovered/game-pack.json`) and Steam/GOG build pins;
+  - the Mono game pack (`recovered/game-pack.json`) and Steam build pin;
   - Cecil IL passes (`Platform` Steam/Mixpanel/Discord/`ProtonQuitCrashFix`/save/PPv2 stubs, `RubiniteFixes` (`TrimUniTask*`, `TalkNodeListenerFirst`, `RouteForceFriction`, `PlotWalkArrives`, `ElideMainThreadLocks`), `FmodRedirect`, `TextAnimatorEffects`, `VideoRedirect`, `VitaInput`, `VitaPerf`, `VitaQuality`, `VitaFontAtlases`, `VitaSwitchCuts`, `VitaScriptCuts`, `VitaRenderCuts`, `VitaLowCuts`, `VitaStaticCosmetics`, `VitaHotScriptCuts`, `VitaBossScriptCuts`, `VitaArenaScriptCuts`, `VitaChainBones`);
   - Rubinite's managed FMOD Studio 2.3.8 shim (`FmodNative`/`FmodRuntime`/`FmodInstance`) and bank metadata exporter (`fmod_bank.py`);
   - `InControl` Vita pad adapter (`RubVitaInputDevice`) and `SpriteShape`/`SpriteSkin` stand-ins;

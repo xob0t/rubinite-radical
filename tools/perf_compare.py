@@ -17,7 +17,6 @@ import argparse
 import re
 import statistics
 import sys
-import sys
 from pathlib import Path
 
 _REFCAP = Path(__file__).resolve().parent / "reference-capture"

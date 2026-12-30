@@ -113,6 +113,7 @@ jobs:
           node --check web/worker.js
           node --check web/aot_rub_worker.js
           node --check web/pyrun.js
+          node --check web/video.js
           node --check web/vpk.js
           node --check tools/web-aot/rub_aot_wasm.mjs
 

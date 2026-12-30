@@ -251,11 +251,6 @@ bindWorkerApi({
     }
   },
 
-  async ping() {
-    await python();
-    return { ok: true };
-  },
-
   async check(files, pinned) {
     metadata?.destroy();
     metadata = null;

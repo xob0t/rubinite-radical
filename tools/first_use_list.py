@@ -1,5 +1,5 @@
 """Makes recovered/first-use.txt, the list of what Rubinite loads on first use after each scene is up (Radical's
-docs/first-use.md), from traces of this port's deterministic routes. The stager ships it with the data as
+docs/run-harness.md#first-use-lists), from traces of this port's deterministic routes. The stager ships it with the data as
 Data/radical-first-use.txt; Radical's Vita host then loads (or reads ahead) each scene's list during that scene's own
 load, instead of on a visible frame.
 
