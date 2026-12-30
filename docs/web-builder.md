@@ -33,11 +33,23 @@ The build log uses local clock time on every line. It reports the elapsed time f
 
 The site compiles the open-source .NET translator to WebAssembly during publication. The player's assemblies are processed locally. On desktops reporting at least 8 GiB of memory and eight logical CPUs, the builder loads the translator and reads the DLLs while resolving AOT roots. Translation then runs alongside data preparation. Other devices run these stages consecutively. The managed worker transfers its output and exits before Clang starts. Large desktops use up to eight Clang workers, with one per two reported logical CPUs. Other devices use at most four workers, subject to the memory limit. The coordinator scans the texture inventory and builds shader jobs during the first sprite audit. It prepares LiveArea art and trophies while the helpers pack textures. A single-worker build runs these steps in sequence. DLL reads are limited to eight at a time and retain assembly order. The translator releases each generated file from its virtual filesystem as it transfers the output. Clang instantiates shared templates when building the precompiled header, keeping the existing ARM optimization level. The log reports header, parallel compilation and link times separately.
 
-**Local staging & tests:**
+**Local staging and serving:**
+
+After publishing `tools/web-aot/RubAotWasm.csproj` and downloading the pinned `aot-toolchain-v2` assets + `6000.3.23f1.bin` schema (as in `.github/workflows/web-builder.yml`), assemble the site, stage and verify the open base, and then serve it over localhost (blocking):
 
 ```powershell
 $env:RADICAL_ROOT = "<radical>"
+python -I scripts/vita/stage_web.py --assemble-site work/web-site `
+    --stage-open-base work/web-site/web/base `
+    --aot-toolchain-dir <toolchain-dir> --rub-aot-wasm-dir <rub-aot-wasm-dir>
+python -I scripts/vita/stage_web.py --verify-base work/web-site/web/base
 python -I scripts/vita/stage_web.py --out work/web-site --serve
+```
+
+**Local tests:**
+
+```powershell
+$env:RADICAL_ROOT = "<radical>"
 python -I -B -m unittest discover -v -s recovered/tests -p test_web_builder.py
 foreach ($f in @('app.js','worker.js','aot_rub_worker.js','pyrun.js','video.js','vpk.js')) { node --check "web/$f" }
 node --check tools/web-aot/rub_aot_wasm.mjs
